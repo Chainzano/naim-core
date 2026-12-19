@@ -4,8 +4,7 @@
 #include "naim/api/mcp/mcp_reply.h"
 #include "naim/control/auth/mcp_keys.h"
 #include "naim/control/training/training_artifact_cleanup.h"
-#include "naim/http/http_request_reader.h"
-#include <cstdlib>
+#include "naim/http/public_address.h"
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -32,12 +31,12 @@ Json Body(const HttpRequest &request) {
     throw std::invalid_argument("Use a request smaller than 2 MiB.");
   return request.body.empty() ? Json::object() : Json::parse(request.body);
 }
-bool PersonalWrite(const HttpRequest &request, AuthSupportService &auth) {
+bool PersonalWrite(const HttpRequest &request, const SignInSettings &sign_in) {
   if (request.method == "GET")
     return true;
   const auto origin = request.headers.find("origin");
   if (origin != request.headers.end() &&
-      origin->second != naim::controller::HttpRequestReader::WebAuthnOrigin(request))
+      origin->second != PublicAddress(sign_in).WebAuthnOrigin(request))
     return false;
   const auto type = request.headers.find("content-type");
   return type != request.headers.end() &&
@@ -65,6 +64,7 @@ void StopKeyRuns(ControllerStore &store, const std::string &id, int owner,
 
 std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
                                              AuthSupportService &auth,
+                                             const ControlNodeSettings &settings,
                                              const RoutedRequest &routed,
                                              const McpDispatch &dispatch) {
   static const RouteActions<Action> actions{
@@ -98,7 +98,7 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
     // A login link session cannot issue, change or revoke access keys.
     if (session->second.login_link_id > 0 && request.method != "GET")
       return McpReply::Of(403, {{"code", "login_link_session_restricted"}});
-    if (!PersonalWrite(request, auth))
+    if (!PersonalWrite(request, settings.sign_in))
       return McpReply::Of(403, {{"code", "same_origin_json_required"}});
     const int owner = session->first.id;
     const bool admin = session->first.role == "admin";
@@ -107,10 +107,7 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
                          {"owner_role", session->first.role},
                          {"owner_user_id", owner}});
     if (is(Action::kSkill)) {
-      const char *configured = std::getenv("NAIM_MCP_SKILL_ARCHIVE");
-      std::ifstream file(
-          configured && *configured ? configured : "/runtime/mcp/naim-mcp.zip",
-          std::ios::binary);
+      std::ifstream file(settings.mcp.skill_archive, std::ios::binary);
       if (!file)
         return McpReply::Of(503, {{"code", "skill_archive_unavailable"}});
       std::ostringstream data;

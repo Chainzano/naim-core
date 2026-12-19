@@ -12,8 +12,9 @@ namespace naim::controller {
 
 using nlohmann::json;
 
-ReleaseRolloutHttpService::ReleaseRolloutHttpService(AuthSupportService& auth_support)
-    : support_(auth_support) {}
+ReleaseRolloutHttpService::ReleaseRolloutHttpService(AuthSupportService& auth_support,
+                                                     const ControlNodeSettings& settings)
+    : support_(auth_support, settings) {}
 
 std::optional<HttpResponse> ReleaseRolloutHttpService::TryHandle(
     const std::string& db_path, const std::string&, const RoutedRequest& request) const {

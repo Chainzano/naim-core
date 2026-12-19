@@ -121,7 +121,7 @@ HttpResponse ReadModelHttpService::TelemetrySnapshot(const std::string&,
                                                      const HttpRequest& request) const {
   return support_.build_json_response(
       200,
-      naim::controller::TelemetryLiveStore::Instance().BuildSnapshot(
+      support_.telemetry().BuildSnapshot(
           support_.find_query_string(request, "plane"),
           support_.find_query_int(request, "history_seconds").value_or(0)),
       {});
@@ -131,7 +131,7 @@ HttpResponse ReadModelHttpService::TelemetryHealth(const std::string&,
                                                    const HttpRequest& request) const {
   return support_.build_json_response(
       200,
-      naim::controller::TelemetryLiveStore::Instance().BuildHealth(
+      support_.telemetry().BuildHealth(
           support_.find_query_string(request, "plane")),
       {});
 }
@@ -142,7 +142,7 @@ HttpResponse ReadModelHttpService::TelemetryMetrics(const std::string&,
   response.status_code = 200;
   response.content_type = "text/plain; version=0.0.4; charset=utf-8";
   response.body =
-      naim::controller::TelemetryLiveStore::Instance().BuildOpenMetrics(
+      support_.telemetry().BuildOpenMetrics(
           support_.find_query_string(request, "plane"));
   return response;
 }

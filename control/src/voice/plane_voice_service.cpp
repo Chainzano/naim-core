@@ -135,7 +135,7 @@ bool PlaneVoiceService::IsEnabled(const DesiredState& desired_state) const {
 std::optional<ControllerEndpointTarget> PlaneVoiceService::ResolveTarget(
     const DesiredState& desired_state) const {
   const auto* voice = FindVoiceInstance(desired_state);
-  return voice == nullptr ? std::nullopt : PlaneInstanceTarget::Of(*voice);
+  return voice == nullptr ? std::nullopt : PlaneInstanceTarget::Of(*voice, nodes_);
 }
 
 nlohmann::json PlaneVoiceService::BuildStatusPayload(
@@ -281,7 +281,7 @@ bool PlaneVoiceMakerService::IsEnabled(const DesiredState& desired_state) const 
 std::optional<ControllerEndpointTarget> PlaneVoiceMakerService::ResolveTarget(
     const DesiredState& desired_state) const {
   const auto* voice = FindVoiceMakerInstance(desired_state);
-  return voice == nullptr ? std::nullopt : PlaneInstanceTarget::Of(*voice);
+  return voice == nullptr ? std::nullopt : PlaneInstanceTarget::Of(*voice, nodes_);
 }
 
 nlohmann::json PlaneVoiceMakerService::BuildStatusPayload(

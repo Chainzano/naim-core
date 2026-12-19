@@ -1,4 +1,5 @@
 #include "naim/api/delegation/task_delegation_http.h"
+#include "default_settings.h"
 #include "naim/control/auth/auth_support_service.h"
 #include "naim/control/auth/mcp_keys.h"
 #include "naim/control/infra/controller_time_support.h"
@@ -71,7 +72,8 @@ int task_delegation_http_tests() {
                                   {"type", "runtime.fixture.work"},
                                   {"settings", {{"node_name", "compute"}}}}})},
           {"edges", Json::array()}}}}}};
-  TaskDelegationHttp http(database);
+  const naim::controller::TelemetryLiveStore telemetry;
+  TaskDelegationHttp http(database, naim::test::kDefaultSettings.sign_in, telemetry);
   const auto call = [&](const std::string &method, const std::string &suffix,
                         const Json &body = Json::object()) {
     HttpRequest request;

@@ -15,7 +15,8 @@ namespace naim::controller {
 // `owner` is the authenticated user, with the MCP key when the request has one.
 class DelegatedTasks final {
  public:
-  DelegatedTasks(const std::string& database, const LocalController& controller);
+  DelegatedTasks(const std::string& database, const LocalController& controller,
+                 const TelemetryLiveStore& telemetry);
 
   // The tasks of one owner, with a label for the Controller that runs each.
   nlohmann::json List(const std::string& owner);

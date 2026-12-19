@@ -25,6 +25,7 @@ int ServeControllerHttp(
     ReadModelHttpService &read_model_http_service,
     SchedulerHttpService &scheduler_http_service,
     IAssignmentOrchestrationService &assignment_orchestration_service,
+    const ControlNodeSettings &settings, TelemetryLiveStore &telemetry,
     std::stop_token stop);
 
 int ServeSkillsFactoryHttp(

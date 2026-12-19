@@ -292,7 +292,7 @@ void TestSkillRunnerPolicyUsesTheAppliedToken() {
          "skill-runner policy must allow only health, run, check and test");
   bool rejected = false;
   try {
-    HostdRuntimeHttpProxy().Send("127.0.0.1", 1, "POST", "/v1/run",
+    HostdRuntimeHttpProxy("").Send("127.0.0.1", 1, "POST", "/v1/run",
                                  std::string(8 * 1024 * 1024 + 1, 'x'), {},
                                  HostdRuntimeProxyPolicy::SkillRunner);
   } catch (const std::runtime_error& error) {
@@ -359,7 +359,7 @@ void TestSkillRunnerPolicyUsesTheAppliedToken() {
   });
   std::exception_ptr failure;
   try {
-    const auto response = HostdRuntimeHttpProxy().Send(
+    const auto response = HostdRuntimeHttpProxy("").Send(
         "127.0.0.1", ntohs(address.sin_port), "GET", "/v1/health", "", headers,
         HostdRuntimeProxyPolicy::SkillRunner);
     Expect(response.status_code == 200, "skill-runner response was not forwarded");
@@ -413,7 +413,7 @@ void TestWebGatewayWaitsBeyondThirtySeconds() {
   });
   std::exception_ptr failure;
   try {
-    const auto response = naim::hostd::HostdRuntimeHttpProxy().Send(
+    const auto response = naim::hostd::HostdRuntimeHttpProxy("").Send(
         "127.0.0.1", ntohs(address.sin_port), "POST", "/v1/webgateway/resolve", "{}", {},
         naim::hostd::HostdRuntimeProxyPolicy::WebGateway);
     Expect(response.status_code == 200 && response.body == "{}",

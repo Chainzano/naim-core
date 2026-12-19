@@ -23,6 +23,7 @@
 #include "naim/host/app/hostd_post_deploy_support.h"
 #include "naim/host/app/hostd_reporting_support.h"
 #include "naim/host/backend/hostd_backend.h"
+#include "naim/host/config/node_agent_settings.h"
 #include "naim/planning/execution_plan.h"
 #include "naim/planning/planner.h"
 #include "naim/security/crypto_utils.h"
@@ -191,11 +192,13 @@ int hostd_desired_state_apply_support_tests() {
     disk_support,
     file_support);
   const naim::hostd::HostdPostDeploySupport post_deploy_support(command_support);
+  const naim::hostd::NodeAgentSettings settings;
   const naim::hostd::HostdBootstrapModelSupportFactory bootstrap_support_factory(
     path_support,
     command_support,
     file_support,
-    reporting_support);
+    reporting_support,
+    settings.hugging_face);
   const auto bootstrap_support = bootstrap_support_factory.Create();
   const naim::hostd::HostdDesiredStateApplySupport support(
     path_support,
@@ -204,7 +207,8 @@ int hostd_desired_state_apply_support_tests() {
     post_deploy_support,
     local_state_repository,
     local_runtime_state_support,
-    bootstrap_support);
+    bootstrap_support,
+    settings.compose);
 
   const fs::path temp_root =
     fs::temp_directory_path() /
@@ -227,7 +231,7 @@ int hostd_desired_state_apply_support_tests() {
   const naim::DesiredState node_state = naim::SliceDesiredStateForNode(full_state, "node-a");
   const std::string node_name = "node-a";
   const std::string plane_name = node_state.plane_name;
-  const auto compose_plan = naim::FindNodeComposePlan(node_state, node_name);
+  const auto compose_plan = naim::FindNodeComposePlan(node_state, node_name, {});
   Expect(compose_plan.has_value(), "demo node should have a compose plan");
   const auto execution_plans =
     naim::BuildNodeExecutionPlans(std::nullopt, node_state, artifacts_root);

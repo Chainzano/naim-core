@@ -13,6 +13,7 @@
 #include <thread>
 
 #include "local_server_test_support.h"
+#include "naim/control/telemetry/telemetry_live_store.h"
 #include "naim/http/controller_network_manager.h"
 #include "naim/http/scoped_interaction_client_cancellation.h"
 
@@ -50,7 +51,7 @@ class Server final {
       config.listen_host = "127.0.0.1";
       config.listen_port = port_;
       config.on_ready = [this] { ready_.set_value(); };
-      return ControllerHttpServer(std::move(deps)).Serve(config, stop_.get_token());
+      return ControllerHttpServer(std::move(deps), telemetry_).Serve(config, stop_.get_token());
     });
     Expect(ready.wait_for(30s) == std::future_status::ready, "the server does not start");
   }
@@ -112,6 +113,7 @@ class Server final {
   const naim::test::TemporaryFolder folder_;
   const int port_ = LocalSocket::FreePort();
   std::stop_source stop_;
+  naim::controller::TelemetryLiveStore telemetry_;
   std::atomic<bool> released_{false};
   std::atomic<bool> waiting_{false};
   std::promise<void> ready_;

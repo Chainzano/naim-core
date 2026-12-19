@@ -8,6 +8,7 @@
 #include "naim/core/runtime_http_policy.h"
 #include "naim/host/backend/hostd_backend_factory.h"
 #include "naim/host/cli/hostd_command_line.h"
+#include "naim/host/config/node_agent_settings.h"
 #include "naim/host/observation/hostd_observation_service.h"
 #include "naim/host/state_apply/hostd_service_process_snapshot.h"
 #include "naim/state/models.h"
@@ -205,7 +206,8 @@ class HostdAssignmentService {
   HostdAssignmentService(
       const IHostdBackendFactory& backend_factory,
       const IHostdAssignmentSupport& support,
-      const HostdObservationService& observation_service);
+      const HostdObservationService& observation_service,
+      const NodeAgentSettings& settings);
 
   static bool ShouldRetryFailedAssignment(
       const naim::HostAssignment& assignment) {
@@ -306,6 +308,7 @@ class HostdAssignmentService {
   const IHostdBackendFactory& backend_factory_;
   const IHostdAssignmentSupport& support_;
   const HostdObservationService& observation_service_;
+  const NodeAgentSettings& settings_;
 };
 
 }  // namespace naim::hostd

@@ -1,8 +1,10 @@
 #include "naim/controller/app/controller_app.h"
 
 #include "naim/api/server/controller_main_includes.h"
+#include "naim/api/settings/control_node_settings_loader.h"
 #include "naim/controller/app/controller_composition_root.h"
 #include "naim/controller/app/remote_controller_cli_service.h"
+#include "naim/settings/environment.h"
 
 #include "naim/control/auth/access_keys.h"
 #include "naim/control/auth/installation_grants.h"
@@ -233,7 +235,9 @@ int ControllerApp::Run() {
       if (!creator || creator->role != "admin")
         throw std::runtime_error(
             "Select an existing administrator as the invitation owner");
-      const auto [invite, token] = RegistrationInvites(store).Create(creator->id, lifetime);
+      const auto links = ControlNodeSettingsLoader(naim::Environment::OfProcess()).Links();
+      const auto [invite, token] =
+          RegistrationInvites(store, links).Create(creator->id, lifetime);
       try {
         WriteOwnerOnlyFile(
             *cli_.output_file(),
@@ -408,7 +412,8 @@ int ControllerApp::Run() {
     ControllerCompositionRoot composition_root(
         db_path, request_support.ResolveArtifactsRoot(
                      cli_.artifacts_root(),
-                     (std::filesystem::path("var") / "artifacts").string()));
+                     (std::filesystem::path("var") / "artifacts").string()),
+        ControlNodeSettingsLoader(naim::Environment::OfProcess()).Load());
     ControllerCli controller_cli = composition_root.BuildCli(cli_);
 
     if (const auto result = controller_cli.TryRun(); result.has_value()) {

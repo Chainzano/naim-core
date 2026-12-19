@@ -48,8 +48,6 @@ public:
   void RevokeControllerSession(naim::ControllerStore &store,
                                const naim::controller::AuthCredentials &credentials) const;
 
-  std::string ResolveWebAuthnRpName() const;
-  std::string ResolvePublicBasePath() const;
   nlohmann::json RunWebAuthnHelper(const std::string &action,
                                    const nlohmann::json &payload) const;
   // Returns the session token. The store keeps only its SHA-256 hash.

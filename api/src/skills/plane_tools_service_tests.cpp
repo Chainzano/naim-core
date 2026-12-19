@@ -21,6 +21,7 @@
 #include <nlohmann/json.hpp>
 #include <sqlite3.h>
 
+#include "default_settings.h"
 #include "naim/api/skills/skills_factory_http_service.h"
 #include "naim/control/interaction/interaction_conversation_service.h"
 #include "naim/control/interaction/interaction_public_response.h"
@@ -867,7 +868,7 @@ void TestStoredKnowledgeScope() {
   auto scope = world.ctx_scopes.at(0);
   scope.desired_state.knowledge = naim::KnowledgeSettings{};
   scope.desired_state.knowledge->enabled = true;
-  const auto backends = DefaultPlaneToolsBackends();
+  const auto backends = DefaultPlaneToolsBackends(naim::test::kDefaultSettings.control);
   const auto error_of = [&](const std::string& op, const json& args) {
     try {
       backends.ctx(scope, op, args, 1000);
@@ -1029,6 +1030,7 @@ void TestSkillData() {
   World world("skill-data");
   FakeVault vault(world.root / "vault");
   const auto backends = DefaultPlaneToolsBackends(
+      naim::test::kDefaultSettings.control,
       [&](const PlaneToolsScope& scope, const std::string& method, const std::string& path,
           const json& body, int timeout_ms) {
         Expect(scope.desired_state.knowledge && timeout_ms > 0,
@@ -1367,7 +1369,7 @@ void TestSkillData() {
   with_knowledge.knowledge = naim::KnowledgeSettings{};
   with_knowledge.knowledge->enabled = true;
   store.ReplaceDesiredState(with_knowledge, 2);
-  PurgePlaneSkillData(world.db_path, "tools-plane",
+  PurgePlaneSkillData(naim::test::kDefaultSettings.control, world.db_path, "tools-plane",
                       [&](const PlaneToolsScope& scope, const std::string& method,
                           const std::string& path, const json& body, int) {
                         return vault.Send(scope, method, path, body);

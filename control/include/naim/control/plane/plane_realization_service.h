@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "naim/control/infra/controller_runtime_support_service.h"
+#include "naim/settings/compose_settings.h"
 
 #include "naim/planning/execution_plan.h"
 #include "naim/planning/scheduling_policy.h"
@@ -18,13 +19,14 @@ class PlaneRealizationService {
  public:
   PlaneRealizationService(
       const ControllerRuntimeSupportService* runtime_support_service,
-      int default_stale_after_seconds);
+      int default_stale_after_seconds,
+      const ComposeSettings& compose);
 
   // The files that a save writes: the path and the text.
-  static std::map<std::string, std::string> RenderArtifacts(
+  std::map<std::string, std::string> RenderArtifacts(
       const naim::DesiredState& desired_state,
       const std::vector<naim::NodeExecutionPlan>& host_plans,
-      const std::string& artifacts_root);
+      const std::string& artifacts_root) const;
 
   void MaterializeArtifacts(
       const naim::DesiredState& desired_state,
@@ -68,6 +70,7 @@ class PlaneRealizationService {
 
   const ControllerRuntimeSupportService* runtime_support_service_;
   int default_stale_after_seconds_ = 0;
+  const ComposeSettings& compose_;
 };
 
 }  // namespace naim::controller

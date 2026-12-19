@@ -37,7 +37,8 @@ nlohmann::json TrainingCredentialProfiles(ControllerStore &store) {
 }
 
 nlohmann::json SaveTrainingCredentialProfile(ControllerStore &store,
-                                             const Json &input) {
+                                             const Json &input,
+                                             const HuggingFaceSettings &hugging_face) {
   const auto id = input.at("id").get<std::string>();
   const auto label = input.at("label").get<std::string>();
   const auto node = input.at("node_name").get<std::string>();
@@ -80,7 +81,7 @@ nlohmann::json SaveTrainingCredentialProfile(ControllerStore &store,
   auto secret = input.value("credentials", Json::object());
   if (kind == "huggingface" &&
       input.value("use_saved_huggingface_login", false)) {
-    const auto token = naim::ReadHuggingFaceToken();
+    const auto token = naim::ReadHuggingFaceToken(hugging_face);
     if (!token)
       throw std::invalid_argument("Set a Hugging Face login in Model Library "
                                   "first, or supply a profile token.");

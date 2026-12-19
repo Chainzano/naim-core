@@ -65,7 +65,7 @@ std::optional<HttpResponse> CliSessionHttpService::Restrict(const std::string& d
 
 HttpResponse CliSessionHttpService::Challenge(naim::ControllerStore& store,
                                               const HttpRequest& request) const {
-  const auto host = HttpRequestReader::OwnHostName(request);
+  const auto host = support_.address().OwnHostName(request);
   if (!host) {
     return Refuse(403, "unknown_host",
                   "the sign-in with naim-cli needs the address in NAIM_WEBAUTHN_ORIGIN of the "

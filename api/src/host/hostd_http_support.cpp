@@ -8,8 +8,11 @@
 namespace naim::controller {
 
 HostdHttpSupport::HostdHttpSupport(
-    naim::controller::HostRegistryEventSink host_registry_event_sink)
-    : host_registry_event_sink_(std::move(host_registry_event_sink)) {}
+    naim::controller::HostRegistryEventSink host_registry_event_sink,
+    const ControlSettings& settings, TelemetryLiveStore& telemetry)
+    : host_registry_event_sink_(std::move(host_registry_event_sink)),
+      settings_(settings),
+      telemetry_(telemetry) {}
 
 HttpResponse HostdHttpSupport::build_json_response(
     int status_code,

@@ -14,7 +14,7 @@ int main() {
   const auto target =
       ParseControllerEndpointTarget("http://127.0.0.1:18080/api");
   const auto listen_hosts =
-      naim::controller::serve_support::ControllerListenerPolicy()
+      naim::controller::serve_support::ControllerListenerPolicy("")
           .AdditionalListenHosts("127.0.0.1", std::nullopt);
   const auto timestamp =
       naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();

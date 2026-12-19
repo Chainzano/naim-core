@@ -14,6 +14,7 @@
 #include "naim/api/http/client_connections.h"
 #include "naim/api/http/operator_stream_request.h"
 #include "naim/api/http/routed_request.h"
+#include "naim/control/telemetry/telemetry_live_store.h"
 #include "naim/core/platform_compat.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
@@ -56,12 +57,11 @@ class ControllerHttpServer {
     std::string listen_host;
     int listen_port = 0;
 
-    bool restore_telemetry = false;
     std::vector<std::string> additional_listen_hosts{};
     std::function<void()> on_ready{};
   };
 
-  explicit ControllerHttpServer(Deps deps);
+  ControllerHttpServer(Deps deps, TelemetryLiveStore& telemetry);
 
   // Blocks until `stop` asks for a stop. Then it closes the connections without a
   // request, gives the open requests 3 seconds and closes their connections too.
@@ -92,10 +92,12 @@ class ControllerHttpServer {
       std::shared_ptr<SharedState> state);
   static void StreamTelemetrySse(
       SocketHandle client_fd,
+      TelemetryLiveStore& telemetry,
       const OperatorStreamRequest::Telemetry& stream_request,
       std::shared_ptr<SharedState> state);
   static void StreamLiveSse(
       SocketHandle client_fd,
+      TelemetryLiveStore& telemetry,
       const std::string& db_path,
       const OperatorStreamRequest::Events& event_request,
       const OperatorStreamRequest::Telemetry& telemetry_request,
@@ -103,6 +105,7 @@ class ControllerHttpServer {
       std::shared_ptr<SharedState> state);
 
   Deps deps_;
+  TelemetryLiveStore& telemetry_;
 };
 
 }  // namespace naim::controller

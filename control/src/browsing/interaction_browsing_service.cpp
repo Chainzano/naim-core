@@ -154,7 +154,7 @@ InteractionBrowsingService::ResolveInteractionBrowsing(
     throw std::invalid_argument("interaction request context is required");
   }
 
-  const PlaneBrowsingService service;
+  const PlaneBrowsingService service(nodes_);
   if (!service.IsEnabled(resolution.desired_state)) {
     ApplyWebGatewayPayload(
         context,
@@ -295,7 +295,7 @@ void InteractionBrowsingService::ReviewInteractionResponse(
       !request_context.payload.at(kWebGatewayReviewPayloadKey).is_object()) {
     return;
   }
-  if (!PlaneBrowsingService().IsEnabled(resolution.desired_state)) {
+  if (!PlaneBrowsingService(nodes_).IsEnabled(resolution.desired_state)) {
     return;
   }
 
@@ -305,7 +305,7 @@ void InteractionBrowsingService::ReviewInteractionResponse(
 
   std::string error_code;
   std::string error_message;
-  const auto review = PlaneBrowsingService().ProxyPlaneBrowsingRequest(
+  const auto review = PlaneBrowsingService(nodes_).ProxyPlaneBrowsingRequest(
       resolution.db_path,
       resolution.desired_state,
       "POST",

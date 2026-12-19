@@ -7,6 +7,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "default_settings.h"
 #include "naim/control/browsing/interaction_browsing_service.h"
 #include "naim/core/platform_compat.h"
 
@@ -184,7 +185,8 @@ naim::DesiredState BuildDesiredStateWithBrowsingPort(
 }
 
 void TestPersistedEnabledModeBuildsIdleFallbackWithoutUpstream() {
-  naim::controller::InteractionBrowsingService service;
+  naim::controller::InteractionBrowsingService service(
+      naim::test::kDefaultSettings.control.node_names);
   naim::controller::InteractionRequestContext context;
   context.session_context_state = json{{"browsing_mode", "enabled"}};
   context.payload = json{
@@ -248,7 +250,8 @@ void TestResolvePayloadPersistsBrowsingModeFromUpstreamContext() {
             {"response_policy", json::object()},
             {"indicator", json{{"compact", "web:on"}}}}}});
 
-  naim::controller::InteractionBrowsingService service;
+  naim::controller::InteractionBrowsingService service(
+      naim::test::kDefaultSettings.control.node_names);
   naim::controller::InteractionRequestContext context;
   context.payload = json{
       {"messages",
@@ -273,7 +276,8 @@ void TestResolvePayloadPersistsBrowsingModeFromUpstreamContext() {
 }
 
 void TestExplicitRequestPolicyDisablesBrowsingForEvidencePayload() {
-  naim::controller::InteractionBrowsingService service;
+  naim::controller::InteractionBrowsingService service(
+      naim::test::kDefaultSettings.control.node_names);
   naim::controller::InteractionRequestContext context;
   context.payload = json{
       {"web_lookup_disabled", true},
@@ -299,7 +303,8 @@ void TestExplicitRequestPolicyDisablesBrowsingForEvidencePayload() {
 }
 
 void TestStructuredInteractionResponseIsNotRewritten() {
-  naim::controller::InteractionBrowsingService service;
+  naim::controller::InteractionBrowsingService service(
+      naim::test::kDefaultSettings.control.node_names);
   naim::controller::InteractionRequestContext context;
   context.structured_output_json = true;
   context.payload = json{

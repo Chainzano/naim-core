@@ -153,15 +153,16 @@ ServiceResult UserAccounts::DeletePasskey(const naim::UserRecord& user, int pass
   return ServiceResult{ServiceOutcome::Ok, json{{"deleted", true}}};
 }
 
-ServiceResult UserAccounts::InviteToRecover(const naim::UserRecord& user, const AuditActor& actor) {
+ServiceResult UserAccounts::InviteToRecover(const naim::UserRecord& user, const AuditActor& actor,
+                                            RegistrationInvites& invites) {
   if (user.disabled) {
     return ServiceResult::Refused(ServiceOutcome::Conflict, "user_disabled",
                                   "enable the user before account recovery");
   }
-  const auto invite = RegistrationInvites(store_).Create(
+  const auto invite = invites.Create(
       actor.user_id, RegistrationInvites::kLifetimeSeconds, user.id);
   Audit("user.recovery_invite.create", user, actor, {{"invite_id", invite.record.id}});
-  return ServiceResult{ServiceOutcome::Ok, json{{"invite", RegistrationInvites::Payload(invite)},
+  return ServiceResult{ServiceOutcome::Ok, json{{"invite", invites.Payload(invite)},
                                                 {"token_visible_once", true}}};
 }
 

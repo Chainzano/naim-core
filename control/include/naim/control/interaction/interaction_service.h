@@ -9,6 +9,8 @@
 #include <vector>
 
 #include "naim/control/interaction/interaction_types.h"
+#include "naim/control/settings/controller_node_names.h"
+#include "naim/control/settings/direct_runtime_routes.h"
 
 namespace naim::controller {
 
@@ -396,6 +398,8 @@ class InteractionPlaneResolver {
       std::optional<std::string>(const naim::DesiredState&, const std::string&)>;
 
   InteractionPlaneResolver(
+      const ControllerNodeNames& nodes,
+      const DirectRuntimeRoutes& direct_runtime,
       FindInferInstanceNameFn find_infer_instance_name,
       ParseInstanceRuntimeStatusesFn parse_instance_runtime_statuses,
       ObservationMatchesPlaneFn observation_matches_plane,
@@ -419,6 +423,8 @@ class InteractionPlaneResolver {
       const naim::DesiredState& desired_state,
       const naim::HostObservation& primary_observation) const;
 
+  const ControllerNodeNames& nodes_;
+  const DirectRuntimeRoutes& direct_runtime_;
   FindInferInstanceNameFn find_infer_instance_name_;
   ParseInstanceRuntimeStatusesFn parse_instance_runtime_statuses_;
   ObservationMatchesPlaneFn observation_matches_plane_;

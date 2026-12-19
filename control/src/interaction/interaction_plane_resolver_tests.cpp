@@ -8,44 +8,13 @@
 
 #include "naim/control/interaction/interaction_runtime_support_service.h"
 #include "naim/control/interaction/interaction_service.h"
+#include "naim/control/settings/control_settings.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/state/sqlite_store.h"
 
 namespace fs = std::filesystem;
 
 namespace {
-
-class ScopedEnvVar {
- public:
-  ScopedEnvVar(std::string name, std::optional<std::string> value)
-      : name_(std::move(name)) {
-    if (const char* current = std::getenv(name_.c_str());
-        current != nullptr) {
-      previous_ = current;
-    }
-    Set(value);
-  }
-
-  ~ScopedEnvVar() {
-    Set(previous_);
-  }
-
- private:
-  void Set(const std::optional<std::string>& value) const {
-#if defined(_WIN32)
-    _putenv_s(name_.c_str(), value.value_or("").c_str());
-#else
-    if (value.has_value()) {
-      setenv(name_.c_str(), value->c_str(), 1);
-    } else {
-      unsetenv(name_.c_str());
-    }
-#endif
-  }
-
-  std::string name_;
-  std::optional<std::string> previous_;
-};
 
 void Expect(bool condition, const std::string& message) {
   if (!condition) {
@@ -138,8 +107,10 @@ void SeedRemoteHost(
   store.UpsertRegisteredHost(host);
 }
 
-naim::controller::InteractionPlaneResolver MakeResolver(bool probes_ready = false) {
+naim::controller::InteractionPlaneResolver MakeResolver(
+    const naim::controller::ControlSettings& settings, bool probes_ready = false) {
   return naim::controller::InteractionPlaneResolver(
+      settings.node_names, settings.direct_runtime,
       [](const naim::DesiredState& desired_state) {
         return naim::controller::InteractionRuntimeSupportService{}
             .FindInferInstanceName(desired_state);
@@ -168,16 +139,14 @@ naim::controller::InteractionPlaneResolver MakeResolver(bool probes_ready = fals
 }
 
 void TestRemoteLoopbackInteractionUsesHostdProxy() {
-  const ScopedEnvVar controller_node("NAIM_HOSTD_NODE_NAME", std::nullopt);
-  const ScopedEnvVar direct_routes(
-      "NAIM_CONTROLLER_DIRECT_RUNTIME_ROUTES", std::nullopt);
+  const naim::controller::ControlSettings settings;
   const std::string db_path = MakeTempDbPath("remote-loopback");
   SeedRemoteHost(db_path, "192.0.2.81");
   naim::ControllerStore store(db_path);
   store.Initialize();
   store.ReplaceDesiredState(BuildRemotePlaneState(), 7);
 
-  const auto resolution = MakeResolver().Resolve(db_path, "remote-plane");
+  const auto resolution = MakeResolver(settings).Resolve(db_path, "remote-plane");
   Expect(resolution.target.has_value(), "expected interaction target");
   Expect(
       resolution.target->node_name == "buildhost",
@@ -204,16 +173,15 @@ void TestRemoteLoopbackInteractionUsesHostdProxy() {
 }
 
 void TestConfiguredControllerNodeUsesDirectLoopbackRoute() {
-  const ScopedEnvVar controller_node(
-      "NAIM_HOSTD_NODE_NAME",
-      std::optional<std::string>("controller-node"));
+  naim::controller::ControlSettings settings;
+  settings.node_names.node_agent = "controller-node";
   const std::string db_path = MakeTempDbPath("local-controller-loopback");
   naim::ControllerStore store(db_path);
   store.Initialize();
   store.ReplaceDesiredState(BuildLocalControllerPlaneState(), 7);
 
   const auto resolution =
-      MakeResolver().Resolve(db_path, "local-controller-plane");
+      MakeResolver(settings).Resolve(db_path, "local-controller-plane");
 
   Expect(resolution.target.has_value(), "expected interaction target");
   Expect(
@@ -242,17 +210,15 @@ void TestConfiguredControllerNodeUsesDirectLoopbackRoute() {
 }
 
 void TestConfiguredRemoteNodeUsesTrustedDirectRoute() {
-  const ScopedEnvVar controller_node("NAIM_HOSTD_NODE_NAME", std::nullopt);
-  const ScopedEnvVar direct_routes(
-      "NAIM_CONTROLLER_DIRECT_RUNTIME_ROUTES",
-      std::optional<std::string>("other-node=10.102.0.9, buildhost=10.102.0.2"));
+  naim::controller::ControlSettings settings;
+  settings.direct_runtime.routes = "other-node=10.102.0.9, buildhost=10.102.0.2";
   const std::string db_path = MakeTempDbPath("remote-direct-runtime");
   SeedRemoteHost(db_path, "192.0.2.81");
   naim::ControllerStore store(db_path);
   store.Initialize();
   store.ReplaceDesiredState(BuildRemotePlaneState(), 7);
 
-  const auto resolution = MakeResolver().Resolve(db_path, "remote-plane");
+  const auto resolution = MakeResolver(settings).Resolve(db_path, "remote-plane");
   const auto stored_state = store.LoadDesiredState("remote-plane");
   Expect(stored_state.has_value(), "expected stored desired state");
   const int published_port =
@@ -284,17 +250,15 @@ void TestConfiguredRemoteNodeUsesTrustedDirectRoute() {
 }
 
 void TestUnsafeConfiguredRemoteRouteFallsBackToHostd() {
-  const ScopedEnvVar controller_node("NAIM_HOSTD_NODE_NAME", std::nullopt);
-  const ScopedEnvVar direct_routes(
-      "NAIM_CONTROLLER_DIRECT_RUNTIME_ROUTES",
-      std::optional<std::string>("buildhost=http://10.102.0.2/runtime"));
+  naim::controller::ControlSettings settings;
+  settings.direct_runtime.routes = "buildhost=http://10.102.0.2/runtime";
   const std::string db_path = MakeTempDbPath("unsafe-remote-direct-runtime");
   SeedRemoteHost(db_path, "192.0.2.81");
   naim::ControllerStore store(db_path);
   store.Initialize();
   store.ReplaceDesiredState(BuildRemotePlaneState(), 7);
 
-  const auto resolution = MakeResolver().Resolve(db_path, "remote-plane");
+  const auto resolution = MakeResolver(settings).Resolve(db_path, "remote-plane");
 
   Expect(resolution.target.has_value(), "expected interaction target");
   Expect(
@@ -308,17 +272,15 @@ void TestUnsafeConfiguredRemoteRouteFallsBackToHostd() {
 }
 
 void TestIpv6ConfiguredRemoteRouteFallsBackToHostd() {
-  const ScopedEnvVar controller_node("NAIM_HOSTD_NODE_NAME", std::nullopt);
-  const ScopedEnvVar direct_routes(
-      "NAIM_CONTROLLER_DIRECT_RUNTIME_ROUTES",
-      std::optional<std::string>("buildhost=fd00::2"));
+  naim::controller::ControlSettings settings;
+  settings.direct_runtime.routes = "buildhost=fd00::2";
   const std::string db_path = MakeTempDbPath("ipv6-remote-direct-runtime");
   SeedRemoteHost(db_path, "192.0.2.81");
   naim::ControllerStore store(db_path);
   store.Initialize();
   store.ReplaceDesiredState(BuildRemotePlaneState(), 7);
 
-  const auto resolution = MakeResolver().Resolve(db_path, "remote-plane");
+  const auto resolution = MakeResolver(settings).Resolve(db_path, "remote-plane");
 
   Expect(resolution.target.has_value(), "expected interaction target");
   Expect(
@@ -329,8 +291,8 @@ void TestIpv6ConfiguredRemoteRouteFallsBackToHostd() {
 }
 
 void TestProbedReplicaWithoutHostObservation() {
-  const ScopedEnvVar controller_node("NAIM_HOSTD_NODE_NAME",
-                                     std::optional<std::string>("buildhost"));
+  naim::controller::ControlSettings settings;
+  settings.node_names.node_agent = "buildhost";
   for (const bool multiple : {false, true}) {
     const auto db_path = MakeTempDbPath(multiple ? "multiple-probed-replicas"
                                                  : "one-probed-replica");
@@ -354,10 +316,10 @@ void TestProbedReplicaWithoutHostObservation() {
     }
     store.ReplaceDesiredState(state, 1);
     store.UpdatePlaneState(state.plane_name, "running");
-    const auto unavailable = MakeResolver().Resolve(db_path, state.plane_name);
+    const auto unavailable = MakeResolver(settings).Resolve(db_path, state.plane_name);
     Expect(!unavailable.status_payload.value("ready", true),
            "failed probes must keep the plane unavailable");
-    const auto probed = MakeResolver(true).Resolve(db_path, state.plane_name);
+    const auto probed = MakeResolver(settings, true).Resolve(db_path, state.plane_name);
     Expect(!probed.observation.has_value(),
            "fixture must have no host observation");
     Expect(probed.status_payload.value("ready", false) == !multiple,
@@ -385,8 +347,8 @@ naim::RuntimeProcessStatus ReadyInstance(
 }
 
 void TestLlamaReplicasOnTwoNodesAreReady() {
-  const ScopedEnvVar controller_node("NAIM_HOSTD_NODE_NAME",
-                                     std::optional<std::string>("buildhost"));
+  naim::controller::ControlSettings settings;
+  settings.node_names.node_agent = "buildhost";
   const auto db_path = MakeTempDbPath("llama-replicas-two-nodes");
   naim::ControllerStore store(db_path);
   store.Initialize();
@@ -439,6 +401,7 @@ void TestLlamaReplicasOnTwoNodesAreReady() {
     return naim::DeserializeRuntimeStatusListJson(observation.instance_runtime_json);
   };
   const naim::controller::InteractionPlaneResolver resolver(
+      settings.node_names, settings.direct_runtime,
       [](const naim::DesiredState& desired_state) {
         return naim::controller::InteractionRuntimeSupportService{}
             .FindInferInstanceName(desired_state);

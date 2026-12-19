@@ -4,6 +4,7 @@
 #include <cctype>
 
 #include "naim/api/http/route_actions.h"
+#include "naim/control/auth/registration_invites.h"
 #include "naim/control/auth/user_accounts.h"
 #include "naim/control/infra/service_outcome_code.h"
 
@@ -124,7 +125,8 @@ UserAdminHttpService::HandleRequest(const std::string &db_path,
     if (request.method != "POST") {
       return respond(405, {{"status", "method_not_allowed"}});
     }
-    return answer(accounts.InviteToRecover(*user, actor));
+    naim::controller::RegistrationInvites invites(store, support_.links());
+    return answer(accounts.InviteToRecover(*user, actor, invites));
   } catch (const json::exception &error) {
     return respond(400, {{"status", "bad_request"}, {"message", error.what()}});
   } catch (const std::exception &error) {

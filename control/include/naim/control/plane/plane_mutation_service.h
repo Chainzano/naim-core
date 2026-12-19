@@ -9,6 +9,7 @@
 
 #include "naim/control/infra/controller_action.h"
 #include "naim/control/plane/plane_service.h"
+#include "naim/control/settings/controller_node_names.h"
 
 #include "naim/state/models.h"
 
@@ -37,7 +38,7 @@ class PlaneMutationService {
     bool enable_runtime_sync_after_apply = true;
   };
 
-  explicit PlaneMutationService(Deps deps);
+  PlaneMutationService(Deps deps, const ControllerNodeNames& nodes);
 
   // With an expected generation, the save is refused if another change was
   // saved. 0 means that the plane does not exist.
@@ -117,6 +118,7 @@ class PlaneMutationService {
                         const std::string& source_label) const;
 
   Deps deps_;
+  const ControllerNodeNames& nodes_;
 };
 
 }  // namespace naim::controller

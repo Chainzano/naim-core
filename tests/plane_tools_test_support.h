@@ -27,6 +27,7 @@
 #include <nlohmann/json.hpp>
 #include <sqlite3.h>
 
+#include "default_settings.h"
 #include "naim/api/interaction/interaction_http_service.h"
 #include "naim/api/interaction/interaction_http_support.h"
 #include "naim/api/skills/skills_factory_http_service.h"
@@ -100,7 +101,7 @@ inline PlaneMutationService MakeMutationService() {
     throw std::runtime_error("plane service is not used in plane tools tests");
   };
   deps.enable_runtime_sync_after_apply = false;
-  return PlaneMutationService(std::move(deps));
+  return PlaneMutationService(std::move(deps), naim::test::kDefaultSettings.control.node_names);
 }
 
 // `review_planes` gets the plane of each review with the runner of a plane.
@@ -120,7 +121,7 @@ inline SkillsFactoryService MakeFactory(SkillRunnerCall runner = nullptr,
   return SkillsFactoryService(
       MakeMutationService(),
       [](const std::string&, const std::string&, const std::string& fallback) { return fallback; },
-      runner, std::move(plane_runner));
+      naim::test::kDefaultSettings.control.node_names, runner, std::move(plane_runner));
 }
 
 inline const ControllerRequestSupport& RequestSupport() {

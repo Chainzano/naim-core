@@ -9,6 +9,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "default_settings.h"
 #include "naim/api/http/controller_http_route_handlers.h"
 #include "naim/api/http/controller_http_router.h"
 #include "naim/api/interaction/interaction_http_service.h"
@@ -42,10 +43,11 @@ class TrainingOwnershipFixture final {
               ("naim-training-access-" +
                naim::ComputeSha256Hex(naim::RandomTokenBase64(12)).substr(0, 12))),
         store_(Prepare(root_)),
-        training_(request_support_),
-        interaction_(InteractionHttpSupport(runtime_, policy_, interaction_runtime_)),
-        router_(store_.db_path(), (root_ / "artifacts").string(), false, auth_,
-                interaction_, health_, {}, Handlers(training_), Deps()) {
+        training_(request_support_, {}),
+        interaction_(InteractionHttpSupport(runtime_, policy_, interaction_runtime_,
+                                            naim::test::kDefaultSettings.control)),
+        router_(store_.db_path(), (root_ / "artifacts").string(), false, auth_, interaction_,
+                health_, {}, Handlers(training_), naim::test::kDefaultSettings, Deps()) {
     store_.Initialize();
     const auto admin = store_.CreateBootstrapAdmin("admin");
     SignIn("admin", admin.id);
@@ -120,7 +122,8 @@ class TrainingOwnershipFixture final {
   static std::vector<std::unique_ptr<naim::controller::IControllerHttpRouteHandler>> Handlers(
       naim::controller::TrainingService& training) {
     std::vector<std::unique_ptr<naim::controller::IControllerHttpRouteHandler>> handlers;
-    handlers.push_back(std::make_unique<naim::controller::TrainingHttpRouteHandler>(training));
+    handlers.push_back(std::make_unique<naim::controller::TrainingHttpRouteHandler>(
+        training, naim::test::kDefaultSettings));
     return handlers;
   }
   static naim::controller::ControllerHttpRouter::Deps Deps() {

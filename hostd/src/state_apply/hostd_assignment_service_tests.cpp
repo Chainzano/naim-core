@@ -498,7 +498,8 @@ int hostd_assignment_service_tests() {
   support.database = database;
   support.interrupt_claim = &factory.interrupt_claim;
   HostdObservationService observations(factory, support);
-  HostdAssignmentService service(factory, support, observations);
+  const NodeAgentSettings settings;
+  HostdAssignmentService service(factory, support, observations, settings);
   bool failure_returned = false;
   try {
     service.ApplyNextAssignment(database, std::nullopt, std::nullopt,
@@ -549,7 +550,7 @@ int hostd_assignment_service_tests() {
   std::filesystem::create_directories(root / "private");
   HostdObservationService fair_observations(fair_factory, fair_support);
   HostdAssignmentService fair_service(fair_factory, fair_support,
-                                      fair_observations);
+                                      fair_observations, settings);
   fair_service.ApplyNextAssignment(
       fair_database, std::nullopt, std::nullopt, std::nullopt, std::nullopt,
       std::nullopt, std::nullopt, "fixture", (root / "storage").string(),
@@ -589,7 +590,7 @@ int hostd_assignment_service_tests() {
   update_support.database = update_database;
   HostdObservationService update_observations(update_factory, update_support);
   HostdAssignmentService update_service(update_factory, update_support,
-                                        update_observations);
+                                        update_observations, settings);
   std::vector<int> request_ids;
   std::thread sender([&] {
     {
@@ -666,7 +667,7 @@ int hostd_assignment_service_tests() {
   HostdObservationService download_observations(download_factory,
                                                  download_support);
   HostdAssignmentService download_service(download_factory, download_support,
-                                          download_observations);
+                                          download_observations, settings);
   // The Hostd main loop calls the worker again while work is pending.
   for (int pass = 0; pass < 4 && download_support.downloads_done < 2; ++pass)
     download_service.ApplyNextAssignment(
@@ -711,7 +712,7 @@ int hostd_assignment_service_tests() {
   HostdObservationService parallel_observations(parallel_factory,
                                                  parallel_support);
   HostdAssignmentService parallel_service(parallel_factory, parallel_support,
-                                          parallel_observations);
+                                          parallel_observations, settings);
   parallel_service.ApplyNextAssignment(
       parallel_database, std::nullopt, std::nullopt, std::nullopt,
       std::nullopt, std::nullopt, std::nullopt, "fixture", root.string(),

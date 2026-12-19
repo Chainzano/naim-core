@@ -5,6 +5,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "default_settings.h"
 #include "naim/control/plane/plane_state_changes.h"
 #include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/sqlite_store.h"
@@ -52,7 +53,7 @@ json PlaneState() {
 }
 
 void TestPatch(const PlaneStateChanges& changes) {
-  const ControllerStateService state;
+  const ControllerStateService state(naim::test::kDefaultSettings.control);
   const auto patch = [&](const json& value, Author author) {
     return changes.Patch(state, "demo", json{{"patch", value}}.dump(), author);
   };

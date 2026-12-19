@@ -18,7 +18,6 @@
 #include <vector>
 
 #include "naim/control/host/runtime_proxy_queue.h"
-#include "naim/control/infra/controller_local_node.h"
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/control/knowledge/knowledge_vault_service_repository.h"
 #include "naim/control/model/model_library_node_placement.h"
@@ -229,11 +228,6 @@ bool IsPrivateIpv4EndpointHost(const std::string& host) {
          (first == 192 && second == 168);
 }
 
-bool IsControllerLocalRuntime(const KnowledgeVaultServiceRecord& record) {
-  return IsLoopbackEndpointHost(record.endpoint_host) &&
-         IsControllerLocalNodeName(record.node_name);
-}
-
 void RefreshCachedStatusFromMutationResponse(
     const std::string& db_path,
     const KnowledgeVaultServiceRecord& record,
@@ -298,7 +292,7 @@ nlohmann::json KnowledgeVaultService::BuildStatus(
       {"node_name", record->node_name},
       {"image", record->image},
       {"endpoint", "http://" + record->endpoint_host + ":" + std::to_string(record->endpoint_port)},
-      {"transport", IsControllerLocalRuntime(*record)
+      {"transport", IsOnThisComputer(*record)
                         ? "direct-loopback"
                         : (IsLoopbackEndpointHost(record->endpoint_host)
                              ? "hostd-runtime-proxy"
@@ -317,7 +311,7 @@ nlohmann::json KnowledgeVaultService::BuildStatus(
   };
 
   if (IsLoopbackEndpointHost(record->endpoint_host) &&
-      !IsControllerLocalRuntime(*record)) {
+      !IsOnThisComputer(*record)) {
     naim::ControllerStore store(db_path);
     store.Initialize();
     const auto route = EvaluateHostdRoute(store, *record);
@@ -342,10 +336,10 @@ nlohmann::json KnowledgeVaultService::BuildStatus(
   }
 
   const bool direct =
-      IsControllerLocalRuntime(*record) || !IsLoopbackEndpointHost(record->endpoint_host);
+      IsOnThisComputer(*record) || !IsLoopbackEndpointHost(record->endpoint_host);
   if (direct) {
     try {
-      (void)naim::security::OperatorServiceTokenReader{}.KnowledgeFromEnvironment();
+      (void)naim::security::OperatorServiceTokenReader{}.Knowledge(settings_.knowledge.token_file);
     } catch (const std::exception& error) {
       // This program cannot ask the runtime. It does not know the status, so it
       // does not store one: a local command has no token file.
@@ -554,7 +548,7 @@ ServiceResult KnowledgeVaultService::ApplyService(
           ? ModelLibraryNodePlacement::BuildSummary(*selected_host)
           : ModelLibraryNodeSummary{};
   record.image = body.value(
-      "image", previous.has_value() ? previous->image : DefaultKnowledgeImage());
+      "image", previous.has_value() ? previous->image : settings_.knowledge.image);
   record.endpoint_host = body.value(
       "endpoint_host",
       previous.has_value() ? previous->endpoint_host : std::string("127.0.0.1"));
@@ -709,7 +703,7 @@ ServiceResult KnowledgeVaultService::AttachExternalService(
                        {"message", "external Knowledge Vault port is invalid"}}};
   }
   record.node_name = body.value("selected_node", std::string("external"));
-  record.image = body.value("image", DefaultKnowledgeImage());
+  record.image = body.value("image", settings_.knowledge.image);
   record.lineage_id = body.value("lineage_id", std::string{});
   record.head_event_hash = body.value("head_event_hash", std::string{});
   record.latest_event_sequence = body.value(
@@ -818,7 +812,7 @@ ServiceResult KnowledgeVaultService::ListCandidates(
     }
   }
   const auto candidates = query.refresh
-      ? RefreshCandidates(db_path, service_id, DefaultKnowledgeImage(), checkpoint_sequence)
+      ? RefreshCandidates(db_path, service_id, settings_.knowledge.image, checkpoint_sequence)
       : KnowledgeVaultServiceRepository{}.LoadCandidates(db_path, service_id);
   return ServiceResult{
       ServiceOutcome::Ok,
@@ -996,7 +990,7 @@ ServiceResult KnowledgeVaultService::ElectService(
         db_path, service_id, candidate.value("node_name", std::string{}), candidate);
   }
   auto candidates = reported_candidates.empty()
-      ? RefreshCandidates(db_path, service_id, body.value("image", DefaultKnowledgeImage()))
+      ? RefreshCandidates(db_path, service_id, body.value("image", settings_.knowledge.image))
       : repository.LoadCandidates(db_path, service_id);
   candidates.erase(
       std::remove_if(candidates.begin(), candidates.end(), [](const auto& candidate) {
@@ -1223,7 +1217,7 @@ KnowledgeVaultResult KnowledgeVaultService::ProxyServiceRequestWithAccess(
   const auto headers =
       RuntimeHeaders(request, upstream_path, access, trace, protected_scopes);
   const std::string path = upstream_path + request.query.Encoded();
-  const bool controller_local = IsControllerLocalRuntime(*record);
+  const bool controller_local = IsOnThisComputer(*record);
   const bool through_node =
       !controller_local && IsLoopbackEndpointHost(record->endpoint_host);
   auto result =
@@ -1240,11 +1234,9 @@ KnowledgeVaultResult KnowledgeVaultService::ProxyServiceRequestWithAccess(
                                               : "direct-http"};
 }
 
-std::string KnowledgeVaultService::DefaultKnowledgeImage() {
-  const char* image = std::getenv("NAIM_KNOWLEDGE_IMAGE");
-  return image != nullptr && *image != '\0'
-             ? std::string(image)
-             : std::string("registry.example.org/naim/knowledge-runtime:latest");
+bool KnowledgeVaultService::IsOnThisComputer(const KnowledgeVaultServiceRecord& record) const {
+  return IsLoopbackEndpointHost(record.endpoint_host) &&
+         settings_.node_names.Contains(record.node_name);
 }
 
 std::string KnowledgeVaultService::SelectStorageNode(
@@ -1303,8 +1295,9 @@ RuntimeResult KnowledgeVaultService::SendDirectRuntime(
     // The service credential is never inherited from a public request.
     if (key != "x-naim-knowledge-service-token") header_pairs.emplace_back(key, value);
   }
-  header_pairs.emplace_back("x-naim-knowledge-service-token",
-                           naim::security::OperatorServiceTokenReader{}.KnowledgeFromEnvironment());
+  header_pairs.emplace_back(
+      "x-naim-knowledge-service-token",
+      naim::security::OperatorServiceTokenReader{}.Knowledge(settings_.knowledge.token_file));
   return RuntimeResult::Answer(SendControllerHttpRequest(
       ParseControllerEndpointTarget(
           record.endpoint_host + ":" + std::to_string(record.endpoint_port)),

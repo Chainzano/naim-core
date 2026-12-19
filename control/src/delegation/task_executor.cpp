@@ -11,7 +11,6 @@
 #include "naim/control/delegation/task_runtime_transport.h"
 #include "naim/control/delegation/training_task_run.h"
 #include "naim/control/infra/controller_time_support.h"
-#include "naim/control/telemetry/telemetry_live_store.h"
 #include "naim/planning/node_load.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
@@ -27,13 +26,16 @@ constexpr std::size_t kMaxPcmBytes = 2 * 1024 * 1024;
 }  // namespace
 
 TaskExecutor::TaskExecutor(const std::string& database, const ExecutorProfiles& profiles,
-                           const LocalController& controller)
-    : database_(database), profiles_(profiles), local_(database, controller) {}
+                           const LocalController& controller, const TelemetryLiveStore& telemetry)
+    : database_(database),
+      telemetry_(telemetry),
+      profiles_(profiles),
+      local_(database, controller) {}
 
 json TaskExecutor::Capabilities(const std::string& operation) const {
   json result = json::array();
   const naim::NodeLoadSnapshot controller_load = naim::ToNodeLoadSnapshot(
-      TelemetryLiveStore::Instance().BuildTotalWorkload(),
+      telemetry_.BuildTotalWorkload(),
       // Controller-level live aggregate: not freshness-classified, so no
       // frame timestamp (observed_at_ms = 0).
       /*node_name=*/std::string{},

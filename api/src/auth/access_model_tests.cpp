@@ -10,6 +10,7 @@
 #include <nlohmann/json.hpp>
 #include <sqlite3.h>
 
+#include "default_settings.h"
 #include "naim/api/auth/auth_http_service.h"
 #include "naim/api/auth/auth_http_support.h"
 #include "naim/api/auth/auth_request_credentials.h"
@@ -106,9 +107,10 @@ HttpRequest Request(const std::string &method, const std::string &path,
 // Owns the router and the services that the router keeps references to.
 struct RouterFixture {
   explicit RouterFixture(const std::string &db_path, const std::string &root)
-      : interaction(InteractionHttpSupport(runtime, policy, interaction_runtime)),
-        router(db_path, root, false, auth, interaction, health, {},
-               {}, Deps()) {}
+      : interaction(InteractionHttpSupport(runtime, policy, interaction_runtime,
+                                           naim::test::kDefaultSettings.control)),
+        router(db_path, root, false, auth, interaction, health, {}, {},
+               naim::test::kDefaultSettings, Deps()) {}
 
   static naim::controller::ControllerHttpRouter::Deps Deps() {
     naim::controller::ControllerHttpRouter::Deps deps;
@@ -144,7 +146,7 @@ void TestUserAdministrationApi() {
   naim::ControllerStore store(db_path);
   store.Initialize();
   AuthSupportService auth;
-  AuthHttpService service{AuthHttpSupport(auth)};
+  AuthHttpService service{AuthHttpSupport(auth, naim::test::kDefaultSettings)};
   const auto owner = store.CreateBootstrapAdmin("owner");
   store.CreateRegistrationInvite(owner.id, naim::ComputeSha256Hex("invite-r"),
                                  "2099-01-01 00:00:00");
@@ -155,10 +157,11 @@ void TestUserAdministrationApi() {
   AddKey(store, "naim_key_owner_plane", R"(["plane:access","controller:read"])", "",
          owner.id);
   const auto call = [&](const std::string &method, const std::string &path,
-                        const std::string &credential, const json &body = nullptr) {
+                        const std::string &credential, const json &body = nullptr,
+                        const AuthHttpService *other = nullptr) {
     const auto request = Request(method, path, credential, body.is_null() ? "" : body.dump());
-    const auto response =
-        service.HandleRequest(db_path, naim::controller::RoutedRequest(request));
+    const auto response = (other == nullptr ? service : *other)
+                              .HandleRequest(db_path, naim::controller::RoutedRequest(request));
     Expect(response.has_value(), path + " must be handled");
     return std::make_pair(response->status_code,
                           json::parse(response->body, nullptr, false));
@@ -223,11 +226,11 @@ void TestUserAdministrationApi() {
   Expect(call("POST", owner_path + "/recovery-invite", reader_session)
                  .second.at("invite").at("registration_url") == "",
          "without the address of the Web UI an invite has no link");
-  setenv("NAIM_PUBLIC_URL", "https://example.com/naim/", 1);
-  setenv("NAIM_INVITE_PATH", "/register/{}", 1);
-  const auto recovery = call("POST", owner_path + "/recovery-invite", reader_session);
-  unsetenv("NAIM_PUBLIC_URL");
-  unsetenv("NAIM_INVITE_PATH");
+  naim::controller::ControlNodeSettings settings;
+  settings.control.links = {.url = "https://example.com/naim/", .invite_path = "/register/{}"};
+  const AuthHttpService linked{AuthHttpSupport(auth, settings)};
+  const auto recovery =
+      call("POST", owner_path + "/recovery-invite", reader_session, nullptr, &linked);
   const auto token = recovery.second.at("invite").at("token").get<std::string>();
   Expect(recovery.first == 200 && token.starts_with("naim_inv_") &&
              recovery.second.at("invite").at("registration_url") ==

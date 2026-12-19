@@ -282,9 +282,11 @@ class ScopeExit final {
 
 SkillsFactoryService::SkillsFactoryService(PlaneMutationService plane_mutation_service,
                                            ResolveArtifactsRootFn resolve_artifacts_root,
+                                           const ControllerNodeNames& nodes,
                                            SkillRunnerCall skill_runner,
                                            PlaneSkillRunnerFn plane_skill_runner)
     : plane_mutation_service_(std::move(plane_mutation_service)),
+      nodes_(nodes),
       resolve_artifacts_root_(std::move(resolve_artifacts_root)),
       skill_runner_(std::move(skill_runner)),
       plane_skill_runner_(std::move(plane_skill_runner)) {}
@@ -513,7 +515,7 @@ json SkillsFactoryService::DeleteSkill(const std::string& db_path, const std::st
   // The broker keeps a grant until its expiry: revoke the grants there
   // before the delete removes their records.
   for (const auto& desired_state : store.LoadDesiredStates()) {
-    PlaneSkillEgressGrantService().RevokeSkill(db_path, desired_state.plane_name, skill_id);
+    PlaneSkillEgressGrantService(nodes_).RevokeSkill(db_path, desired_state.plane_name, skill_id);
   }
   store.DeleteSkillsFactorySkill(skill_id);
   return json{{"status", "deleted"}, {"skill_id", skill_id}};
@@ -719,7 +721,8 @@ void SkillsFactoryService::SyncPlanes(naim::ControllerStore& store) const {
   for (const auto& desired_state : store.LoadDesiredStates()) {
     if (desired_state.skills && !desired_state.skills->factory_skill_ids.empty()) {
       // A grant allows one package: the grants of an old package end here.
-      PlaneSkillEgressGrantService().RevokeOldPackages(store.db_path(), desired_state.plane_name);
+      PlaneSkillEgressGrantService(nodes_).RevokeOldPackages(store.db_path(),
+                                                             desired_state.plane_name);
       plane_mutation_service_.SyncSkillsRuntime(store.db_path(), desired_state);
     }
   }

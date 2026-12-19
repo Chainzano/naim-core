@@ -4,11 +4,12 @@
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/http/http_message_support.h"
-#include "naim/http/http_request_reader.h"
 
 namespace naim::controller {
 
-AuthHttpSupport::AuthHttpSupport(AuthSupportService& auth_support) : auth_support_(auth_support) {}
+AuthHttpSupport::AuthHttpSupport(AuthSupportService& auth_support,
+                                 const ControlNodeSettings& settings)
+    : auth_support_(auth_support), links_(settings.control.links), address_(settings.sign_in) {}
 
 HttpResponse AuthHttpSupport::BuildJsonResponse(
     int status_code,
@@ -53,11 +54,11 @@ AuthHttpSupport::AuthenticateControllerServiceAccount(
 }
 
 std::string AuthHttpSupport::ResolveWebAuthnRpId(const HttpRequest& request) const {
-  return naim::controller::HttpRequestReader::WebAuthnRpId(request);
+  return address_.WebAuthnRpId(request);
 }
 
 std::string AuthHttpSupport::ResolveWebAuthnOrigin(const HttpRequest& request) const {
-  return naim::controller::HttpRequestReader::WebAuthnOrigin(request);
+  return address_.WebAuthnOrigin(request);
 }
 
 bool AuthHttpSupport::IsSameOriginRequest(const HttpRequest& request) const {
@@ -70,10 +71,6 @@ bool AuthHttpSupport::IsSameOriginRequest(const HttpRequest& request) const {
          (type != request.headers.end() && type->second.starts_with("application/json"));
 }
 
-std::string AuthHttpSupport::ResolveWebAuthnRpName() const {
-  return auth_support_.ResolveWebAuthnRpName();
-}
-
 nlohmann::json AuthHttpSupport::RunWebAuthnHelper(
     const std::string& action,
     const nlohmann::json& payload) const {
@@ -83,20 +80,20 @@ nlohmann::json AuthHttpSupport::RunWebAuthnHelper(
 std::string AuthHttpSupport::SessionCookieHeader(
     const std::string& token,
     const HttpRequest& request) const {
-  return naim::controller::HttpRequestReader::SessionCookieHeader(token, request, auth_support_.ResolvePublicBasePath());
+  return address_.SessionCookieHeader(token, request);
 }
 
 std::string AuthHttpSupport::ClearSessionCookieHeader(const HttpRequest& request) const {
-  return naim::controller::HttpRequestReader::ClearSessionCookieHeader(request, auth_support_.ResolvePublicBasePath());
+  return address_.ClearSessionCookieHeader(request);
 }
 
 bool AuthHttpSupport::IsSecureRequestTransport(const HttpRequest& request) const {
-  return naim::controller::HttpRequestReader::IsSecureTransport(request);
+  return address_.IsSecureTransport(request);
 }
 
 std::string AuthHttpSupport::ResolveRequestRemoteAddress(
     const HttpRequest& request) const {
-  return naim::controller::HttpRequestReader::RemoteAddress(request);
+  return address_.RemoteAddress(request);
 }
 
 AuditActor AuthHttpSupport::ActorOf(

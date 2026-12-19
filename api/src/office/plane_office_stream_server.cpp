@@ -8,11 +8,12 @@
 namespace naim::controller {
 
 void PlaneOfficeStreamServer::Serve(naim::platform::SocketHandle client_fd,
-                                    const std::string& db_path, const std::string& plane_name,
-                                    std::int64_t after) {
+                                    const std::string& db_path,
+                                    const ControllerNodeNames& nodes,
+                                    const std::string& plane_name, std::int64_t after) {
   SocketOfficeStreamSink sink(client_fd);
   if (sink.Start()) {
-    PlaneOfficeTransport transport(db_path, plane_name);
+    PlaneOfficeTransport transport(db_path, plane_name, nodes);
     PlaneOfficeStream().Run(transport, sink, after);
   }
   ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);

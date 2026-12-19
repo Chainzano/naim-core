@@ -22,8 +22,11 @@ HttpResponse Reply(const ServiceResult &result) {
 }
 } // namespace
 
-TaskDelegationHttp::TaskDelegationHttp(std::string database)
-    : database_(std::move(database)), delegated_(database_, controller_) {}
+TaskDelegationHttp::TaskDelegationHttp(std::string database, const SignInSettings &sign_in,
+                                       const TelemetryLiveStore &telemetry)
+    : database_(std::move(database)),
+      address_(sign_in),
+      delegated_(database_, controller_, telemetry) {}
 
 void TaskDelegationHttp::SetLocalRequest(LocalRequest request) {
   controller_.SetHandler(std::move(request));
@@ -152,7 +155,7 @@ TaskDelegationHttp::Handle(const RoutedRequest &routed) {
     if (request.method != "GET" && request.method != "HEAD") {
       const auto origin = request.headers.find("origin");
       if (origin != request.headers.end() &&
-          origin->second != naim::controller::HttpRequestReader::WebAuthnOrigin(request))
+          origin->second != address_.WebAuthnOrigin(request))
         return Reply(403, {{"error", "same_origin_required"}});
       const auto content = request.headers.find("content-type");
       if (content == request.headers.end() ||

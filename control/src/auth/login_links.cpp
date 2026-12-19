@@ -9,7 +9,6 @@
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/control/infra/nullable_json.h"
-#include "naim/control/infra/public_link.h"
 #include "naim/security/crypto_utils.h"
 
 namespace naim::controller {
@@ -25,8 +24,9 @@ constexpr std::size_t kMaxUserAgentSize = 256;
 
 }  // namespace
 
-LoginLinks::LoginLinks(naim::ControllerStore& store, LoginLinkRedeemLimiter& limiter)
-    : store_(store), limiter_(limiter) {}
+LoginLinks::LoginLinks(naim::ControllerStore& store, LoginLinkRedeemLimiter& limiter,
+                       const PublicLinks& links)
+    : store_(store), limiter_(limiter), links_(links) {}
 
 json LoginLinks::SessionPayload(const naim::UserRecord& user,
                                 const naim::AuthSessionRecord& session) {
@@ -68,7 +68,7 @@ ServiceResult LoginLinks::Create(const json& body, const AuditActor& actor) {
   return ServiceResult{ServiceOutcome::Created,
                        json{{"link", LinkPayload(link, 0)},
                             {"token", token},
-                            {"login_url", PublicLink("NAIM_LOGIN_LINK_PATH", token)},
+                            {"login_url", links_.Login(token)},
                             {"token_visible_once", true}}};
 }
 

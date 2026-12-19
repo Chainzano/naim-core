@@ -84,10 +84,6 @@ void MarkSkillAuthoringNoticesDelivered(const std::string& db_path,
 // Wakes the job workers of this process.
 void NotifySkillAuthoringWorkers();
 
-// The number of worker threads: NAIM_SKILL_AUTHORING_WORKERS (0 to 8),
-// default 1.
-int SkillAuthoringWorkerCount();
-
 // Runs the model loop of one job with the creation state of the job.
 // Throws when the job cannot run.
 using SkillAuthoringJobRunner = std::function<void(
@@ -102,8 +98,7 @@ using SkillAuthoringJobRunner = std::function<void(
 class SkillAuthoringWorker final {
  public:
   SkillAuthoringWorker(std::string db_path, SkillAuthoringJobRunner runner,
-                       int threads = SkillAuthoringWorkerCount(),
-                       int job_seconds = kSkillAuthoringJobSeconds);
+                       int threads, int job_seconds = kSkillAuthoringJobSeconds);
   ~SkillAuthoringWorker();
   SkillAuthoringWorker(const SkillAuthoringWorker&) = delete;
   SkillAuthoringWorker& operator=(const SkillAuthoringWorker&) = delete;

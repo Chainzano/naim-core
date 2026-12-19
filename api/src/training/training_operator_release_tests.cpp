@@ -1,4 +1,5 @@
 #include "naim/api/training/training_run_storage_http_service.h"
+#include "default_settings.h"
 #include "naim/control/training/training_artifacts.h"
 #include "naim/control/training/training_storage_lifecycle.h"
 #include "naim/runtime/training_workspace_policy.h"
@@ -238,7 +239,9 @@ struct Fixture {
     store.UpdateHostAssignmentStatus(id, HostAssignmentStatus::Failed, message);
   }
   Json Choice(const std::string &job) {
-    for (const auto &item : TrainingStorageLifecycle(store).Retention(run))
+    for (const auto &item :
+         TrainingStorageLifecycle(store, naim::test::kDefaultSettings.control.training)
+             .Retention(run))
       if (item.at("job_id") == job)
         return item.value("operator_choice", Json());
     return nullptr;
@@ -250,7 +253,9 @@ struct Fixture {
   }
   // The test answers as the worker. No files exist on the compute path.
   Json FinishInspection(const std::string &job, const Json &inventory) {
-    const auto queued = TrainingStorageLifecycle(store).Inspect(run, job);
+    const auto queued =
+        TrainingStorageLifecycle(store, naim::test::kDefaultSettings.control.training)
+            .Inspect(run, job);
     Check(queued.at("state") == "inspecting",
           "an inspection did not wait for its worker");
     const int id = queued.at("inspection_id").get<int>();
@@ -299,9 +304,9 @@ struct Fixture {
     return request;
   }
   HttpResponse Send(const HttpRequest &request) {
-    const auto response =
-        naim::controller::TrainingRunStorageHttpService().TryHandle(
-            store.db_path(), naim::controller::RoutedRequest(request));
+    const auto response = naim::controller::TrainingRunStorageHttpService(
+                              naim::test::kDefaultSettings.control.training)
+                              .TryHandle(store.db_path(), naim::controller::RoutedRequest(request));
     Check(response.has_value(), "the storage route did not respond");
     return *response;
   }
@@ -325,7 +330,8 @@ void AutomaticCleanupKeepsOperatorWork() {
                         Fixture::Inventory(Json::array(), false));
   // The first pass queues a plan. The next passes send its releases.
   for (int pass = 0; pass < 4; ++pass)
-    TrainingStorageLifecycle(test.store).Pump("lease");
+    TrainingStorageLifecycle(test.store, naim::test::kDefaultSettings.control.training)
+        .Pump("lease");
   Check(test.Releases("done").size() == 1,
         "automatic cleanup did not run in this test");
   Check(test.Releases().size() == 1,
@@ -348,7 +354,7 @@ void AutomaticCleanupDoesNotRetryRecordedRelease() {
   // The old container is gone. No saved plan exists, so its id is new.
   test.Fail(test.store.EnsureHostAssignment(failed),
             "attempt 3/3 exhausted: A container still uses this workspace.");
-  TrainingStorageLifecycle lifecycle(test.store);
+  TrainingStorageLifecycle lifecycle(test.store, naim::test::kDefaultSettings.control.training);
   const auto stuck = artifacts.StuckWorkspaceReleases();
   Check(stuck.size() == 1 && stuck[0].at("job_id") == "done" &&
             stuck[0].at("message").get<std::string>().find("container") !=
@@ -388,7 +394,7 @@ void OnlyExplicitConnectionFailuresRetry() {
            {true, "claimed assignment lease expired after exhausted attempts",
             false}}) {
     Fixture test;
-    TrainingStorageLifecycle lifecycle(test.store);
+    TrainingStorageLifecycle lifecycle(test.store, naim::test::kDefaultSettings.control.training);
     const auto preview = lifecycle.Preview(test.run, test.admin.id, "");
     lifecycle.Execute(RunId, preview.at("id"), test.admin.id, "",
                       item.explicit_request);
@@ -423,7 +429,7 @@ void OnlyExplicitConnectionFailuresRetry() {
           "a stopped release continued to retry");
   }
   Fixture test;
-  TrainingStorageLifecycle lifecycle(test.store);
+  TrainingStorageLifecycle lifecycle(test.store, naim::test::kDefaultSettings.control.training);
   const auto preview = lifecycle.Preview(test.run, test.admin.id, "");
   lifecycle.Execute(RunId, preview.at("id"), test.admin.id, "", true);
   lifecycle.Pump("lease");
@@ -443,7 +449,7 @@ void ManualStopNeedsExactApproval() {
   Fixture test;
   test.AddManual();
   TrainingArtifacts artifacts(test.store);
-  TrainingStorageLifecycle lifecycle(test.store);
+  TrainingStorageLifecycle lifecycle(test.store, naim::test::kDefaultSettings.control.training);
   Check(artifacts.OperatorReleaseKind("manual") == "manual_stop" &&
             artifacts.OperatorReleaseKind("done").empty(),
         "the operator release type was incorrect");
@@ -586,7 +592,8 @@ void ManualStopNeedsVerifiedResults() {
           std::string("manual work did not need a valid ") + field);
     Rejects(
         [&] {
-          TrainingStorageLifecycle(test.store).Inspect(test.run, "manual");
+          TrainingStorageLifecycle(test.store, naim::test::kDefaultSettings.control.training)
+              .Inspect(test.run, "manual");
         },
         "ineligible work could start an operator inspection");
   }
@@ -626,7 +633,7 @@ void NotStartedNeedsWorkerProof() {
         "worker proof did not permit an operator choice");
   auto approval = Fixture::Approval(choice);
   approval.erase("accept_cache_removal");
-  TrainingStorageLifecycle lifecycle(test.store);
+  TrainingStorageLifecycle lifecycle(test.store, naim::test::kDefaultSettings.control.training);
   Rejects([&] { lifecycle.ReleaseApproved(test.run, approval, test.admin.id); },
           "unstarted work was released without approval");
   for (int pass = 0; pass < 4; ++pass)
@@ -656,7 +663,7 @@ void ExactReasonsDoNotChangeSavedPlans() {
   for (const auto &copy : normal.at("copies"))
     Check(!copy.contains("manifest_path"),
           "a new field changed the id of a normal release");
-  TrainingStorageLifecycle lifecycle(test.store);
+  TrainingStorageLifecycle lifecycle(test.store, naim::test::kDefaultSettings.control.training);
   const auto plan = lifecycle.Preview(test.run, test.admin.id, "");
   const auto saved = *test.store.LoadControllerSetting(
       "training.storage.plan." + plan.at("id").get<std::string>());

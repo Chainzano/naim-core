@@ -53,8 +53,9 @@ std::optional<HttpResponse> ModelLibraryHttpRouteHandler::TryHandle(
 }
 
 
-TrainingHttpRouteHandler::TrainingHttpRouteHandler(TrainingService& service)
-    : service_(service) {}
+TrainingHttpRouteHandler::TrainingHttpRouteHandler(TrainingService& service,
+                                                   const ControlNodeSettings& settings)
+    : service_(service), settings_(settings) {}
 
 std::optional<HttpResponse> TrainingHttpRouteHandler::TryHandle(
     const std::string& db_path,
@@ -63,10 +64,11 @@ std::optional<HttpResponse> TrainingHttpRouteHandler::TryHandle(
   if (auto response = TrainingControllerLinkHttpService().TryHandle(db_path, request)) {
     return response;
   }
-  if (auto response = TrainingBudgetHttpService().TryHandle(db_path, request)) {
+  if (auto response = TrainingBudgetHttpService(settings_.sign_in).TryHandle(db_path, request)) {
     return response;
   }
-  if (auto response = TrainingCredentialHttpService().TryHandle(db_path, request)) {
+  if (auto response = TrainingCredentialHttpService(settings_.control.hugging_face)
+                          .TryHandle(db_path, request)) {
     return response;
   }
   if (auto response = TrainingStorageHttpService().TryHandle(db_path, request)) {
@@ -79,7 +81,8 @@ std::optional<HttpResponse> TrainingHttpRouteHandler::TryHandle(
           TrainingJobHttpService(service_).TryHandle(db_path, default_artifacts_root, request)) {
     return response;
   }
-  if (auto response = TrainingRunStorageHttpService().TryHandle(db_path, request)) {
+  if (auto response =
+          TrainingRunStorageHttpService(settings_.control.training).TryHandle(db_path, request)) {
     return response;
   }
   if (auto response = TrainingWorkflowHttpService(service_).TryHandle(db_path, request)) {

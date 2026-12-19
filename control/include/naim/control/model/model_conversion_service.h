@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-#include "naim/control/model/llama_cpp_tool_paths.h"
+#include "naim/control/settings/model_tool_settings.h"
 
 namespace naim::controller {
 
@@ -88,7 +88,7 @@ class ModelConversionService {
   };
 
   explicit ModelConversionService(std::filesystem::path repo_root = {},
-                                  LlamaCppToolPaths configured_tools = {});
+                                  ModelToolSettings configured_tools = {});
 
   static std::string DetectSourceFormat(const std::vector<std::string>& source_urls);
   static std::string NormalizeOutputFormat(const std::string& value);
@@ -123,12 +123,12 @@ class ModelConversionService {
   class LlamaCppToolLocator {
    public:
     LlamaCppToolLocator(std::filesystem::path repo_root,
-                        LlamaCppToolPaths configured_tools);
+                        ModelToolSettings configured_tools);
     ToolPaths Resolve() const;
 
    private:
     std::filesystem::path repo_root_;
-    LlamaCppToolPaths configured_tools_;
+    ModelToolSettings configured_tools_;
   };
 
   class HfToGgufPythonConverter {

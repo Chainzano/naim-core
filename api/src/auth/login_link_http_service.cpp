@@ -177,7 +177,7 @@ HttpResponse LoginLinkHttpService::HandleRedeem(naim::ControllerStore &store,
 }
 
 LoginLinks LoginLinkHttpService::Links(naim::ControllerStore &store) const {
-  return {store, support_.auth_support().LoginLinkLimiter()};
+  return {store, support_.auth_support().LoginLinkLimiter(), support_.links()};
 }
 
 HttpResponse

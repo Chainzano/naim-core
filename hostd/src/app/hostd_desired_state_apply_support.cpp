@@ -1290,14 +1290,16 @@ HostdDesiredStateApplySupport::HostdDesiredStateApplySupport(
     const HostdPostDeploySupport& post_deploy_support,
     const HostdLocalStateRepository& local_state_repository,
     const HostdLocalRuntimeStateSupport& local_runtime_state_support,
-    const HostdBootstrapModelSupport& bootstrap_model_support)
+    const HostdBootstrapModelSupport& bootstrap_model_support,
+    const ComposeSettings& compose)
     : path_support_(path_support),
       apply_plan_support_(apply_plan_support),
       disk_runtime_support_(disk_runtime_support),
       post_deploy_support_(post_deploy_support),
       local_state_repository_(local_state_repository),
       local_runtime_state_support_(local_runtime_state_support),
-      bootstrap_model_support_(bootstrap_model_support) {}
+      bootstrap_model_support_(bootstrap_model_support),
+      compose_(compose) {}
 
 void HostdDesiredStateApplySupport::AdoptDesiredNodeState(
     const naim::DesiredState& desired_node_state,
@@ -1764,8 +1766,8 @@ bool HostdDesiredStateApplySupport::NodeHasInferInstance(const naim::DesiredStat
 
 naim::NodeComposePlan HostdDesiredStateApplySupport::RequireNodeComposePlan(
     const naim::DesiredState& state,
-    const std::string& node_name) {
-  const auto plan = naim::FindNodeComposePlan(state, node_name);
+    const std::string& node_name) const {
+  const auto plan = naim::FindNodeComposePlan(state, node_name, compose_);
   if (!plan.has_value()) {
     throw std::runtime_error("node '" + node_name + "' not found in compose plan");
   }

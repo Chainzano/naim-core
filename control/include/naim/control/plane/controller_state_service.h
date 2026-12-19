@@ -6,6 +6,7 @@
 #include <nlohmann/json.hpp>
 
 #include "naim/control/plane/plane_deletion_support.h"
+#include "naim/control/settings/control_settings.h"
 
 namespace naim::controller {
 
@@ -16,13 +17,14 @@ class ControllerStateService {
     plane_deletion_support::PlaneEventAppender event_appender;
   };
 
-  explicit ControllerStateService(Deps deps = {});
+  explicit ControllerStateService(const ControlSettings& settings, Deps deps = {});
 
   nlohmann::json BuildPayload(
       const std::string& db_path,
       const std::optional<std::string>& plane_name) const;
 
  private:
+  const ControlSettings& settings_;
   Deps deps_;
 };
 

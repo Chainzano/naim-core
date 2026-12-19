@@ -12,6 +12,7 @@
 #include "naim/control/auth/auth_credentials.h"
 #include "naim/control/infra/controller_request_support.h"
 #include "naim/control/infra/service_result.h"
+#include "naim/control/settings/control_settings.h"
 #include "naim/control/training/training_access.h"
 #include "naim/control/training/training_caller.h"
 #include "naim/control/training/training_progress_store.h"
@@ -23,7 +24,7 @@ class TrainingControllerChecks;
 
 class TrainingService final {
  public:
-  explicit TrainingService(const ControllerRequestSupport& request_support);
+  TrainingService(const ControllerRequestSupport& request_support, TrainingSettings settings);
 
   void PumpWorkflows(const std::string& db_path, const std::string& artifacts_root) const;
 
@@ -272,6 +273,7 @@ class TrainingService final {
                         ModelTrainingRunRecord& record,
                         nlohmann::json& run) const;
   const ControllerRequestSupport& request_support_;
+  TrainingSettings settings_;
 };
 
 }  // namespace naim::controller

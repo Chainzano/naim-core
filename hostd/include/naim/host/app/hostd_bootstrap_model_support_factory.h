@@ -17,7 +17,8 @@ class HostdBootstrapModelSupportFactory final {
       const HostdDesiredStatePathSupport& path_support,
       const HostdCommandSupport& command_support,
       const HostdFileSupport& file_support,
-      const HostdReportingSupport& reporting_support);
+      const HostdReportingSupport& reporting_support,
+      const HuggingFaceSettings& hugging_face);
 
   HostdBootstrapModelSupport Create() const;
 

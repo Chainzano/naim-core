@@ -26,8 +26,9 @@ constexpr auto kApplyNodeState = "apply-node-state";
 
 }  // namespace
 
-HostAssignmentReports::HostAssignmentReports(std::string db_path, naim::ControllerStore& store)
-    : db_path_(std::move(db_path)), store_(store) {}
+HostAssignmentReports::HostAssignmentReports(std::string db_path, naim::ControllerStore& store,
+                                             const ControlSettings& settings)
+    : db_path_(std::move(db_path)), store_(store), settings_(settings) {}
 
 json HostAssignmentReports::Progress(const naim::HostAssignment& assignment,
                                      const json& report) const {
@@ -80,8 +81,8 @@ json HostAssignmentReports::Applied(const naim::HostAssignment& assignment,
     TrainingAssignmentResults(store_).Complete(assignment, message);
   }
   if (updated) {
-    KnowledgeVaultService{}.RecordApplyResult(db_path_, assignment,
-                                              naim::HostAssignmentStatus::Applied, message);
+    KnowledgeVaultService(settings_).RecordApplyResult(
+        db_path_, assignment, naim::HostAssignmentStatus::Applied, message);
   }
   if (updated && assignment.assignment_type == kApplyNodeState) {
     RecordAppliedGeneration(assignment);
@@ -105,8 +106,8 @@ json HostAssignmentReports::Failed(const naim::HostAssignment& assignment,
     if (assignment.assignment_type == kTrainingRun) {
       TrainingAssignmentResults(store_).Fail(assignment, message);
     }
-    KnowledgeVaultService{}.RecordApplyResult(db_path_, assignment,
-                                              naim::HostAssignmentStatus::Failed, message);
+    KnowledgeVaultService(settings_).RecordApplyResult(db_path_, assignment,
+                                                       naim::HostAssignmentStatus::Failed, message);
   }
   return json{{"service", "naim-controller"},
               {"updated", updated},

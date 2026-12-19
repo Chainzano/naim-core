@@ -16,8 +16,9 @@ namespace naim::controller {
 
 using nlohmann::json;
 
-TrainingRunStorageService::TrainingRunStorageService(std::string db_path)
-    : db_path_(std::move(db_path)) {}
+TrainingRunStorageService::TrainingRunStorageService(std::string db_path,
+                                                     TrainingSettings settings)
+    : db_path_(std::move(db_path)), settings_(settings) {}
 
 std::optional<ServiceResult> TrainingRunStorageService::CheckAccess(
     const AuthCredentials& caller,
@@ -45,9 +46,10 @@ ServiceResult TrainingRunStorageService::Nodes(const AuthCredentials& caller,
 
 ServiceResult TrainingRunStorageService::Retention(const AuthCredentials& caller,
                                                    const std::string& run_id) const {
-  return Run(caller, run_id, false, [](ControllerStore& store, const OwnedRun& owned) {
-    return ServiceResult{ServiceOutcome::Ok,
-                         {{"workspaces", TrainingStorageLifecycle(store).Retention(owned.run)}}};
+  return Run(caller, run_id, false, [this](ControllerStore& store, const OwnedRun& owned) {
+    return ServiceResult{
+        ServiceOutcome::Ok,
+        {{"workspaces", TrainingStorageLifecycle(store, settings_).Retention(owned.run)}}};
   });
 }
 
@@ -60,7 +62,8 @@ ServiceResult TrainingRunStorageService::Inspect(const AuthCredentials& caller,
     }
     return ServiceResult{
         ServiceOutcome::Accepted,
-        {{"choice", TrainingStorageLifecycle(store).Inspect(owned.run, body.at("job_id"))}}};
+        {{"choice",
+          TrainingStorageLifecycle(store, settings_).Inspect(owned.run, body.at("job_id"))}}};
   });
 }
 
@@ -71,7 +74,7 @@ ServiceResult TrainingRunStorageService::Release(const AuthCredentials& caller,
     if (caller.mcp_identity) {
       return RejectKey();
     }
-    TrainingStorageLifecycle lifecycle(store);
+    TrainingStorageLifecycle lifecycle(store, settings_);
     const auto plan = lifecycle.ReleaseApproved(owned.run, approval, owned.user.id);
     return ServiceResult{ServiceOutcome::Accepted,
                          {{"plan", lifecycle.Describe(owned.run, plan)}}};
@@ -80,8 +83,8 @@ ServiceResult TrainingRunStorageService::Release(const AuthCredentials& caller,
 
 ServiceResult TrainingRunStorageService::Plan(const AuthCredentials& caller,
                                               const std::string& run_id) const {
-  return Run(caller, run_id, true, [](ControllerStore& store, const OwnedRun& owned) {
-    TrainingStorageLifecycle lifecycle(store);
+  return Run(caller, run_id, true, [this](ControllerStore& store, const OwnedRun& owned) {
+    TrainingStorageLifecycle lifecycle(store, settings_);
     const auto plan = lifecycle.Preview(owned.run, owned.user.id, owned.key_id);
     return ServiceResult{ServiceOutcome::Ok, {{"plan", lifecycle.Describe(owned.run, plan)}}};
   });
@@ -91,7 +94,7 @@ ServiceResult TrainingRunStorageService::Execute(const AuthCredentials& caller,
                                                  const std::string& run_id,
                                                  const json& body) const {
   return Run(caller, run_id, true, [&](ControllerStore& store, const OwnedRun& owned) {
-    TrainingStorageLifecycle lifecycle(store);
+    TrainingStorageLifecycle lifecycle(store, settings_);
     const auto plan =
         lifecycle.Execute(run_id, body.at("plan_id"), owned.user.id, owned.key_id, true);
     return ServiceResult{ServiceOutcome::Accepted,
@@ -103,7 +106,7 @@ ServiceResult TrainingRunStorageService::Cancel(const AuthCredentials& caller,
                                                 const std::string& run_id,
                                                 const json& body) const {
   return Run(caller, run_id, true, [&](ControllerStore& store, const OwnedRun& owned) {
-    TrainingStorageLifecycle lifecycle(store);
+    TrainingStorageLifecycle lifecycle(store, settings_);
     const auto plan = lifecycle.Cancel(run_id, body.at("plan_id"), owned.user.id, owned.key_id);
     return ServiceResult{ServiceOutcome::Ok, {{"plan", lifecycle.Describe(owned.run, plan)}}};
   });
@@ -113,7 +116,7 @@ ServiceResult TrainingRunStorageService::Status(const AuthCredentials& caller,
                                                 const std::string& run_id,
                                                 const json& body) const {
   return Run(caller, run_id, true, [&](ControllerStore& store, const OwnedRun& owned) {
-    TrainingStorageLifecycle lifecycle(store);
+    TrainingStorageLifecycle lifecycle(store, settings_);
     const auto plan = lifecycle.Status(run_id, body.at("plan_id"), owned.user.id, owned.key_id);
     return ServiceResult{ServiceOutcome::Ok, {{"plan", lifecycle.Describe(owned.run, plan)}}};
   });

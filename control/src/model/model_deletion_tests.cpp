@@ -26,7 +26,7 @@ namespace {
 
 namespace fs = std::filesystem;
 using naim::controller::ControllerTimeSupport;
-using naim::controller::LlamaCppToolPaths;
+using naim::controller::ModelToolSettings;
 using naim::controller::ModelDeletionRuntime;
 using naim::controller::ModelLibraryJobKind;
 using naim::controller::ModelLibraryPaths;
@@ -76,13 +76,11 @@ class Library {
     root = folder / "models";
     fs::create_directories(root);
     db = (folder / "controller.sqlite").string();
-    setenv("NAIM_NODE_MODEL_LIBRARY_ROOTS", root.string().c_str(), 1);
     store = std::make_unique<naim::ControllerStore>(db);
     store->Initialize();
     service = Service();
   }
   ~Library() {
-    unsetenv("NAIM_NODE_MODEL_LIBRARY_ROOTS");
     store.reset();
     std::error_code error;
     fs::remove_all(folder, error);
@@ -90,8 +88,9 @@ class Library {
 
   // A new service is a new Controller process.
   std::unique_ptr<ModelLibraryService> Service() {
-    return std::make_unique<ModelLibraryService>(ModelLibrarySupport(requests),
-                                                 LlamaCppToolPaths{}, runtime);
+    return std::make_unique<ModelLibraryService>(
+        ModelLibrarySupport(requests), ModelToolSettings{.library_roots = {root.string()}},
+        naim::HuggingFaceSettings{}, runtime);
   }
 
   std::string File(const std::string& name) const {

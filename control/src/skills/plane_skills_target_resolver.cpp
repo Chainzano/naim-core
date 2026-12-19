@@ -28,13 +28,14 @@ const InstanceSpec* PlaneSkillsTargetResolver::FindSkillsInstance(
 std::optional<ControllerEndpointTarget>
 PlaneSkillsTargetResolver::ResolvePlaneLocalTarget(
     const DesiredState& desired_state,
+    const ControllerNodeNames& nodes,
     InstanceRole role) {
   const auto instance = std::find_if(
       desired_state.instances.begin(),
       desired_state.instances.end(),
       [&](const InstanceSpec& candidate) { return candidate.role == role; });
   return instance == desired_state.instances.end() ? std::nullopt
-                                                   : PlaneInstanceTarget::Of(*instance);
+                                                   : PlaneInstanceTarget::Of(*instance, nodes);
 }
 
 RuntimeResult PlaneSkillsTargetResolver::SendPlaneLocalRequest(

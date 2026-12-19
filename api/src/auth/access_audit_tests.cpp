@@ -23,7 +23,6 @@ void Expect(bool condition, const std::string& message) {
 class Fixture final {
  public:
   Fixture() {
-    setenv("NAIM_TRUST_PROXY_HEADERS", "true", 1);
     store.Initialize();
     admin = store.CreateBootstrapAdmin("admin").id;
     naim::ServiceAccountRecord installer;
@@ -35,7 +34,6 @@ class Fixture final {
     store.InsertServiceAccount(installer);
     session_ = auth_.CreateControllerSession(store, admin, "web");
   }
-  ~Fixture() { unsetenv("NAIM_TRUST_PROXY_HEADERS"); }
   Fixture(const Fixture&) = delete;
   Fixture& operator=(const Fixture&) = delete;
 
@@ -74,7 +72,9 @@ class Fixture final {
   const TestFolder folder_{"access-audit"};
   const std::string db_path_ = folder_.DatabasePath();
   AuthSupportService auth_;
-  const naim::controller::AuthHttpService service_{naim::controller::AuthHttpSupport(auth_)};
+  const naim::controller::ControlNodeSettings settings_{.sign_in = {.trust_proxy_headers = true}};
+  const naim::controller::AuthHttpService service_{
+      naim::controller::AuthHttpSupport(auth_, settings_)};
   std::string session_;
 
  public:

@@ -6,6 +6,7 @@
 
 #include "naim/control/infra/runtime_result.h"
 #include "naim/control/office/plane_office_request.h"
+#include "naim/control/settings/controller_node_names.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/state/sqlite_store.h"
 
@@ -17,6 +18,8 @@ namespace naim::controller {
 // controller adds it, or hostd adds it on the node of the office.
 class PlaneOfficeService final {
  public:
+  explicit PlaneOfficeService(const ControllerNodeNames& nodes) : nodes_(nodes) {}
+
   RuntimeResult Proxy(const std::string& db_path,
                       const std::string& plane_name,
                       const PlaneOfficeRequest& request) const;
@@ -47,6 +50,8 @@ class PlaneOfficeService final {
  private:
   static RuntimeResult Refusal(ServiceOutcome outcome, const std::string& code,
                                const std::string& message);
+
+  const ControllerNodeNames& nodes_;
 };
 
 }  // namespace naim::controller

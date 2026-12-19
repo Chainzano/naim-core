@@ -50,30 +50,32 @@ void SendJsonErrorAndClose(
 
 class TelemetryStreamScope final {
  public:
-  explicit TelemetryStreamScope(std::string stream_name)
-      : stream_name_(std::move(stream_name)) {
-    TelemetryLiveStore::Instance().RecordStreamOpened(stream_name_);
+  TelemetryStreamScope(TelemetryLiveStore& telemetry, std::string stream_name)
+      : telemetry_(telemetry), stream_name_(std::move(stream_name)) {
+    telemetry_.RecordStreamOpened(stream_name_);
   }
 
   ~TelemetryStreamScope() {
-    TelemetryLiveStore::Instance().RecordStreamClosed(stream_name_);
+    telemetry_.RecordStreamClosed(stream_name_);
   }
 
   void RecordSendFailure() const {
-    TelemetryLiveStore::Instance().RecordStreamSendFailure(stream_name_);
+    telemetry_.RecordStreamSendFailure(stream_name_);
   }
 
   void RecordReplayRequired() const {
-    TelemetryLiveStore::Instance().RecordStreamReplayRequired(stream_name_);
+    telemetry_.RecordStreamReplayRequired(stream_name_);
   }
 
  private:
+  TelemetryLiveStore& telemetry_;
   std::string stream_name_;
 };
 
 }  // namespace
 
-ControllerHttpServer::ControllerHttpServer(Deps deps) : deps_(std::move(deps)) {}
+ControllerHttpServer::ControllerHttpServer(Deps deps, TelemetryLiveStore& telemetry)
+    : deps_(std::move(deps)), telemetry_(telemetry) {}
 
 bool ControllerHttpServer::StopsWithClient(const RoutedRequest& request) {
   static const RouteList<bool> completion{{"chat.complete", true}};
@@ -181,9 +183,10 @@ void ControllerHttpServer::StreamEventsSse(
 
 void ControllerHttpServer::StreamTelemetrySse(
     const SocketHandle client_fd,
+    TelemetryLiveStore& telemetry,
     const OperatorStreamRequest::Telemetry& stream_request,
     std::shared_ptr<SharedState> state) {
-  const TelemetryStreamScope stream_scope("telemetry");
+  const TelemetryStreamScope stream_scope(telemetry, "telemetry");
   std::uint64_t last_sequence = stream_request.last_sequence;
   if (!ControllerNetworkManager::SendSseHeaders(client_fd)) {
     stream_scope.RecordSendFailure();
@@ -196,14 +199,14 @@ void ControllerHttpServer::StreamTelemetrySse(
     return;
   }
 
-  auto initial_delta = TelemetryLiveStore::Instance().LoadStreamDeltaAfter(
+  auto initial_delta = telemetry.LoadStreamDeltaAfter(
       last_sequence,
       stream_request.plane_name);
   if (last_sequence == 0 || initial_delta.replay_required) {
     if (initial_delta.replay_required) {
       stream_scope.RecordReplayRequired();
     }
-    auto snapshot = TelemetryLiveStore::Instance().BuildSnapshot(
+    auto snapshot = telemetry.BuildSnapshot(
         stream_request.plane_name,
         0);
     snapshot["replay"] = nlohmann::json{
@@ -216,23 +219,23 @@ void ControllerHttpServer::StreamTelemetrySse(
     };
     if (!ControllerNetworkManager::SendSseEventFrame(
             client_fd,
-            static_cast<int>(TelemetryLiveStore::Instance().LatestSequence() % 2147483647ULL),
+            static_cast<int>(telemetry.LatestSequence() % 2147483647ULL),
             "telemetry.snapshot",
             snapshot.dump())) {
       stream_scope.RecordSendFailure();
       ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
       return;
     }
-    last_sequence = std::max(last_sequence, TelemetryLiveStore::Instance().LatestSequence());
+    last_sequence = std::max(last_sequence, telemetry.LatestSequence());
   }
 
   auto last_keepalive = std::chrono::steady_clock::now();
   while (!state->stop_requested.load()) {
     auto delta =
-        TelemetryLiveStore::Instance().LoadStreamDeltaAfter(last_sequence, stream_request.plane_name);
+        telemetry.LoadStreamDeltaAfter(last_sequence, stream_request.plane_name);
     if (delta.replay_required) {
       stream_scope.RecordReplayRequired();
-      auto snapshot = TelemetryLiveStore::Instance().BuildSnapshot(
+      auto snapshot = telemetry.BuildSnapshot(
           stream_request.plane_name,
           0);
       snapshot["replay"] = nlohmann::json{
@@ -313,12 +316,13 @@ void ControllerHttpServer::StreamTelemetrySse(
 
 void ControllerHttpServer::StreamLiveSse(
     const SocketHandle client_fd,
+    TelemetryLiveStore& telemetry,
     const std::string& db_path,
     const OperatorStreamRequest::Events& event_request,
     const OperatorStreamRequest::Telemetry& telemetry_request,
     const BuildEventPayloadItemFn build_event_payload_item,
     std::shared_ptr<SharedState> state) {
-  const TelemetryStreamScope stream_scope("live");
+  const TelemetryStreamScope stream_scope(telemetry, "live");
   int last_event_id = event_request.last_event_id;
   std::uint64_t last_sequence = telemetry_request.last_sequence;
   if (!ControllerNetworkManager::SendSseHeaders(client_fd)) {
@@ -332,14 +336,14 @@ void ControllerHttpServer::StreamLiveSse(
     return;
   }
 
-  auto initial_delta = TelemetryLiveStore::Instance().LoadStreamDeltaAfter(
+  auto initial_delta = telemetry.LoadStreamDeltaAfter(
       last_sequence,
       telemetry_request.plane_name);
   if (last_sequence == 0 || initial_delta.replay_required) {
     if (initial_delta.replay_required) {
       stream_scope.RecordReplayRequired();
     }
-    auto snapshot = TelemetryLiveStore::Instance().BuildSnapshot(
+    auto snapshot = telemetry.BuildSnapshot(
         telemetry_request.plane_name,
         0);
     snapshot["topic"] = "telemetry";
@@ -353,14 +357,14 @@ void ControllerHttpServer::StreamLiveSse(
     };
     if (!ControllerNetworkManager::SendSseEventFrame(
             client_fd,
-            static_cast<int>(TelemetryLiveStore::Instance().LatestSequence() % 2147483647ULL),
+            static_cast<int>(telemetry.LatestSequence() % 2147483647ULL),
             "telemetry.snapshot",
             snapshot.dump())) {
       stream_scope.RecordSendFailure();
       ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
       return;
     }
-    last_sequence = std::max(last_sequence, TelemetryLiveStore::Instance().LatestSequence());
+    last_sequence = std::max(last_sequence, telemetry.LatestSequence());
   }
 
   auto last_keepalive = std::chrono::steady_clock::now();
@@ -391,12 +395,12 @@ void ControllerHttpServer::StreamLiveSse(
       last_keepalive = std::chrono::steady_clock::now();
     }
 
-    auto delta = TelemetryLiveStore::Instance().LoadStreamDeltaAfter(
+    auto delta = telemetry.LoadStreamDeltaAfter(
         last_sequence,
         telemetry_request.plane_name);
     if (delta.replay_required) {
       stream_scope.RecordReplayRequired();
-      auto snapshot = TelemetryLiveStore::Instance().BuildSnapshot(
+      auto snapshot = telemetry.BuildSnapshot(
           telemetry_request.plane_name,
           0);
       snapshot["topic"] = "telemetry";
@@ -492,9 +496,6 @@ int ControllerHttpServer::Serve(const Config& config, std::stop_token stop) {
 
   naim::ControllerStore store(config.db_path);
   store.Initialize();
-  if (config.restore_telemetry) {
-    TelemetryLiveStore::Instance().ConfigureFromEnvironment(config.db_path);
-  }
 
   struct ListenSockets {
     std::vector<SocketHandle> handles;
@@ -589,8 +590,8 @@ int ControllerHttpServer::Serve(const Config& config, std::stop_token stop) {
         remote_address_text == nullptr ? std::string{} : remote_address_text;
     const auto deps = deps_;
     const std::string db_path = config.db_path;
-    const auto answer = [client_fd, db_path, deps, state, remote_address,
-                         listener_host](ClientConnections::Connection& connection) {
+    const auto answer = [client_fd, db_path, deps, state, remote_address, listener_host,
+                         &live_telemetry = telemetry_](ClientConnections::Connection& connection) {
       std::string request_data;
       std::array<char, 8192> buffer{};
       std::size_t expected_request_bytes = 0;
@@ -694,12 +695,12 @@ int ControllerHttpServer::Serve(const Config& config, std::stop_token stop) {
           return;
         }
         if (opens(Stream::kTelemetry)) {
-          StreamTelemetrySse(client_fd, *telemetry, state);
+          StreamTelemetrySse(client_fd, live_telemetry, *telemetry, state);
         } else if (opens(Stream::kEvents)) {
           StreamEventsSse(client_fd, db_path, *events, deps.build_event_payload_item, state);
         } else {
-          StreamLiveSse(client_fd, db_path, *events, *telemetry, deps.build_event_payload_item,
-                        state);
+          StreamLiveSse(client_fd, live_telemetry, db_path, *events, *telemetry,
+                        deps.build_event_payload_item, state);
         }
         return;
       }

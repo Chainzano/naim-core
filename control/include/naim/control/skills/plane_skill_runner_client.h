@@ -5,6 +5,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/control/settings/controller_node_names.h"
 #include "naim/control/skills/skill_runner_client.h"
 
 namespace naim::controller {
@@ -29,18 +30,21 @@ struct PlaneSkillRunResponse {
 // 200 (the call outcome with `progress`), 400 (invalid request) or 503
 // `busy`. Throws PlaneSkillRunnerUnavailable when the plane has no runner
 // instance or the runner is not ready.
-PlaneSkillRunResponse RunPlaneSkill(const std::string& db_path, const std::string& plane,
-                                    const nlohmann::json& request, int timeout_ms);
+PlaneSkillRunResponse RunPlaneSkill(const ControllerNodeNames& nodes, const std::string& db_path,
+                                    const std::string& plane, const nlohmann::json& request,
+                                    int timeout_ms);
 
 // Sends `request` to POST `path` (/v1/run, /v1/check or /v1/test) of the
 // skill-runner service of `plane` on the same route as RunPlaneSkill.
-PlaneSkillRunResponse CallPlaneSkillRunner(const std::string& db_path, const std::string& plane,
-                                           const std::string& path,
-                                           const nlohmann::json& request, int timeout_ms);
+PlaneSkillRunResponse CallPlaneSkillRunner(const ControllerNodeNames& nodes,
+                                           const std::string& db_path, const std::string& plane,
+                                           const std::string& path, const nlohmann::json& request,
+                                           int timeout_ms);
 
 // The SkillsFactory review runner of `plane`: the actions "check" and "test"
 // go to the skill runner of the plane. Throws SkillRunnerUnavailable when
 // the plane has no runner, the runner is not ready or it does not answer 200.
-SkillRunnerCall PlaneSkillRunnerCall(const std::string& db_path, const std::string& plane);
+SkillRunnerCall PlaneSkillRunnerCall(const ControllerNodeNames& nodes, const std::string& db_path,
+                                     const std::string& plane);
 
 }  // namespace naim::controller

@@ -7,6 +7,7 @@
 
 #include "naim/control/infra/runtime_result.h"
 #include "naim/control/interaction/interaction_types.h"
+#include "naim/control/settings/controller_node_names.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/state/models.h"
 
@@ -21,6 +22,7 @@ class PlaneSkillsTargetResolver final {
   // runtime proxy of that node.
   static std::optional<ControllerEndpointTarget> ResolvePlaneLocalTarget(
       const DesiredState& desired_state,
+      const ControllerNodeNames& nodes,
       InstanceRole role = InstanceRole::Skills);
   // `policy` is the hostd runtime proxy policy: "skills" or "skill-runner".
   static RuntimeResult SendPlaneLocalRequest(

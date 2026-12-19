@@ -11,6 +11,7 @@
 #include "naim/control/infra/controller_runtime_support_service.h"
 #include "naim/control/plane/desired_state_policy_service.h"
 #include "naim/control/plane/plane_realization_service.h"
+#include "naim/control/settings/control_settings.h"
 
 #include "naim/planning/execution_plan.h"
 #include "naim/planning/scheduling_policy.h"
@@ -25,6 +26,7 @@ class BundleCliService : public IBundleCliService {
       const ControllerPrintService& controller_print_service,
       const DesiredStatePolicyService& desired_state_policy_service,
       const PlaneRealizationService& plane_realization_service,
+      const ControlSettings& settings,
       ControllerRuntimeSupportService runtime_support_service = {},
       std::string default_artifacts_root = "var/artifacts",
       int default_stale_after_seconds = 300);
@@ -129,6 +131,7 @@ class BundleCliService : public IBundleCliService {
   const ControllerPrintService& controller_print_service_;
   const DesiredStatePolicyService& desired_state_policy_service_;
   const PlaneRealizationService& plane_realization_service_;
+  const ControlSettings& settings_;
   ControllerRuntimeSupportService runtime_support_service_;
   std::string default_artifacts_root_;
   int default_stale_after_seconds_ = 300;

@@ -851,13 +851,6 @@ void NotifySkillAuthoringWorkers() {
   WakeSignal().notify_all();
 }
 
-int SkillAuthoringWorkerCount() {
-  const char* value = std::getenv("NAIM_SKILL_AUTHORING_WORKERS");
-  if (value == nullptr || *value == '\0') return 1;
-  const int count = std::atoi(value);
-  return std::clamp(count, 0, 8);
-}
-
 SkillAuthoringWorker::SkillAuthoringWorker(std::string db_path, SkillAuthoringJobRunner runner,
                                            int threads, int job_seconds)
     : db_path_(std::move(db_path)),

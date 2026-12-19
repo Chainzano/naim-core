@@ -6,6 +6,7 @@
 #include <nlohmann/json.hpp>
 
 #include "naim/control/infra/runtime_result.h"
+#include "naim/control/settings/controller_node_names.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
 #include "naim/state/models.h"
@@ -14,6 +15,8 @@ namespace naim::controller {
 
 class PlaneBrowsingService final {
  public:
+  explicit PlaneBrowsingService(const ControllerNodeNames& nodes) : nodes_(nodes) {}
+
   bool IsEnabled(const DesiredState& desired_state) const;
 
   std::optional<ControllerEndpointTarget> ResolveTarget(
@@ -46,6 +49,9 @@ class PlaneBrowsingService final {
       const std::string& body,
       std::string* error_code,
       std::string* error_message) const;
+
+ private:
+  const ControllerNodeNames& nodes_;
 };
 
 }  // namespace naim::controller

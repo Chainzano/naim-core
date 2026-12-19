@@ -81,7 +81,7 @@ void AddDisk(naim::HostTelemetryFrame* frame, std::uint64_t total_bytes,
 }
 
 void TestZeroDenominatorsNeverProduceNanInf() {
-  auto& store = naim::controller::TelemetryLiveStore::Instance();
+  naim::controller::TelemetryLiveStore store;
   store.ResetForTests();
 
   auto frame = MakeFrame("node-zero", 1);
@@ -102,7 +102,7 @@ void TestZeroDenominatorsNeverProduceNanInf() {
 }
 
 void TestHealthyAggregationMatchesHandComputation() {
-  auto& store = naim::controller::TelemetryLiveStore::Instance();
+  naim::controller::TelemetryLiveStore store;
   store.ResetForTests();
 
   auto node_a = MakeFrame("node-a", 1);
@@ -137,7 +137,7 @@ void TestHealthyAggregationMatchesHandComputation() {
 }
 
 void TestMissingDimensionsAreSkippedNotZeroed() {
-  auto& store = naim::controller::TelemetryLiveStore::Instance();
+  naim::controller::TelemetryLiveStore store;
   store.ResetForTests();
 
   auto node_a = MakeFrame("node-a", 1);
@@ -161,7 +161,7 @@ void TestMissingDimensionsAreSkippedNotZeroed() {
 }
 
 void TestUnknownNodeAndEmptyStore() {
-  auto& store = naim::controller::TelemetryLiveStore::Instance();
+  naim::controller::TelemetryLiveStore store;
   store.ResetForTests();
 
   Expect(!store.BuildNodeWorkload("node-missing").has_value(),

@@ -6,6 +6,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/control/settings/controller_node_names.h"
+
 namespace naim::controller {
 
 // The device grants for the declared public reads of the program skills of a
@@ -18,6 +20,8 @@ namespace naim::controller {
 // "service:<id>"): the HTTP service takes it from the plane credential.
 class PlaneSkillEgressGrantService final {
 public:
+  explicit PlaneSkillEgressGrantService(const ControllerNodeNames& nodes) : nodes_(nodes) {}
+
   // A grant of another owner.
   class Forbidden final : public std::runtime_error {
   public:
@@ -66,6 +70,8 @@ private:
   bool RevokeInBroker(const std::string &db_path, const std::string &plane_name,
                       const std::string &authorization_json, std::int64_t expires_at_ms,
                       std::string *error_code) const;
+
+  const ControllerNodeNames& nodes_;
 };
 
 } // namespace naim::controller

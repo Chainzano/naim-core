@@ -13,6 +13,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "default_settings.h"
 #include "naim/api/auth/auth_http_service.h"
 #include "naim/api/auth/auth_http_support.h"
 #include "naim/api/auth/auth_request_credentials.h"
@@ -203,7 +204,7 @@ void TestSshVerifyCanIssueCookieOnlySession() {
       "",
   });
 
-  AuthHttpSupport http_support(auth_support);
+  AuthHttpSupport http_support(auth_support, naim::test::kDefaultSettings);
   AuthHttpService service(std::move(http_support));
 
   HttpRequest challenge_request;
@@ -298,7 +299,7 @@ void TestUserStorageAdminApiAndSecuredChallengeGuards() {
   const auto public_key = ReadFile(key_path.string() + ".pub");
 
   AuthSupportService auth_support;
-  AuthHttpSupport http_support(auth_support);
+  AuthHttpSupport http_support(auth_support, naim::test::kDefaultSettings);
   AuthHttpService service(std::move(http_support));
   const std::string admin_token =
       auth_support.CreateControllerSession(store, admin.id, "web");
@@ -373,9 +374,11 @@ void TestUserStorageAdminApiAndSecuredChallengeGuards() {
       spoofed_forwarded_response->status_code == 403,
       "public peers must not bypass transport checks with forwarded headers");
   forbidden_challenge.remote_address = "172.20.0.2";
-  setenv("NAIM_TRUST_PROXY_HEADERS", "true", 1);
-  const auto forbidden_response =
-      service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(forbidden_challenge));
+  const naim::controller::ControlNodeSettings behind_proxy{
+      .sign_in = {.trust_proxy_headers = true}};
+  const AuthHttpService trusting{AuthHttpSupport(auth_support, behind_proxy)};
+  const auto forbidden_response = trusting.HandleRequest(
+      db_path.string(), naim::controller::RoutedRequest(forbidden_challenge));
   Expect(forbidden_response.has_value(),
          "secured allowlist route should respond");
   Expect(forbidden_response->status_code == 403,
@@ -383,8 +386,8 @@ void TestUserStorageAdminApiAndSecuredChallengeGuards() {
 
   store.ReplaceDesiredState(
       BuildSecuredDesiredState("secured-plane", secured_user_id), 3);
-  const auto accepted_response =
-      service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(forbidden_challenge));
+  const auto accepted_response = trusting.HandleRequest(
+      db_path.string(), naim::controller::RoutedRequest(forbidden_challenge));
   Expect(accepted_response.has_value(),
          "secured accepted route should respond");
   Expect(
@@ -403,13 +406,12 @@ void TestUserStorageAdminApiAndSecuredChallengeGuards() {
           {"fingerprint", fingerprint},
       }
           .dump();
-  const auto fingerprint_only_response =
-      service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(fingerprint_only_challenge));
+  const auto fingerprint_only_response = trusting.HandleRequest(
+      db_path.string(), naim::controller::RoutedRequest(fingerprint_only_challenge));
   Expect(fingerprint_only_response.has_value(),
          "fingerprint-only challenge should respond");
   Expect(fingerprint_only_response->status_code == 200,
          "secured challenge should accept fingerprint without username");
-  unsetenv("NAIM_TRUST_PROXY_HEADERS");
   Expect(
       store.LoadSecuredConnectionAuthLog("secured-plane", secured_user_id, 10)
               .size() >= 2,
@@ -426,7 +428,7 @@ void TestServiceAccountStatusIsOwnActiveMetadataOnly() {
   const auto admin =
       store.CreateBootstrapAdmin("admin");
   AuthSupportService auth_support;
-  AuthHttpService service{AuthHttpSupport(auth_support)};
+  AuthHttpService service{AuthHttpSupport(auth_support, naim::test::kDefaultSettings)};
   const auto insert = [&](const std::string &id, const std::string &token,
                            const std::string &expires) {
     naim::ServiceAccountRecord account;
@@ -528,7 +530,8 @@ void TestSubjectSyncIdentityAdmission() {
   naim::controller::ControllerRuntimeSupportService runtime;
   naim::controller::DesiredStatePolicyService policy;
   naim::controller::InteractionRuntimeSupportService interaction_runtime;
-  InteractionHttpService interaction{InteractionHttpSupport(runtime, policy, interaction_runtime)};
+  InteractionHttpService interaction{InteractionHttpSupport(runtime, policy, interaction_runtime,
+                                                            naim::test::kDefaultSettings.control)};
   naim::controller::ControllerHealthService health;
   naim::controller::ControllerHttpRouter::Deps deps;
   deps.build_json_response = [](int status, const json& payload,
@@ -542,7 +545,7 @@ void TestSubjectSyncIdentityAdmission() {
   };
   naim::controller::ControllerHttpRouter router(
       db_path.string(), temp.path.string(), false,
-      auth, interaction, health, {}, {}, std::move(deps));
+      auth, interaction, health, {}, {}, naim::test::kDefaultSettings, std::move(deps));
   const auto identity = [&](const std::string& service) {
     return json{{"plane_name", plane}, {"service_account_id", service},
                 {"subject_handle", "external_subject:" + service + ":" +
@@ -650,7 +653,7 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
   const auto admin =
       store.CreateBootstrapAdmin("admin");
   AuthSupportService auth_support;
-  AuthHttpService service{AuthHttpSupport(auth_support)};
+  AuthHttpService service{AuthHttpSupport(auth_support, naim::test::kDefaultSettings)};
   const auto admin_token =
       auth_support.CreateControllerSession(store, admin.id, "web");
 
@@ -866,7 +869,7 @@ void TestInstallationGrantExchangeIsBoundEncryptedAndAudited() {
   const auto admin =
       store.CreateBootstrapAdmin("admin");
   AuthSupportService auth_support;
-  AuthHttpService service{AuthHttpSupport(auth_support)};
+  AuthHttpService service{AuthHttpSupport(auth_support, naim::test::kDefaultSettings)};
   const auto admin_token =
       auth_support.CreateControllerSession(store, admin.id, "web");
   const std::string fingerprint(64, 'a');
@@ -1082,22 +1085,24 @@ void TestPersonalEmailSessionAndOriginGuards() {
   const auto admin=store.CreateBootstrapAdmin("admin");
   naim::AuthSessionRecord session;session.token_hash=naim::ComputeSha256Hex("email-web-token");session.user_id=admin.id;session.session_kind="web";session.expires_at="2099-01-01 00:00:00";store.InsertAuthSession(session);
   AuthSupportService auth;HttpRequest request;request.path="/api/v1/me/notifications/email";request.method="GET";
-  auto result=naim::controller::HandleEmailRequest(db.string(),auth,naim::controller::RoutedRequest(request));Expect(result&&result->status_code==401,"email requires login");
+  auto result=naim::controller::HandleEmailRequest(db.string(),auth, naim::test::kDefaultSettings,naim::controller::RoutedRequest(request));Expect(result&&result->status_code==401,"email requires login");
   request.headers["cookie"]="naim.sid=email-web-token";request.method="PUT";request.headers["content-type"]="application/json";request.headers["host"]="naim.example";request.headers["origin"]="https://untrusted.example";request.body=R"({"email":"one@example.com","user_id":999})";
-  result=naim::controller::HandleEmailRequest(db.string(),auth,naim::controller::RoutedRequest(request));Expect(result&&result->status_code==403,"email rejects cross-origin writes");
-  request.headers["origin"]="https://naim.example";result=naim::controller::HandleEmailRequest(db.string(),auth,naim::controller::RoutedRequest(request));Expect(result&&result->status_code==200&&json::parse(result->body).value("enabled",false),"first personal email save enables delivery");
-  session.token_hash=naim::ComputeSha256Hex("email-service-token");session.session_kind="service";store.InsertAuthSession(session);request.headers["cookie"]="naim.sid=email-service-token";request.method="GET";result=naim::controller::HandleEmailRequest(db.string(),auth,naim::controller::RoutedRequest(request));Expect(result&&result->status_code!=200,"service session cannot manage personal email");
+  result=naim::controller::HandleEmailRequest(db.string(),auth, naim::test::kDefaultSettings,naim::controller::RoutedRequest(request));Expect(result&&result->status_code==403,"email rejects cross-origin writes");
+  request.headers["origin"]="https://naim.example";result=naim::controller::HandleEmailRequest(db.string(),auth, naim::test::kDefaultSettings,naim::controller::RoutedRequest(request));Expect(result&&result->status_code==200&&json::parse(result->body).value("enabled",false),"first personal email save enables delivery");
+  session.token_hash=naim::ComputeSha256Hex("email-service-token");session.session_kind="service";store.InsertAuthSession(session);request.headers["cookie"]="naim.sid=email-service-token";request.method="GET";result=naim::controller::HandleEmailRequest(db.string(),auth, naim::test::kDefaultSettings,naim::controller::RoutedRequest(request));Expect(result&&result->status_code!=200,"service session cannot manage personal email");
   // An MCP key reads the email settings of its owner, but it does not change them.
   request.headers.erase("cookie");
   request.mcp_identity = McpRequestIdentity{admin.id, "key", true};
-  result = naim::controller::HandleEmailRequest(db.string(), auth, naim::controller::RoutedRequest(request));
+  result = naim::controller::HandleEmailRequest(db.string(), auth, naim::test::kDefaultSettings,
+                                                naim::controller::RoutedRequest(request));
   Expect(result && result->status_code == 200 &&
              json::parse(result->body).at("email") == "one@example.com",
          "an MCP key reads the email settings of its owner");
   request.mcp_identity = McpRequestIdentity{admin.id, "key", false};
   request.method = "PUT";
   request.body = R"({"email":"other@example.com"})";
-  result = naim::controller::HandleEmailRequest(db.string(), auth, naim::controller::RoutedRequest(request));
+  result = naim::controller::HandleEmailRequest(db.string(), auth, naim::test::kDefaultSettings,
+                                                naim::controller::RoutedRequest(request));
   Expect(result && result->status_code != 200, "an MCP key cannot change the email settings");
 }
 
@@ -1142,8 +1147,8 @@ void TestOperatorRoutesRequireAccess() {
   naim::controller::ControllerRuntimeSupportService runtime;
   naim::controller::DesiredStatePolicyService policy;
   naim::controller::InteractionRuntimeSupportService interaction_runtime;
-  InteractionHttpService interaction{
-      InteractionHttpSupport(runtime, policy, interaction_runtime)};
+  InteractionHttpService interaction{InteractionHttpSupport(runtime, policy, interaction_runtime,
+                                                            naim::test::kDefaultSettings.control)};
   naim::controller::ControllerHealthService health;
   naim::controller::ControllerHttpRouter::Deps deps;
   deps.build_json_response = [](int status, const json &payload,
@@ -1158,7 +1163,7 @@ void TestOperatorRoutesRequireAccess() {
   // No route handlers: a request that passes the access check ends in 404.
   naim::controller::ControllerHttpRouter router(
       db_path.string(), temp.path.string(), false, auth,
-      interaction, health, {}, {}, std::move(deps));
+      interaction, health, {}, {}, naim::test::kDefaultSettings, std::move(deps));
   const auto status = [&](const std::string &method, const std::string &path,
                           const std::string &credential) {
     HttpRequest request;
@@ -1255,7 +1260,7 @@ void TestOperatorRoutesRequireAccess() {
   Expect(!router.AuthorizeOperatorStream(stream).has_value(),
          "a signed-in user can open an event stream");
 
-  AuthHttpService auth_http{AuthHttpSupport(auth)};
+  AuthHttpService auth_http{AuthHttpSupport(auth, naim::test::kDefaultSettings)};
   HttpRequest logout;
   logout.method = "POST";
   logout.path = "/api/v1/auth/logout";
@@ -1278,7 +1283,7 @@ void TestServiceAccountRoutesKeepMcpKeys() {
   store.CreateRegistrationInvite(admin.id, "invite-user", "2099-01-01 00:00:00");
   const auto user = store.CreateInvitedUser("invite-user", "user");
   AuthSupportService auth;
-  AuthHttpService service{AuthHttpSupport(auth)};
+  AuthHttpService service{AuthHttpSupport(auth, naim::test::kDefaultSettings)};
   const auto admin_session = auth.CreateControllerSession(store, admin.id, "web");
   naim::controller::McpKeys keys(db_path);
   const auto issued = keys.Issue(
@@ -1360,7 +1365,8 @@ void TestSkillAuthoringJobRoutes() {
   naim::controller::ControllerRuntimeSupportService runtime;
   naim::controller::DesiredStatePolicyService policy;
   naim::controller::InteractionRuntimeSupportService interaction_runtime;
-  InteractionHttpService interaction{InteractionHttpSupport(runtime, policy, interaction_runtime)};
+  InteractionHttpService interaction{InteractionHttpSupport(runtime, policy, interaction_runtime,
+                                                            naim::test::kDefaultSettings.control)};
   naim::controller::ControllerHealthService health;
   naim::controller::ControllerHttpRouter::Deps deps;
   deps.build_json_response = [](int status, const json &payload,
@@ -1372,9 +1378,9 @@ void TestSkillAuthoringJobRoutes() {
     response.headers = headers;
     return response;
   };
-  naim::controller::ControllerHttpRouter router(db_path.string(), temp.path.string(),
-                                                false, auth, interaction, health,
-                                                {}, {}, std::move(deps));
+  naim::controller::ControllerHttpRouter router(db_path.string(), temp.path.string(), false, auth,
+                                                interaction, health, {}, {},
+                                                naim::test::kDefaultSettings, std::move(deps));
   const std::string base = "/api/v1/planes/" + plane + "/skill-authoring/jobs";
   const auto call = [&](const std::string &method, const std::string &path,
                         const std::string &credential) {
@@ -1505,7 +1511,8 @@ void TestSkillCallRoutes() {
   naim::controller::ControllerRuntimeSupportService runtime;
   naim::controller::DesiredStatePolicyService policy;
   naim::controller::InteractionRuntimeSupportService interaction_runtime;
-  InteractionHttpService interaction{InteractionHttpSupport(runtime, policy, interaction_runtime)};
+  InteractionHttpService interaction{InteractionHttpSupport(runtime, policy, interaction_runtime,
+                                                            naim::test::kDefaultSettings.control)};
   naim::controller::ControllerHealthService health;
   naim::controller::ControllerHttpRouter::Deps deps;
   deps.build_json_response = [](int status, const json &payload,
@@ -1516,9 +1523,9 @@ void TestSkillCallRoutes() {
     response.headers = headers;
     return response;
   };
-  naim::controller::ControllerHttpRouter router(db_path.string(), temp.path.string(),
-                                                false, auth, interaction, health,
-                                                {}, {}, std::move(deps));
+  naim::controller::ControllerHttpRouter router(db_path.string(), temp.path.string(), false, auth,
+                                                interaction, health, {}, {},
+                                                naim::test::kDefaultSettings, std::move(deps));
   const auto call = [&](const std::string &method, const std::string &path, bool signed_in) {
     HttpRequest request;
     request.method = method;

@@ -5,6 +5,7 @@
 #include "naim/control/delegation/delegated_tasks.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
+#include "naim/http/public_address.h"
 #include <optional>
 #include <string>
 
@@ -15,7 +16,8 @@ namespace naim::controller {
 class TaskDelegationHttp final {
 public:
   using LocalRequest = ControllerApiClient::Handler;
-  explicit TaskDelegationHttp(std::string database);
+  TaskDelegationHttp(std::string database, const SignInSettings &sign_in,
+                     const TelemetryLiveStore &telemetry);
   void SetLocalRequest(LocalRequest request);
   std::optional<HttpResponse> Handle(const RoutedRequest &routed);
   void Shutdown() { delegated_.tasks().Shutdown(); }
@@ -43,6 +45,7 @@ private:
   HttpResponse SetExecutors(const RoutedRequest &routed, const Caller &caller);
 
   std::string database_;
+  PublicAddress address_;
   ControllerApiClient controller_;
   DelegatedTasks delegated_;
 };

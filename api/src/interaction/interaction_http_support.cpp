@@ -50,10 +50,12 @@ std::string LowercaseAscii(std::string value) {
 InteractionHttpSupport::InteractionHttpSupport(
     const naim::controller::ControllerRuntimeSupportService& runtime_support_service,
     const naim::controller::DesiredStatePolicyService& desired_state_policy_service,
-    const naim::controller::InteractionRuntimeSupportService& interaction_runtime_support_service)
+    const naim::controller::InteractionRuntimeSupportService& interaction_runtime_support_service,
+    const ControlSettings& settings)
     : runtime_support_service_(runtime_support_service),
       desired_state_policy_service_(desired_state_policy_service),
-      interaction_runtime_support_service_(interaction_runtime_support_service) {}
+      interaction_runtime_support_service_(interaction_runtime_support_service),
+      settings_(settings) {}
 
 HttpResponse InteractionHttpSupport::BuildJsonResponse(
     int status_code,

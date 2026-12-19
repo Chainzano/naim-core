@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "default_settings.h"
 #include "naim/control/auth/cli_sessions.h"
 #include "naim/control/auth/login_links.h"
 #include "naim/control/auth/plane_ssh_sign_in.h"
@@ -103,7 +104,7 @@ class Fixture final {
 void TestLoginLinks() {
   Fixture fixture;
   LoginLinkRedeemLimiter limiter(2, std::chrono::seconds(60), 8);
-  LoginLinks links(fixture.store, limiter);
+  LoginLinks links(fixture.store, limiter, naim::test::kDefaultSettings.control.links);
   const AuditActor owner{fixture.admin, "192.0.2.2"};
   for (const json& wrong :
        {json{{"hours", 169}}, json{{"max_uses", "1"}}, json{{"label", "a\nb"}}, json::array()}) {

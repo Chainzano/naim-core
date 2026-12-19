@@ -89,7 +89,7 @@ std::optional<HttpResponse> TrainingRunStorageHttpService::TryHandle(
   }
   const HttpRequest& http = request.http();
   const auto& run_id = request.Argument("id");
-  const TrainingRunStorageService storage(db_path);
+  const TrainingRunStorageService storage(db_path, settings_);
   const auto caller = AuthRequestCredentials::From(http);
   if (const auto* operation = plain.Find(request)) {
     return TrainingHttpReply::Of((*operation)(storage, caller, run_id, {}));

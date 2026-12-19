@@ -9,8 +9,9 @@ namespace naim::controller {
 
 using nlohmann::json;
 
-CampusPlaneOfficeClient::CampusPlaneOfficeClient(std::string db_path)
-    : db_path_(std::move(db_path)) {}
+CampusPlaneOfficeClient::CampusPlaneOfficeClient(std::string db_path,
+                                                 const ControllerNodeNames& nodes)
+    : db_path_(std::move(db_path)), nodes_(nodes) {}
 
 HttpResponse CampusPlaneOfficeClient::Post(const std::string& plane,
                                            const std::string& path_suffix,
@@ -19,7 +20,7 @@ HttpResponse CampusPlaneOfficeClient::Post(const std::string& plane,
   request.method = "POST";
   request.path_suffix = path_suffix;
   request.body = body.dump();
-  return PlaneOfficeService{}.Proxy(db_path_, plane, request).AsAnswer();
+  return PlaneOfficeService(nodes_).Proxy(db_path_, plane, request).AsAnswer();
 }
 
 json CampusPlaneOfficeClient::DesiredOffice(const std::string& plane) const {

@@ -14,6 +14,7 @@
 #include <openssl/params.h>
 #include <openssl/sha.h>
 
+#include "default_settings.h"
 #include "naim/api/auth/auth_http_service.h"
 #include "naim/control/auth/auth_support_service.h"
 #include "naim/control/auth/webauthn_service.h"
@@ -366,7 +367,7 @@ void TestNativeRegistrationAndAuthentication() {
   flow.origin = origin;
   flow.expires_at = "2099-01-01 00:00:00";
   auth.SavePendingWebAuthnFlow(flow);
-  AuthHttpService http{AuthHttpSupport(auth)};
+  AuthHttpService http{AuthHttpSupport(auth, naim::test::kDefaultSettings)};
   HttpRequest request;
   request.method = "POST";
   request.path = "/api/v1/auth/login/finish";

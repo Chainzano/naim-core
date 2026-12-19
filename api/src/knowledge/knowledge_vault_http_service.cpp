@@ -212,8 +212,8 @@ std::optional<HttpResponse> KnowledgeVaultHttpService::GuardProtectedKnowledge(
   return std::nullopt;
 }
 
-KnowledgeVaultHttpService::KnowledgeVaultHttpService(KnowledgeVaultService service)
-    : service_(std::move(service)) {}
+KnowledgeVaultHttpService::KnowledgeVaultHttpService(const ControlSettings& settings)
+    : service_(settings) {}
 
 KnowledgeVaultCandidatesQuery KnowledgeVaultHttpService::CandidatesQuery(
     const HttpRequest& request) {

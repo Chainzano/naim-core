@@ -192,7 +192,7 @@ int hostd_desired_state_apply_plan_support_tests() {
         storage_root,
         runtime_root);
     const naim::DesiredState node_state = naim::SliceDesiredStateForNode(full_state, "node-a");
-    const auto compose_plan = naim::FindNodeComposePlan(node_state, "node-a");
+    const auto compose_plan = naim::FindNodeComposePlan(node_state, "node-a", {});
     Expect(compose_plan.has_value(), "demo node should have a compose plan");
 
     const auto execution_plan = FindPlan(

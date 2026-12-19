@@ -461,7 +461,7 @@ Json TrainingControllerChecks::Prepare(const Json &peer, const Json &message) {
       {"training_config",
        config}};
   ControllerRequestSupport support;
-  TrainingService service(support);
+  TrainingService service(support, {});
   if (const auto existing = store.LoadModelTrainingJob(job_id)) {
     const auto saved = Json::parse(existing->training_config_json);
     if (existing->node_name != host->node_name ||
@@ -764,7 +764,7 @@ Json TrainingControllerChecks::Stop(const Json &peer, const Json &message) {
   if (job->status == "queued" || job->status == "running" ||
       job->status == "stopping") {
     ControllerRequestSupport support;
-    TrainingService service(support);
+    TrainingService service(support, {});
     const auto stopped =
         service.UpdateJobStatus(TrainingCaller::Component("training.controller-checks"),
                                 database_, job->id, "stopping", "stopping");

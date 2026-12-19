@@ -3034,7 +3034,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
   if (!db.Acquire())
     return;
   try {
-    TrainingStorageLifecycle(store).Pump(db.lease, [&] { db.Renew(); });
+    TrainingStorageLifecycle(store, settings_).Pump(db.lease, [&] { db.Renew(); });
     store.UpsertControllerSetting("training.storage.last_error", "");
   } catch (const std::exception &error) {
     store.UpsertControllerSetting("training.storage.last_error", error.what());

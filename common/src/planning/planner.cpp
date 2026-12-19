@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <cstdlib>
 #include <filesystem>
 #include <iterator>
 #include <sstream>
@@ -128,39 +127,32 @@ std::string PortFromUrl(std::string_view url) {
   return digits ? std::string(port) : std::string{};
 }
 
-std::string ControllerInternalHost() {
-  const char* configured = std::getenv("NAIM_CONTROLLER_INTERNAL_HOST");
-  if (configured != nullptr && *configured != '\0' && !IsLoopbackHost(configured)) {
-    return configured;
+std::string ControllerInternalHost(const ComposeSettings& settings) {
+  if (!settings.controller_internal_host.empty() &&
+      !IsLoopbackHost(settings.controller_internal_host)) {
+    return settings.controller_internal_host;
   }
-  const char* controller_url = std::getenv("NAIM_HOSTD_CONTROLLER_URL");
-  if (controller_url == nullptr || *controller_url == '\0') {
-    return {};
-  }
-  std::string derived = HostFromUrl(controller_url);
+  std::string derived = HostFromUrl(settings.controller_url);
   return IsLoopbackHost(derived) ? std::string{} : derived;
 }
 
 // A remote node reaches the controller at the port of its hostd controller URL.
 // A host-local controller keeps the default port behind the host gateway.
-std::string ControllerUrlForNode(const std::string& value) {
+std::string ControllerUrlForNode(const std::string& value, const ComposeSettings& settings) {
   if (value != "http://controller.internal:18080") {
     return value;
   }
-  const char* controller_url = std::getenv("NAIM_HOSTD_CONTROLLER_URL");
-  if (controller_url == nullptr || *controller_url == '\0') {
-    return value;
-  }
-  const std::string host = HostFromUrl(controller_url);
-  const std::string port = PortFromUrl(controller_url);
-  if (host.empty() || IsLoopbackHost(host) || port.empty() || host != ControllerInternalHost()) {
+  const std::string host = HostFromUrl(settings.controller_url);
+  const std::string port = PortFromUrl(settings.controller_url);
+  if (host.empty() || IsLoopbackHost(host) || port.empty() ||
+      host != ControllerInternalHost(settings)) {
     return value;
   }
   return "http://controller.internal:" + port;
 }
 
-std::vector<std::string> DefaultComposeExtraHosts() {
-  const std::string internal_host = ControllerInternalHost();
+std::vector<std::string> DefaultComposeExtraHosts(const ComposeSettings& settings) {
+  const std::string internal_host = ControllerInternalHost(settings);
   const std::string controller_alias = internal_host.empty()
       ? "controller.internal:host-gateway"
       : "controller.internal:" + internal_host;
@@ -312,14 +304,15 @@ ComposeService BuildComposeService(
     const InstanceSpec& instance,
     const std::vector<DiskSpec>& disks,
     const std::vector<InstanceSpec>& node_instances,
-    const DesiredState& state) {
+    const DesiredState& state,
+    const ComposeSettings& settings) {
   ComposeService service;
   service.name = instance.name;
   service.image = instance.image;
   service.command = instance.command;
   service.memory_limit_mb = instance.memory_limit_mb;
   service.memory_swap_limit_mb = instance.memory_swap_limit_mb;
-  service.extra_hosts = DefaultComposeExtraHosts();
+  service.extra_hosts = DefaultComposeExtraHosts(settings);
   const bool use_llama_replicas = UsesLlamaReplicaRuntime(state);
   const bool use_vllm = UsesVllmRuntime(state);
   // vLLM engine processes exchange data through /dev/shm. Current vLLM checks
@@ -340,7 +333,7 @@ ComposeService BuildComposeService(
   service.environment = instance.environment;
   if (const auto controller = service.environment.find("NAIM_CONTROLLER_URL");
       controller != service.environment.end()) {
-    controller->second = ControllerUrlForNode(controller->second);
+    controller->second = ControllerUrlForNode(controller->second, settings);
   }
   service.environment["NAIM_PLANE_NAME"] = state.plane_name;
   service.environment["NAIM_PLANE_PROTECTED"] = state.protected_plane ? "1" : "0";
@@ -661,7 +654,9 @@ void AppendPlaneLinkServices(NodeComposePlan& plan, const DesiredState& state) {
 
 }  // namespace
 
-std::vector<NodeComposePlan> BuildNodeComposePlans(const DesiredState& state) {
+std::vector<NodeComposePlan> BuildNodeComposePlans(
+    const DesiredState& state,
+    const ComposeSettings& settings) {
   std::vector<NodeComposePlan> plans;
   plans.reserve(state.nodes.size());
 
@@ -669,6 +664,7 @@ std::vector<NodeComposePlan> BuildNodeComposePlans(const DesiredState& state) {
     NodeComposePlan plan;
     plan.plane_name = state.plane_name;
     plan.node_name = node.name;
+    plan.logging = settings.logging;
     std::vector<InstanceSpec> node_instances;
 
     for (const auto& disk : state.disks) {
@@ -684,7 +680,7 @@ std::vector<NodeComposePlan> BuildNodeComposePlans(const DesiredState& state) {
     }
 
     for (const auto& instance : node_instances) {
-      auto service = BuildComposeService(instance, state.disks, node_instances, state);
+      auto service = BuildComposeService(instance, state.disks, node_instances, state, settings);
       if (instance.role == InstanceRole::VoiceMaker) {
         AppendVoiceMakerServices(plan, std::move(service), state);
       } else {
@@ -729,8 +725,9 @@ std::vector<NodeComposePlan> BuildNodeComposePlans(const DesiredState& state) {
 
 std::optional<NodeComposePlan> FindNodeComposePlan(
     const DesiredState& state,
-    const std::string& node_name) {
-  const auto plans = BuildNodeComposePlans(state);
+    const std::string& node_name,
+    const ComposeSettings& settings) {
+  const auto plans = BuildNodeComposePlans(state, settings);
   const auto it = std::find_if(
       plans.begin(),
       plans.end(),

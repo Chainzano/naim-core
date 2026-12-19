@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "default_settings.h"
 #include "naim/control/auth/access_keys.h"
 #include "naim/control/auth/first_administrator.h"
 #include "naim/control/auth/installation_grants.h"
@@ -223,7 +224,7 @@ void TestInstallationGrants() {
 
 void TestInvitesAndRecovery() {
   Fixture fixture;
-  RegistrationInvites invites(fixture.store);
+  RegistrationInvites invites(fixture.store, naim::test::kDefaultSettings.control.links);
   UserAccounts users(fixture.store);
   const auto refused = [&](const std::string& token, const std::string& name,
                            ServiceOutcome outcome, const std::string& status) {
@@ -246,7 +247,7 @@ void TestInvitesAndRecovery() {
          "a revoked invite is revoked again");
   refused(unused.token, "other", ServiceOutcome::NotFound, "not_found");
 
-  const auto recovery = users.InviteToRecover(reader, fixture.actor);
+  const auto recovery = users.InviteToRecover(reader, fixture.actor, invites);
   const auto token = recovery.payload.at("invite").at("token").get<std::string>();
   const auto account = invites.Open(token, "other");
   Expect(account->username == "reader" && account->recovered_user_id == reader.id,
@@ -256,7 +257,8 @@ void TestInvitesAndRecovery() {
              !invites.Accept(*account),
          "a disabled user is recovered");
   refused(token, "", ServiceOutcome::Conflict, "conflict");
-  ExpectStatus(users.InviteToRecover(*fixture.store.LoadUserById(reader.id), fixture.actor),
+  ExpectStatus(users.InviteToRecover(*fixture.store.LoadUserById(reader.id), fixture.actor,
+                                     invites),
                ServiceOutcome::Conflict, "user_disabled");
 }
 

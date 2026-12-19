@@ -11,9 +11,10 @@ namespace naim::controller {
 
 using nlohmann::json;
 
-DelegatedTasks::DelegatedTasks(const std::string& database, const LocalController& controller)
+DelegatedTasks::DelegatedTasks(const std::string& database, const LocalController& controller,
+                               const TelemetryLiveStore& telemetry)
     : profiles_(database),
-      executor_(database, profiles_, controller),
+      executor_(database, profiles_, controller, telemetry),
       tasks_(database + ".delegation",
              {[this](const std::string& operation) { return executor_.Capabilities(operation); },
               [this](const json&, const json& capability,

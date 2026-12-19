@@ -4,6 +4,7 @@
 
 namespace naim::hostd {
 
+struct NodeAgentSettings;
 class IHttpHostdBackendSupport;
 class IHostdBackendFactory;
 class HostdBackendFactory;
@@ -24,7 +25,8 @@ class HostdServiceComponentFactory final {
   std::unique_ptr<HostdAssignmentService> CreateAssignmentService(
       const IHostdBackendFactory& backend_factory,
       const IHostdAssignmentSupport& support,
-      const HostdObservationService& observation_service) const;
+      const HostdObservationService& observation_service,
+      const NodeAgentSettings& settings) const;
   std::unique_ptr<HostdCli> CreateCli(
       const HostdAssignmentService& assignment_service,
       const HostdObservationService& observation_service) const;

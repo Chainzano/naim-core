@@ -20,7 +20,8 @@ constexpr int kSkillsRuntimeSyncTimeoutMs = 5000;
 
 void SyncSkillsRuntimeAfterDesiredStateApply(
     const std::string& db_path,
-    const naim::DesiredState& desired_state) {
+    const naim::DesiredState& desired_state,
+    const ControllerNodeNames& nodes) {
   if (!desired_state.skills.has_value() || !desired_state.skills->enabled) {
     return;
   }
@@ -30,7 +31,7 @@ void SyncSkillsRuntimeAfterDesiredStateApply(
   if (!plane.has_value() || plane->applied_generation <= 0 || plane->state != "running") {
     return;
   }
-  const auto target = PlaneSkillsTargetResolver::ResolvePlaneLocalTarget(desired_state);
+  const auto target = PlaneSkillsTargetResolver::ResolvePlaneLocalTarget(desired_state, nodes);
   if (!target.has_value()) {
     return;
   }
@@ -57,12 +58,13 @@ void SyncSkillsRuntimeAfterDesiredStateApply(
 
 }  // namespace
 
-PlaneMutationService::PlaneMutationService(Deps deps) : deps_(std::move(deps)) {}
+PlaneMutationService::PlaneMutationService(Deps deps, const ControllerNodeNames& nodes)
+    : deps_(std::move(deps)), nodes_(nodes) {}
 
 void PlaneMutationService::SyncSkillsRuntime(const std::string& db_path,
                                              const naim::DesiredState& desired_state) const {
   if (deps_.enable_runtime_sync_after_apply) {
-    SyncSkillsRuntimeAfterDesiredStateApply(db_path, desired_state);
+    SyncSkillsRuntimeAfterDesiredStateApply(db_path, desired_state, nodes_);
   }
 }
 
@@ -99,7 +101,7 @@ ControllerActionResult PlaneMutationService::ExecuteUpsertPlaneStateAction(
           return members_result;
         }
         if (deps_.enable_runtime_sync_after_apply) {
-          SyncSkillsRuntimeAfterDesiredStateApply(db_path, desired_state);
+          SyncSkillsRuntimeAfterDesiredStateApply(db_path, desired_state, nodes_);
         }
         return result;
       });

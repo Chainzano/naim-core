@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cstdlib>
 #include <vector>
 
 namespace naim::controller {
@@ -14,32 +13,6 @@ namespace {
 bool IsVllmTurboQuantKvCacheDtype(const std::string& value) {
   return value == "turboquant_3bit_nc" || value == "turboquant_4bit_nc" ||
          value == "turboquant_k3v4_nc" || value == "turboquant_k8v4";
-}
-
-std::string TrimCopy(const std::string& value) {
-  const auto first = std::find_if_not(
-      value.begin(), value.end(), [](unsigned char character) {
-        return std::isspace(character) != 0;
-      });
-  const auto last = std::find_if_not(
-      value.rbegin(), value.rend(), [](unsigned char character) {
-        return std::isspace(character) != 0;
-      }).base();
-  return first < last ? std::string(first, last) : std::string{};
-}
-
-bool IsSafeDirectRuntimeHost(const std::string& host) {
-  if (host.empty() || host == "0.0.0.0" || host == "::" ||
-      host == "127.0.0.1" || host == "localhost" || host == "::1") {
-    return false;
-  }
-  return host.find("://") == std::string::npos &&
-         host.find(':') == std::string::npos &&
-         host.find('/') == std::string::npos &&
-         host.find('\\') == std::string::npos &&
-         std::none_of(host.begin(), host.end(), [](unsigned char character) {
-           return std::isspace(character) != 0 || std::iscntrl(character) != 0;
-         });
 }
 
 }  // namespace
@@ -100,42 +73,6 @@ InteractionRuntimeSupportService::ResolvePlaneLocalInteractionTarget(
   target.port = published->host_port;
   target.raw = "http://" + target.host + ":" + std::to_string(target.port);
   return target;
-}
-
-std::optional<std::string>
-InteractionRuntimeSupportService::ResolveConfiguredDirectRuntimeHost(
-    const std::string& node_name) const {
-  if (node_name.empty()) {
-    return std::nullopt;
-  }
-  const char* configured =
-      std::getenv("NAIM_CONTROLLER_DIRECT_RUNTIME_ROUTES");
-  if (configured == nullptr || *configured == '\0') {
-    return std::nullopt;
-  }
-
-  const std::string routes(configured);
-  std::size_t offset = 0;
-  while (offset <= routes.size()) {
-    const std::size_t separator = routes.find(',', offset);
-    const std::string entry = TrimCopy(routes.substr(
-        offset,
-        separator == std::string::npos ? std::string::npos
-                                       : separator - offset));
-    const std::size_t assignment = entry.find('=');
-    if (assignment != std::string::npos &&
-        TrimCopy(entry.substr(0, assignment)) == node_name) {
-      const std::string host = TrimCopy(entry.substr(assignment + 1));
-      return IsSafeDirectRuntimeHost(host)
-                 ? std::optional<std::string>(host)
-                 : std::nullopt;
-    }
-    if (separator == std::string::npos) {
-      break;
-    }
-    offset = separator + 1;
-  }
-  return std::nullopt;
 }
 
 std::optional<std::string> InteractionRuntimeSupportService::FindInferInstanceName(

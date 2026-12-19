@@ -86,8 +86,10 @@ std::filesystem::path ResolveHostdSelfUpdateComposeFile(
 
 }  // namespace
 
-HostdAppAssignmentSupport::HostdAppAssignmentSupport(const std::string_view program)
+HostdAppAssignmentSupport::HostdAppAssignmentSupport(const std::string_view program,
+                                                     const NodeAgentSettings& settings)
     : program_(program),
+      settings_(settings),
       path_support_(),
       runtime_telemetry_support_(),
       local_state_path_support_(),
@@ -108,15 +110,18 @@ HostdAppAssignmentSupport::HostdAppAssignmentSupport(const std::string_view prog
           file_support_),
       post_deploy_support_(command_support_),
       reporting_support_(),
+      runtime_http_proxy_(settings.knowledge_token_file),
       model_library_transfer_support_(
           command_support_,
           file_support_,
-          reporting_support_),
+          reporting_support_,
+          settings.hugging_face),
       bootstrap_model_support_factory_(
           path_support_,
           command_support_,
           file_support_,
-          reporting_support_),
+          reporting_support_,
+          settings.hugging_face),
       bootstrap_model_support_(bootstrap_model_support_factory_.Create()),
       display_support_(path_support_),
       apply_support_(
@@ -126,7 +131,8 @@ HostdAppAssignmentSupport::HostdAppAssignmentSupport(const std::string_view prog
           post_deploy_support_,
           local_state_repository_,
           local_runtime_state_support_,
-          bootstrap_model_support_),
+          bootstrap_model_support_,
+          settings.compose),
       observation_support_() {}
 
 nlohmann::json HostdAppAssignmentSupport::TrimManagedDisks(
@@ -301,7 +307,7 @@ bool HostdAppAssignmentSupport::DownloadModelLibraryArtifacts(
     if (transport != naim::kHuggingFaceHttpTransport &&
         naim::BuildHuggingFaceDownloadPlan(source_urls[index], target_paths[index])
             .has_value() &&
-        naim::FindHuggingFaceCli().has_value()) {
+        naim::FindHuggingFaceCli(settings_.hugging_face).has_value()) {
       aggregate_total = std::nullopt;
       break;
     }
@@ -2014,14 +2020,13 @@ void HostdAppAssignmentSupport::ApplyKnowledgeVaultService(
 
   const std::string docker = command_support_.ResolvedDockerCommand();
   const naim::security::OperatorServiceTokenReader token_reader;
-  const auto service_token_file = token_reader.KnowledgeFileFromEnvironment();
-  (void)token_reader.Read(service_token_file);
-  const auto container_logging = naim::ResolveContainerLoggingConfig();
+  (void)token_reader.Knowledge(settings_.knowledge_token_file);
+  const auto container_logging = naim::ResolveContainerLoggingConfig(settings_.compose.logging, {});
   const std::string run_command =
       knowledge_vault_command_support_.BuildRunCommand(
           command_support_, docker, container_name, endpoint_host, port,
           service_root.string(), service_id, node_name,
-          service_token_file.string(), image,
+          settings_.knowledge_token_file, image,
           payload.value("rocksdb_max_open_files", std::string("256")),
           container_logging.driver, container_logging.max_size,
           container_logging.max_file, container_logging.compress,

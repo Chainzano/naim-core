@@ -3,6 +3,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "default_settings.h"
 #include "naim/api/http/controller_http_route_handlers.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
@@ -16,7 +17,7 @@ std::optional<HttpResponse> TrainingRouteTestClient::Send(const std::string& db_
                                                           const std::string& artifacts_root,
                                                           HttpRequest request) const {
   request.headers["cookie"] = "naim.sid=" + AdministratorSession(db_path);
-  return TrainingHttpRouteHandler(training_).TryHandle(
+  return TrainingHttpRouteHandler(training_, naim::test::kDefaultSettings).TryHandle(
       db_path, artifacts_root, RoutedRequest(request));
 }
 

@@ -7,12 +7,14 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/api/settings/control_node_settings.h"
 #include "naim/control/auth/audit_actor.h"
 #include "naim/control/auth/auth_payload_service.h"
 #include "naim/control/auth/auth_pending_flows.h"
 #include "naim/control/auth/auth_support_service.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
+#include "naim/http/public_address.h"
 
 #include "naim/state/models.h"
 #include "naim/state/sqlite_store.h"
@@ -21,9 +23,11 @@ namespace naim::controller {
 
 class AuthHttpSupport final {
  public:
-  explicit AuthHttpSupport(AuthSupportService& auth_support);
+  AuthHttpSupport(AuthSupportService& auth_support, const ControlNodeSettings& settings);
 
   AuthSupportService& auth_support() const { return auth_support_; }
+  const PublicLinks& links() const { return links_; }
+  const PublicAddress& address() const { return address_; }
 
   HttpResponse BuildJsonResponse(
       int status_code,
@@ -50,7 +54,7 @@ class AuthHttpSupport final {
   // false: a browser page of another origin sent the request, or a POST without
   // a JSON content type.
   bool IsSameOriginRequest(const HttpRequest& request) const;
-  std::string ResolveWebAuthnRpName() const;
+  const std::string& ResolveWebAuthnRpName() const { return address_.WebAuthnRpName(); }
   nlohmann::json RunWebAuthnHelper(
       const std::string& action,
       const nlohmann::json& payload) const;
@@ -113,7 +117,7 @@ class AuthHttpSupport final {
   std::string resolve_webauthn_origin(const HttpRequest& request) const {
     return ResolveWebAuthnOrigin(request);
   }
-  std::string resolve_webauthn_rp_name() const {
+  const std::string& resolve_webauthn_rp_name() const {
     return ResolveWebAuthnRpName();
   }
   nlohmann::json run_webauthn_helper(
@@ -160,6 +164,8 @@ class AuthHttpSupport final {
 
  private:
   AuthSupportService& auth_support_;
+  const PublicLinks& links_;
+  PublicAddress address_;
   naim::controller::AuthPayloadService auth_payload_service_;
 };
 

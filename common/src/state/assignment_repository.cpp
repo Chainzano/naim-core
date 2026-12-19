@@ -1,5 +1,6 @@
 #include "naim/state/assignment_repository.h"
 
+#include "naim/state/retention_repository.h"
 #include "naim/state/sqlite_statement.h"
 
 #include <algorithm>
@@ -27,20 +28,6 @@ void Exec(sqlite3* db, const std::string& sql) {
     const std::string message = error_message == nullptr ? "unknown sqlite error" : error_message;
     sqlite3_free(error_message);
     throw std::runtime_error("sqlite exec failed: " + message);
-  }
-}
-
-int ProxyAssignmentRetentionCapacity() {
-  constexpr int kDefaultCapacity = 10000;
-  constexpr int kMinimumCapacity = 100;
-  const char* raw = std::getenv("NAIM_PROXY_ASSIGNMENT_RETENTION_CAPACITY");
-  if (raw == nullptr || *raw == '\0') {
-    return kDefaultCapacity;
-  }
-  try {
-    return std::max(kMinimumCapacity, std::stoi(raw));
-  } catch (...) {
-    return kDefaultCapacity;
   }
 }
 
@@ -437,7 +424,7 @@ bool AssignmentRepository::TransitionClaimedHostAssignment(
         "   AND updated_at < datetime('now', '-1 day')"
         " ORDER BY id DESC LIMIT ?2 OFFSET ?1"
         ");");
-    prune.BindInt(1, ProxyAssignmentRetentionCapacity());
+    prune.BindInt64(1, RetentionRepository(db_).Load().proxy_assignments);
     prune.BindInt(2, kProxyAssignmentPruneBatchSize);
     prune.StepDone();
     // The newest row of each node has its generation and last receipt.

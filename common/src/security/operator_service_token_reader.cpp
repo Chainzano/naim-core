@@ -1,7 +1,6 @@
 #include "naim/security/operator_service_token_reader.h"
 
 #include <cerrno>
-#include <cstdlib>
 #include <stdexcept>
 
 #include <openssl/crypto.h>
@@ -68,17 +67,11 @@ std::string OperatorServiceTokenReader::Read(const std::filesystem::path& path) 
 #endif
 }
 
-std::filesystem::path OperatorServiceTokenReader::KnowledgeFileFromEnvironment()
-    const {
-  const char* path = std::getenv("NAIM_KNOWLEDGE_SERVICE_TOKEN_FILE");
-  if (path == nullptr || *path == '\0') {
+std::string OperatorServiceTokenReader::Knowledge(const std::filesystem::path& token_file) const {
+  if (token_file.empty()) {
     throw std::runtime_error("A Knowledge Vault service token file is required");
   }
-  return path;
-}
-
-std::string OperatorServiceTokenReader::KnowledgeFromEnvironment() const {
-  return Read(KnowledgeFileFromEnvironment());
+  return Read(token_file);
 }
 
 std::string OperatorServiceTokenReader::VoiceForPlane(std::string_view plane) const {

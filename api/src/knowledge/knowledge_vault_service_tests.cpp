@@ -8,6 +8,7 @@
 #include <utility>
 #include <sqlite3.h>
 
+#include "default_settings.h"
 #include "naim/api/knowledge/knowledge_vault_http_reply.h"
 #include "naim/api/knowledge/knowledge_vault_http_service.h"
 #include "naim/api/knowledge/knowledge_vault_request_reader.h"
@@ -199,8 +200,9 @@ void TestApplyUsesLoopbackEndpointByDefault() {
   request.headers["Content-Type"] = "application/json";
   request.body = R"({"service_id":"kv_default","node_name":"store01"})";
 
-  const auto response =
-      ToResponse(naim::controller::KnowledgeVaultService{}.ApplyService(db_path, Body(request)));
+  const auto response = ToResponse(
+      naim::controller::KnowledgeVaultService{naim::test::kDefaultSettings.control}.ApplyService(
+          db_path, Body(request)));
   Expect(response.status_code == 202, "knowledge vault apply should be queued");
 
   const auto record =
@@ -232,8 +234,9 @@ void TestApplyPrivateEndpointHosts() {
   request.headers["Content-Type"] = "application/json";
   request.body =
       R"({"service_id":"kv_default","node_name":"store01","endpoint_host":"10.102.0.4","additional_endpoint_hosts":["10.101.23.2"]})";
-  const auto response =
-      ToResponse(naim::controller::KnowledgeVaultService{}.ApplyService(db_path, Body(request)));
+  const auto response = ToResponse(
+      naim::controller::KnowledgeVaultService{naim::test::kDefaultSettings.control}.ApplyService(
+          db_path, Body(request)));
   Expect(response.status_code == 202, "private WireGuard endpoint should be queued");
   const auto record = naim::controller::KnowledgeVaultServiceRepository{}.LoadService(
       db_path, "kv_default");
@@ -245,8 +248,9 @@ void TestApplyPrivateEndpointHosts() {
   SeedStorageHost(rejected_db, "store01", "192.0.2.10", "/srv/store01");
   request.body =
       R"({"service_id":"kv_default","node_name":"store01","additional_endpoint_hosts":["203.0.113.10"]})";
-  const auto rejected =
-      ToResponse(naim::controller::KnowledgeVaultService{}.ApplyService(rejected_db, Body(request)));
+  const auto rejected = ToResponse(
+      naim::controller::KnowledgeVaultService{naim::test::kDefaultSettings.control}.ApplyService(
+          rejected_db, Body(request)));
   Expect(rejected.status_code == 400 &&
              !naim::controller::KnowledgeVaultServiceRepository{}
                   .LoadService(rejected_db, "kv_default").has_value(),
@@ -264,8 +268,9 @@ void TestApplyKeepsPinnedImage() {
   request.method = "POST";
   request.path = "/api/v1/knowledge-vault/apply";
   request.body = R"({"service_id":"kv_default","node_name":"store01","endpoint_host":"10.102.0.4"})";
-  const auto response =
-      ToResponse(naim::controller::KnowledgeVaultService{}.ApplyService(db_path, Body(request)));
+  const auto response = ToResponse(
+      naim::controller::KnowledgeVaultService{naim::test::kDefaultSettings.control}.ApplyService(
+          db_path, Body(request)));
   Expect(response.status_code == 202, "route update should be queued");
   const auto current = naim::controller::KnowledgeVaultServiceRepository{}.LoadService(
       db_path, "kv_default");
@@ -280,13 +285,15 @@ void TestReadOnlyArchiveRequiresLoopback() {
   request.method = "POST";
   request.path = "/api/v1/knowledge-vault/apply";
   request.body = R"({"service_id":"kv_archive","node_name":"store01","read_only":true,"endpoint_host":"10.102.0.4"})";
-  const auto network_response =
-      ToResponse(naim::controller::KnowledgeVaultService{}.ApplyService(db_path, Body(request)));
+  const auto network_response = ToResponse(
+      naim::controller::KnowledgeVaultService{naim::test::kDefaultSettings.control}.ApplyService(
+          db_path, Body(request)));
   Expect(network_response.status_code == 400,
          "read-only archive must not publish a direct network listener");
   request.body = R"({"service_id":"kv_archive","node_name":"store01","read_only":true,"additional_endpoint_hosts":["10.101.23.2"]})";
-  const auto extra_response =
-      ToResponse(naim::controller::KnowledgeVaultService{}.ApplyService(db_path, Body(request)));
+  const auto extra_response = ToResponse(
+      naim::controller::KnowledgeVaultService{naim::test::kDefaultSettings.control}.ApplyService(
+          db_path, Body(request)));
   Expect(extra_response.status_code == 400,
          "read-only archive must not publish an extra network listener");
   Expect(!naim::controller::KnowledgeVaultServiceRepository{}
@@ -307,8 +314,9 @@ void TestApplyRejectsUnverifiedRelocation() {
   request.path = "/api/v1/knowledge-vault/apply";
   request.headers["Content-Type"] = "application/json";
   request.body = R"({"service_id":"kv_default","node_name":"storage2"})";
-  const auto response =
-      ToResponse(naim::controller::KnowledgeVaultService{}.ApplyService(db_path, Body(request)));
+  const auto response = ToResponse(
+      naim::controller::KnowledgeVaultService{naim::test::kDefaultSettings.control}.ApplyService(
+          db_path, Body(request)));
   Expect(response.status_code == 409, "relocation without migration proof must be blocked");
   const auto record = naim::controller::KnowledgeVaultServiceRepository{}.LoadService(
       db_path, "kv_default");
@@ -352,11 +360,8 @@ void TestEnsureServiceForKnowledgeDesiredState() {
       "/srv/naim-storage");
 
   auto desired_state = BuildKnowledgePlaneState();
-  const auto result =
-      naim::controller::KnowledgeVaultService{}.EnsureServiceForDesiredState(
-          db_path,
-          desired_state,
-          "test");
+  const auto result = naim::controller::KnowledgeVaultService{naim::test::kDefaultSettings.control}
+                          .EnsureServiceForDesiredState(db_path, desired_state, "test");
   Expect(result.value("status", std::string{}) == "queued", "ensure should queue missing service");
   Expect(
       result.value("service_id", std::string{}) == "kv_default",
@@ -369,10 +374,8 @@ void TestEnsureServiceForKnowledgeDesiredState() {
   Expect(CountAssignments(db_path) == 1, "ensure should enqueue one assignment");
 
   const auto second_result =
-      naim::controller::KnowledgeVaultService{}.EnsureServiceForDesiredState(
-          db_path,
-          desired_state,
-          "test");
+      naim::controller::KnowledgeVaultService{naim::test::kDefaultSettings.control}
+          .EnsureServiceForDesiredState(db_path, desired_state, "test");
   Expect(
       second_result.value("status", std::string{}) == "exists",
       "second ensure should reuse existing service");
@@ -383,10 +386,8 @@ void TestEnsureServiceReportsMissingStorageWithoutThrowing() {
   const std::string db_path = MakeTempDbPath("ensure-missing-storage");
 
   const auto result =
-      naim::controller::KnowledgeVaultService{}.EnsureServiceForDesiredState(
-          db_path,
-          BuildKnowledgePlaneState(),
-          "test");
+      naim::controller::KnowledgeVaultService{naim::test::kDefaultSettings.control}
+          .EnsureServiceForDesiredState(db_path, BuildKnowledgePlaneState(), "test");
   Expect(
       result.value("status", std::string{}) == "unavailable",
       "ensure should report unavailable when no storage node is ready");
@@ -403,10 +404,8 @@ void TestEnsureServiceIgnoresExpiredStorageHost() {
       false);
 
   const auto result =
-      naim::controller::KnowledgeVaultService{}.EnsureServiceForDesiredState(
-          db_path,
-          BuildKnowledgePlaneState(),
-          "test");
+      naim::controller::KnowledgeVaultService{naim::test::kDefaultSettings.control}
+          .EnsureServiceForDesiredState(db_path, BuildKnowledgePlaneState(), "test");
   Expect(
       result.value("status", std::string{}) == "unavailable",
       "ensure should ignore storage hosts with stale hostd sessions");
@@ -424,10 +423,8 @@ void TestEnsureServiceRequiresStorageRole() {
   SeedWorkerHost(db_path, "worker1", "/srv/naim-worker");
 
   const auto result =
-      naim::controller::KnowledgeVaultService{}.EnsureServiceForDesiredState(
-          db_path,
-          BuildKnowledgePlaneState(),
-          "test");
+      naim::controller::KnowledgeVaultService{naim::test::kDefaultSettings.control}
+          .EnsureServiceForDesiredState(db_path, BuildKnowledgePlaneState(), "test");
   Expect(result.value("status", std::string{}) == "unavailable",
          "unselected Worker must not become a Knowledge Vault owner");
   Expect(CountAssignments(db_path) == 0,
@@ -444,7 +441,7 @@ void TestEnsureServiceUsesStorageEnabledWorker() {
   host->storage_role_enabled = true;
   store.UpsertRegisteredHost(*host);
 
-  const auto result = naim::controller::KnowledgeVaultService{}
+  const auto result = naim::controller::KnowledgeVaultService{naim::test::kDefaultSettings.control}
                           .EnsureServiceForDesiredState(db_path, BuildKnowledgePlaneState(), "test");
   Expect(result.value("status", std::string{}) == "queued" &&
              result.value("node_name", std::string{}) == "worker1",
@@ -466,10 +463,8 @@ void TestEnsureServiceKeepsUnavailableStorageOwner() {
   SeedApplyAssignment(db_path, naim::HostAssignmentStatus::Pending);
 
   const auto result =
-      naim::controller::KnowledgeVaultService{}.EnsureServiceForDesiredState(
-          db_path,
-          BuildKnowledgePlaneState(),
-          "test");
+      naim::controller::KnowledgeVaultService{naim::test::kDefaultSettings.control}
+          .EnsureServiceForDesiredState(db_path, BuildKnowledgePlaneState(), "test");
   Expect(result.value("status", std::string{}) == "unavailable",
          "existing unavailable service should require explicit recovery");
   Expect(result.value("node_name", std::string{}) == "store01",
@@ -509,7 +504,7 @@ void TestStatusUsesSelectedVault() {
   record.lineage_id = "lineage-test";
   record.head_event_hash = "hash-test";
   repository.UpsertService(db_path, record);
-  naim::controller::KnowledgeVaultHttpService service;
+  naim::controller::KnowledgeVaultHttpService service(naim::test::kDefaultSettings.control);
   HttpRequest request;
   request.method = "GET";
   request.path = "/api/v1/knowledge-vault/status";
@@ -535,7 +530,9 @@ void TestStatusUsesApplyStateWhileApplyIsPending() {
       BuildServiceRecord());
   SeedApplyAssignment(db_path, naim::HostAssignmentStatus::Pending);
 
-  const auto status = naim::controller::KnowledgeVaultService{}.BuildStatus(db_path);
+  const auto status =
+      naim::controller::KnowledgeVaultService{naim::test::kDefaultSettings.control}.BuildStatus(
+          db_path);
   Expect(status.value("status", std::string{}) == "starting", "status should remain starting");
   Expect(status.contains("apply_assignment"), "status should expose apply assignment");
   Expect(CountAssignments(db_path) == 1, "pending apply should not enqueue extra requests");
@@ -556,7 +553,9 @@ void TestStatusReportsApplyFailureWithoutExtraRequests() {
       naim::HostAssignmentStatus::Failed,
       "failed to pull knowledge vault image");
 
-  const auto status = naim::controller::KnowledgeVaultService{}.BuildStatus(db_path);
+  const auto status =
+      naim::controller::KnowledgeVaultService{naim::test::kDefaultSettings.control}.BuildStatus(
+          db_path);
   Expect(status.value("status", std::string{}) == "failed", "failed apply should surface failed");
   Expect(
       status.value("runtime_error", std::string{}).find("failed to pull") != std::string::npos,
@@ -575,7 +574,9 @@ void TestReadyStatusUsesCacheWithoutExtraRequests() {
       db_path,
       BuildReadyServiceRecord());
 
-  const auto status = naim::controller::KnowledgeVaultService{}.BuildStatus(db_path);
+  const auto status =
+      naim::controller::KnowledgeVaultService{naim::test::kDefaultSettings.control}.BuildStatus(
+          db_path);
   Expect(status.value("status", std::string{}) == "ready", "ready status should remain ready");
   Expect(
       status.value("schema_version", std::string{}) == "knowledge.v1",
@@ -594,7 +595,9 @@ void TestReadyStatusRefreshesIncompleteLineageMetadata() {
   record.latest_event_sequence = 42;
   naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(db_path, record);
 
-  const auto status = naim::controller::KnowledgeVaultService{}.BuildStatus(db_path);
+  const auto status =
+      naim::controller::KnowledgeVaultService{naim::test::kDefaultSettings.control}.BuildStatus(
+          db_path);
   Expect(
       status.contains("runtime_error"),
       "a non-empty Vault without lineage metadata should attempt a live refresh");
@@ -618,7 +621,9 @@ void TestReadyStatusExpiresAndFailsClosed() {
          "failed to expire cached Knowledge Vault status");
   sqlite3_close(db);
 
-  const auto status = naim::controller::KnowledgeVaultService{}.BuildStatus(db_path);
+  const auto status =
+      naim::controller::KnowledgeVaultService{naim::test::kDefaultSettings.control}.BuildStatus(
+          db_path);
   Expect(status.value("status", std::string{}) == "unavailable" &&
              status.contains("runtime_error"),
          "expired ready status must fail closed when the runtime is unreachable");
@@ -638,7 +643,7 @@ void TestApplyResultGivesTheFinalStatus() {
   auto record = BuildServiceRecord();
   record.status = "starting";
   repository.UpsertService(db_path, record);
-  const naim::controller::KnowledgeVaultService service;
+  const naim::controller::KnowledgeVaultService service(naim::test::kDefaultSettings.control);
   naim::HostAssignment assignment;
   assignment.node_name = record.node_name;
   assignment.assignment_type = "knowledge-vault-apply";
@@ -674,7 +679,9 @@ void TestStatusReportsUnavailableWhenHostdIsStale() {
       db_path,
       "runtime-http-proxy:knowledge-vault:kv_default:old-request");
 
-  const auto status = naim::controller::KnowledgeVaultService{}.BuildStatus(db_path);
+  const auto status =
+      naim::controller::KnowledgeVaultService{naim::test::kDefaultSettings.control}.BuildStatus(
+          db_path);
   Expect(
       status.value("status", std::string{}) == "unavailable",
       "stale hostd should surface unavailable status instead of cached ready");
@@ -705,11 +712,11 @@ void TestProxyFailsFastWhenHostdIsStale() {
   request.body = R"({"query":"alpha"})";
 
   const auto response =
-      naim::controller::KnowledgeVaultService{}.ProxyServiceRequest(
-          db_path,
-          naim::controller::KnowledgeVaultRequestReader::From(request),
-          "/v1/search",
-          1).runtime.AsAnswer();
+      naim::controller::KnowledgeVaultService{naim::test::kDefaultSettings.control}
+          .ProxyServiceRequest(db_path,
+                               naim::controller::KnowledgeVaultRequestReader::From(request),
+                               "/v1/search", 1)
+          .runtime.AsAnswer();
   const auto payload = nlohmann::json::parse(response.body);
   Expect(response.status_code == 503, "stale hostd proxy should fail fast with 503");
   Expect(
@@ -738,11 +745,11 @@ void TestProxyTimeoutSupersedesQueuedAssignment() {
   request.body = R"({"plane_id":"plane-a","query":"alpha"})";
 
   const auto response =
-      naim::controller::KnowledgeVaultService{}.ProxyServiceRequest(
-          db_path,
-          naim::controller::KnowledgeVaultRequestReader::From(request),
-          "/v1/context",
-          1).runtime.AsAnswer();
+      naim::controller::KnowledgeVaultService{naim::test::kDefaultSettings.control}
+          .ProxyServiceRequest(db_path,
+                               naim::controller::KnowledgeVaultRequestReader::From(request),
+                               "/v1/context", 1)
+          .runtime.AsAnswer();
   Expect(response.status_code == 504,
          "an unclaimed remote proxy should return a bounded timeout");
   Expect(
@@ -808,7 +815,7 @@ void TestMaintenanceSkipsMissingDefaultWithoutSelectingPlaneVault() {
   auto record = BuildServiceRecord();
   record.service_id = "kv_company";
   naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(db_path, record);
-  const naim::controller::KnowledgeVaultService service;
+  const naim::controller::KnowledgeVaultService service(naim::test::kDefaultSettings.control);
   for (const auto& result : {service.RecalculationUsageIndexs(db_path),
                                service.CleanUnusageData(db_path)}) {
     const auto response = result.AsAnswer();
@@ -824,7 +831,7 @@ void TestMaintenanceReportsUnavailableConfiguredDefault() {
   SeedStorageHost(db_path, "store01", "10.0.0.12", "/srv/naim-storage", false);
   naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(
       db_path, BuildReadyServiceRecord());
-  const naim::controller::KnowledgeVaultService service;
+  const naim::controller::KnowledgeVaultService service(naim::test::kDefaultSettings.control);
   for (const auto& result : {service.RecalculationUsageIndexs(db_path),
                                service.CleanUnusageData(db_path)}) {
     const auto response = result.AsAnswer();
@@ -845,8 +852,7 @@ void TestPlaneScopedStatusUsesSelectedVault() {
   request.method = "GET";
   request.path = "/api/v1/planes/knowledge-plane/knowledge-vault/status";
   request.query_params["service_id"] = "kv_default";
-  naim::controller::KnowledgeVaultHttpService http{
-      naim::controller::KnowledgeVaultService{}};
+  naim::controller::KnowledgeVaultHttpService http(naim::test::kDefaultSettings.control);
   const auto response = http.HandlePlaneRequest(
       db_path, naim::controller::RoutedRequest(request), desired_state,
       desired_state.plane_name);
@@ -1108,11 +1114,12 @@ void TestProxyRejectsUnknownSelectedService() {
   request.query_params["service_id"] = "kv_missing";
   request.headers["Content-Type"] = "application/json";
   request.body = R"({"query":"probe"})";
-  const auto response = naim::controller::KnowledgeVaultService{}.ProxyServiceRequest(
-      db_path,
-      naim::controller::KnowledgeVaultRequestReader::From(request),
-      "/v1/search",
-      1).runtime.AsAnswer();
+  const auto response =
+      naim::controller::KnowledgeVaultService{naim::test::kDefaultSettings.control}
+          .ProxyServiceRequest(db_path,
+                               naim::controller::KnowledgeVaultRequestReader::From(request),
+                               "/v1/search", 1)
+          .runtime.AsAnswer();
   const auto payload = nlohmann::json::parse(response.body);
   Expect(response.status_code == 404, "unknown selected knowledge service must fail closed");
   Expect(
@@ -1144,8 +1151,9 @@ void TestElectionChoosesNewestVerifiedLineageCandidate() {
             {"checkpoint_hashes", {{"4", "hash-4"}}}},
        })},
   }.dump();
-  const auto response =
-      ToResponse(naim::controller::KnowledgeVaultService{}.ElectService(db_path, Body(request)));
+  const auto response = ToResponse(
+      naim::controller::KnowledgeVaultService{naim::test::kDefaultSettings.control}.ElectService(
+          db_path, Body(request)));
   Expect(response.status_code == 202, "verified election should queue selected candidate");
   const auto payload = nlohmann::json::parse(response.body);
   Expect(payload.value("node_name", "") == "storage2" &&
@@ -1188,8 +1196,9 @@ void TestElectionKeepsExistingPrivateRoute() {
                           {"head_event_hash", "hash-8"}},
                      })},
   }.dump();
-  const auto response =
-      ToResponse(naim::controller::KnowledgeVaultService{}.ElectService(db_path, Body(request)));
+  const auto response = ToResponse(
+      naim::controller::KnowledgeVaultService{naim::test::kDefaultSettings.control}.ElectService(
+          db_path, Body(request)));
   Expect(response.status_code == 202, "existing Vault election should queue an assignment");
   const auto record =
       naim::controller::KnowledgeVaultServiceRepository{}.LoadService(db_path, "kv_sentinel");
@@ -1219,8 +1228,9 @@ void TestElectionRejectsSplitBrain() {
             {"head_event_hash", "hash-b"}},
        })},
   }.dump();
-  const auto response =
-      ToResponse(naim::controller::KnowledgeVaultService{}.ElectService(db_path, Body(request)));
+  const auto response = ToResponse(
+      naim::controller::KnowledgeVaultService{naim::test::kDefaultSettings.control}.ElectService(
+          db_path, Body(request)));
   Expect(response.status_code == 409, "different lineages must not be selected automatically");
   Expect(nlohmann::json::parse(response.body).value("status", "") == "selection_required",
          "split brain should require explicit operator selection");
@@ -1233,7 +1243,8 @@ void TestAttachExternalVaultRejectsLoopbackRoute() {
   request.path = "/api/v1/knowledge-vault/attach";
   request.body = R"({"service_id":"kv_default","endpoint_host":"127.0.0.1","port":18200})";
   const auto response =
-      ToResponse(naim::controller::KnowledgeVaultService{}.AttachExternalService(db_path, Body(request)));
+      ToResponse(naim::controller::KnowledgeVaultService{naim::test::kDefaultSettings.control}
+                     .AttachExternalService(db_path, Body(request)));
   Expect(response.status_code == 400,
          "external Knowledge Vault attachment must not bypass hostd through loopback");
   Expect(!naim::controller::KnowledgeVaultServiceRepository{}
@@ -1253,7 +1264,8 @@ void TestAttachCannotReplaceReadOnlyArchive() {
   request.path = "/api/v1/knowledge-vault/attach";
   request.body = R"({"service_id":"kv_sentinel_history","endpoint_host":"10.102.0.4","port":18201})";
   const auto response =
-      ToResponse(naim::controller::KnowledgeVaultService{}.AttachExternalService(db_path, Body(request)));
+      ToResponse(naim::controller::KnowledgeVaultService{naim::test::kDefaultSettings.control}
+                     .AttachExternalService(db_path, Body(request)));
   Expect(response.status_code == 409,
          "external attachment must not turn an archive service into a writable service");
 }

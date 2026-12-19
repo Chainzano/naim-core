@@ -1,4 +1,5 @@
 #include "naim/api/interaction/interaction_http_service.h"
+#include "default_settings.h"
 #include "naim/control/interaction/provided_context_policy.h"
 #include <array>
 #include <chrono>
@@ -1180,7 +1181,7 @@ void TestControllerProvidedStreamAcknowledgementBeforePublication() {
   naim::controller::DesiredStatePolicyService desired_policy;
   naim::controller::InteractionRuntimeSupportService interaction_support;
   InteractionHttpSupport support(runtime_support, desired_policy,
-                                 interaction_support);
+                                 interaction_support, naim::test::kDefaultSettings.control);
   InteractionHttpService controller(support);
   naim::controller::PlaneInteractionResolution response_resolution;
   response_resolution.desired_state = BuildDesiredState();

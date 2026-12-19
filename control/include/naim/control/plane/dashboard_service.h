@@ -11,6 +11,7 @@
 #include <nlohmann/json.hpp>
 
 #include "naim/control/scheduler/scheduler_view_service.h"
+#include "naim/control/settings/control_settings.h"
 
 #include "naim/planning/scheduling_policy.h"
 #include "naim/runtime/runtime_status.h"
@@ -102,7 +103,7 @@ class DashboardService {
         parse_gpu_telemetry;
   };
 
-  explicit DashboardService(Deps deps);
+  DashboardService(Deps deps, const ControlSettings& settings);
 
   nlohmann::json BuildPayload(
       const std::string& db_path,
@@ -231,6 +232,7 @@ class DashboardService {
 
  private:
   Deps deps_;
+  const ControlSettings& settings_;
 };
 
 }  // namespace naim::controller

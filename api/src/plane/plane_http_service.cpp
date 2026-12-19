@@ -195,7 +195,7 @@ HttpResponse PlaneHttpService::HandleReflection(
     return naim::controller::KnowledgeVaultHttpReply::Payload(
         405, {{"error", "method_not_allowed"}});
   }
-  const naim::controller::VaultReflectionKnowledgeTransport knowledge;
+  const naim::controller::VaultReflectionKnowledgeTransport knowledge(support_.settings());
   return naim::controller::KnowledgeVaultHttpReply::Of(
       naim::controller::PlaneReflectionService(knowledge).Handle(
           db_path, routed.Argument("id"),
@@ -206,7 +206,7 @@ HttpResponse PlaneHttpService::HandleOffice(
     const std::string &db_path, const std::string &,
     const RoutedRequest &routed) const {
   return naim::controller::PlaneOfficeHttpService::Handle(
-      db_path, routed.Argument("id"), routed.http(),
+      db_path, support_.settings().node_names, routed.Argument("id"), routed.http(),
       naim::controller::PlaneOfficeHttpService::PathSuffix(routed));
 }
 
@@ -394,7 +394,8 @@ HttpResponse PlaneHttpService::ChangeOffice(
     return support_.build_json_response(status, payload, {});
   };
   try {
-    const naim::controller::PlaneOfficeSettingsService service(support_.plane_mutation_service());
+    const naim::controller::PlaneOfficeSettingsService service(
+        support_.plane_mutation_service(), support_.settings().node_names);
     const auto result = (service.*change)(
         db_path, routed.Argument("id"),
         support_.resolve_artifacts_root(std::nullopt, default_artifacts_root),
@@ -531,7 +532,8 @@ HttpResponse PlaneHttpService::HandleWebGateway(
     const bool plane_runtime_ready =
         plane.has_value() && plane->state == "running";
     std::optional<std::string> webgateway_plane_state = plane_state;
-    const naim::controller::PlaneBrowsingService browsing_service;
+    const naim::controller::PlaneBrowsingService browsing_service(
+        support_.settings().node_names);
     if (path_suffix.empty() || path_suffix == "/" ||
         path_suffix == "/status") {
       if (request.method != "GET") {
@@ -608,7 +610,7 @@ HttpResponse PlaneHttpService::HandleVoiceListener(
     const bool plane_runtime_ready =
         plane.has_value() && plane->state == "running";
     std::optional<std::string> voice_plane_state = plane_state;
-    const naim::controller::PlaneVoiceService voice_service;
+    const naim::controller::PlaneVoiceService voice_service(support_.settings().node_names);
     if (path_suffix.empty() || path_suffix == "/" ||
         path_suffix == "/status") {
       if (request.method != "GET") {
@@ -703,7 +705,8 @@ HttpResponse PlaneHttpService::HandleVoiceMaker(
                           : std::nullopt;
     const bool plane_runtime_ready =
         plane.has_value() && plane->state == "running";
-    const naim::controller::PlaneVoiceMakerService voice_service;
+    const naim::controller::PlaneVoiceMakerService voice_service(
+        support_.settings().node_names);
     if (path_suffix.empty() || path_suffix == "/" ||
         path_suffix == "/status") {
       if (request.method != "GET") {
@@ -805,7 +808,7 @@ HttpResponse PlaneHttpService::HandleApp(
     if (upstream_headers.empty()) {
       upstream_headers.emplace_back("Content-Type", "application/json");
     }
-    const auto proxied = naim::controller::PlaneAppService().Send(
+    const auto proxied = naim::controller::PlaneAppService(support_.settings().node_names).Send(
         db_path, *desired_state, app_name, request.method, path_suffix,
         request.body, upstream_headers);
     if (!proxied.has_value()) {

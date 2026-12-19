@@ -93,6 +93,7 @@ int mcp_module_tests();
 int operation_registry_tests();
 int route_table_tests();
 int contracts_file_tests();
+int control_node_settings_loader_tests();
 int control_node_tests();
 int client_connections_tests();
 int controller_http_server_tests();
@@ -179,7 +180,7 @@ int plane_state_changes_tests();
 int plane_office_settings_tests();
 int plane_restart_tests();
 int plane_schema_tests();
-int public_link_tests();
+int public_links_tests();
 int plane_service_tokens_tests();
 int account_services_tests();
 int sign_in_services_tests();
@@ -276,7 +277,7 @@ int main(int argc, char** argv) {
         {"plane_office_settings_tests", plane_office_settings_tests},
         {"plane_restart_tests", plane_restart_tests},
         {"plane_schema_tests", plane_schema_tests},
-        {"public_link_tests", public_link_tests},
+        {"public_links_tests", public_links_tests},
         {"plane_service_tokens_tests", plane_service_tokens_tests},
         {"account_services_tests", account_services_tests},
         {"sign_in_services_tests", sign_in_services_tests},
@@ -355,6 +356,7 @@ int main(int argc, char** argv) {
         {"operation_registry_tests", operation_registry_tests},
         {"route_table_tests", route_table_tests},
         {"contracts_file_tests", contracts_file_tests},
+        {"control_node_settings_loader_tests", control_node_settings_loader_tests},
         {"control_node_tests", control_node_tests},
         {"client_connections_tests", client_connections_tests},
         {"controller_http_server_tests", controller_http_server_tests},
@@ -561,7 +563,7 @@ int main(int argc, char** argv) {
     model_deletion_http_tests();
     plane_restart_tests();
     plane_schema_tests();
-    public_link_tests();
+    public_links_tests();
     plane_service_tokens_tests();
     account_services_tests();
     sign_in_services_tests();
@@ -674,6 +676,7 @@ int main(int argc, char** argv) {
     operation_registry_tests();
     route_table_tests();
     contracts_file_tests();
+    control_node_settings_loader_tests();
     control_node_tests();
     client_connections_tests();
     controller_http_server_tests();

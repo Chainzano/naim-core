@@ -11,6 +11,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "default_settings.h"
 #include "naim/api/host/hostd_http_service.h"
 #include "naim/api/host/hostd_http_support.h"
 #include "naim/control/host/hostd_session_store.h"
@@ -212,7 +213,9 @@ void TestLongPollResponseUsesOriginalSessionToken() {
     store.UpsertRegisteredHost(host);
   }
 
-  HostdHttpService service{HostdHttpSupport(TestEventSink())};
+  naim::controller::TelemetryLiveStore telemetry;
+  HostdHttpService service{
+      HostdHttpSupport(TestEventSink(), naim::test::kDefaultSettings.control, telemetry)};
   const std::string stale_timestamp = std::to_string(
     std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()) - 300);
   const auto stale_response = Send(
@@ -302,7 +305,9 @@ void TestIndependentWorkerClientSessions() {
   host.onboarding_state = "completed";
   host.public_key_base64 = keys.public_key_base64;
   store.UpsertRegisteredHost(host);
-  HostdHttpService service{HostdHttpSupport(TestEventSink())};
+  naim::controller::TelemetryLiveStore telemetry;
+  HostdHttpService service{
+      HostdHttpSupport(TestEventSink(), naim::test::kDefaultSettings.control, telemetry)};
   const auto first = OpenSession(service, db, "buildhost", keys.private_key_base64,
                                  "control", false, true, std::string(32, 'a'));
   const auto second =
@@ -430,7 +435,9 @@ void TestObservationUpdatesStoredStorageRoot() {
   host.public_key_base64 = keys.public_key_base64;
   host.capabilities_json = json{{"storage_root", "/srv/previous"}}.dump();
   store.UpsertRegisteredHost(host);
-  HostdHttpService service{HostdHttpSupport(TestEventSink())};
+  naim::controller::TelemetryLiveStore telemetry;
+  HostdHttpService service{
+      HostdHttpSupport(TestEventSink(), naim::test::kDefaultSettings.control, telemetry)};
   const auto token = OpenSession(service, db_path, node, keys.private_key_base64, "test");
   naim::DiskTelemetrySnapshot disks;
   disks.source = "test";
@@ -487,7 +494,9 @@ void TestObservationAppliesDeclaredRoles() {
   host.execution_mode = "mixed";
   host.public_key_base64 = keys.public_key_base64;
   store.UpsertRegisteredHost(host);
-  HostdHttpService service{HostdHttpSupport(TestEventSink())};
+  naim::controller::TelemetryLiveStore telemetry;
+  HostdHttpService service{
+      HostdHttpSupport(TestEventSink(), naim::test::kDefaultSettings.control, telemetry)};
   const auto token = OpenSession(service, db_path, node, keys.private_key_base64, "test");
   naim::DiskTelemetrySnapshot disks;
   naim::DiskTelemetryRecord disk;
@@ -558,7 +567,9 @@ void TestObservationPersistsTrainingProtocols() {
   host.session_state = "disconnected";
   host.public_key_base64 = keys.public_key_base64;
   store.UpsertRegisteredHost(host);
-  HostdHttpService service{HostdHttpSupport(TestEventSink())};
+  naim::controller::TelemetryLiveStore telemetry;
+  HostdHttpService service{
+      HostdHttpSupport(TestEventSink(), naim::test::kDefaultSettings.control, telemetry)};
   const auto token =
       OpenSession(service, db_path, node, keys.private_key_base64, "test");
   std::uint64_t sequence = 0;
@@ -652,7 +663,9 @@ void TestTrainingUploadRequiresBoundEncryptedSession() {
   host.capabilities_json = json{{"storage_root", (fs::path(db).parent_path() / "storage").string()},
                                 {"runtime_capabilities", {{"training_upload", 1}}}}.dump();
   store.UpsertRegisteredHost(host);
-  HostdHttpService service{HostdHttpSupport(TestEventSink())};
+  naim::controller::TelemetryLiveStore telemetry;
+  HostdHttpService service{
+      HostdHttpSupport(TestEventSink(), naim::test::kDefaultSettings.control, telemetry)};
   const auto token = OpenSession(service, db, "store01", keys.private_key_base64, "upload check");
   json upload;
   {
@@ -692,7 +705,9 @@ void TestTrainingBudgetRequiresClaimedBoundEncryptedSession() {
   host.onboarding_state = "completed";
   host.public_key_base64 = keys.public_key_base64;
   store.UpsertRegisteredHost(host);
-  HostdHttpService service{HostdHttpSupport(TestEventSink())};
+  naim::controller::TelemetryLiveStore telemetry;
+  HostdHttpService service{
+      HostdHttpSupport(TestEventSink(), naim::test::kDefaultSettings.control, telemetry)};
   const auto token = OpenSession(service, db, host.node_name,
                                  keys.private_key_base64, "GPU lease test");
   naim::controller::TrainingBudgetLedger ledger(db);
@@ -833,7 +848,9 @@ void TestStorageRelativeTransferTicket() {
   source.node_name = "store01";
   source.storage_role_enabled = true;
   store.UpsertRegisteredHost(source);
-  HostdHttpService service{HostdHttpSupport(TestEventSink())};
+  naim::controller::TelemetryLiveStore telemetry;
+  HostdHttpService service{
+      HostdHttpSupport(TestEventSink(), naim::test::kDefaultSettings.control, telemetry)};
   const auto token =
       OpenSession(service, db, host.node_name, keys.private_key_base64,
                   "relative file fixture");
@@ -904,7 +921,9 @@ void TestImageTransferTicket() {
   auto source = host;
   source.node_name = "gpu01";
   store.UpsertRegisteredHost(source);
-  HostdHttpService service{HostdHttpSupport(TestEventSink())};
+  naim::controller::TelemetryLiveStore telemetry;
+  HostdHttpService service{
+      HostdHttpSupport(TestEventSink(), naim::test::kDefaultSettings.control, telemetry)};
   const auto token =
       OpenSession(service, db, host.node_name, keys.private_key_base64, "image requester");
   OpenSession(service, db, source.node_name, keys.private_key_base64, "image source");
@@ -1025,7 +1044,9 @@ void TestEmptyFileUploadTicket() {
   link.observer_node_name = "store01";
   link.peer_node_name = "uploader";
   store.UpsertHostPeerLink(link);
-  HostdHttpService service{HostdHttpSupport(TestEventSink())};
+  naim::controller::TelemetryLiveStore telemetry;
+  HostdHttpService service{
+      HostdHttpSupport(TestEventSink(), naim::test::kDefaultSettings.control, telemetry)};
   const auto token = OpenSession(service, db, "uploader",
                                  keys.private_key_base64, "empty file fixture");
   const std::string path = "/api/v1/hostd/file-upload-tickets";
@@ -1215,7 +1236,9 @@ void TestModelDownloadStopIsKept() {
   host.onboarding_state = "completed";
   host.public_key_base64 = keys.public_key_base64;
   store.UpsertRegisteredHost(host);
-  HostdHttpService service{HostdHttpSupport(TestEventSink())};
+  naim::controller::TelemetryLiveStore telemetry;
+  HostdHttpService service{
+      HostdHttpSupport(TestEventSink(), naim::test::kDefaultSettings.control, telemetry)};
   const auto token = OpenSession(service, db, host.node_name,
                                  keys.private_key_base64, "download fixture");
   naim::ModelLibraryDownloadJobRecord job;
@@ -1277,7 +1300,9 @@ void TestModelDeletionJob() {
   host.onboarding_state = "completed";
   host.public_key_base64 = keys.public_key_base64;
   store.UpsertRegisteredHost(host);
-  HostdHttpService service{HostdHttpSupport(TestEventSink())};
+  naim::controller::TelemetryLiveStore telemetry;
+  HostdHttpService service{
+      HostdHttpSupport(TestEventSink(), naim::test::kDefaultSettings.control, telemetry)};
   const auto token = OpenSession(service, db, host.node_name,
                                  keys.private_key_base64, "deletion fixture");
   std::uint64_t sequence = 0;
@@ -1374,7 +1399,9 @@ void TestVaultApplyResult() {
   vault.node_name = host.node_name;
   vault.status = "starting";
   repository.UpsertService(db, vault);
-  HostdHttpService service{HostdHttpSupport(TestEventSink())};
+  naim::controller::TelemetryLiveStore telemetry;
+  HostdHttpService service{
+      HostdHttpSupport(TestEventSink(), naim::test::kDefaultSettings.control, telemetry)};
   const auto token = OpenSession(service, db, host.node_name, keys.private_key_base64, "vault");
   std::uint64_t sequence = 0;
   const auto claim = [&] {

@@ -8,6 +8,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "default_settings.h"
 #include "naim/control/office/plane_office_settings_service.h"
 #include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/sqlite_store.h"
@@ -121,7 +122,7 @@ class Fixture {
       }
     };
     deps.enable_runtime_sync_after_apply = false;
-    return PlaneMutationService(std::move(deps));
+    return PlaneMutationService(std::move(deps), naim::test::kDefaultSettings.control.node_names);
   }
   HttpResponse Roles() {
     ++role_requests;

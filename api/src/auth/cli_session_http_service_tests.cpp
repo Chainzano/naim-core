@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -33,8 +34,7 @@ class Fixture final {
       : folder_(std::filesystem::temp_directory_path() /
                 ("naim-cli-session-" + naim::ComputeSha256Hex(naim::RandomTokenBase64(9)))),
         store((std::filesystem::create_directories(folder_), Database())),
-        service_(AuthHttpSupport(auth)) {
-    setenv("NAIM_WEBAUTHN_ORIGIN", "https://naim.Example.com:8443", 1);
+        service_(std::make_unique<AuthHttpService>(AuthHttpSupport(auth, settings_))) {
     store.Initialize();
     admin = store.CreateBootstrapAdmin("owner").id;
     browser = auth.CreateControllerSession(store, admin, "web");
@@ -42,11 +42,14 @@ class Fixture final {
     AddKey();
   }
   ~Fixture() {
-    unsetenv("NAIM_WEBAUTHN_ORIGIN");
     std::error_code ignored;
     std::filesystem::remove_all(folder_, ignored);
   }
 
+  void RemovePublicAddress() {
+    settings_.sign_in.origin.clear();
+    service_ = std::make_unique<AuthHttpService>(AuthHttpSupport(auth, settings_));
+  }
   void AddKey() {
     const auto added = Call("POST", "/api/v1/auth/ssh-keys", browser,
                             {{"label", "laptop"}, {"public_key", Read(Key() + ".pub")}});
@@ -69,7 +72,7 @@ class Fixture final {
     }
     request.body = body.is_null() ? "" : body.dump();
     const auto response =
-        service_.HandleRequest(Database(), naim::controller::RoutedRequest(request));
+        service_->HandleRequest(Database(), naim::controller::RoutedRequest(request));
     Expect(response.has_value(), path + " has no handler");
     return *response;
   }
@@ -132,7 +135,9 @@ class Fixture final {
   std::string forwarded_for;
 
  private:
-  AuthHttpService service_;
+  naim::controller::ControlNodeSettings settings_{
+      .sign_in = {.origin = "https://naim.Example.com:8443"}};
+  std::unique_ptr<AuthHttpService> service_;
 };
 
 void TestSignIn() {
@@ -185,7 +190,7 @@ void TestRefusals() {
   const json body{{"username", "owner"}, {"fingerprint", fixture.fingerprint}};
   fixture.host = "other.example.com";
   Expect(refuse(body).status_code == 403, "the message can have the name of another server");
-  unsetenv("NAIM_WEBAUTHN_ORIGIN");
+  fixture.RemovePublicAddress();
   fixture.host = "naim.example.com";
   Expect(refuse(body).status_code == 403, "an unknown name is accepted");
   for (const auto* local : {"localhost:18080", "127.0.0.1", "[::1]:18080"}) {

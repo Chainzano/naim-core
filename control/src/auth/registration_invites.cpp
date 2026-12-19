@@ -2,14 +2,14 @@
 
 #include "naim/control/auth/auth_payload_service.h"
 #include "naim/control/infra/controller_time_support.h"
-#include "naim/control/infra/public_link.h"
 #include "naim/security/crypto_utils.h"
 
 namespace naim::controller {
 
 using nlohmann::json;
 
-RegistrationInvites::RegistrationInvites(naim::ControllerStore& store) : store_(store) {}
+RegistrationInvites::RegistrationInvites(naim::ControllerStore& store, const PublicLinks& links)
+    : store_(store), links_(links) {}
 
 RegistrationInvites::NewInvite RegistrationInvites::Create(int creator_user_id,
                                                            int lifetime_seconds,
@@ -22,10 +22,10 @@ RegistrationInvites::NewInvite RegistrationInvites::Create(int creator_user_id,
   return invite;
 }
 
-json RegistrationInvites::Payload(const NewInvite& invite) {
+json RegistrationInvites::Payload(const NewInvite& invite) const {
   auto payload = AuthPayloadService().BuildInvitePayload(invite.record);
   payload["token"] = invite.token;
-  payload["registration_url"] = PublicLink("NAIM_INVITE_PATH", invite.token);
+  payload["registration_url"] = links_.Invite(invite.token);
   return payload;
 }
 

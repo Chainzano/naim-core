@@ -92,7 +92,7 @@ bool PlaneBrowsingService::IsEnabled(const DesiredState& desired_state) const {
 std::optional<ControllerEndpointTarget> PlaneBrowsingService::ResolveTarget(
     const DesiredState& desired_state) const {
   const auto* browsing = FindBrowsingInstance(desired_state);
-  return browsing == nullptr ? std::nullopt : PlaneInstanceTarget::Of(*browsing);
+  return browsing == nullptr ? std::nullopt : PlaneInstanceTarget::Of(*browsing, nodes_);
 }
 
 nlohmann::json PlaneBrowsingService::BuildStatusPayload(

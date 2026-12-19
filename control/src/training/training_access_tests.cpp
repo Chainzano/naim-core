@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "default_settings.h"
 #include "naim/control/training/training_credential_service.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
@@ -79,7 +80,8 @@ int training_access_tests() {
                ServiceOutcome::Ok,
            "an administrator could not make an administrator change");
   }
-  const naim::controller::TrainingCredentialService credentials(db_path);
+  const naim::controller::TrainingCredentialService credentials(
+      db_path, naim::test::kDefaultSettings.control.hugging_face);
   Expect(credentials.List({}).outcome == ServiceOutcome::Unauthorized,
          "an internal caller listed credentials without an identity");
   Expect(credentials.List(Session("viewer")).outcome == ServiceOutcome::Forbidden,

@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 
+#include "naim/api/settings/control_node_settings.h"
 #include "naim/control/bundle/bundle_cli_service_interface.h"
 #include "naim/control/host/host_registry_service_interface.h"
 #include "naim/control/plane/plane_service_interface.h"
@@ -20,7 +21,8 @@ class ControllerComponentFactory;
 
 class ControllerCompositionRoot final : public IControllerServeService {
  public:
-  ControllerCompositionRoot(std::string db_path, std::string artifacts_root);
+  ControllerCompositionRoot(std::string db_path, std::string artifacts_root,
+                            ControlNodeSettings settings);
   ~ControllerCompositionRoot();
 
   ControllerCompositionRoot(const ControllerCompositionRoot&) = delete;
@@ -36,6 +38,7 @@ class ControllerCompositionRoot final : public IControllerServeService {
  ControllerCli BuildCli(const ControllerCommandLine& cli);
 
  private:
+  ControlNodeSettings settings_;
   std::unique_ptr<ControllerComponentFactory> factory_;
   std::string db_path_;
   std::string artifacts_root_;

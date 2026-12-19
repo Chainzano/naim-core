@@ -8,6 +8,7 @@
 #include <string>
 #include <thread>
 
+#include "default_settings.h"
 #include "naim/control/plane/plane_app_service.h"
 #include "naim/state/sqlite_store.h"
 #include "test_folder.h"
@@ -41,7 +42,8 @@ naim::DesiredState PlaneWithApp(const std::string& node_name, int port) {
 
 std::optional<RuntimeResult> Send(const std::string& db_path, const naim::DesiredState& state,
                                   const std::string& app, const std::string& path) {
-  return PlaneAppService().Send(db_path, state, app, "POST", path, "body",
+  return PlaneAppService(naim::test::kDefaultSettings.control.node_names)
+      .Send(db_path, state, app, "POST", path, "body",
                                 {{"Content-Type", "text/plain"}});
 }
 

@@ -50,6 +50,7 @@ int ServeControllerHttp(
     ReadModelHttpService &read_model_http_service,
     SchedulerHttpService &scheduler_http_service,
     IAssignmentOrchestrationService &assignment_orchestration_service,
+    const ControlNodeSettings &settings, TelemetryLiveStore &telemetry,
     std::stop_token stop) {
   // Move MCP keys into the access key table before the first request, so
   // the REST API accepts them too.
@@ -79,9 +80,9 @@ int ServeControllerHttp(
           }
         });
   };
-  std::jthread email_worker([db_path](std::stop_token stop) {
+  std::jthread email_worker([db_path, &settings](std::stop_token stop) {
     while (!stop.stop_requested()) {
-      try { EmailService(db_path).Pump(); }
+      try { EmailService(db_path, settings.control.mail, settings.control.links).Pump(); }
       catch (const std::exception&) { std::cerr << "Email notification worker unavailable\n"; }
       for (int step=0; step<20 && !stop.stop_requested(); ++step)
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -89,8 +90,8 @@ int ServeControllerHttp(
   });
   // Rollouts of the campus order desk: the next wave of each rollout that is
   // due goes to the offices of its planes.
-  std::jthread campus_rollout_worker([db_path](std::stop_token stop) {
-    const CampusPlaneOfficeClient offices(db_path);
+  std::jthread campus_rollout_worker([db_path, &settings](std::stop_token stop) {
+    const CampusPlaneOfficeClient offices(db_path, settings.control.node_names);
     while (!stop.stop_requested()) {
       try {
         CampusRolloutService rollouts(db_path, offices);
@@ -113,14 +114,15 @@ int ServeControllerHttp(
                    const naim::SkillAuthoringJobRecord& job,
                    const std::shared_ptr<SkillAuthoring>& authoring) {
         interaction_http_service.RunSkillAuthoringJob(db_path, job, authoring);
-      });
+      },
+      settings.control.skills.authoring_workers);
   skill_authoring_worker.Start();
   ControllerHealthService controller_health_service;
 
   std::vector<std::unique_ptr<IControllerHttpRouteHandler>> pre_auth_handlers;
   pre_auth_handlers.push_back(std::make_unique<AuthHttpRouteHandler>(auth_http_service));
-  pre_auth_handlers.push_back(std::make_unique<ReleaseRolloutHttpService>(auth_support));
-  pre_auth_handlers.push_back(std::make_unique<PlaneRenderingHttpService>(auth_support));
+  pre_auth_handlers.push_back(std::make_unique<ReleaseRolloutHttpService>(auth_support, settings));
+  pre_auth_handlers.push_back(std::make_unique<PlaneRenderingHttpService>(auth_support, settings));
   pre_auth_handlers.push_back(std::make_unique<HostdHttpRouteHandler>(hostd_http_service));
   pre_auth_handlers.push_back(std::make_unique<TrainingControllerExchangeRouteHandler>());
 
@@ -132,17 +134,19 @@ int ServeControllerHttp(
   post_auth_handlers.push_back(std::make_unique<BundleHttpRouteHandler>(bundle_http_service));
   post_auth_handlers.push_back(
       std::make_unique<ModelLibraryHttpRouteHandler>(model_library_http_service));
-  post_auth_handlers.push_back(std::make_unique<TrainingHttpRouteHandler>(training_service));
+  post_auth_handlers.push_back(
+      std::make_unique<TrainingHttpRouteHandler>(training_service, settings));
   post_auth_handlers.push_back(
       std::make_unique<KnowledgeVaultHttpRouteHandler>(knowledge_vault_http_service));
   post_auth_handlers.push_back(std::make_unique<PlaneHttpRouteHandler>(plane_http_service));
   post_auth_handlers.push_back(
       std::make_unique<SkillsFactoryHttpRouteHandler>(skills_factory_http_service));
   post_auth_handlers.push_back(std::make_unique<ReadModelHttpRouteHandler>(read_model_http_service));
-  post_auth_handlers.push_back(std::make_unique<CampusHttpService>());
+  post_auth_handlers.push_back(std::make_unique<CampusHttpService>(settings.control.node_names));
   post_auth_handlers.push_back(std::make_unique<SchedulerHttpRouteHandler>(scheduler_http_service));
 
-  const ControllerListenerPolicy listener_policy;
+  const ControllerListenerPolicy listener_policy(
+      settings.control.compose.controller_internal_host);
   const bool webgateway_routes_enabled =
       listener_policy.WebGatewayRoutesEnabledForListener(listen_host);
 
@@ -155,6 +159,7 @@ int ServeControllerHttp(
       controller_health_service,
       std::move(pre_auth_handlers),
       std::move(post_auth_handlers),
+      settings,
       {
           [&](int status_code,
               const json& payload,
@@ -204,20 +209,22 @@ int ServeControllerHttp(
       [&](SocketHandle client_fd, const std::string&, const HttpRequest& request) {
         router.StreamPlaneOffice(client_fd, request);
       },
-  });
+  }, telemetry);
 
   ControllerKnowledgeMaintenanceService knowledge_maintenance(
       db_path,
-      [db_path]() {
-        const auto response = KnowledgeVaultService{}.RecalculationUsageIndexs(db_path).AsAnswer();
+      [db_path, &settings]() {
+        const auto response =
+            KnowledgeVaultService(settings.control).RecalculationUsageIndexs(db_path).AsAnswer();
         if (response.status_code >= 400) {
           throw std::runtime_error(
               "usage-index recalculation returned HTTP " +
               std::to_string(response.status_code));
         }
       },
-      [db_path]() {
-        const auto response = KnowledgeVaultService{}.CleanUnusageData(db_path).AsAnswer();
+      [db_path, &settings]() {
+        const auto response =
+            KnowledgeVaultService(settings.control).CleanUnusageData(db_path).AsAnswer();
         if (response.status_code >= 400) {
           throw std::runtime_error(
               "unused-data cleanup returned HTTP " +
@@ -229,12 +236,13 @@ int ServeControllerHttp(
   std::cout << "controller_knowledge_maintenance="
             << (maintenance_owner ? "owner" : "follower") << '\n';
 
+  // The streams of the first requests start with the stored history.
+  telemetry.Configure(db_path, settings.control.telemetry);
   return server.Serve({
       db_path,
       artifacts_root,
       listen_host,
       listen_port,
-      true,
       listener_policy.AdditionalListenHosts(listen_host, internal_listen_host),
       start_training_worker,
   }, std::move(stop));
@@ -247,6 +255,8 @@ int ServeSkillsFactoryHttp(
     int listen_port,
     SkillsFactoryHttpService& skills_factory_http_service,
     std::stop_token stop) {
+  // This server has no telemetry streams.
+  TelemetryLiveStore telemetry;
   ControllerHttpServer server({
       [&](const HttpRequest& request) {
         const ControllerRequestContext::Scope scoped_request(request);
@@ -269,7 +279,7 @@ int ServeSkillsFactoryHttp(
       [](const naim::EventRecord&) { return json::object(); },
       [](){},  // connector service pull is not required
       {},      // no operator event streams
-  });
+  }, telemetry);
 
   return server.Serve({
       db_path,

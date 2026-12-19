@@ -92,7 +92,7 @@ int training_service_tests() {
   naim::ControllerStore store(db_path.string());
   store.Initialize();
   naim::controller::ControllerRequestSupport request_support;
-  naim::controller::TrainingService service(request_support);
+  naim::controller::TrainingService service(request_support, {});
   const naim::controller::TrainingRouteTestClient client(service);
 
   const auto presets_response =
@@ -498,7 +498,7 @@ int training_service_tests() {
   Expect(invoke("POST", "jobs", child).status_code == 409,
          "stopped parent must block future job submission");
   // New service/store instances read the persisted stop latch.
-  naim::controller::TrainingService restarted(request_support);
+  naim::controller::TrainingService restarted(request_support, {});
   auto durable =
       naim::controller::TrainingRouteTestClient(restarted).Send(db_path.string(), artifacts_root.string(),
                               GetRequest("/api/v1/training/runs/full-cycle"));

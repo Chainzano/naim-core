@@ -7,6 +7,7 @@
 #include "naim/control/delegation/executor_profiles.h"
 #include "naim/control/delegation/local_executor.h"
 #include "naim/control/delegation/task_delegation.h"
+#include "naim/control/telemetry/telemetry_live_store.h"
 
 namespace naim::controller {
 
@@ -15,7 +16,7 @@ namespace naim::controller {
 class TaskExecutor final {
  public:
   TaskExecutor(const std::string& database, const ExecutorProfiles& profiles,
-               const LocalController& controller);
+               const LocalController& controller, const TelemetryLiveStore& telemetry);
 
   // What this Controller can do now. An empty operation means all operations.
   nlohmann::json Capabilities(const std::string& operation) const;
@@ -38,6 +39,7 @@ class TaskExecutor final {
   static std::string DecodePcm(const nlohmann::json& body);
 
   std::string database_;
+  const TelemetryLiveStore& telemetry_;
   const ExecutorProfiles& profiles_;
   LocalExecutor local_;
 };

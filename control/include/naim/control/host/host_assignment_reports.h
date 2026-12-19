@@ -4,6 +4,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/control/settings/control_settings.h"
 #include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
@@ -14,7 +15,8 @@ namespace naim::controller {
 // lease of the assignment any more.
 class HostAssignmentReports final {
  public:
-  HostAssignmentReports(std::string db_path, naim::ControllerStore& store);
+  HostAssignmentReports(std::string db_path, naim::ControllerStore& store,
+                        const ControlSettings& settings);
 
   // `report` has the progress. With `control_poll` the node only asks if it may
   // continue, and with `lease_only` it only keeps the lease.
@@ -36,6 +38,7 @@ class HostAssignmentReports final {
 
   std::string db_path_;
   naim::ControllerStore& store_;
+  const ControlSettings& settings_;
 };
 
 }  // namespace naim::controller

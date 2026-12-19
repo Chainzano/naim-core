@@ -27,7 +27,7 @@ std::optional<HttpResponse> TrainingCredentialHttpService::TryHandle(
   if (action == nullptr) {
     return TrainingHttpReply::Message(405, "Use GET to list credentials or PUT to save a profile.");
   }
-  const TrainingCredentialService credentials(db_path);
+  const TrainingCredentialService credentials(db_path, hugging_face_);
   const auto caller = AuthRequestCredentials::From(request.http());
   if (*action == Action::kList) {
     return TrainingHttpReply::Of(credentials.List(caller));

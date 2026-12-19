@@ -204,7 +204,7 @@ int training_report_reuse_tests() {
   source.status = "failed";
   store.UpsertModelTrainingJob(source);
   ControllerRequestSupport support;
-  TrainingService service(support);
+  TrainingService service(support, {});
   const auto response = service.ReadRun(
       TrainingCaller::Component("training.report-reuse-tests"), store.db_path(), "cached-run");
   check(response.outcome == ServiceOutcome::Ok &&

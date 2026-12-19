@@ -763,7 +763,7 @@ AuthHttpService::HandleInviteLookup(const std::string &db_path,
   try {
     naim::ControllerStore store(db_path);
     store.Initialize();
-    const auto invite = RegistrationInvites(store).Read(token);
+    const auto invite = RegistrationInvites(store, support_.links()).Read(token);
     return support_.build_json_response(
         invite.has_value() ? 200 : 404,
         json{{"valid", invite.has_value()}, {"invite", invite.value_or(json(nullptr))}}, {});
@@ -785,7 +785,7 @@ AuthHttpService::HandleRegisterBegin(const std::string &db_path,
     store.Initialize();
     const std::string invite_token = body.value("invite_token", std::string{});
     const std::string username = support_.trim(body.value("username", std::string{}));
-    const auto account = RegistrationInvites(store).Open(invite_token, username);
+    const auto account = RegistrationInvites(store, support_.links()).Open(invite_token, username);
     if (!account.has_value()) {
       return Answer(account.error());
     }
@@ -860,7 +860,7 @@ AuthHttpService::HandleRegisterFinish(const std::string &db_path,
     }
     naim::ControllerStore store(db_path);
     store.Initialize();
-    const auto user = RegistrationInvites(store).Accept(
+    const auto user = RegistrationInvites(store, support_.links()).Accept(
         {flow->invite_token_hash, flow->username, flow->user_id});
     if (!user.has_value()) {
       return support_.build_json_response(
@@ -898,12 +898,12 @@ HttpResponse AuthHttpService::HandleInvites(const std::string &db_path,
     if (request.method == "GET") {
       // Only the token hash is stored, so the list has no registration links.
       return support_.build_json_response(
-          200, json{{"items", RegistrationInvites(store).List()}}, {});
+          200, json{{"items", RegistrationInvites(store, support_.links()).List()}}, {});
     }
     if (request.method == "POST") {
+      RegistrationInvites invites(store, support_.links());
       return support_.build_json_response(
-          200, json{{"invite", RegistrationInvites::Payload(
-                                RegistrationInvites(store).Create(admin->id))},
+          200, json{{"invite", invites.Payload(invites.Create(admin->id))},
                     {"token_visible_once", true}},
           {{"Cache-Control", "no-store"}});
     }
@@ -937,7 +937,7 @@ AuthHttpService::HandleInviteDelete(const std::string &db_path,
                {"message", "admin session is required"}},
           {{"Set-Cookie", support_.clear_session_cookie_header(request)}});
     }
-    return Answer(RegistrationInvites(store).Revoke(std::stoi(invite_id_text)));
+    return Answer(RegistrationInvites(store, support_.links()).Revoke(std::stoi(invite_id_text)));
   } catch (const std::exception &error) {
     return support_.build_json_response(500,
                                         json{{"status", "internal_error"},

@@ -88,8 +88,6 @@
 #include "naim/control/skills/plane_skill_catalog_service.h"
 #include "naim/control/skills/skills_factory_service.h"
 #include "naim/control/training/training_service.h"
-#include "naim/api/server/controller_scheduler_service_builder.h"
-#include "naim/api/server/controller_scheduler_service_factory.h"
 #include "naim/http/controller_http_server_support.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"

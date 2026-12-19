@@ -13,6 +13,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "default_settings.h"
 #include "naim/control/bundle/bundle_cli_service.h"
 #include "naim/control/infra/controller_print_service.h"
 #include "naim/control/infra/controller_runtime_support_service.h"
@@ -159,11 +160,13 @@ int bundle_cli_service_tests() {
   naim::controller::DesiredStatePolicyService desired_state_policy_service;
   naim::controller::PlaneRealizationService plane_realization_service(
     &runtime_support,
-    300);
+    300,
+    naim::test::kDefaultSettings.control.compose);
   naim::controller::BundleCliService bundle_cli_service(
     print_service,
     desired_state_policy_service,
     plane_realization_service,
+    naim::test::kDefaultSettings.control,
     runtime_support,
     artifacts_root.string(),
     300);

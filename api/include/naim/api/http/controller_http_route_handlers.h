@@ -14,6 +14,7 @@
 #include "naim/api/plane/plane_http_service.h"
 #include "naim/api/read_model/read_model_http_service.h"
 #include "naim/api/scheduler/scheduler_http_service.h"
+#include "naim/api/settings/control_node_settings.h"
 #include "naim/api/skills/skills_factory_http_service.h"
 #include "naim/control/training/training_service.h"
 
@@ -70,7 +71,7 @@ class ModelLibraryHttpRouteHandler final : public IControllerHttpRouteHandler {
 
 class TrainingHttpRouteHandler final : public IControllerHttpRouteHandler {
  public:
-  explicit TrainingHttpRouteHandler(TrainingService& service);
+  TrainingHttpRouteHandler(TrainingService& service, const ControlNodeSettings& settings);
   std::optional<HttpResponse> TryHandle(
       const std::string& db_path,
       const std::string& default_artifacts_root,
@@ -78,6 +79,7 @@ class TrainingHttpRouteHandler final : public IControllerHttpRouteHandler {
 
  private:
   TrainingService& service_;
+  const ControlNodeSettings& settings_;
 };
 
 class KnowledgeVaultHttpRouteHandler final : public IControllerHttpRouteHandler {

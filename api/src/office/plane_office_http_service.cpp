@@ -7,6 +7,7 @@
 namespace naim::controller {
 
 HttpResponse PlaneOfficeHttpService::Handle(const std::string& db_path,
+                                            const ControllerNodeNames& nodes,
                                             const std::string& plane_name,
                                             const HttpRequest& request,
                                             const std::string& path_suffix,
@@ -17,7 +18,7 @@ HttpResponse PlaneOfficeHttpService::Handle(const std::string& db_path,
   office_request.query = request.query_params;
   office_request.body = request.body;
   office_request.decided_by = decided_by;
-  return PlaneOfficeService().Proxy(db_path, plane_name, office_request).AsAnswer();
+  return PlaneOfficeService(nodes).Proxy(db_path, plane_name, office_request).AsAnswer();
 }
 
 std::string PlaneOfficeHttpService::PathSuffix(const RoutedRequest& request) {

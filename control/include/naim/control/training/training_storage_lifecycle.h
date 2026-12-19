@@ -1,4 +1,5 @@
 #pragma once
+#include "naim/control/settings/control_settings.h"
 #include "naim/state/sqlite_store.h"
 #include <functional>
 #include <nlohmann/json.hpp>
@@ -13,11 +14,13 @@ nlohmann::json TrainingStoragePolicy(ControllerStore &store,
 void QueueTrainingCacheTrim(ControllerStore &store, const std::string &node,
                             std::uint64_t target_free_bytes,
                             const nlohmann::json &keep_versions,
-                            const nlohmann::json &cache);
+                            const nlohmann::json &cache,
+                            const TrainingSettings &settings);
 void ValidateTrainingStoragePolicy(const nlohmann::json &policy);
 class TrainingStorageLifecycle {
 public:
-  explicit TrainingStorageLifecycle(ControllerStore &store) : store_(store) {}
+  TrainingStorageLifecycle(ControllerStore &store, TrainingSettings settings)
+      : store_(store), settings_(settings) {}
   nlohmann::json Preview(const nlohmann::json &run, int owner,
                          const std::string &key);
   // Only an explicit request can retry connection failures.
@@ -45,6 +48,7 @@ private:
   nlohmann::json OperatorChoice(const nlohmann::json &run,
                                 const std::string &job);
   ControllerStore &store_;
+  TrainingSettings settings_;
   std::function<void()> renew_;
 };
 } // namespace naim::controller

@@ -16,12 +16,11 @@
 namespace naim {
 
 std::unique_ptr<HuggingFaceAuthHeaderFile>
-HuggingFaceAuthHeaderFile::CreateIfTokenAvailable() {
-  const char* home = std::getenv("HF_HOME");
-  if (home == nullptr || *home == '\0') {
+HuggingFaceAuthHeaderFile::CreateIfTokenAvailable(const HuggingFaceSettings& settings) {
+  if (settings.home.empty()) {
     return nullptr;
   }
-  const auto token = ReadHuggingFaceToken();
+  const auto token = ReadHuggingFaceToken(settings);
   if (!token.has_value()) {
     return nullptr;
   }

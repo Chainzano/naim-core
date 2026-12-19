@@ -7,6 +7,7 @@
 #include <string>
 #include <utility>
 
+#include "default_settings.h"
 #include "naim/api/http/routed_request.h"
 #include "naim/control/auth/auth_support_service.h"
 #include "naim/http/controller_http_transport.h"
@@ -107,7 +108,7 @@ class AdministratorRouteFixture final {
   std::string db_path = (folder_ / "controller.sqlite").string();
   naim::ControllerStore store{(std::filesystem::create_directories(folder_), db_path)};
   AuthSupportService auth;
-  Service service{auth};
+  Service service{auth, naim::test::kDefaultSettings};
   int admin = 0;
   std::string admin_session;
   std::string user_session;

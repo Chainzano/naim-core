@@ -1,4 +1,5 @@
 #include "naim/control/notifications/email_service.h"
+#include "default_settings.h"
 #include "naim/control/notifications/mail.hpp"
 #include "naim/state/sqlite_statement.h"
 #include <chrono>
@@ -46,13 +47,16 @@ int email_notifications_tests() {
           "','Synthetic event','2026-10-15T12:00:00Z','test','','')";
       sql(query.c_str());
     };
+    const naim::controller::PublicLinks links{.url = "https://example.com/naim/",
+                                              .training_run_path = "/training?run={}"};
     int sent = 0;
     auto sender = [&](const auto &address, const auto &, const auto &) {
       Expect(address == "one@example.com", "wrong recipient");
       ++sent;
     };
     {
-      naim::controller::EmailService service(path.string());
+      naim::controller::EmailService service(path.string(),
+                                             naim::test::kDefaultSettings.control.mail, links);
       Expect(!service.Settings(2)["enabled"].get<bool>(),
              "new users must be unconfigured");
       service.Configure(1, {{"email", "one@example.com"}});
@@ -96,7 +100,8 @@ int email_notifications_tests() {
       sql("UPDATE notification_email_transport SET retry_at=0");
     }
     {
-      naim::controller::EmailService restarted(path.string());
+      naim::controller::EmailService restarted(path.string(),
+                                               naim::test::kDefaultSettings.control.mail, links);
       restarted.Pump(sender);
       Expect(sent == 3, "durable retry lost after restart");
       sql("UPDATE notification_email_delivery SET created_at=0 WHERE id LIKE "
@@ -107,7 +112,8 @@ int email_notifications_tests() {
       Expect(sent == 3, "deleted user received pending test");
     }
     {
-      naim::controller::EmailService service(path.string());
+      naim::controller::EmailService service(path.string(),
+                                             naim::test::kDefaultSettings.control.mail, links);
       service.Configure(2, {{"email", "two@example.com"}});
       event("failed", "critical");
       service.Pump([](const auto &, const auto &, const auto &) {
@@ -126,7 +132,8 @@ int email_notifications_tests() {
           "TEXT NOT NULL)");
       sql("UPDATE users SET role='training_operator' WHERE id=2");
       sql(R"(INSERT INTO model_training_runs VALUES('workflow-mail','{"notifications":{"enabled":true,"user_id":2,"events":["completed","failed"]}}'))");
-      naim::controller::EmailService service(path.string());
+      naim::controller::EmailService service(path.string(),
+                                             naim::test::kDefaultSettings.control.mail, links);
       service.Configure(2, {{"enabled", true},
                             {"severities", json::array({"error", "critical"})},
                             {"recoveries", false}});
@@ -146,12 +153,8 @@ int email_notifications_tests() {
                "wrong link to the training run");
         ++run_messages;
       };
-      setenv("NAIM_PUBLIC_URL", "https://example.com/naim/", 1);
-      setenv("NAIM_TRAINING_RUN_PATH", "/training?run={}", 1);
       service.Pump(deliver);
       service.Pump(deliver);
-      unsetenv("NAIM_PUBLIC_URL");
-      unsetenv("NAIM_TRAINING_RUN_PATH");
       Expect(run_messages == 1,
              "run completion was filtered or delivered twice");
       sql(R"(UPDATE model_training_runs SET payload_json='{"notifications":{"enabled":false,"user_id":2,"events":["completed","failed"]}}')");
@@ -164,7 +167,8 @@ int email_notifications_tests() {
     }
     {
       sql("INSERT INTO users VALUES(3,'admin')");
-      naim::controller::EmailService service(path.string());
+      naim::controller::EmailService service(path.string(),
+                                             naim::test::kDefaultSettings.control.mail, links);
       service.Configure(2, {{"enabled", false}});
       service.Configure(3, {{"email", "three@example.com"}});
       sql("INSERT INTO "
@@ -277,7 +281,8 @@ int email_notifications_tests() {
       sql("INSERT INTO "
           "event_log(category,event_type,severity,message,plane_name) "
           "VALUES('training','completed','info','Finished','digest-run')");
-      naim::controller::EmailService restarted(path.string());
+      naim::controller::EmailService restarted(path.string(),
+                                               naim::test::kDefaultSettings.control.mail, links);
       restarted.Pump(deliver);
       Expect(delivered == 6,
              "a new message or restart bypassed transport backoff");
@@ -290,7 +295,8 @@ int email_notifications_tests() {
       Expect(old_progress == 2,
              "completion did not supersede stale run progress");
       sql("DROP TABLE notification_email_transport");
-      naim::controller::EmailService migrated(path.string());
+      naim::controller::EmailService migrated(path.string(),
+                                              naim::test::kDefaultSettings.control.mail, links);
       migrated.Pump(deliver);
       Expect(delivered == 6,
              "migration discarded the existing sender retry deadline");

@@ -24,6 +24,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "default_settings.h"
 #include "naim/api/http/controller_http_route_handlers.h"
 #include "naim/api/http/controller_http_router.h"
 #include "naim/api/interaction/interaction_http_service.h"
@@ -61,10 +62,11 @@ class TrainingRouteRecorder final {
       : root_(root),
         db_path_((root / "controller.sqlite").string()),
         artifacts_root_((root / "artifacts").string()),
-        training_(request_support_),
-        interaction_(InteractionHttpSupport(runtime_, policy_, interaction_runtime_)),
-        router_(db_path_, artifacts_root_, false, auth_, interaction_, health_,
-                PreAuthHandlers(), PostAuthHandlers(training_), Deps()) {}
+        training_(request_support_, {}),
+        interaction_(InteractionHttpSupport(runtime_, policy_, interaction_runtime_,
+                                            naim::test::kDefaultSettings.control)),
+        router_(db_path_, artifacts_root_, false, auth_, interaction_, health_, PreAuthHandlers(),
+                PostAuthHandlers(training_), naim::test::kDefaultSettings, Deps()) {}
 
   void Seed() {
     naim::ControllerStore store(db_path_);
@@ -195,7 +197,8 @@ class TrainingRouteRecorder final {
   static std::vector<std::unique_ptr<naim::controller::IControllerHttpRouteHandler>>
   PostAuthHandlers(naim::controller::TrainingService& training) {
     std::vector<std::unique_ptr<naim::controller::IControllerHttpRouteHandler>> handlers;
-    handlers.push_back(std::make_unique<naim::controller::TrainingHttpRouteHandler>(training));
+    handlers.push_back(std::make_unique<naim::controller::TrainingHttpRouteHandler>(
+        training, naim::test::kDefaultSettings));
     return handlers;
   }
 

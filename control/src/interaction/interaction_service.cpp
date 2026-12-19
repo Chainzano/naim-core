@@ -16,7 +16,6 @@
 #include <nlohmann/json-schema.hpp>
 
 #include "naim/control/browsing/plane_browsing_service.h"
-#include "naim/control/infra/controller_local_node.h"
 #include "naim/control/interaction/interaction_completion_policy_support.h"
 #include "naim/control/interaction/interaction_model_identity_builder.h"
 #include "naim/control/interaction/interaction_reasoning_trace.h"
@@ -129,10 +128,6 @@ std::uint64_t LogStructuredOutputFailure(
 
 bool IsLoopbackRuntimeHost(const std::string& host) {
   return host == "127.0.0.1" || host == "localhost" || host == "::1";
-}
-
-bool IsControllerLocalNode(const std::string& node_name) {
-  return IsControllerLocalNodeName(node_name);
 }
 
 int ParseIntHeader(
@@ -3066,6 +3061,8 @@ InteractionStreamSegmentExecutor::ExecuteAttempt(
 }
 
 InteractionPlaneResolver::InteractionPlaneResolver(
+    const ControllerNodeNames& nodes,
+    const DirectRuntimeRoutes& direct_runtime,
     FindInferInstanceNameFn find_infer_instance_name,
     ParseInstanceRuntimeStatusesFn parse_instance_runtime_statuses,
     ObservationMatchesPlaneFn observation_matches_plane,
@@ -3076,7 +3073,9 @@ InteractionPlaneResolver::InteractionPlaneResolver(
     ProbeControllerTargetOkFn probe_controller_target_ok,
     DescribeUnsupportedControllerLocalRuntimeFn
         describe_unsupported_controller_local_runtime)
-    : find_infer_instance_name_(std::move(find_infer_instance_name)),
+    : nodes_(nodes),
+      direct_runtime_(direct_runtime),
+      find_infer_instance_name_(std::move(find_infer_instance_name)),
       parse_instance_runtime_statuses_(std::move(parse_instance_runtime_statuses)),
       observation_matches_plane_(std::move(observation_matches_plane)),
       build_plane_scoped_runtime_status_(std::move(build_plane_scoped_runtime_status)),
@@ -3200,7 +3199,7 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
   const bool llm_plane = desired_state->plane_mode == naim::PlaneMode::Llm;
   const bool running_plane =
       resolution.plane_record.has_value() && resolution.plane_record->state == "running";
-  const PlaneSkillsService skills_service;
+  const PlaneSkillsService skills_service(nodes_);
   const bool skills_enabled = skills_service.IsEnabled(*desired_state);
   const auto skills_target = skills_service.ResolveTarget(*desired_state);
   // Do not probe the skills runtime while resolving the interaction target.
@@ -3214,7 +3213,7 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
       [](const naim::InstanceSpec& instance) {
         return instance.role == naim::InstanceRole::Skills;
       });
-  const PlaneBrowsingService browsing_service;
+  const PlaneBrowsingService browsing_service(nodes_);
   const bool browsing_enabled = browsing_service.IsEnabled(*desired_state);
   const auto browsing_target = browsing_service.ResolveTarget(*desired_state);
   const bool browsing_ready =
@@ -3294,11 +3293,9 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
     resolution.target->node_name = route_node;
     resolution.target->direct_proxy_token =
         store.LoadOrCreatePlaneRuntimeToken(plane_name);
-    if (!IsControllerLocalNode(route_node) &&
+    if (!nodes_.Contains(route_node) &&
         IsLoopbackRuntimeHost(resolution.target->host)) {
-      const auto direct_runtime_host =
-          InteractionRuntimeSupportService{}
-              .ResolveConfiguredDirectRuntimeHost(route_node);
+      const auto direct_runtime_host = direct_runtime_.HostOf(route_node);
       if (direct_runtime_host.has_value()) {
         resolution.target->host = *direct_runtime_host;
         resolution.target->raw =

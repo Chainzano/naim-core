@@ -69,10 +69,12 @@ int InteractionErrorStatusCode(const InteractionValidationError &error) {
 
 PlaneInteractionHttpService::PlaneInteractionHttpService(
     std::string db_path, AuthSupportService &auth_support,
-    InteractionHttpService &interaction_service, BuildJsonResponseFn build_json_response)
+    InteractionHttpService &interaction_service, const ControlSettings &settings,
+    BuildJsonResponseFn build_json_response)
     : db_path_(std::move(db_path)),
       auth_support_(auth_support),
       interaction_service_(interaction_service),
+      settings_(settings),
       build_json_response_(std::move(build_json_response)) {}
 
 std::optional<HttpResponse> PlaneInteractionHttpService::TryHandle(
@@ -375,8 +377,9 @@ HttpResponse PlaneInteractionHttpService::HandleMemory(
                            {"scope_ids", json::array({principal->owner_kind})},
                            {"start_after", "blocks:" + (cursor.empty() ? id_prefix : cursor)},
                            {"limit", limit}}.dump();
-      auto response = KnowledgeVaultHttpReply::Of(KnowledgeVaultService{}.ProxyOwnerRequest(
-          db_path_, upstream, "/v1/search", 10000, {principal->owner_kind}));
+      auto response =
+          KnowledgeVaultHttpReply::Of(KnowledgeVaultService(settings_).ProxyOwnerRequest(
+              db_path_, upstream, "/v1/search", 10000, {principal->owner_kind}));
       if (response.status_code != 200) return response;
       const auto result = json::parse(response.body, nullptr, false);
       if (!result.is_object() || !result.value("results", json::array()).is_array()) {
@@ -472,7 +475,7 @@ HttpResponse PlaneInteractionHttpService::HandleMemory(
       upstream_path = "/v1/blocks/" + block_id;
       if (deleting) upstream.body = json{{"reason", "subject_memory_deleted"}}.dump();
     }
-    auto response = KnowledgeVaultHttpReply::Of(KnowledgeVaultService{}.ProxyOwnerRequest(
+    auto response = KnowledgeVaultHttpReply::Of(KnowledgeVaultService(settings_).ProxyOwnerRequest(
         db_path_, upstream, upstream_path, 10000, {principal->owner_kind}));
     if (searching && response.status_code == 200) {
       auto result = json::parse(response.body, nullptr, false);
@@ -1026,7 +1029,8 @@ HttpResponse PlaneInteractionHttpService::Complete(
           request.headers, request_context.owner_kind, request_id,
           request_context.managed_inference ? "managed" : "interaction",
           std::chrono::milliseconds(request_context.dispatch_timeout_ms),
-          [&] { return std::make_unique<PlaneOfficeTransport>(db_path_, plane_name); });
+          [&] { return std::make_unique<PlaneOfficeTransport>(db_path_, plane_name,
+                                                              settings_.node_names); });
     } catch (const OfficeTurnError &error) {
       return build_plane_error(error.status(), error.code(), error.what(),
                                error.retryable());

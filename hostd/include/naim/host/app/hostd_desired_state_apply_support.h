@@ -15,6 +15,7 @@
 #include "naim/host/app/hostd_post_deploy_support.h"
 #include "naim/host/backend/hostd_backend.h"
 #include "naim/host/cli/hostd_command_line.h"
+#include "naim/settings/compose_settings.h"
 #include "naim/state/models.h"
 
 namespace naim::hostd {
@@ -30,7 +31,8 @@ class HostdDesiredStateApplySupport final {
       const HostdPostDeploySupport& post_deploy_support,
       const HostdLocalStateRepository& local_state_repository,
       const HostdLocalRuntimeStateSupport& local_runtime_state_support,
-      const HostdBootstrapModelSupport& bootstrap_model_support);
+      const HostdBootstrapModelSupport& bootstrap_model_support,
+      const ComposeSettings& compose);
 
   void ApplyDesiredNodeState(
       const naim::DesiredState& desired_node_state,
@@ -58,9 +60,9 @@ class HostdDesiredStateApplySupport final {
       const naim::DesiredState& desired_node_state,
       const std::string& node_name);
   static bool NodeHasInferInstance(const naim::DesiredState& state);
-  static naim::NodeComposePlan RequireNodeComposePlan(
+  naim::NodeComposePlan RequireNodeComposePlan(
       const naim::DesiredState& state,
-      const std::string& node_name);
+      const std::string& node_name) const;
   static bool NodeUsesManagedRuntimeServices(
       const naim::DesiredState& desired_node_state,
       const std::string& node_name);
@@ -79,6 +81,7 @@ class HostdDesiredStateApplySupport final {
   const HostdLocalStateRepository& local_state_repository_;
   const HostdLocalRuntimeStateSupport& local_runtime_state_support_;
   const HostdBootstrapModelSupport& bootstrap_model_support_;
+  const ComposeSettings& compose_;
 };
 
 }  // namespace naim::hostd

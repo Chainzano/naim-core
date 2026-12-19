@@ -66,7 +66,7 @@ naim::HostTelemetryFrame MakeFrame(
 }
 
 void TestUpsertAndSnapshot() {
-  auto& store = naim::controller::TelemetryLiveStore::Instance();
+  naim::controller::TelemetryLiveStore store;
   Expect(store.Upsert(MakeFrame("node-a", "plane-a", 100)), "first frame should update");
   Expect(!store.Upsert(MakeFrame("node-a", "plane-a", 99)), "older frame should be ignored");
   Expect(store.Upsert(MakeFrame("node-a", "plane-a", 101)), "newer frame should update");
@@ -78,7 +78,8 @@ void TestUpsertAndSnapshot() {
 }
 
 void TestPlaneFilter() {
-  auto& store = naim::controller::TelemetryLiveStore::Instance();
+  naim::controller::TelemetryLiveStore store;
+  Expect(store.Upsert(MakeFrame("node-a", "plane-a", 100)), "plane-a frame should update");
   Expect(store.Upsert(MakeFrame("node-b", "plane-b", 200)), "plane-b frame should update");
 
   const auto plane_a = store.BuildSnapshot(std::string("plane-a"), 0);
@@ -92,7 +93,7 @@ void TestPlaneFilter() {
 }
 
 void TestCoherenceFieldsAndStaleProjection() {
-  auto& store = naim::controller::TelemetryLiveStore::Instance();
+  naim::controller::TelemetryLiveStore store;
   auto fresh = MakeFrame("node-coherent", "plane-coherent", CurrentMillis());
   fresh.ttl_ms = 60000;
   fresh.monotonic_ms = 1234;
@@ -191,7 +192,7 @@ void TestCoherenceFieldsAndStaleProjection() {
 }
 
 void TestBackpressureProjection() {
-  auto& store = naim::controller::TelemetryLiveStore::Instance();
+  naim::controller::TelemetryLiveStore store;
   for (std::uint64_t index = 0; index < 320; ++index) {
     Expect(
         store.Upsert(MakeFrame("node-backpressure", "plane-backpressure", 1000 + index)),
@@ -224,7 +225,7 @@ void TestBackpressureProjection() {
 }
 
 void TestPlaneAggregatesAndDownsampling() {
-  auto& store = naim::controller::TelemetryLiveStore::Instance();
+  naim::controller::TelemetryLiveStore store;
   const auto now = CurrentMillis();
   Expect(store.Upsert(MakeFrame("node-plane-agg-a", "plane-agg", now - 1000)), "agg a");
   Expect(store.Upsert(MakeFrame("node-plane-agg-b", "plane-agg", now - 500)), "agg b");
@@ -241,7 +242,7 @@ void TestPlaneAggregatesAndDownsampling() {
 }
 
 void TestMultiPlaneNodeTelemetryIsPlaneScoped() {
-  auto& store = naim::controller::TelemetryLiveStore::Instance();
+  naim::controller::TelemetryLiveStore store;
   store.ResetForTests();
   auto frame = MakeFrame("node-multi-plane", "", CurrentMillis());
   frame.ttl_ms = 60000;
@@ -311,7 +312,7 @@ void TestMultiPlaneNodeTelemetryIsPlaneScoped() {
 }
 
 void TestSqlitePersistenceReplayAndHealth() {
-  auto& store = naim::controller::TelemetryLiveStore::Instance();
+  naim::controller::TelemetryLiveStore store;
   const auto db_path =
       std::filesystem::temp_directory_path() /
       ("naim-telemetry-live-store-" + std::to_string(CurrentMillis()) + ".sqlite");
@@ -347,7 +348,7 @@ void TestSqlitePersistenceReplayAndHealth() {
 }
 
 void TestPersistenceRestoresOnlyHotHistoryPerNode() {
-  auto& store = naim::controller::TelemetryLiveStore::Instance();
+  naim::controller::TelemetryLiveStore store;
   const auto db_path =
       std::filesystem::temp_directory_path() /
       ("naim-telemetry-bounded-replay-" + std::to_string(CurrentMillis()) + ".sqlite");
@@ -386,7 +387,7 @@ void TestPersistenceRestoresOnlyHotHistoryPerNode() {
 }
 
 void TestFastFramePreservesSlowDiskTelemetry() {
-  auto& store = naim::controller::TelemetryLiveStore::Instance();
+  naim::controller::TelemetryLiveStore store;
   store.ResetForTests();
   const auto now = CurrentMillis();
   auto slow = MakeFrame("node-disk-sticky", "plane-disk-sticky", now);
@@ -446,7 +447,7 @@ void TestFastFramePreservesSlowDiskTelemetry() {
 }
 
 void TestConfigurableRetentionAndMetrics() {
-  auto& store = naim::controller::TelemetryLiveStore::Instance();
+  naim::controller::TelemetryLiveStore store;
   store.ResetForTests();
   naim::controller::TelemetryLiveStore::RetentionConfig retention;
   retention.hot_history_capacity = 3;
@@ -476,7 +477,7 @@ void TestConfigurableRetentionAndMetrics() {
 }
 
 void TestRecoveredTelemetryCountersDoNotDegradeHealth() {
-  auto& store = naim::controller::TelemetryLiveStore::Instance();
+  naim::controller::TelemetryLiveStore store;
   store.ResetForTests();
   naim::controller::TelemetryLiveStore::RetentionConfig retention;
   retention.hot_history_capacity = 3;
@@ -532,7 +533,7 @@ void TestRecoveredTelemetryCountersDoNotDegradeHealth() {
 }
 
 void TestQueueDelayBudgetTracksAdaptiveCadence() {
-  auto& store = naim::controller::TelemetryLiveStore::Instance();
+  naim::controller::TelemetryLiveStore store;
   store.ResetForTests();
   naim::controller::TelemetryLiveStore::RetentionConfig retention;
   naim::controller::TelemetryLiveStore::AlertThresholds thresholds;
@@ -585,7 +586,7 @@ void TestQueueDelayBudgetTracksAdaptiveCadence() {
 }
 
 void TestGpuUnavailableStorageNodeDoesNotDegradeHealth() {
-  auto& store = naim::controller::TelemetryLiveStore::Instance();
+  naim::controller::TelemetryLiveStore store;
   store.ResetForTests();
   const auto db_path =
       std::filesystem::temp_directory_path() /
@@ -653,7 +654,7 @@ void TestGpuUnavailableStorageNodeDoesNotDegradeHealth() {
 }
 
 void TestStreamMetricsAndOpenMetrics() {
-  auto& store = naim::controller::TelemetryLiveStore::Instance();
+  naim::controller::TelemetryLiveStore store;
   store.ResetForTests();
   const auto replay_db_path =
       (std::filesystem::temp_directory_path() /

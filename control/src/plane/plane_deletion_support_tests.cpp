@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "default_settings.h"
 #include "naim/control/host/host_assignment_reconciliation_service.h"
 #include "naim/control/plane/controller_state_service.h"
 #include "naim/control/plane/plane_deletion_support.h"
@@ -164,7 +165,8 @@ naim::controller::PlaneService BuildPlaneService(
   return naim::controller::PlaneService(
     db_path,
     std::move(state_presentation_support),
-    std::move(lifecycle_support));
+    std::move(lifecycle_support),
+    naim::test::kDefaultSettings.control);
 }
 
 }  // namespace
@@ -183,6 +185,7 @@ int plane_deletion_support_tests() {
     Expect(store.UpdatePlaneState("plane-a", "deleting"), "plane-a should enter deleting");
 
     naim::controller::ControllerStateService state_service(
+      naim::test::kDefaultSettings.control,
       naim::controller::ControllerStateService::Deps{
                                                      [](naim::ControllerStore&, const std::string&) { return true; },
                                                      [](naim::ControllerStore&,

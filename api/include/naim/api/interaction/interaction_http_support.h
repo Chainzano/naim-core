@@ -15,6 +15,7 @@
 #include "naim/control/interaction/interaction_types.h"
 #include "naim/control/observation/plane_observation_matcher.h"
 #include "naim/control/plane/desired_state_policy_service.h"
+#include "naim/control/settings/control_settings.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
 #include "naim/http/controller_network_manager.h"
@@ -31,7 +32,10 @@ class InteractionHttpSupport final {
   InteractionHttpSupport(
       const naim::controller::ControllerRuntimeSupportService& runtime_support_service,
       const naim::controller::DesiredStatePolicyService& desired_state_policy_service,
-      const naim::controller::InteractionRuntimeSupportService& interaction_runtime_support_service);
+      const naim::controller::InteractionRuntimeSupportService& interaction_runtime_support_service,
+      const ControlSettings& settings);
+
+  const ControlSettings& settings() const { return settings_; }
 
   HttpResponse BuildJsonResponse(
       int status_code,
@@ -116,6 +120,7 @@ class InteractionHttpSupport final {
   const naim::controller::DesiredStatePolicyService& desired_state_policy_service_;
   const naim::controller::InteractionRuntimeSupportService&
       interaction_runtime_support_service_;
+  const ControlSettings& settings_;
   naim::controller::PlaneObservationMatcher plane_observation_matcher_;
 };
 

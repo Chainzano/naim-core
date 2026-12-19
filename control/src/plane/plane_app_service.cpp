@@ -12,7 +12,7 @@ std::optional<RuntimeResult> PlaneAppService::Send(
     const std::string& method, const std::string& path_suffix, const std::string& body,
     const std::vector<std::pair<std::string, std::string>>& headers) const {
   const auto* app = FindInstance(desired_state, app_name);
-  const auto target = app == nullptr ? std::nullopt : PlaneInstanceTarget::Of(*app);
+  const auto target = app == nullptr ? std::nullopt : PlaneInstanceTarget::Of(*app, nodes_);
   if (!target.has_value()) {
     return std::nullopt;
   }

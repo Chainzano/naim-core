@@ -2,6 +2,7 @@
 
 #include <optional>
 
+#include "naim/control/settings/controller_node_names.h"
 #include "naim/http/controller_endpoint_target.h"
 #include "naim/state/models.h"
 
@@ -12,7 +13,8 @@ namespace naim::controller {
 // node.
 class PlaneInstanceTarget final {
  public:
-  static std::optional<ControllerEndpointTarget> Of(const InstanceSpec& instance);
+  static std::optional<ControllerEndpointTarget> Of(const InstanceSpec& instance,
+                                                    const ControllerNodeNames& nodes);
 };
 
 }  // namespace naim::controller

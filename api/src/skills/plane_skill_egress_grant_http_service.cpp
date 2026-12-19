@@ -87,7 +87,7 @@ std::optional<HttpResponse> PlaneSkillEgressGrantHttpService::TryHandle(
   } catch (const std::exception&) {
     return Error(500, "internal_error", "authentication failed");
   }
-  const PlaneSkillEgressGrantService grants;
+  const PlaneSkillEgressGrantService grants(nodes_);
   try {
     if (*action == Action::kList) {
       return Respond(200, grants.List(db_path, plane_name, skill_id, owner));

@@ -10,6 +10,7 @@
 #include <nlohmann/json.hpp>
 
 #include "naim/control/telemetry/telemetry_live_store_types.h"
+#include "naim/control/telemetry/telemetry_settings.h"
 #include "naim/control/telemetry/telemetry_state_types.h"
 #include "naim/runtime/runtime_status.h"
 
@@ -27,12 +28,10 @@ class TelemetryLiveStore final {
   TelemetryLiveStore();
   ~TelemetryLiveStore();
 
-  static TelemetryLiveStore& Instance();
-
   void ConfigurePersistence(
       const std::string& db_path,
       std::size_t retention_capacity = 9600);
-  void ConfigureFromEnvironment(const std::string& db_path);
+  void Configure(const std::string& db_path, const TelemetrySettings& settings);
   void ConfigureOperationalPolicy(
       RetentionConfig retention,
       AlertThresholds thresholds);

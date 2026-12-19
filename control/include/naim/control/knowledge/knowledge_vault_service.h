@@ -1,5 +1,6 @@
 #pragma once
 
+#include "naim/control/settings/control_settings.h"
 #include "naim/knowledge/client_sync_access.h"
 
 #include <map>
@@ -39,6 +40,8 @@ struct KnowledgeVaultServiceRecord {
 
 class KnowledgeVaultService final {
  public:
+  explicit KnowledgeVaultService(const ControlSettings& settings) : settings_(settings) {}
+
   nlohmann::json BuildStatus(const std::string& db_path,
                              const std::string& service_id = "kv_default") const;
   nlohmann::json EnsureServiceForDesiredState(
@@ -105,7 +108,7 @@ class KnowledgeVaultService final {
       const naim::knowledge::KnowledgeRetrievalTrace* trace = nullptr,
       const std::vector<std::string>* protected_scopes = nullptr) const;
   RuntimeResult MaintainDefaultVault(const std::string& db_path, const std::string& path) const;
-  static std::string DefaultKnowledgeImage();
+  bool IsOnThisComputer(const KnowledgeVaultServiceRecord& record) const;
   std::string SelectStorageNode(const std::string& db_path, const nlohmann::json& request) const;
   std::string LoadStorageRoot(
       const std::string& db_path,
@@ -130,6 +133,8 @@ class KnowledgeVaultService final {
       const std::string& image,
       const std::optional<naim::knowledge::KnowledgeSequence>& checkpoint_sequence =
           std::nullopt) const;
+
+  const ControlSettings& settings_;
 };
 
 }  // namespace naim::controller

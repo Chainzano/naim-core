@@ -9,11 +9,13 @@ ReadModelHttpSupport::ReadModelHttpSupport(
     const naim::controller::ReadModelService& read_model_service,
     const SchedulerViewService& scheduler_view_service,
     const naim::controller::StateAggregateLoader& state_aggregate_loader,
-    int stale_after_seconds)
+    int stale_after_seconds,
+    const TelemetryLiveStore& telemetry)
     : read_model_service_(read_model_service),
       scheduler_view_service_(scheduler_view_service),
       state_aggregate_loader_(state_aggregate_loader),
-      stale_after_seconds_(stale_after_seconds) {}
+      stale_after_seconds_(stale_after_seconds),
+      telemetry_(telemetry) {}
 
 HttpResponse ReadModelHttpSupport::build_json_response(
     int status_code,

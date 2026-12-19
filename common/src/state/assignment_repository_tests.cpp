@@ -453,9 +453,9 @@ void AbandonedProxyAssignmentsKeepNoPayload() {
 
 void TerminalProxyAssignmentsAreRetainedWithinBounds() {
   const auto db_path = TempDbPath("naim-assignment-retention-test");
-  setenv("NAIM_PROXY_ASSIGNMENT_RETENTION_CAPACITY", "100", 1);
   naim::ControllerStore store(db_path.string());
   store.Initialize();
+  store.SaveRetention({.proxy_assignments = 100});
   std::vector<naim::HostAssignment> assignments;
   for (int index = 1; index <= 128; ++index) {
     assignments.push_back(MakeAssignment(
@@ -476,7 +476,6 @@ void TerminalProxyAssignmentsAreRetainedWithinBounds() {
       std::optional<std::string>("buildhost"),
       std::optional<naim::HostAssignmentStatus>(naim::HostAssignmentStatus::Applied));
   Expect(retained.size() == 101, "proxy retention should keep the newest history and fresh item");
-  unsetenv("NAIM_PROXY_ASSIGNMENT_RETENTION_CAPACITY");
   std::filesystem::remove(db_path);
   std::cout << "ok: terminal-proxy-assignment-retention\n";
 }

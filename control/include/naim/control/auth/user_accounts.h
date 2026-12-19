@@ -10,6 +10,8 @@
 
 namespace naim::controller {
 
+class RegistrationInvites;
+
 // The administration of the users of the Controller. Each change is in the
 // audit log.
 class UserAccounts final {
@@ -35,7 +37,8 @@ class UserAccounts final {
                               const AuditActor& actor);
 
   // Makes a registration invite with which the user adds a new passkey.
-  ServiceResult InviteToRecover(const naim::UserRecord& user, const AuditActor& actor);
+  ServiceResult InviteToRecover(const naim::UserRecord& user, const AuditActor& actor,
+                                RegistrationInvites& invites);
 
  private:
   void Audit(const std::string& event, const naim::UserRecord& user, const AuditActor& actor,

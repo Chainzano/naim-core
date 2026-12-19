@@ -3,6 +3,8 @@
 #include <filesystem>
 #include <memory>
 
+#include "naim/settings/hugging_face_settings.h"
+
 namespace naim {
 
 // A private file with the Hugging Face authorization header for curl
@@ -10,7 +12,8 @@ namespace naim {
 class HuggingFaceAuthHeaderFile final {
  public:
   // Returns null when this service has no Hugging Face token.
-  static std::unique_ptr<HuggingFaceAuthHeaderFile> CreateIfTokenAvailable();
+  static std::unique_ptr<HuggingFaceAuthHeaderFile> CreateIfTokenAvailable(
+      const HuggingFaceSettings& settings);
 
   explicit HuggingFaceAuthHeaderFile(std::filesystem::path path);
   ~HuggingFaceAuthHeaderFile();

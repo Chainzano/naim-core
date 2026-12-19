@@ -15,6 +15,7 @@
 #include <nlohmann/json.hpp>
 #include <sqlite3.h>
 
+#include "default_settings.h"
 #include "naim/api/interaction/interaction_http_service.h"
 #include "naim/api/interaction/interaction_http_support.h"
 #include "naim/control/skills/plane_tools_service.h"
@@ -505,7 +506,8 @@ struct JobService {
   naim::controller::ControllerRuntimeSupportService runtime;
   naim::controller::DesiredStatePolicyService policy;
   naim::controller::InteractionRuntimeSupportService interaction_runtime;
-  InteractionHttpService service{InteractionHttpSupport(runtime, policy, interaction_runtime)};
+  InteractionHttpService service{InteractionHttpSupport(runtime, policy, interaction_runtime,
+                                                        naim::test::kDefaultSettings.control)};
 };
 
 InteractionRequestContext SessionContext(World& world, const std::string& session_id,

@@ -98,7 +98,7 @@ int training_storage_tests() {
         {"source_scope", "fixture/"},
         {"credentials", {{"token", "private-fixture-canary"}}}};
     const auto visible =
-        naim::controller::SaveTrainingCredentialProfile(store, profile);
+        naim::controller::SaveTrainingCredentialProfile(store, profile, {});
     check(!visible.contains("sealed_profile") &&
               visible.dump().find("private-fixture-canary") ==
                   std::string::npos,

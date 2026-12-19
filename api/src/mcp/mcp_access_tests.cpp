@@ -1,4 +1,5 @@
 #include "naim/api/http/controller_http_route_handlers.h"
+#include "default_settings.h"
 #include "naim/api/mcp/mcp_http.h"
 #include "naim/api/mcp/mcp_operations.h"
 #include "naim/api/mcp/mcp_tool_calls.h"
@@ -203,15 +204,17 @@ int mcp_access_tests() {
   management.headers["authorization"] = "Bearer " + secret;
   management.headers["content-type"] = "application/json";
   management.body = "{}";
-  check(HandleMcpRequest(database, auth, RoutedRequest(management), callback)->status_code ==
-            401,
+  check(HandleMcpRequest(database, auth, naim::test::kDefaultSettings, RoutedRequest(management),
+                         callback)
+                ->status_code == 401,
         "MCP key issued another key");
   management.headers.erase("authorization");
   management.headers["cookie"] =
       "naim.sid=" + auth.CreateControllerSession(store, owner.id, "web");
   management.headers["origin"] = "https://untrusted.invalid";
-  check(HandleMcpRequest(database, auth, RoutedRequest(management), callback)->status_code ==
-            403,
+  check(HandleMcpRequest(database, auth, naim::test::kDefaultSettings, RoutedRequest(management),
+                         callback)
+                ->status_code == 403,
         "key management ignored Origin");
   const auto redacted = McpCompactResult(
       {{"max_tokens", 10},
@@ -393,12 +396,12 @@ int mcp_access_tests() {
         "oversized mutation lost its bounded receipt or executed twice");
   // Exercise the real Training route, including revision and receipt handling.
   ControllerRequestSupport training_support;
-  TrainingService training(training_support);
+  TrainingService training(training_support, {});
   const auto real_call = [&](const Json &input, const std::string &bearer = "") {
     return run(input, bearer.empty() ? write_key.at("secret") : Json(bearer),
         [&](const HttpRequest &domain) {
           const auto routed =
-              TrainingHttpRouteHandler(training).TryHandle(
+              TrainingHttpRouteHandler(training, naim::test::kDefaultSettings).TryHandle(
                   database, path.string(), RoutedRequest(domain));
           check(routed.has_value(), "MCP Training request was not routed");
           return *routed;

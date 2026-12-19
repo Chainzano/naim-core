@@ -1068,7 +1068,8 @@ HttpResponse HostdHttpService::HandleAssignmentAction(
     const json body = context.ParseEncryptedBody(request, &host, message_type);
     const std::string status_message =
         body.value("status_message", std::string{});
-    const naim::controller::HostAssignmentReports reports(db_path, context.store());
+    const naim::controller::HostAssignmentReports reports(db_path, context.store(),
+                                                          support_.settings());
     if (action == "progress") {
       return context.EncryptedResponse(
           &host, message_type, reports.Progress(*assignment, body));
@@ -1206,7 +1207,7 @@ HttpResponse HostdHttpService::HandleTelemetry(
           json{{"status", "forbidden"},
                {"message", "node mismatch for host telemetry"}});
     }
-    const bool updated = naim::controller::TelemetryLiveStore::Instance().Upsert(frame);
+    const bool updated = support_.telemetry().Upsert(frame);
     return context.EncryptedResponse(
         &host,
         "telemetry/upsert",

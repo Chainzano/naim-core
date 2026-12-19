@@ -14,6 +14,7 @@
 #include "naim/control/plane/dashboard_service.h"
 #include "naim/control/plane/plane_mutation_service.h"
 #include "naim/control/plane/plane_registry_service.h"
+#include "naim/control/settings/control_settings.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
 
@@ -32,6 +33,7 @@ class PlaneHttpSupport final {
       const naim::controller::PlaneRegistryService& plane_registry_service,
       const naim::controller::ControllerStateService& controller_state_service,
       const naim::controller::DashboardService& dashboard_service,
+      const ControlSettings& settings,
       int stale_after_seconds,
       PlaneKnowledgeVaultRequestFn plane_knowledge_vault_request = {});
 
@@ -77,6 +79,7 @@ class PlaneHttpSupport final {
       const std::string& db_path,
       const std::string& plane_name) const;
   const naim::controller::PlaneMutationService& plane_mutation_service() const;
+  const ControlSettings& settings() const { return settings_; }
   int default_stale_after_seconds() const;
   const naim::controller::PlaneRegistryService* plane_registry_service() const;
   const naim::controller::ControllerStateService* controller_state_service() const;
@@ -92,6 +95,7 @@ class PlaneHttpSupport final {
   const naim::controller::PlaneRegistryService& plane_registry_service_;
   const naim::controller::ControllerStateService& controller_state_service_;
   const naim::controller::DashboardService& dashboard_service_;
+  const ControlSettings& settings_;
   int stale_after_seconds_;
   PlaneKnowledgeVaultRequestFn plane_knowledge_vault_request_;
 };

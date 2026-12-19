@@ -8,6 +8,7 @@
 
 #include "naim/planning/scheduling_policy.h"
 #include "naim/state/models.h"
+#include "naim/state/retention_settings.h"
 
 namespace naim {
 
@@ -1184,6 +1185,7 @@ public:
   void UpsertControllerSetting(const std::string &setting_key,
                                const std::string &setting_value);
   bool DeleteControllerSetting(const std::string &setting_key);
+  void SaveRetention(const RetentionSettings &settings);
   // The plane runtime token (see plane_runtime_token.h).
   std::optional<std::string>
   LoadPlaneRuntimeToken(const std::string &plane_name) const;

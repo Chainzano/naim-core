@@ -12,12 +12,14 @@
 #include "naim/api/interaction/interaction_http_service.h"
 #include "naim/api/interaction/plane_interaction_http_service.h"
 #include "naim/api/mcp/mcp_endpoint.h"
+#include "naim/api/settings/control_node_settings.h"
 #include "naim/control/auth/auth_support_service.h"
 #include "naim/control/infra/controller_action.h"
 #include "naim/control/infra/controller_health_service.h"
 #include "naim/core/platform_compat.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
+#include "naim/http/public_address.h"
 
 namespace naim::controller {
 
@@ -44,6 +46,7 @@ class ControllerHttpRouter {
       ControllerHealthService& health_service,
       std::vector<std::unique_ptr<IControllerHttpRouteHandler>> pre_auth_handlers,
       std::vector<std::unique_ptr<IControllerHttpRouteHandler>> post_auth_handlers,
+      const ControlNodeSettings& settings,
       Deps deps);
 
   HttpResponse HandleRequest(const HttpRequest& request) const;
@@ -76,6 +79,8 @@ class ControllerHttpRouter {
   std::string default_artifacts_root_;
   bool webgateway_routes_enabled_ = false;
   AuthSupportService& auth_support_;
+  const ControlNodeSettings& settings_;
+  PublicAddress address_;
   PlaneInteractionHttpService plane_interaction_service_;
   ControllerHealthService& health_service_;
   McpEndpoint mcp_endpoint_;

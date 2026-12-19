@@ -1,4 +1,5 @@
 #include "naim/control/training/training_artifacts.h"
+#include "default_settings.h"
 #include "naim/control/training/training_executor_contract.h"
 #include "naim/control/training/training_service.h"
 #include "naim/control/training/training_storage_lifecycle.h"
@@ -199,7 +200,7 @@ int training_workspace_lifecycle_tests() {
       const auto queue = [&](std::uint64_t reclaimable) {
         naim::controller::QueueTrainingCacheTrim(
             store, "compute", 100, Json::array(),
-            {{"complete", true}, {"reclaimable_bytes", reclaimable}});
+            {{"complete", true}, {"reclaimable_bytes", reclaimable}}, {});
       };
       const auto finish = [&](std::uint64_t removed, int age_seconds) {
         const auto latest = trims().back();
@@ -237,7 +238,7 @@ int training_workspace_lifecycle_tests() {
       check(trims().size() == 4, "a trim with no effect never ran again");
       finish(0, 60);
       naim::controller::QueueTrainingCacheTrim(store, "compute", 200,
-                                               Json::array(), Json());
+                                               Json::array(), Json(), {});
       check(trims().size() == 5,
             "missing cache telemetry or a new target blocked a trim");
       store.UpdateHostAssignmentStatus(trims().back().id,
@@ -448,7 +449,7 @@ int training_workspace_lifecycle_tests() {
     sqlite3_close(raw);
     check(expired == SQLITE_OK, "workflow lease fixture could not expire");
     naim::controller::ControllerRequestSupport support;
-    naim::controller::TrainingService service(support);
+    naim::controller::TrainingService service(support, {});
     naim::AuthSessionRecord session;
     session.token_hash = naim::ComputeSha256Hex("workspace-lifecycle-tests");
     session.user_id = store.CreateBootstrapAdmin("admin").id;
@@ -579,7 +580,8 @@ int training_workspace_lifecycle_tests() {
     // Local cleanup is owner-bound and idempotent. Unresolved graph consumers
     // pin their producer even when that producer has already completed.
     {
-      naim::controller::TrainingStorageLifecycle lifecycle(store);
+      naim::controller::TrainingStorageLifecycle lifecycle(
+          store, naim::test::kDefaultSettings.control.training);
       auto pending_source = source_run;
       pending_source["control"] = "running";
       pending_source["workflow_finished"] = false;
@@ -819,7 +821,8 @@ int training_workspace_lifecycle_tests() {
              {"manual_status", "completed"},
              {"job_ids", Json::array({prepared_job.id})}}}}};
       store.UpsertModelTrainingRun({"prepared-run", cleanup_source.dump()});
-      naim::controller::TrainingStorageLifecycle lifecycle(store);
+      naim::controller::TrainingStorageLifecycle lifecycle(
+          store, naim::test::kDefaultSettings.control.training);
       const auto preview = lifecycle.Preview(cleanup_source, 3, "");
       check(preview.at("items").size() == 1,
             "prepared source was unavailable for checked cleanup retry");

@@ -33,6 +33,7 @@
 #include "naim/host/app/hostd_self_update_support.h"
 #include "naim/host/backend/hostd_backend.h"
 #include "naim/host/cli/hostd_command_line.h"
+#include "naim/host/config/node_agent_settings.h"
 #include "naim/host/state_apply/hostd_assignment_service.h"
 #include "naim/host/state_apply/hostd_service_process_snapshot.h"
 #include "naim/state/models.h"
@@ -41,7 +42,7 @@ namespace naim::hostd {
 
 class HostdAppAssignmentSupport final : public IHostdAssignmentSupport {
  public:
-  explicit HostdAppAssignmentSupport(std::string_view program);
+  HostdAppAssignmentSupport(std::string_view program, const NodeAgentSettings& settings);
 
   naim::DesiredState RebaseStateForRuntimeRoot(
       naim::DesiredState state,
@@ -194,6 +195,7 @@ class HostdAppAssignmentSupport final : public IHostdAssignmentSupport {
       int assignment_id, nlohmann::json report, int exit_code,
       const std::string& container_name = {}) const;
   std::string program_;
+  const NodeAgentSettings& settings_;
   HostdDesiredStatePathSupport path_support_;
   HostdRuntimeTelemetrySupport runtime_telemetry_support_;
   HostdLocalStatePathSupport local_state_path_support_;

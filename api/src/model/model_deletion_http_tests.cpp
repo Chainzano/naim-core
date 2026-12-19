@@ -47,7 +47,6 @@ class Fixture final {
   Fixture() : folder_(fs::temp_directory_path() / ("naim-delete-" + std::to_string(getpid()))) {
     fs::remove_all(folder_);
     fs::create_directories(folder_ / "models");
-    setenv("NAIM_NODE_MODEL_LIBRARY_ROOTS", (folder_ / "models").string().c_str(), 1);
     db = (folder_ / "controller.sqlite").string();
     store = std::make_unique<naim::ControllerStore>(db);
     store->Initialize();
@@ -82,7 +81,6 @@ class Fixture final {
     const naim::controller::TrainingArtifactCleanup cleanup(*store);
   }
   ~Fixture() {
-    unsetenv("NAIM_NODE_MODEL_LIBRARY_ROOTS");
     store.reset();
     std::error_code error;
     fs::remove_all(folder_, error);
@@ -271,7 +269,8 @@ class Fixture final {
   fs::path folder_;
   mutable AuthSupportService auth_;
   naim::controller::ControllerRequestSupport requests_;
-  ModelLibraryService library_{ModelLibrarySupport(requests_)};
+  ModelLibraryService library_{
+      ModelLibrarySupport(requests_), {.library_roots = {(folder_ / "models").string()}}, {}};
 };
 
 void TestModelIdAndPath(const Fixture& fixture) {

@@ -3,6 +3,8 @@
 #include <memory>
 #include <string_view>
 
+#include "naim/host/config/node_agent_settings.h"
+
 namespace naim::hostd {
 
 class HostdAppControllerSupport;
@@ -18,7 +20,8 @@ class HostdServiceComponentFactory;
 
 class HostdCompositionRoot final {
  public:
-  // program: naim::NodeProgram, the program that uses these services.
+  // program: naim::NodeProgram, the program that uses these services. Their
+  // settings come from the environment of the program.
   explicit HostdCompositionRoot(std::string_view program);
   ~HostdCompositionRoot();
 
@@ -32,6 +35,8 @@ class HostdCompositionRoot final {
   const HostdBackendFactory& backends() const { return *backend_factory_; }
 
  private:
+  // The services read it, so it is the first member.
+  NodeAgentSettings settings_;
   std::unique_ptr<HostdSupportComponentFactory> support_factory_;
   std::unique_ptr<HostdServiceComponentFactory> service_factory_;
   std::unique_ptr<HostdAppControllerSupport> backend_support_;

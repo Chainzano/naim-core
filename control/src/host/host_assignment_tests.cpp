@@ -4,6 +4,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "default_settings.h"
 #include "naim/control/host/host_assignment_claims.h"
 #include "naim/control/host/host_assignment_reports.h"
 #include "naim/state/sqlite_store.h"
@@ -28,7 +29,7 @@ class Fixture final {
       : folder("host-assignment-" + name),
         store(folder.DatabasePath()),
         claims(folder.DatabasePath()),
-        reports(folder.DatabasePath(), store) {
+        reports(folder.DatabasePath(), store, naim::test::kDefaultSettings.control) {
     store.Initialize();
   }
 

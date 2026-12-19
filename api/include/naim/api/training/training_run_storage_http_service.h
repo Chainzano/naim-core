@@ -8,6 +8,7 @@
 #include "naim/api/http/routed_request.h"
 #include "naim/control/auth/auth_credentials.h"
 #include "naim/control/infra/service_result.h"
+#include "naim/control/settings/control_settings.h"
 #include "naim/control/training/training_run_storage_service.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
@@ -19,6 +20,9 @@ namespace naim::controller {
 // TrainingRunStorageService.
 class TrainingRunStorageHttpService final {
  public:
+  explicit TrainingRunStorageHttpService(const TrainingSettings& settings)
+      : settings_(settings) {}
+
   std::optional<HttpResponse> TryHandle(const std::string& db_path,
                                         const RoutedRequest& request) const;
 
@@ -35,6 +39,8 @@ class TrainingRunStorageHttpService final {
                              const std::string& run_id,
                              int status_code,
                              const std::string& message);
+
+  const TrainingSettings& settings_;
 };
 
 }  // namespace naim::controller

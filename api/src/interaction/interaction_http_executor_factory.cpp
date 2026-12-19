@@ -113,6 +113,8 @@ InteractionHttpExecutorFactory::OpenWithDispatch(
 
 InteractionPlaneResolver InteractionHttpExecutorFactory::MakePlaneResolver() const {
   return InteractionPlaneResolver(
+      support_.settings().node_names,
+      support_.settings().direct_runtime,
       [&](const naim::DesiredState& desired_state) {
         return support_.FindInferInstanceName(desired_state);
       },

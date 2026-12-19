@@ -1,6 +1,5 @@
 #include "naim/control/skills/skill_runner_client.h"
 
-#include <cstdlib>
 #include <stdexcept>
 
 #include "naim/http/controller_http_transport.h"
@@ -14,20 +13,14 @@ namespace {
 constexpr int kRunnerTimeoutMs = 90000;
 constexpr std::size_t kRunnerResponseLimit = 1024 * 1024;
 
-std::string Environment(const char* name) {
-  const char* value = std::getenv(name);
-  return value == nullptr ? "" : value;
-}
-
 }  // namespace
 
-SkillRunnerCall SkillRunnerFromEnvironment() {
-  return [](const std::string& action, const nlohmann::json& request) {
+SkillRunnerCall ConfiguredSkillRunner(const SkillSettings& settings) {
+  return [url = settings.runner_url, token = settings.runner_token](const std::string& action,
+                                                                    const nlohmann::json& request) {
     if (action != "check" && action != "test") {
       throw std::invalid_argument("unknown skill runner action " + action);
     }
-    const auto url = Environment("NAIM_SKILL_RUNNER_URL");
-    const auto token = Environment("NAIM_SKILL_RUNNER_TOKEN");
     if (url.empty() || token.empty()) {
       throw SkillRunnerUnavailable(
           "the skill runner is not configured: set NAIM_SKILL_RUNNER_URL and "

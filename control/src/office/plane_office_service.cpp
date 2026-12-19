@@ -109,7 +109,7 @@ RuntimeResult PlaneOfficeService::Proxy(const std::string& db_path,
       return Refusal(
           ServiceOutcome::NotFound, "plane_not_found", "plane '" + plane_name + "' not found");
     }
-    target = PlaneSkillsTargetResolver::ResolvePlaneLocalTarget(*desired_state,
+    target = PlaneSkillsTargetResolver::ResolvePlaneLocalTarget(*desired_state, nodes_,
                                                                 InstanceRole::Office);
     token = store.LoadPlaneRuntimeToken(plane_name);
   }

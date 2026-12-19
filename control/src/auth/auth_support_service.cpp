@@ -54,23 +54,6 @@ void InsertBoundedPendingFlow(
   values->insert_or_assign(key, value);
 }
 
-std::string TrimCopy(const std::string &value) {
-  const auto begin = value.find_first_not_of(" \t\r\n");
-  if (begin == std::string::npos) {
-    return "";
-  }
-  const auto end = value.find_last_not_of(" \t\r\n");
-  return value.substr(begin, end - begin + 1);
-}
-
-std::optional<std::string> GetEnvString(const char *key) {
-  if (const char *value = std::getenv(key);
-      value != nullptr && value[0] != '\0') {
-    return std::string(value);
-  }
-  return std::nullopt;
-}
-
 std::string UtcNowSqlTimestamp() {
   const auto now = std::chrono::system_clock::now();
   const std::time_t raw_time = std::chrono::system_clock::to_time_t(now);
@@ -284,23 +267,6 @@ void AuthSupportService::RevokeControllerSession(
     store.RevokeAuthSession(naim::ComputeSha256Hex(*token),
                             UtcNowSqlTimestamp());
   }
-}
-
-std::string AuthSupportService::ResolveWebAuthnRpName() const {
-  return GetEnvString("NAIM_WEBAUTHN_RP_NAME").value_or("naim-node");
-}
-
-std::string AuthSupportService::ResolvePublicBasePath() const {
-  const std::string raw =
-      TrimCopy(GetEnvString("NAIM_PUBLIC_BASE_PATH").value_or("/"));
-  if (raw.empty() || raw == "/") {
-    return "";
-  }
-  std::string normalized = raw.front() == '/' ? raw : "/" + raw;
-  while (normalized.size() > 1 && normalized.back() == '/') {
-    normalized.pop_back();
-  }
-  return normalized == "/" ? "" : normalized;
 }
 
 json AuthSupportService::RunWebAuthnHelper(const std::string &action,

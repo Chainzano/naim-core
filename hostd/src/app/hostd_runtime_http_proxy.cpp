@@ -6,6 +6,7 @@
 #include <limits>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 
 #include <netdb.h>
 #if defined(_WIN32)
@@ -82,6 +83,9 @@ void ApplySocketTimeouts(
 
 }  // namespace
 
+HostdRuntimeHttpProxy::HostdRuntimeHttpProxy(std::string knowledge_token_file)
+    : knowledge_token_file_(std::move(knowledge_token_file)) {}
+
 std::map<std::string, std::string> HostdRuntimeHttpProxy::ParseProxyHeaders(
     const nlohmann::json& headers_json) const {
   std::map<std::string, std::string> headers;
@@ -153,7 +157,7 @@ HostdRuntimeHttpResponse HostdRuntimeHttpProxy::Send(
   }
 
   const std::string private_service_token = policy == HostdRuntimeProxyPolicy::KnowledgeVault
-      ? naim::security::OperatorServiceTokenReader{}.KnowledgeFromEnvironment()
+      ? naim::security::OperatorServiceTokenReader{}.Knowledge(knowledge_token_file_)
       : policy == HostdRuntimeProxyPolicy::VoiceMaker
           ? naim::security::OperatorServiceTokenReader{}.VoiceForPlane(authenticated_plane) : std::string{};
 

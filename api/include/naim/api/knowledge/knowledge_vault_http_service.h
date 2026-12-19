@@ -14,7 +14,7 @@ namespace naim::controller {
 
 class KnowledgeVaultHttpService final {
  public:
-  explicit KnowledgeVaultHttpService(KnowledgeVaultService service = {});
+  explicit KnowledgeVaultHttpService(const ControlSettings& settings);
   static bool IsReadOnlyRequest(const RoutedRequest& request);
   // The requests of a session of a user who is not an administrator: reads, and
   // on the path of a plane also the client sync. All other requests are closed.

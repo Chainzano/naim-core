@@ -7,6 +7,7 @@
 
 #include "naim/control/infra/service_result.h"
 #include "naim/control/plane/plane_mutation_service.h"
+#include "naim/control/settings/controller_node_names.h"
 #include "naim/http/controller_http_transport.h"
 
 namespace naim::controller {
@@ -20,7 +21,7 @@ class PlaneOfficeSettingsService final {
   using LoadOfficeRolesFn =
       std::function<HttpResponse(const std::string& db_path, const std::string& plane_name)>;
 
-  explicit PlaneOfficeSettingsService(const PlaneMutationService& planes);
+  PlaneOfficeSettingsService(const PlaneMutationService& planes, const ControllerNodeNames& nodes);
   PlaneOfficeSettingsService(const PlaneMutationService& planes,
                              LoadOfficeRolesFn load_office_roles);
 
@@ -38,7 +39,6 @@ class PlaneOfficeSettingsService final {
  private:
   using ChangeFn = std::function<void(nlohmann::json* office)>;
 
-  static HttpResponse AskOffice(const std::string& db_path, const std::string& plane_name);
   static ServiceResult Refusal(ServiceOutcome outcome, const std::string& code,
                                const std::string& message);
   static nlohmann::json StoredOffice(const std::string& db_path, const std::string& plane_name);

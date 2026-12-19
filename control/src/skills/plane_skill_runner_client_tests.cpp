@@ -10,6 +10,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "default_settings.h"
 #include "naim/control/skills/plane_skill_runner_client.h"
 #include "naim/core/platform_compat.h"
 #include "naim/state/desired_state_v2_renderer.h"
@@ -17,6 +18,8 @@
 #include "naim/state/sqlite_store.h"
 
 namespace {
+
+const auto& kNodes = naim::test::kDefaultSettings.control.node_names;
 
 namespace fs = std::filesystem;
 using nlohmann::json;
@@ -149,7 +152,7 @@ int StoreRunnerPlane(const std::string& db_path, const std::string& node_name) {
 
 bool Unavailable(const std::string& db_path, const json& request, int timeout_ms) {
   try {
-    RunPlaneSkill(db_path, "alpha", request, timeout_ms);
+    RunPlaneSkill(kNodes, db_path, "alpha", request, timeout_ms);
   } catch (const PlaneSkillRunnerUnavailable&) {
     return true;
   }
@@ -180,7 +183,7 @@ int plane_skill_runner_client_tests() {
     naim::ControllerStore store(db_path);
     store.Initialize();
     const auto token = store.LoadOrCreatePlaneRuntimeToken("alpha");
-    const auto response = RunPlaneSkill(db_path, "alpha", request, 5000);
+    const auto response = RunPlaneSkill(kNodes, db_path, "alpha", request, 5000);
     Expect(response.status_code == 200 && response.body.value("status", "") == "completed",
            "the runner answer must reach the caller");
     const auto& sent = server.request();
@@ -194,7 +197,7 @@ int plane_skill_runner_client_tests() {
     const auto db_path = MakeTempDbPath();
     OneRequestServer server(StoreRunnerPlane(db_path, "local-hostd"), 503, R"({"error":"busy"})");
     naim::ControllerStore(db_path).LoadOrCreatePlaneRuntimeToken("alpha");
-    const auto response = RunPlaneSkill(db_path, "alpha", request, 5000);
+    const auto response = RunPlaneSkill(kNodes, db_path, "alpha", request, 5000);
     Expect(response.status_code == 503 && response.body.value("error", "") == "busy",
            "a busy runner answer must reach the caller");
     std::cout << "ok: skill-runner-busy" << '\n';
@@ -246,7 +249,7 @@ int plane_skill_runner_client_tests() {
     store.Initialize();
     const auto token = store.LoadOrCreatePlaneRuntimeToken("alpha");
     const json check = {{"chain", json::array()}, {"inputSchema", json::object()}};
-    const auto body = PlaneSkillRunnerCall(db_path, "alpha")("check", check);
+    const auto body = PlaneSkillRunnerCall(kNodes, db_path, "alpha")("check", check);
     Expect(body.value("passed", false), "the review answer must reach SkillsFactory");
     const auto& sent = server.request();
     Expect(sent.starts_with("POST /v1/check HTTP/1.1\r\n"),
@@ -261,7 +264,7 @@ int plane_skill_runner_client_tests() {
     naim::ControllerStore(db_path).LoadOrCreatePlaneRuntimeToken("alpha");
     bool unavailable = false;
     try {
-      PlaneSkillRunnerCall(db_path, "alpha")("test", json{{"chain", json::array()}});
+      PlaneSkillRunnerCall(kNodes, db_path, "alpha")("test", json{{"chain", json::array()}});
     } catch (const SkillRunnerUnavailable& error) {
       unavailable = std::string(error.what()).find("HTTP 503") != std::string::npos;
     }
@@ -270,7 +273,7 @@ int plane_skill_runner_client_tests() {
     naim::ControllerStore(missing).Initialize();
     unavailable = false;
     try {
-      PlaneSkillRunnerCall(missing, "alpha")("check", json{{"chain", json::array()}});
+      PlaneSkillRunnerCall(kNodes, missing, "alpha")("check", json{{"chain", json::array()}});
     } catch (const SkillRunnerUnavailable&) {
       unavailable = true;
     }

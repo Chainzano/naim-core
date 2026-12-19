@@ -309,7 +309,7 @@ std::uint64_t TrainingStorageReservation(const Json &config,
 }
 void QueueTrainingCacheTrim(ControllerStore &store, const std::string &node,
                             std::uint64_t target, const Json &keep_versions,
-                            const Json &cache) {
+                            const Json &cache, const TrainingSettings &settings) {
   // Workspace links pin all cached files. Another trim cannot free space.
   const bool measured = cache.is_object() && cache.value("complete", false) &&
                         cache.contains("reclaimable_bytes");
@@ -322,8 +322,7 @@ void QueueTrainingCacheTrim(ControllerStore &store, const std::string &node,
               .value("training_input_cache", 0) < 2 ||
       TrainingStoragePolicy(store, node).at("automatic_cleanup") != true)
     return;
-  const auto mode = std::getenv("NAIM_TRAINING_STORAGE_AUTOMATION");
-  if (mode && std::string(mode) == "preview")
+  if (settings.storage_automation_preview)
     return;
   Json plan = {{"cache_trim", true},
                {"node_name", node},
@@ -808,10 +807,9 @@ void TrainingStorageLifecycle::Pump(const std::string &lease,
     if (target && target <= node.value("total_bytes", std::uint64_t{0}) &&
         target > node.value("free_bytes", std::uint64_t{0}))
       QueueTrainingCacheTrim(store_, name, target, Json(trim_keep[name]),
-                             node.value("cache", Json()));
+                             node.value("cache", Json()), settings_);
   }
-  const auto mode = std::getenv("NAIM_TRAINING_STORAGE_AUTOMATION");
-  if (mode && std::string(mode) == "preview")
+  if (settings_.storage_automation_preview)
     return;
   // Inspect one source per maintenance pass. Rotate through eligible sources
   // so historical cleanup cannot hold the workflow control lock indefinitely.

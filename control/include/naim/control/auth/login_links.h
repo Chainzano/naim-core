@@ -7,6 +7,7 @@
 #include "naim/control/auth/audit_actor.h"
 #include "naim/control/auth/login_link_redeem_limiter.h"
 #include "naim/control/infra/service_result.h"
+#include "naim/control/settings/public_links.h"
 #include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
@@ -33,7 +34,8 @@ class LoginLinks final {
   };
 
   // The limiter counts the failed attempts for all requests of the process.
-  LoginLinks(naim::ControllerStore& store, LoginLinkRedeemLimiter& limiter);
+  LoginLinks(naim::ControllerStore& store, LoginLinkRedeemLimiter& limiter,
+             const PublicLinks& links);
 
   // The login link part of a session, or null for other sessions.
   static nlohmann::json SessionPayload(const naim::UserRecord& user,
@@ -63,6 +65,7 @@ class LoginLinks final {
 
   naim::ControllerStore& store_;
   LoginLinkRedeemLimiter& limiter_;
+  const PublicLinks& links_;
 };
 
 }  // namespace naim::controller

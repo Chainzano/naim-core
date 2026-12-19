@@ -67,7 +67,8 @@ struct Fixture {
   std::string db_path = (temp.path / "controller.sqlite").string();
   naim::ControllerStore store{db_path};
   AuthSupportService auth;
-  AuthHttpService service{AuthHttpSupport(auth)};
+  naim::controller::ControlNodeSettings settings;
+  AuthHttpService service{AuthHttpSupport(auth, settings)};
 
   Fixture() { store.Initialize(); }
 
@@ -128,12 +129,11 @@ void TestCreateRedeemAndRestrictions() {
                  .status == 403,
          "a link request must send JSON");
 
-  setenv("NAIM_PUBLIC_URL", "https://example.com/naim/", 1);
-  setenv("NAIM_LOGIN_LINK_PATH", "/login-link#{}", 1);
+  fixture.settings.control.links = {.url = "https://example.com/naim/",
+                                    .login_path = "/login-link#{}"};
   const auto created =
       fixture.Create(owner_session, {{"hours", 2}, {"label", "Support visit"}});
-  unsetenv("NAIM_PUBLIC_URL");
-  unsetenv("NAIM_LOGIN_LINK_PATH");
+  fixture.settings.control.links = {};
   Expect(created.status == 201, "the owner creates a link");
   const std::string token = created.body.at("token");
   Expect(token.size() == 72 && token.starts_with("naim_ll_"),

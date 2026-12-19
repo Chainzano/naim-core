@@ -15,7 +15,7 @@ bool PlaneSkillsService::IsEnabled(const DesiredState& desired_state) const {
 
 std::optional<ControllerEndpointTarget> PlaneSkillsService::ResolveTarget(
     const DesiredState& desired_state) const {
-  return PlaneSkillsTargetResolver::ResolvePlaneLocalTarget(desired_state);
+  return PlaneSkillsTargetResolver::ResolvePlaneLocalTarget(desired_state, nodes_);
 }
 
 bool PlaneSkillsService::ProbeTargetOk(

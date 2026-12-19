@@ -14,11 +14,6 @@ TelemetryLiveStore::TelemetryLiveStore()
 
 TelemetryLiveStore::~TelemetryLiveStore() = default;
 
-TelemetryLiveStore& TelemetryLiveStore::Instance() {
-  static TelemetryLiveStore store;
-  return store;
-}
-
 void TelemetryLiveStore::ConfigurePersistence(
     const std::string& db_path,
     const std::size_t retention_capacity) {
@@ -26,12 +21,10 @@ void TelemetryLiveStore::ConfigurePersistence(
   ConfigurePersistenceLocked(db_path, retention_capacity);
 }
 
-void TelemetryLiveStore::ConfigureFromEnvironment(const std::string& db_path) {
-  const auto retention =
-      services_->operational_config.RetentionFromEnvironment(state_->retention);
-  const auto thresholds =
-      services_->operational_config.ThresholdsFromEnvironment(state_->thresholds);
-  ConfigureOperationalPolicy(retention, thresholds);
+void TelemetryLiveStore::Configure(const std::string& db_path,
+                                   const TelemetrySettings& settings) {
+  const auto retention = services_->operational_config.NormalizeRetention(settings.retention);
+  ConfigureOperationalPolicy(retention, settings.thresholds);
   ConfigurePersistence(db_path, retention.durable_history_capacity);
 }
 

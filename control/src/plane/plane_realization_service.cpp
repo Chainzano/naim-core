@@ -17,9 +17,9 @@ namespace naim::controller {
 namespace {
 
 std::map<std::string, naim::NodeComposePlan> BuildComposePlanMap(
-    const naim::DesiredState& state) {
+    const naim::DesiredState& state, const ComposeSettings& compose) {
   std::map<std::string, naim::NodeComposePlan> result;
-  for (const auto& plan : naim::BuildNodeComposePlans(state)) {
+  for (const auto& plan : naim::BuildNodeComposePlans(state, compose)) {
     result.emplace(plan.node_name, plan);
   }
   return result;
@@ -97,9 +97,11 @@ naim::DesiredState BuildDeletedPlaneNodeState(
 
 PlaneRealizationService::PlaneRealizationService(
     const ControllerRuntimeSupportService* runtime_support_service,
-    int default_stale_after_seconds)
+    int default_stale_after_seconds,
+    const ComposeSettings& compose)
     : runtime_support_service_(runtime_support_service),
-      default_stale_after_seconds_(default_stale_after_seconds) {}
+      default_stale_after_seconds_(default_stale_after_seconds),
+      compose_(compose) {}
 
 bool PlaneRealizationService::IsNodeSchedulable(naim::NodeAvailability availability) const {
   return availability == naim::NodeAvailability::Active;
@@ -142,9 +144,9 @@ std::optional<std::string> PlaneRealizationService::ObservedSchedulingGateReason
 std::map<std::string, std::string> PlaneRealizationService::RenderArtifacts(
     const naim::DesiredState& desired_state,
     const std::vector<naim::NodeExecutionPlan>& host_plans,
-    const std::string& artifacts_root) {
+    const std::string& artifacts_root) const {
   std::map<std::string, std::string> files;
-  const auto desired_compose_plans = BuildComposePlanMap(desired_state);
+  const auto desired_compose_plans = BuildComposePlanMap(desired_state, compose_);
   for (const auto& host_plan : host_plans) {
     for (const auto& operation : host_plan.operations) {
       if (operation.kind != naim::HostOperationKind::WriteComposeFile) {

@@ -31,10 +31,12 @@ namespace fs = std::filesystem;
 HostdBootstrapTransferSupport::HostdBootstrapTransferSupport(
     const HostdCommandSupport& command_support,
     const HostdFileSupport& file_support,
-    const HostdReportingSupport& reporting_support)
+    const HostdReportingSupport& reporting_support,
+    const HuggingFaceSettings& hugging_face)
     : command_support_(command_support),
       file_support_(file_support),
-      reporting_support_(reporting_support) {}
+      reporting_support_(reporting_support),
+      hugging_face_(hugging_face) {}
 
 std::optional<std::uintmax_t> HostdBootstrapTransferSupport::FileSizeIfExists(
     const std::string& path) const {
@@ -74,9 +76,10 @@ std::optional<std::uintmax_t> HostdBootstrapTransferSupport::FileSizeIfExists(
 std::optional<std::uintmax_t> HostdBootstrapTransferSupport::ProbeContentLength(
     const std::string& source_url) const {
   // A gated or private repository answers 401 to a request without the token.
-  const auto auth_header = naim::IsHuggingFaceResolveUrl(source_url)
-                               ? naim::HuggingFaceAuthHeaderFile::CreateIfTokenAvailable()
-                               : nullptr;
+  const auto auth_header =
+      naim::IsHuggingFaceResolveUrl(source_url)
+          ? naim::HuggingFaceAuthHeaderFile::CreateIfTokenAvailable(hugging_face_)
+          : nullptr;
   std::string header_argument;
   if (auth_header != nullptr) {
     header_argument =
@@ -322,7 +325,7 @@ bool HostdBootstrapTransferSupport::DownloadFileWithProgress(
           ? std::nullopt
           : naim::BuildHuggingFaceDownloadPlan(source_url, target_path);
   const auto hugging_face_cli =
-      hugging_face_plan.has_value() ? naim::FindHuggingFaceCli() : std::nullopt;
+      hugging_face_plan.has_value() ? naim::FindHuggingFaceCli(hugging_face_) : std::nullopt;
   const bool use_hugging_face =
       hugging_face_plan.has_value() && hugging_face_cli.has_value();
   const auto content_length =
@@ -365,12 +368,13 @@ bool HostdBootstrapTransferSupport::DownloadFileWithProgress(
   // enters the command line.
   const auto auth_header =
       !use_hugging_face && naim::IsHuggingFaceResolveUrl(source_url)
-          ? naim::HuggingFaceAuthHeaderFile::CreateIfTokenAvailable()
+          ? naim::HuggingFaceAuthHeaderFile::CreateIfTokenAvailable(hugging_face_)
           : nullptr;
   std::string command;
   if (use_hugging_face) {
     const auto arguments =
-        naim::BuildHuggingFaceCliArguments(*hugging_face_cli, *hugging_face_plan);
+        naim::BuildHuggingFaceCliArguments(
+            hugging_face_, *hugging_face_cli, *hugging_face_plan);
     for (const auto& argument : arguments) {
       if (!command.empty()) {
         command += " ";
