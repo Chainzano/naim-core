@@ -12,6 +12,7 @@
 
 #include "naim/control/host/host_assignment_reconciliation_service.h"
 #include "naim/control/knowledge/knowledge_vault_service.h"
+#include "naim/control/plane/plane_start_refused.h"
 #include "naim/state/desired_state_v2_model_members.h"
 #include "naim/state/state_json.h"
 
@@ -55,6 +56,23 @@ int PlaneService::StopPlane(const std::string& plane_name) const {
   for (const auto& member : members)
     (void)StopSinglePlane(member);
   return result;
+}
+
+int PlaneService::RestartPlane(const std::string& plane_name) const {
+  if (const int result = StopPlane(plane_name); result != 0) {
+    return result;
+  }
+  try {
+    return StartPlane(plane_name);
+  } catch (const std::exception& error) {
+    naim::ControllerStore store(db_path_);
+    store.Initialize();
+    const auto plane = store.LoadPlane(plane_name);
+    if (!plane.has_value() || plane->state != "stopped") {
+      throw;
+    }
+    throw PlaneStartRefused(error.what());
+  }
 }
 
 int PlaneService::DeletePlane(const std::string& plane_name) const {
@@ -247,9 +265,6 @@ int PlaneService::StartSinglePlane(const std::string& plane_name) const {
     std::cout << "plane already running: " << plane_name << "\n";
     return 0;
   }
-  if (plane->state != "running" && !store.UpdatePlaneState(plane_name, "running")) {
-    throw std::runtime_error("failed to update plane state for '" + plane_name + "'");
-  }
 
   const auto availability_overrides = store.LoadNodeAvailabilityOverrides();
   const auto observations = store.LoadHostObservations();
@@ -275,6 +290,11 @@ int PlaneService::StartSinglePlane(const std::string& plane_name) const {
       start_assignments.end(),
       std::make_move_iterator(removed_node_cleanup_assignments.begin()),
       std::make_move_iterator(removed_node_cleanup_assignments.end()));
+  // The state changes only after the plan of the start is ready: a start that
+  // is refused leaves the plane stopped.
+  if (plane->state != "running" && !store.UpdatePlaneState(plane_name, "running")) {
+    throw std::runtime_error("failed to update plane state for '" + plane_name + "'");
+  }
   store.EnqueueHostAssignments(
       std::move(start_assignments),
       "superseded by start-plane lifecycle transition");

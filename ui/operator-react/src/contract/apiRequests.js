@@ -93,7 +93,9 @@ export class ApiRequests {
     const around = this.functionAround(node);
     const name = around && this.functionName(around);
     const calls = name ? this.callsOf(name, file) : [];
-    return (calls.length > 0 ? calls : [null]).flatMap((call) => {
+    // Without a call: the parameters of a function that other code calls.
+    const others = calls.length === 0 || this.goesOn(name, file) ? [null] : [];
+    return [...calls, ...others].flatMap((call) => {
       const read = (choices) => {
         this.choices = choices;
         this.conditions = new Set();
@@ -180,6 +182,13 @@ export class ApiRequests {
       default:
         return false;
     }
+  }
+
+  // Other code gets the function from this file and can call it.
+  goesOn(name, file) {
+    return this.identifiers.some(({ node, file: place }) => place === file && node.name === name &&
+      ["Property", "JSXExpressionContainer", "ExportSpecifier"]
+        .includes(this.parents.get(node).type));
   }
 
   // The texts that the uses of a function give as one of its arguments. A use
@@ -425,7 +434,9 @@ export class ApiRequests {
       return [typeof value === "string" ? value : ANY];
     }
     if (found?.kind === "parameter") {
-      return this.argumentsOf(found, file).flatMap((item) => this.values(item, file));
+      const given = this.argumentsOf(found, file).flatMap((item) => this.values(item, file));
+      return this.callers.has(found.scope) || !this.goesOn(this.functionName(found.scope), file)
+        ? given : [...given, ANY];
     }
     if (found?.kind === "property") {
       const initial = found.initial ? this.values(found.initial, file) : [];

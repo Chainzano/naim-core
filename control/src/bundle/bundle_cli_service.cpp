@@ -450,6 +450,30 @@ int BundleCliService::ApplyBundle(
   return 0;
 }
 
+naim::DesiredState BundleCliService::AdmitDesiredState(
+    naim::ControllerStore& store,
+    const naim::DesiredState& desired_state) const {
+  naim::DesiredState admitted = desired_state;
+  desired_state_policy_service_.ApplyRegisteredHostExecutionModes(store, &admitted);
+  desired_state_policy_service_.ResolveDesiredStateDynamicPlacements(store, &admitted);
+  AttachKnowledgeVaultCommonSkills(&admitted);
+  desired_state_policy_service_.ValidateDesiredStateForControllerAdmission(store, admitted);
+  desired_state_policy_service_.ValidateDesiredStateExecutionModes(admitted);
+  naim::RequireSchedulingPolicy(admitted);
+  return admitted;
+}
+
+void BundleCliService::CheckDesiredState(
+    const std::string& db_path,
+    const naim::DesiredState& desired_state,
+    const std::string& artifacts_root) const {
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  const auto admitted = AdmitDesiredState(store, desired_state);
+  (void)naim::BuildNodeExecutionPlans(
+      store.LoadDesiredState(admitted.plane_name), admitted, artifacts_root);
+}
+
 int BundleCliService::ApplyDesiredState(
     const std::string& db_path,
     const naim::DesiredState& desired_state,
@@ -458,19 +482,9 @@ int BundleCliService::ApplyDesiredState(
     bool materialize_artifacts) const {
   naim::ControllerStore store(db_path);
   store.Initialize();
-  naim::DesiredState effective_desired_state = desired_state;
-  desired_state_policy_service_.ApplyRegisteredHostExecutionModes(
-      store, &effective_desired_state);
-  desired_state_policy_service_.ResolveDesiredStateDynamicPlacements(
-      store, &effective_desired_state);
-  EnsureKnowledgeVaultCommonSkills(store, &effective_desired_state);
-  desired_state_policy_service_.ValidateDesiredStateForControllerAdmission(
-      store,
-      effective_desired_state);
-  desired_state_policy_service_.ValidateDesiredStateExecutionModes(
-      effective_desired_state);
+  const naim::DesiredState effective_desired_state = AdmitDesiredState(store, desired_state);
+  EnsureKnowledgeVaultCommonSkillRecords(store);
   const auto current_state = store.LoadDesiredState(effective_desired_state.plane_name);
-  naim::RequireSchedulingPolicy(effective_desired_state);
   const auto availability_overrides = store.LoadNodeAvailabilityOverrides();
   const auto observations = store.LoadHostObservations();
   const int desired_generation =

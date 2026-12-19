@@ -58,6 +58,12 @@ class BundleCliService : public IBundleCliService {
       const std::string& artifacts_root,
       const std::string& source_label,
       bool materialize_artifacts = true) const;
+  // Does the checks of ApplyDesiredState and saves nothing. Throws the reason
+  // of a refusal.
+  void CheckDesiredState(
+      const std::string& db_path,
+      const naim::DesiredState& desired_state,
+      const std::string& artifacts_root) const;
   int ApplyStateFile(
       const std::string& db_path,
       const std::string& state_path,
@@ -86,6 +92,12 @@ class BundleCliService : public IBundleCliService {
       const std::string& artifacts_root) const override;
 
  private:
+  // The desired state with the places and the common Skills that the
+  // controller adds. Throws when the controller cannot accept it.
+  naim::DesiredState AdmitDesiredState(
+      naim::ControllerStore& store,
+      const naim::DesiredState& desired_state) const;
+
   void AppendEvent(
       naim::ControllerStore& store,
       const std::string& category,

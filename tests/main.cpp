@@ -140,6 +140,7 @@ int node_freshness_tests();
 int desired_state_v2_projector_tests();
 int desired_state_v2_model_members_tests();
 int plane_model_members_tests();
+int plane_restart_tests();
 int event_repository_tests();
 int stored_placement_upgrade_tests();
 int desired_state_policy_service_tests();
@@ -226,6 +227,7 @@ int main(int argc, char** argv) {
         {"desired_state_v2_model_members_tests",
          desired_state_v2_model_members_tests},
         {"plane_model_members_tests", plane_model_members_tests},
+        {"plane_restart_tests", plane_restart_tests},
         {"interaction_stream_http_request_preparation_service_tests",
          interaction_stream_http_request_preparation_service_tests},
         {"interaction_conversation_service_tests",
@@ -464,6 +466,7 @@ int main(int argc, char** argv) {
     desired_state_v2_projector_tests();
     desired_state_v2_model_members_tests();
     plane_model_members_tests();
+    plane_restart_tests();
     assignment_repository_tests();
     event_repository_tests();
     stored_placement_upgrade_tests();

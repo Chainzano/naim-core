@@ -23,6 +23,9 @@ class PlaneService : public IPlaneService {
   int StartPlane(const std::string& plane_name) const override;
   int StopPlane(const std::string& plane_name) const override;
   int DeletePlane(const std::string& plane_name) const override;
+  // Stops the plane and starts it. Throws PlaneStartRefused when the start
+  // fails and the plane stays stopped.
+  int RestartPlane(const std::string& plane_name) const;
 
  private:
   int StartSinglePlane(const std::string& plane_name) const;

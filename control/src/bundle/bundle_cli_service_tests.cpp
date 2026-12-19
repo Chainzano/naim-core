@@ -124,6 +124,35 @@ int bundle_cli_service_tests() {
     300);
 
   RegisterGpuHost(db_path.string(), temp_root);
+  {
+    naim::ControllerStore store(db_path.string());
+    bundle_cli_service.CheckDesiredState(
+        db_path.string(), BuildRenderedState(16, true), artifacts_root.string());
+    Expect(store.LoadPlanes().empty(), "a check does not save the plane");
+    Expect(!store.LoadSkillsFactorySkill("knowledge-vault-replica-search").has_value(),
+           "a check does not save the common Skills");
+    Expect(store.LoadHostAssignments(std::nullopt, std::nullopt, std::nullopt).empty(),
+           "a check gives no work to a node");
+    auto without_gpu = BuildRenderedState(16);
+    for (auto& node : without_gpu.nodes) {
+      node.gpu_memory_mb.clear();
+    }
+    std::string reason;
+    try {
+      bundle_cli_service.CheckDesiredState(db_path.string(), without_gpu, artifacts_root.string());
+    } catch (const std::exception& error) {
+      reason = error.what();
+    }
+    std::string save_reason;
+    try {
+      (void)bundle_cli_service.ApplyDesiredState(
+          db_path.string(), without_gpu, artifacts_root.string(), "test-without-gpu");
+    } catch (const std::exception& error) {
+      save_reason = error.what();
+    }
+    Expect(!reason.empty() && reason == save_reason,
+           "a check gives the reason of the save: '" + reason + "', '" + save_reason + "'");
+  }
   Expect(
     bundle_cli_service.ApplyDesiredState(
       db_path.string(),

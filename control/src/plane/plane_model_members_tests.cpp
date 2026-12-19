@@ -4,10 +4,12 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
 #include "naim/control/plane/plane_mutation_service.h"
+#include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/sqlite_store.h"
 
 namespace {
@@ -153,12 +155,73 @@ void TestMemberCannotChangeAlone() {
   throw std::runtime_error("a member plane must not change on its own");
 }
 
+void TestCheckReadsMembersAndSavesNothing() {
+  Fixture fixture;
+  std::vector<std::string> checked;
+  naim::controller::PlaneMutationService::Deps deps;
+  deps.check_desired_state = [&](const std::string&, const naim::DesiredState& state,
+                                 const std::string&) {
+    checked.push_back(state.plane_name);
+    if (state.plane_name.ends_with("--planner")) {
+      throw std::runtime_error("no place for the planner");
+    }
+  };
+  const naim::controller::PlaneMutationService service(std::move(deps));
+  const auto check = [&](const json& plane, const std::optional<std::string>& expected) {
+    try {
+      service.CheckPlaneState(fixture.db_path, plane.dump(), "/tmp/artifacts", expected, "api/v2");
+    } catch (const std::exception& error) {
+      return std::string(error.what());
+    }
+    return std::string();
+  };
+  Expect(check(Plane(false), std::nullopt).empty(), "a good plane passes");
+  Expect(check(Plane(true), std::nullopt) == "no place for the planner",
+         "the reason of a member is the reason of its plane");
+  Expect(checked == std::vector<std::string>(
+                        {"sampleapp-demo-shared", "sampleapp-demo-shared", "sampleapp-demo-shared--planner"}),
+         "the plane and its new members are checked");
+  Expect(check(Plane(false), "other").starts_with("plane name mismatch"), "another plane");
+  auto member = Plane(false);
+  member["plane_name"] = "sampleapp-demo-shared--planner";
+  member["parent_plane"] = "sampleapp-demo-shared";
+  Expect(check(member, std::nullopt).contains("is a model of plane"), "a member alone");
+  naim::ControllerStore store(fixture.db_path);
+  Expect(store.LoadPlanes().empty(), "a check saves nothing");
+}
+
+void TestRestartRequired() {
+  using naim::controller::PlaneMutationService;
+  Fixture fixture;
+  std::set<std::string> staged;
+  const std::string name = "sampleapp-demo-shared";
+  const auto service = MakeService(&staged);
+  const auto save = [&](const json& plane) {
+    (void)service.ExecuteUpsertPlaneStateAction(fixture.db_path, plane.dump(), "/tmp/artifacts",
+                                                std::nullopt, "api/v2");
+  };
+  Expect(!PlaneMutationService::RestartRequired(fixture.db_path, name), "an unknown plane");
+  save(Plane(false));
+  naim::ControllerStore store(fixture.db_path);
+  store.Initialize();
+  const auto generation = store.LoadPlane(name)->generation;
+  Expect(!PlaneMutationService::RestartRequired(fixture.db_path, name), "a stopped plane");
+  Expect(store.UpdatePlaneState(name, "running"), "the plane runs");
+  Expect(store.UpdatePlaneAppliedGeneration(name, generation), "the generation is applied");
+  Expect(!PlaneMutationService::RestartRequired(fixture.db_path, name), "nothing changed");
+  store.ReplaceDesiredState(naim::DesiredStateV2Renderer::Render(Plane(false)), generation + 1, 0);
+  Expect(PlaneMutationService::RestartRequired(fixture.db_path, name),
+         "a running plane with a newer saved state needs a restart");
+}
+
 }  // namespace
 
 int plane_model_members_tests() {
   TestMembersAreStagedWithTheirPlane();
   TestRemovedModelDeletesItsMember();
   TestMemberCannotChangeAlone();
+  TestCheckReadsMembersAndSavesNothing();
+  TestRestartRequired();
   std::cout << "plane_model_members_tests passed\n";
   return 0;
 }

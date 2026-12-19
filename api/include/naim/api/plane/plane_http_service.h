@@ -78,6 +78,14 @@ class PlaneHttpService {
       const std::string& db_path,
       const std::string& default_artifacts_root,
       const naim::controller::RoutedRequest& request) const;
+  HttpResponse RestartPlane(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const naim::controller::RoutedRequest& request) const;
+  HttpResponse ValidatePlane(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const naim::controller::RoutedRequest& request) const;
   HttpResponse HandleSkills(
       const std::string& db_path,
       const std::string& default_artifacts_root,

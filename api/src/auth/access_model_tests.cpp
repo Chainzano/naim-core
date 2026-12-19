@@ -486,6 +486,8 @@ void TestControllerRouteScopeMatrix() {
       {"GET", "/api/v1/state", "controller:read"},
       {"POST", "/api/v1/planes", "planes:write"},
       {"PATCH", "/api/v1/planes/p", "planes:write"},
+      {"POST", "/api/v1/planes/p/restart", "planes:write"},
+      {"POST", "/api/v1/plane-editor/validation", "planes:write"},
       {"POST", "/api/v1/model-library/download", "model-library:write"},
       {"POST", "/api/v1/training/jobs", "training:write"},
       {"POST", "/api/v1/skills-factory/skills", "skills:write"},
