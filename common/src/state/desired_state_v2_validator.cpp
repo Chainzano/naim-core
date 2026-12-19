@@ -631,6 +631,7 @@ void DesiredStateV2Validator::ValidateFeatures() const {
     if (voice_listener.contains("enabled") && !voice_listener.at("enabled").is_boolean()) {
       throw std::runtime_error("desired-state v2 features.voice_listener.enabled must be a boolean");
     }
+    ValidateStartBlock(voice_listener, "features.voice_listener");
     const bool enabled = voice_listener.value("enabled", false);
     if (voice_listener.contains("wake_phrase") && !voice_listener.at("wake_phrase").is_string()) {
       throw std::runtime_error("desired-state v2 features.voice_listener.wake_phrase must be a string");
@@ -827,6 +828,7 @@ void DesiredStateV2Validator::ValidateFeatures() const {
             "desired-state v2 features.voice_maker.prewarm_profile must be short or representative");
       }
     }
+    ValidateStartBlock(voice_maker, "features.voice_maker");
     const bool enabled = voice_maker.value("enabled", false);
     if (voice_maker.contains("engine")) {
       if (!voice_maker.at("engine").is_string()) {
@@ -1231,8 +1233,8 @@ void DesiredStateV2Validator::ValidateRuntime() const {
     }
     if (!speculative.empty()) {
       const auto method = speculative.value("method", std::string{});
-      const auto token_count = speculative.value("num_speculative_tokens", 0);
-      if (method.empty() || token_count < 1) {
+      const auto token_count = speculative.value("num_speculative_tokens", nlohmann::json(0));
+      if (method.empty() || !token_count.is_number_integer() || token_count.get<int>() < 1) {
         throw std::runtime_error(
             "desired-state v2 runtime.speculative_config requires method and positive num_speculative_tokens");
       }
@@ -2176,7 +2178,7 @@ void DesiredStateV2Validator::ValidateInteraction() const {
     const auto mode = dispatch.is_object() ? dispatch.value("mode", nlohmann::json{})
                                            : nlohmann::json{};
     const auto generations = dispatch.is_object()
-                                 ? dispatch.value("active_generations", nlohmann::json{1})
+                                 ? dispatch.value("active_generations", nlohmann::json(1))
                                  : nlohmann::json{};
     bool unknown_field = false;
     if (dispatch.is_object()) {

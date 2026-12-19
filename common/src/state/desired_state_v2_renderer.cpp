@@ -176,6 +176,15 @@ std::optional<int> GpuMemoryCapacityMb(
   return memory_it->second;
 }
 
+// a to z, then aa, ab and so on.
+std::string BuildLetterSuffix(int index) {
+  std::string suffix;
+  for (; index >= 0; index = index / 26 - 1) {
+    suffix.insert(suffix.begin(), static_cast<char>('a' + index % 26));
+  }
+  return suffix;
+}
+
 }  // namespace
 
 DesiredState DesiredStateV2Renderer::Render(const nlohmann::json& value) {
@@ -2170,7 +2179,7 @@ std::string DesiredStateV2Renderer::BuildWorkerName(int index, int total_workers
   if (total_workers <= 1) {
     return "worker-" + state_.plane_name;
   }
-  return "worker-" + state_.plane_name + "-" + static_cast<char>('a' + index);
+  return "worker-" + state_.plane_name + "-" + BuildLetterSuffix(index);
 }
 
 std::string DesiredStateV2Renderer::BuildPlaneSharedDiskName() const {
@@ -2181,7 +2190,7 @@ std::string DesiredStateV2Renderer::BuildInferInstanceName(int infer_index) cons
   if (infer_index == 0) {
     return "infer-" + state_.plane_name;
   }
-  return "infer-" + state_.plane_name + "-" + static_cast<char>('a' + (infer_index - 1));
+  return "infer-" + state_.plane_name + "-" + BuildLetterSuffix(infer_index - 1);
 }
 
 int DesiredStateV2Renderer::BuildInferApiPort(int infer_index) const {

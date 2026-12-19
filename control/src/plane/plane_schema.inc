@@ -1091,11 +1091,12 @@ R"SCHEMA({
             "active_generations": {
               "type": "integer",
               "description": "Generations at the same time. Not above runtime.max_num_seqs times infer.replicas.",
+              "default": 1,
               "minimum": 1,
               "maximum": 64
             }
           },
-          "required": ["mode", "active_generations"],
+          "required": ["mode"],
           "additionalProperties": false
         },
         "profiles": {
