@@ -21,7 +21,8 @@ def steps():
                          ("", "viewer", "reader-key", "writer-key", "admin"))
     result += create_plane()
     for plane in ("ghost", "demo"):
-        for path in ("/status", "/unknown") + FORWARDED:
+        for path in ("/status", "/candidates", "/elect", "/apply", "/attach", "/stop",
+                     "/unknown") + FORWARDED:
             result += matrix("/api/v1/planes/" + plane + "/knowledge-vault" + path,
                              PLANE_CALLERS)
     return result

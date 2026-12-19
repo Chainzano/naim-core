@@ -825,6 +825,21 @@ void TestPlaneScopedStatusUsesSelectedVault() {
          "a missing selected vault must not probe another vault");
 }
 
+void TestPlaneScopedMergeStatusShowsOnlyThePlane() {
+  HttpRequest request;
+  request.method = "GET";
+  request.path = "/api/v1/planes/knowledge-plane/knowledge-vault/replica-merges/status";
+  for (const std::string plane : {"", "other-plane"}) {
+    if (!plane.empty()) {
+      request.query_params["plane_id"] = plane;
+    }
+    const auto rewritten = naim::controller::KnowledgeVaultHttpService::BuildPlaneScopedRequest(
+        request, BuildKnowledgePlaneState(), "knowledge-plane");
+    Expect(rewritten.query_params.at("plane_id") == "knowledge-plane",
+           "the merge status must be the status of the plane");
+  }
+}
+
 void TestPlaneScopedGraphRequestDefaultsToSelectedKnowledge() {
   HttpRequest request;
   request.method = "POST";
@@ -1415,6 +1430,7 @@ int knowledge_vault_service_tests() {
   TestMaintenanceSkipsMissingDefaultWithoutSelectingPlaneVault();
   TestMaintenanceReportsUnavailableConfiguredDefault();
   TestPlaneScopedStatusUsesSelectedVault();
+  TestPlaneScopedMergeStatusShowsOnlyThePlane();
   TestPlaneScopedGraphRequestDefaultsToSelectedKnowledge();
   TestPlaneScopedSearchRequestKeepsExplicitBody();
   TestPlaneScopedMutationRequestsCarryProtectedPlane();
