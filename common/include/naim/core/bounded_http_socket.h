@@ -6,9 +6,11 @@
 #include <exception>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "naim/core/platform_compat.h"
+#include "naim/text/json_depth.h"
 
 namespace naim::core {
 
@@ -212,6 +214,14 @@ ReadBoundedHttpRequest(const naim::platform::SocketHandle client_fd,
     if (expected_request_bytes != 0 &&
         request_data.size() >= expected_request_bytes) {
       request_data.resize(expected_request_bytes);
+      if (JsonDepth::IsTooDeep(
+              std::string_view(request_data).substr(headers_end + 4))) {
+        result.status = BoundedHttpReadStatus::invalid_request;
+        result.message = "The request body has more than " +
+                         std::to_string(JsonDepth::kMaxLevels) +
+                         " levels of objects and arrays.";
+        return result;
+      }
       result.status = BoundedHttpReadStatus::complete;
       result.request_data = std::move(request_data);
       return result;

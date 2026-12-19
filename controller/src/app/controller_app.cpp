@@ -4,6 +4,7 @@
 #include "naim/controller/app/controller_composition_root.h"
 #include "naim/controller/app/remote_controller_cli_service.h"
 
+#include "naim/control/auth/access_keys.h"
 #include "naim/control/auth/plane_service_tokens.h"
 #include "naim/control/auth/registration_invites.h"
 #include "naim/control/auth/service_account_name.h"
@@ -187,19 +188,12 @@ int ControllerApp::RunAccessKeyCommand() {
   const auto name = cli_.name();
   if (!name.has_value() || name->empty())
     throw std::runtime_error("--name is required");
+  AccessKeys keys(store);
   if (action == "revoke") {
-    const auto account = store.LoadServiceAccountByName(*name);
-    if (!account.has_value())
-      throw std::runtime_error("access key was not found");
-    const auto now = ControllerTimeSupport::UtcNowSqlTimestamp();
-    if (account->revoked_at.empty() &&
-        !store.RevokeServiceAccount(account->id, now))
-      throw std::runtime_error("access key could not be revoked");
-    std::cout << json{{"id", account->id},
-                      {"name", account->name},
-                      {"revoked_at", account->revoked_at.empty()
-                                         ? now
-                                         : account->revoked_at},
+    const auto account = keys.Revoke(*name, AuditActor::LocalCommand());
+    std::cout << json{{"id", account.id},
+                      {"name", account.name},
+                      {"revoked_at", account.revoked_at},
                       {"status", "revoked"}}
                      .dump()
               << '\n';
@@ -207,47 +201,23 @@ int ControllerApp::RunAccessKeyCommand() {
   }
   if (action != "issue")
     throw std::runtime_error("use: access-key issue|list|revoke");
-  const auto scopes_text = cli_.scopes();
+  const auto scopes = cli_.scopes();
   const auto secret_file = cli_.secret_file();
-  if (!scopes_text.has_value() || !secret_file.has_value())
+  if (!scopes.has_value() || !secret_file.has_value())
     throw std::runtime_error("--scopes and --secret-file are required");
-  if (!ServiceAccountName::IsValid(*name))
-    throw std::runtime_error("access key name contains unsupported characters "
-                             "or the prefix key- of the MCP keys");
-  json scopes = json::array();
-  std::istringstream input(*scopes_text);
-  std::string scope;
-  while (std::getline(input, scope, ',')) {
-    if (!ServiceAccountScopes().contains(scope))
-      throw std::runtime_error("unsupported access key scope: " + scope);
-    scopes.push_back(scope);
-  }
-  if (scopes.empty())
-    throw std::runtime_error("at least one access key scope is required");
-  const auto token = NewAccessKeySecret();
-  const auto now = ControllerTimeSupport::UtcNowSqlTimestamp();
-  naim::ServiceAccountRecord account;
-  account.id = "sa-" + naim::ComputeSha256Hex(*name + now + token).substr(0, 24);
-  account.name = *name;
-  account.token_hash = naim::ComputeSha256Hex(token);
-  account.plane_name = cli_.plane().value_or("");
-  account.scopes_json = scopes.dump();
-  account.expires_at = cli_.expires_at().value_or("2099-12-31 23:59:59");
-  WriteOwnerOnlyFile(*secret_file, token);
+  const auto key = AccessKeys::Make(
+      {*name, *scopes, cli_.plane().value_or(""),
+       cli_.expires_at().value_or("2099-12-31 23:59:59")});
+  WriteOwnerOnlyFile(*secret_file, key.secret);
+  naim::ServiceAccountRecord stored;
   try {
-    if (cli_.ensure())
-      store.UpsertServiceAccount(account);
-    else
-      store.InsertServiceAccount(account);
+    stored = keys.Save(key, cli_.ensure(), AuditActor::LocalCommand());
   } catch (...) {
     std::error_code ignored;
     std::filesystem::remove(*secret_file, ignored);
     throw;
   }
-  const auto stored = store.LoadServiceAccountByName(account.name);
-  if (!stored.has_value())
-    throw std::runtime_error("access key was not persisted");
-  auto payload = AccessKeyMetadata(*stored);
+  auto payload = AccessKeyMetadata(stored);
   payload["secret_file"] = *secret_file;
   payload["ensured"] = cli_.ensure();
   std::cout << payload.dump() << '\n';

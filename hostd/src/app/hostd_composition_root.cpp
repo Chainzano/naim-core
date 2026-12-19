@@ -16,15 +16,15 @@
 
 namespace naim::hostd {
 
-HostdCompositionRoot::HostdCompositionRoot()
+HostdCompositionRoot::HostdCompositionRoot(const std::string_view program)
     : support_factory_(std::make_unique<HostdSupportComponentFactory>()),
       service_factory_(std::make_unique<HostdServiceComponentFactory>()),
-      backend_support_(support_factory_->CreateBackendSupport()),
+      backend_support_(support_factory_->CreateBackendSupport(program)),
       backend_factory_(service_factory_->CreateBackendFactory(*backend_support_)),
       observation_support_(support_factory_->CreateObservationSupport()),
       observation_service_(
           service_factory_->CreateObservationService(*backend_factory_, *observation_support_)),
-      assignment_support_(support_factory_->CreateAssignmentSupport()),
+      assignment_support_(support_factory_->CreateAssignmentSupport(program)),
       assignment_service_(
           service_factory_->CreateAssignmentService(
               *backend_factory_,

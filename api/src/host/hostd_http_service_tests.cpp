@@ -558,13 +558,15 @@ void TestObservationPersistsTrainingProtocols() {
   const auto token =
       OpenSession(service, db_path, node, keys.private_key_base64, "test");
   std::uint64_t sequence = 0;
-  const auto send = [&](const json &runtime) {
+  const auto send_body = [&](const json &body) {
     return Send(service, db_path,
                 EncryptedHostRequest("/api/v1/hostd/observations", node, token,
-                                     "observations/upsert", ++sequence,
-                                     json{{"node_name", node},
-                                          {"status", "idle"},
-                                          {"runtime_capabilities", runtime}}));
+                                     "observations/upsert", ++sequence, body));
+  };
+  const auto send = [&](const json &runtime) {
+    return send_body({{"node_name", node},
+                      {"status", "idle"},
+                      {"runtime_capabilities", runtime}});
   };
   const json supported = {{"training_input_cache", 2},
                           {"training_executor", 1},
@@ -614,6 +616,20 @@ void TestObservationPersistsTrainingProtocols() {
     Expect(
         version == 0,
         "a worker that no longer reports a protocol must lose that capability");
+
+  const auto program = [&]() {
+    return json::parse(store.LoadRegisteredHost(node)->capabilities_json)
+        .at("program");
+  };
+  Expect(program() == "hostd",
+         "a node that does not report its program runs an earlier hostd");
+  Expect(send_body({{"node_name", node}, {"program", "naim-cli"}}).status_code ==
+                 200 &&
+             program() == "naim-cli",
+         "the control node must know the program of the node");
+  Expect(send_body({{"node_name", node}}).status_code == 200 &&
+             program() == "hostd",
+         "the change back to an earlier hostd must be visible");
 }
 
 void TestTrainingUploadRequiresBoundEncryptedSession() {

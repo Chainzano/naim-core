@@ -83,6 +83,9 @@ class TrainingAdminCliTests(unittest.TestCase):
         self.run_cli('access-key', 'revoke', '--name', 'deployer')
         self.assertEqual(json.loads(self.run_cli('access-key', 'list').stdout), [])
         self.run_cli('access-key', 'rotate', '--name', 'deployer', success=False)
+        self.assertEqual([event[:4] for event in self.audit_events(access_keys=True)],
+                         [(event, 'success', None, 'local-cli')
+                          for event in ('access_key.issue', 'access_key.revoke')])
 
     def test_plane_service_token_goes_only_to_private_file(self):
         with self.connection() as database:
@@ -126,6 +129,13 @@ class TrainingAdminCliTests(unittest.TestCase):
         tables = ('interaction_sessions', 'interaction_messages', 'interaction_summaries', 'interaction_archives')
         with self.connection() as database:
             return {table: database.execute(f'SELECT * FROM {table} ORDER BY 1,2').fetchall() for table in tables}
+
+    def audit_events(self, access_keys=False):
+        # The commands of access keys write their own events.
+        with self.connection() as database:
+            events = database.execute('SELECT event_type,outcome,actor_user_id,remote_addr,detail_json '
+                                      'FROM auth_audit_events ORDER BY id').fetchall()
+        return [event for event in events if event[0].startswith('access_key.') == access_keys]
 
     def test_service_conversations_removal(self):
         with self.connection() as database:
@@ -208,17 +218,14 @@ class TrainingAdminCliTests(unittest.TestCase):
                 folder.chmod(0o700)
             self.assertEqual(self.conversation_rows(), before)
             self.assertTrue(files['archived'].exists())
-        with self.connection() as database:
-            self.assertEqual(database.execute('SELECT count(*) FROM auth_audit_events').fetchone()[0], 0)
+        self.assertEqual(self.audit_events(), [])
 
         removed = self.run_cli(*delete, '3')
         self.assertEqual(json.loads(removed.stdout), {**identity, **counts, 'archive_files_removed': 2,
                                                       'status': 'deleted'})
         self.assertEqual(self.conversation_rows(), expected_after)
         self.assertEqual([name for name, file in files.items() if file.exists()], ['active-key'])
-        with self.connection() as database:
-            events = database.execute('SELECT event_type,outcome,actor_user_id,remote_addr,detail_json '
-                                      'FROM auth_audit_events').fetchall()
+        events = self.audit_events()
         self.assertEqual([event[:4] for event in events],
                          [('service_conversations.delete', 'success', None, 'local-cli')])
         self.assertEqual(json.loads(events[0][4]), {**identity, **counts})
@@ -228,8 +235,7 @@ class TrainingAdminCliTests(unittest.TestCase):
         self.assertIn('expected 3 sessions, found 0', repeated.stderr)
         self.assertEqual(self.conversation_rows(), expected_after)
         self.assertEqual(json.loads(self.run_cli('service-conversations', 'show', *target).stdout)['sessions'], 0)
-        with self.connection() as database:
-            self.assertEqual(database.execute('SELECT count(*) FROM auth_audit_events').fetchone()[0], 1)
+        self.assertEqual(len(self.audit_events()), 1)
         for process in (shown, refused, removed, repeated):
             self.assertNotIn('PRIVATE-CONVERSATION-TEXT', process.stdout + process.stderr)
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <string_view>
 
 namespace naim::hostd {
 
@@ -10,9 +11,9 @@ class HostdAppAssignmentSupport;
 
 class HostdSupportComponentFactory final {
  public:
-  std::unique_ptr<HostdAppControllerSupport> CreateBackendSupport() const;
+  std::unique_ptr<HostdAppControllerSupport> CreateBackendSupport(std::string_view program) const;
   std::unique_ptr<HostdAppObservationSupport> CreateObservationSupport() const;
-  std::unique_ptr<HostdAppAssignmentSupport> CreateAssignmentSupport() const;
+  std::unique_ptr<HostdAppAssignmentSupport> CreateAssignmentSupport(std::string_view program) const;
 };
 
 }  // namespace naim::hostd
