@@ -15,6 +15,7 @@ target_link_libraries(
   naim-controller-app
   PUBLIC
     naim-api
+    naim-client
     naim-control
     naim-common
     naim-http

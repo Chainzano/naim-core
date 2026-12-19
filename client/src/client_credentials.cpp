@@ -37,7 +37,10 @@ ClientCredentials ClientCredentials::FromEnvironment() {
         std::pair{"NAIM_CONTROLLER_BEARER_TOKEN", &AccessKey},
         std::pair{"NAIM_CONTROLLER_COOKIE", &Cookie}}) {
     if (const char* value = std::getenv(variable); value != nullptr && *value != '\0') {
-      return make(value);
+      // An environment file can leave a line end after the value.
+      std::string text = value;
+      text.erase(text.find_last_not_of("\r\n") + 1);
+      return make(text);
     }
   }
   return {};

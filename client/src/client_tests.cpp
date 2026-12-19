@@ -331,6 +331,10 @@ void TestCredentialsOfTheEnvironment() {
     Expect(found && found->first == header && found->second == value,
            variable + " gives a wrong header");
   }
+  added.push_back(
+      std::make_unique<Variable>("NAIM_CONTROLLER_SESSION_TOKEN", "with a line end\r\n"));
+  Expect(ClientCredentials::FromEnvironment().Header()->second == "with a line end",
+         "the credential has a line end");
 }
 
 void TestCertificateIsChecked() {

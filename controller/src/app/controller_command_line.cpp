@@ -93,7 +93,7 @@ void ControllerCommandLine::PrintUsage(std::ostream& output) const {
       << "  naim-controller serve-skills-factory [--db <path>] [--artifacts-root <path>] [--listen-host <host>] [--listen-port <port>]\n"
       << "\n"
       << "Remote operator CLI:\n"
-      << "  most inspection and mutation commands also accept --controller <http://host:port>\n"
+      << "  most inspection and mutation commands also accept --controller <http(s)://host[:port]>\n"
       << "  target resolution order: --controller, NAIM_CONTROLLER, ~/.config/naim/controller\n"
       << "  auth token order: NAIM_CONTROLLER_SESSION_TOKEN, NAIM_CONTROLLER_TOKEN, NAIM_CONTROLLER_BEARER_TOKEN, NAIM_CONTROLLER_COOKIE\n"
       << "  explicit --db keeps the command local\n";

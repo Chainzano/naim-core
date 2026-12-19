@@ -19,7 +19,7 @@ class ClientCredentials final {
   static ClientCredentials Cookie(const std::string& cookie);
   // The first variable with a value: NAIM_CONTROLLER_SESSION_TOKEN,
   // NAIM_CONTROLLER_TOKEN (a session token), NAIM_CONTROLLER_BEARER_TOKEN (an
-  // access key), NAIM_CONTROLLER_COOKIE.
+  // access key), NAIM_CONTROLLER_COOKIE. A line end after the value is removed.
   static ClientCredentials FromEnvironment();
 
   // The name and the value of the header.

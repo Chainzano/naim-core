@@ -15,7 +15,6 @@
 #include "naim/controller/app/controller_cli.h"
 #include "naim/controller/app/controller_command_line.h"
 #include "naim/controller/app/controller_serve_service_interface.h"
-#include "naim/controller/app/remote_controller_cli_service_interface.h"
 
 namespace naim::controller {
 

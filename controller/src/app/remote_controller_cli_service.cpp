@@ -1,394 +1,311 @@
 #include "naim/controller/app/remote_controller_cli_service.h"
 
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
-#include <stdexcept>
+#include <sstream>
+#include <utility>
 
-#include "naim/control/infra/controller_remote_client.h"
-#include "naim/http/controller_http_server_support.h"
+#include "naim/client/client.h"
+#include "naim/client/client_credentials.h"
 
 namespace naim::controller {
 
-int RemoteControllerCliService::EmitRemoteJsonPayload(
-    const nlohmann::json& payload) const {
-  const int http_status = payload.value("_http_status", 200);
-  nlohmann::json sanitized = payload;
-  sanitized.erase("_http_status");
-  if (http_status >= 400) {
-    std::cerr << sanitized.dump(2) << "\n";
-    return 1;
+RemoteControllerCliService::RemoteControllerCliService(std::string address)
+    : address_(std::move(address)) {}
+
+std::optional<std::string> RemoteControllerCliService::FindAddress(
+    const ControllerCommandLine& cli) {
+  if (cli.db()) {
+    return std::nullopt;
   }
-  std::cout << sanitized.dump(2) << "\n";
-  return 0;
+  auto address = cli.controller();
+  if (!address) {
+    const char* variable = std::getenv("NAIM_CONTROLLER");
+    address = variable != nullptr && *variable != '\0' ? variable : ReadAddressFile();
+  }
+  if (address) {
+    const auto first = address->find_first_not_of(" \t\r\n");
+    const auto last = address->find_last_not_of(" \t\r\n");
+    *address = first == std::string::npos ? "" : address->substr(first, last - first + 1);
+  }
+  return address;
 }
 
-int RemoteControllerCliService::EmitRemoteControllerActionPayload(
-    const nlohmann::json& payload) const {
-  const int http_status = payload.value("_http_status", 200);
-  nlohmann::json sanitized = payload;
-  sanitized.erase("_http_status");
-  if (http_status >= 400) {
-    std::cerr << sanitized.dump(2) << "\n";
-    return 1;
-  }
-  const std::string output = sanitized.value("output", "");
-  if (!output.empty()) {
-    std::cout << output;
-    if (output.back() != '\n') {
-      std::cout << "\n";
-    }
+std::optional<std::string> RemoteControllerCliService::ReadAddressFile() {
+  const char* folder = std::getenv("XDG_CONFIG_HOME");
+  std::filesystem::path path;
+  if (folder != nullptr && *folder != '\0') {
+    path = std::filesystem::path(folder);
+  } else if (const char* home = std::getenv("HOME"); home != nullptr && *home != '\0') {
+    path = std::filesystem::path(home) / ".config";
   } else {
-    std::cout << sanitized.dump(2) << "\n";
+    return std::nullopt;
   }
-  return sanitized.value("exit_code", 0);
+  path = path / "naim" / "controller";
+  // Throws if the folder cannot be read. The command must not use the local
+  // database then.
+  if (!std::filesystem::exists(path)) {
+    return std::nullopt;
+  }
+  std::ifstream file(path);
+  std::ostringstream text;
+  text << file.rdbuf();
+  if (text.str().find_first_not_of(" \t\r\n") == std::string::npos) {
+    return std::nullopt;
+  }
+  return text.str();
 }
 
-int RemoteControllerCliService::ExecuteCommand(
-    const ControllerEndpointTarget& target,
-    const std::string& command,
-    const ControllerCommandLine& cli) const {
-  const auto plane_name = cli.plane();
-  const auto node_name = cli.node();
-  const auto stale_after = cli.stale_after();
-  const auto bundle_dir = cli.bundle();
-  const auto artifacts_root = cli.artifacts_root();
-  const auto action_id = cli.id();
-  const auto worker_name = cli.worker();
-  const auto limit = cli.limit();
-  const auto category = cli.category();
-  const auto message = cli.message();
-  const auto status = cli.status();
-  const auto availability = cli.availability();
+int RemoteControllerCliService::ExecuteCommand(const std::string& name,
+                                               const ControllerCommandLine& cli) const {
+  auto options = Options(cli);
+  const auto command = Commands().find(name);
+  if (command == Commands().end()) {
+    std::cerr << "error: command '" << name << "' is not available through --controller yet\n";
+    return 1;
+  }
+  if (const auto error = FindWrongOption(name, command->second, options); !error.empty()) {
+    std::cerr << "error: " << error << "\n";
+    return 1;
+  }
+  if (command->second.operation == "nodes.rotate-key") {
+    // The option can name a file or a pipe, so it is read only here and once.
+    options["public-key"] = cli.public_key_base64().value_or("");
+  }
+  const client::Client client(address_, client::ClientCredentials::FromEnvironment(),
+                              {.connect_timeout = std::chrono::seconds{3}});
+  return Print(command->second, client.Call(Request(command->second, options)));
+}
 
-  if (command == "list-planes") {
-    std::cout << SendControllerJsonRequest(target, "GET", "/api/v1/planes").dump(2) << "\n";
+const std::map<std::string, RemoteCommand>& RemoteControllerCliService::Commands() {
+  using enum RemoteCommand::Output;
+  static const std::map<std::string, RemoteCommand> commands{
+      {"list-planes", {.operation = "planes.list", .output = kWithStatus}},
+      {"show-plane",
+       {.operation = "planes.get",
+        .output = kWithStatus,
+        .id_option = "plane",
+        .required = {"plane"}}},
+      {"start-plane",
+       {.operation = "planes.start",
+        .output = kAction,
+        .id_option = "plane",
+        .required = {"plane"}}},
+      {"stop-plane",
+       {.operation = "planes.stop",
+        .output = kAction,
+        .id_option = "plane",
+        .required = {"plane"}}},
+      {"delete-plane",
+       {.operation = "planes.delete",
+        .output = kAction,
+        .id_option = "plane",
+        .required = {"plane"}}},
+      {"show-state", {.operation = "planes.state"}},
+      {"show-hostd-hosts", {.operation = "system.nodes", .query = {{"node", "node"}}}},
+      {"revoke-hostd",
+       {.operation = "nodes.revoke",
+        .output = kAction,
+        .id_option = "node",
+        .query = {{"message", "message"}},
+        .required = {"node"}}},
+      {"rotate-hostd-key",
+       {.operation = "nodes.rotate-key",
+        .output = kAction,
+        .id_option = "node",
+        .query = {{"public_key_base64", "public-key"}, {"message", "message"}},
+        .required = {"node", "public-key"}}},
+      {"reset-hostd-onboarding",
+       {.operation = "nodes.reset-onboarding",
+        .id_option = "node",
+        .query = {{"message", "message"}},
+        .required = {"node"}}},
+      {"set-hostd-storage-role",
+       {.operation = "nodes.storage-role",
+        .id_option = "node",
+        .query = {{"enabled", "status"}, {"message", "message"}},
+        .required = {"node", "status"}}},
+      {"show-host-assignments", {.operation = "nodes.assignments", .query = {{"node", "node"}}}},
+      {"show-host-observations",
+       {.operation = "nodes.observations",
+        .query = {{"plane", "plane"}, {"node", "node"}, {"stale_after", "stale-after"}}}},
+      {"show-host-health",
+       {.operation = "nodes.health",
+        .query = {{"node", "node"}, {"stale_after", "stale-after"}}}},
+      {"show-telemetry-health",
+       {.operation = "system.telemetry.health", .query = {{"plane", "plane"}}}},
+      {"show-disk-state",
+       {.operation = "nodes.disks", .query = {{"node", "node"}, {"plane", "plane"}}}},
+      {"show-rollout-actions",
+       {.operation = "scheduler.actions", .query = {{"node", "node"}, {"plane", "plane"}}}},
+      {"show-rebalance-plan",
+       {.operation = "scheduler.plan",
+        .query = {{"node", "node"}, {"plane", "plane"}, {"stale_after", "stale-after"}}}},
+      {"show-events",
+       {.operation = "events.list",
+        .query = {{"plane", "plane"},
+                  {"node", "node"},
+                  {"worker", "worker"},
+                  {"category", "category"},
+                  {"limit", "limit"}}}},
+      {"show-node-availability",
+       {.operation = "nodes.availability.list", .query = {{"node", "node"}}}},
+      {"validate-bundle",
+       {.operation = "bundles.validate",
+        .output = kAction,
+        .query = {{"bundle", "bundle"}},
+        .required = {"bundle"}}},
+      {"preview-bundle",
+       {.operation = "bundles.preview",
+        .output = kAction,
+        .query = {{"bundle", "bundle"}, {"node", "node"}},
+        .required = {"bundle"}}},
+      {"import-bundle",
+       {.operation = "bundles.import",
+        .output = kAction,
+        .query = {{"bundle", "bundle"}},
+        .required = {"bundle"}}},
+      {"apply-bundle",
+       {.operation = "bundles.apply",
+        .output = kAction,
+        .query = {{"bundle", "bundle"}, {"artifacts_root", "artifacts-root"}},
+        .required = {"bundle"}}},
+      {"scheduler-tick",
+       {.operation = "scheduler.tick",
+        .output = kAction,
+        .query = {{"artifacts_root", "artifacts-root"}}}},
+      {"reconcile-rebalance-proposals",
+       {.operation = "scheduler.proposals.reconcile",
+        .output = kAction,
+        .query = {{"artifacts_root", "artifacts-root"}}}},
+      {"reconcile-rollout-actions",
+       {.operation = "scheduler.actions.reconcile",
+        .output = kAction,
+        .query = {{"artifacts_root", "artifacts-root"}}}},
+      {"apply-rebalance-proposal",
+       {.operation = "scheduler.proposals.apply",
+        .output = kAction,
+        .query = {{"worker", "worker"}, {"artifacts_root", "artifacts-root"}},
+        .required = {"worker"}}},
+      {"set-rollout-action-status",
+       {.operation = "scheduler.actions.set-status",
+        .output = kAction,
+        .query = {{"id", "id"}, {"status", "status"}, {"message", "message"}},
+        .required = {"id", "status"}}},
+      {"enqueue-rollout-eviction",
+       {.operation = "scheduler.actions.evict",
+        .output = kAction,
+        .query = {{"id", "id"}},
+        .required = {"id"}}},
+      {"apply-ready-rollout-action",
+       {.operation = "scheduler.actions.apply",
+        .output = kAction,
+        .query = {{"id", "id"}, {"artifacts_root", "artifacts-root"}},
+        .required = {"id"}}},
+      {"set-node-availability",
+       {.operation = "nodes.availability.set",
+        .output = kAction,
+        .query = {{"node", "node"}, {"availability", "availability"}, {"message", "message"}},
+        .required = {"node", "availability"}}},
+      {"retry-host-assignment",
+       {.operation = "nodes.assignments.retry",
+        .output = kAction,
+        .query = {{"id", "id"}},
+        .required = {"id"}}},
+  };
+  return commands;
+}
+
+std::map<std::string, std::string> RemoteControllerCliService::Options(
+    const ControllerCommandLine& cli) {
+  std::map<std::string, std::string> options;
+  // The numbers come first. A wrong one is an error for each command.
+  for (const auto& [option, number] : {std::pair{"stale-after", cli.stale_after()},
+                                       std::pair{"id", cli.id()},
+                                       std::pair{"limit", cli.limit()}}) {
+    if (number) {
+      options.emplace(option, std::to_string(*number));
+    }
+  }
+  for (const auto& [option, value] : {std::pair{"artifacts-root", cli.artifacts_root()},
+                                      std::pair{"availability", cli.availability()},
+                                      std::pair{"bundle", cli.bundle()},
+                                      std::pair{"category", cli.category()},
+                                      std::pair{"message", cli.message()},
+                                      std::pair{"node", cli.node()},
+                                      std::pair{"plane", cli.plane()},
+                                      std::pair{"public-key", cli.public_key()},
+                                      std::pair{"status", cli.status()},
+                                      std::pair{"worker", cli.worker()}}) {
+    if (value) {
+      options.emplace(option, *value);
+    }
+  }
+  return options;
+}
+
+std::string RemoteControllerCliService::FindWrongOption(
+    const std::string& name, const RemoteCommand& command,
+    const std::map<std::string, std::string>& options) {
+  for (const auto& option : command.required) {
+    if (!options.contains(option)) {
+      return option == "plane" ? "missing required --plane for remote " + name
+                               : "--" + option + " is required";
+    }
+  }
+  if (command.operation == "nodes.storage-role" && options.at("status") != "enabled" &&
+      options.at("status") != "disabled") {
+    return "--status must be enabled or disabled";
+  }
+  return {};
+}
+
+client::ClientRequest RemoteControllerCliService::Request(
+    const RemoteCommand& command, const std::map<std::string, std::string>& options) {
+  client::ClientRequest request{.operation = command.operation};
+  if (!command.id_option.empty()) {
+    request.arguments["id"] = options.at(command.id_option);
+  }
+  for (const auto& [field, option] : command.query) {
+    const auto found = options.find(option);
+    auto value = found == options.end() ? std::string{} : found->second;
+    // The storage role is a status for the command and true or false in the API.
+    if (field == "enabled") {
+      value = value == "enabled" ? "true" : "false";
+    }
+    request.query.emplace_back(field, value);
+  }
+  return request;
+}
+
+int RemoteControllerCliService::Print(const RemoteCommand& command,
+                                      const client::ClientResponse& response) {
+  auto answer = response.Json();
+  if (answer.is_null()) {
+    answer = nlohmann::json::object();
+  }
+  if (command.output == RemoteCommand::Output::kWithStatus) {
+    if (answer.is_object()) {
+      answer["_http_status"] = response.status;
+    }
+    std::cout << answer.dump(2) << "\n";
     return 0;
   }
-  if (command == "show-plane") {
-    if (!plane_name.has_value()) {
-      throw std::runtime_error("missing required --plane for remote show-plane");
-    }
-    std::cout
-        << SendControllerJsonRequest(
-               target,
-               "GET",
-               "/api/v1/planes/" + ControllerHttpServerSupport::UrlEncode(*plane_name))
-               .dump(2)
-        << "\n";
-    return 0;
+  if (response.status >= 400) {
+    std::cerr << answer.dump(2) << "\n";
+    return 1;
   }
-  if (command == "start-plane") {
-    if (!plane_name.has_value()) {
-      throw std::runtime_error("missing required --plane for remote start-plane");
-    }
-    return EmitRemoteControllerActionPayload(SendControllerJsonRequest(
-        target,
-        "POST",
-        "/api/v1/planes/" + ControllerHttpServerSupport::UrlEncode(*plane_name) + "/start"));
+  const bool action = command.output == RemoteCommand::Output::kAction && answer.is_object();
+  const auto output = action ? answer.value("output", std::string{}) : std::string{};
+  if (output.empty()) {
+    std::cout << answer.dump(2) << "\n";
+  } else {
+    std::cout << output << (output.ends_with('\n') ? "" : "\n");
   }
-  if (command == "stop-plane") {
-    if (!plane_name.has_value()) {
-      throw std::runtime_error("missing required --plane for remote stop-plane");
-    }
-    return EmitRemoteControllerActionPayload(SendControllerJsonRequest(
-        target,
-        "POST",
-        "/api/v1/planes/" + ControllerHttpServerSupport::UrlEncode(*plane_name) + "/stop"));
-  }
-  if (command == "delete-plane") {
-    if (!plane_name.has_value()) {
-      throw std::runtime_error("missing required --plane for remote delete-plane");
-    }
-    return EmitRemoteControllerActionPayload(SendControllerJsonRequest(
-        target,
-        "DELETE",
-        "/api/v1/planes/" + ControllerHttpServerSupport::UrlEncode(*plane_name)));
-  }
-  if (command == "show-state") {
-    return EmitRemoteJsonPayload(SendControllerJsonRequest(target, "GET", "/api/v1/state"));
-  }
-  if (command == "show-hostd-hosts") {
-    return EmitRemoteJsonPayload(SendControllerJsonRequest(
-        target,
-        "GET",
-        "/api/v1/hostd/hosts",
-        {{"node", node_name.value_or("")}}));
-  }
-  if (command == "revoke-hostd") {
-    if (!node_name.has_value()) {
-      std::cerr << "error: --node is required\n";
-      return 1;
-    }
-    return EmitRemoteControllerActionPayload(SendControllerJsonRequest(
-        target,
-        "POST",
-        "/api/v1/hostd/hosts/" + ControllerHttpServerSupport::UrlEncode(*node_name) +
-            "/revoke",
-        {{"message", message.value_or("")}}));
-  }
-  if (command == "rotate-hostd-key") {
-    if (!node_name.has_value()) {
-      std::cerr << "error: --node is required\n";
-      return 1;
-    }
-    const auto public_key = cli.public_key_base64();
-    if (!public_key.has_value()) {
-      std::cerr << "error: --public-key is required\n";
-      return 1;
-    }
-    return EmitRemoteControllerActionPayload(SendControllerJsonRequest(
-        target,
-        "POST",
-        "/api/v1/hostd/hosts/" + ControllerHttpServerSupport::UrlEncode(*node_name) +
-        "/rotate-key",
-        {{"public_key_base64", *public_key}, {"message", message.value_or("")}}));
-  }
-  if (command == "reset-hostd-onboarding") {
-    if (!node_name.has_value()) {
-      std::cerr << "error: --node is required\n";
-      return 1;
-    }
-    return EmitRemoteJsonPayload(SendControllerJsonRequest(
-        target,
-        "POST",
-        "/api/v1/hostd/hosts/" + ControllerHttpServerSupport::UrlEncode(*node_name) +
-        "/reset-onboarding",
-        {{"message", message.value_or("")}}));
-  }
-  if (command == "set-hostd-storage-role") {
-    if (!node_name.has_value()) {
-      std::cerr << "error: --node is required\n";
-      return 1;
-    }
-    if (!status.has_value()) {
-      std::cerr << "error: --status is required\n";
-      return 1;
-    }
-    if (*status != "enabled" && *status != "disabled") {
-      std::cerr << "error: --status must be enabled or disabled\n";
-      return 1;
-    }
-    return EmitRemoteJsonPayload(SendControllerJsonRequest(
-        target,
-        "POST",
-        "/api/v1/hostd/hosts/" + ControllerHttpServerSupport::UrlEncode(*node_name) +
-            "/storage-role",
-        {{"enabled", *status == "enabled" ? "true" : "false"},
-         {"message", message.value_or("")}}));
-  }
-  if (command == "show-host-assignments") {
-    return EmitRemoteJsonPayload(SendControllerJsonRequest(
-        target,
-        "GET",
-        "/api/v1/host-assignments",
-        {{"node", node_name.value_or("")}}));
-  }
-  if (command == "show-host-observations") {
-    return EmitRemoteJsonPayload(SendControllerJsonRequest(
-        target,
-        "GET",
-        "/api/v1/host-observations",
-        {{"plane", plane_name.value_or("")},
-         {"node", node_name.value_or("")},
-         {"stale_after", stale_after.has_value() ? std::to_string(*stale_after) : ""}}));
-  }
-  if (command == "show-host-health") {
-    return EmitRemoteJsonPayload(SendControllerJsonRequest(
-        target,
-        "GET",
-        "/api/v1/host-health",
-        {{"node", node_name.value_or("")},
-         {"stale_after", stale_after.has_value() ? std::to_string(*stale_after) : ""}}));
-  }
-  if (command == "show-telemetry-health") {
-    return EmitRemoteJsonPayload(SendControllerJsonRequest(
-        target,
-        "GET",
-        "/api/v1/telemetry/health",
-        {{"plane", plane_name.value_or("")}}));
-  }
-  if (command == "show-disk-state") {
-    return EmitRemoteJsonPayload(SendControllerJsonRequest(
-        target,
-        "GET",
-        "/api/v1/disk-state",
-        {{"node", node_name.value_or("")}, {"plane", plane_name.value_or("")}}));
-  }
-  if (command == "show-rollout-actions") {
-    return EmitRemoteJsonPayload(SendControllerJsonRequest(
-        target,
-        "GET",
-        "/api/v1/rollout-actions",
-        {{"node", node_name.value_or("")}, {"plane", plane_name.value_or("")}}));
-  }
-  if (command == "show-rebalance-plan") {
-    return EmitRemoteJsonPayload(SendControllerJsonRequest(
-        target,
-        "GET",
-        "/api/v1/rebalance-plan",
-        {{"node", node_name.value_or("")},
-         {"plane", plane_name.value_or("")},
-         {"stale_after", stale_after.has_value() ? std::to_string(*stale_after) : ""}}));
-  }
-  if (command == "show-events") {
-    return EmitRemoteJsonPayload(SendControllerJsonRequest(
-        target,
-        "GET",
-        "/api/v1/events",
-        {{"plane", plane_name.value_or("")},
-         {"node", node_name.value_or("")},
-         {"worker", worker_name.value_or("")},
-         {"category", category.value_or("")},
-         {"limit", limit.has_value() ? std::to_string(*limit) : ""}}));
-  }
-  if (command == "show-node-availability") {
-    return EmitRemoteJsonPayload(SendControllerJsonRequest(
-        target,
-        "GET",
-        "/api/v1/node-availability",
-        {{"node", node_name.value_or("")}}));
-  }
-  if (command == "validate-bundle") {
-    if (!bundle_dir.has_value()) {
-      std::cerr << "error: --bundle is required\n";
-      return 1;
-    }
-    return EmitRemoteControllerActionPayload(SendControllerJsonRequest(
-        target, "POST", "/api/v1/bundles/validate", {{"bundle", *bundle_dir}}));
-  }
-  if (command == "preview-bundle") {
-    if (!bundle_dir.has_value()) {
-      std::cerr << "error: --bundle is required\n";
-      return 1;
-    }
-    return EmitRemoteControllerActionPayload(SendControllerJsonRequest(
-        target,
-        "POST",
-        "/api/v1/bundles/preview",
-        {{"bundle", *bundle_dir}, {"node", node_name.value_or("")}}));
-  }
-  if (command == "import-bundle") {
-    if (!bundle_dir.has_value()) {
-      std::cerr << "error: --bundle is required\n";
-      return 1;
-    }
-    return EmitRemoteControllerActionPayload(SendControllerJsonRequest(
-        target, "POST", "/api/v1/bundles/import", {{"bundle", *bundle_dir}}));
-  }
-  if (command == "apply-bundle") {
-    if (!bundle_dir.has_value()) {
-      std::cerr << "error: --bundle is required\n";
-      return 1;
-    }
-    return EmitRemoteControllerActionPayload(SendControllerJsonRequest(
-        target,
-        "POST",
-        "/api/v1/bundles/apply",
-        {{"bundle", *bundle_dir}, {"artifacts_root", artifacts_root.value_or("")}}));
-  }
-  if (command == "scheduler-tick") {
-    return EmitRemoteControllerActionPayload(SendControllerJsonRequest(
-        target,
-        "POST",
-        "/api/v1/scheduler-tick",
-        {{"artifacts_root", artifacts_root.value_or("")}}));
-  }
-  if (command == "reconcile-rebalance-proposals") {
-    return EmitRemoteControllerActionPayload(SendControllerJsonRequest(
-        target,
-        "POST",
-        "/api/v1/reconcile-rebalance-proposals",
-        {{"artifacts_root", artifacts_root.value_or("")}}));
-  }
-  if (command == "reconcile-rollout-actions") {
-    return EmitRemoteControllerActionPayload(SendControllerJsonRequest(
-        target,
-        "POST",
-        "/api/v1/reconcile-rollout-actions",
-        {{"artifacts_root", artifacts_root.value_or("")}}));
-  }
-  if (command == "apply-rebalance-proposal") {
-    if (!worker_name.has_value()) {
-      std::cerr << "error: --worker is required\n";
-      return 1;
-    }
-    return EmitRemoteControllerActionPayload(SendControllerJsonRequest(
-        target,
-        "POST",
-        "/api/v1/apply-rebalance-proposal",
-        {{"worker", *worker_name}, {"artifacts_root", artifacts_root.value_or("")}}));
-  }
-  if (command == "set-rollout-action-status") {
-    if (!action_id.has_value()) {
-      std::cerr << "error: --id is required\n";
-      return 1;
-    }
-    if (!status.has_value()) {
-      std::cerr << "error: --status is required\n";
-      return 1;
-    }
-    return EmitRemoteControllerActionPayload(SendControllerJsonRequest(
-        target,
-        "POST",
-        "/api/v1/set-rollout-action-status",
-        {{"id", std::to_string(*action_id)},
-         {"status", *status},
-         {"message", message.value_or("")}}));
-  }
-  if (command == "enqueue-rollout-eviction") {
-    if (!action_id.has_value()) {
-      std::cerr << "error: --id is required\n";
-      return 1;
-    }
-    return EmitRemoteControllerActionPayload(SendControllerJsonRequest(
-        target,
-        "POST",
-        "/api/v1/enqueue-rollout-eviction",
-        {{"id", std::to_string(*action_id)}}));
-  }
-  if (command == "apply-ready-rollout-action") {
-    if (!action_id.has_value()) {
-      std::cerr << "error: --id is required\n";
-      return 1;
-    }
-    return EmitRemoteControllerActionPayload(SendControllerJsonRequest(
-        target,
-        "POST",
-        "/api/v1/apply-ready-rollout-action",
-        {{"id", std::to_string(*action_id)},
-         {"artifacts_root", artifacts_root.value_or("")}}));
-  }
-  if (command == "set-node-availability") {
-    if (!node_name.has_value()) {
-      std::cerr << "error: --node is required\n";
-      return 1;
-    }
-    if (!availability.has_value()) {
-      std::cerr << "error: --availability is required\n";
-      return 1;
-    }
-    return EmitRemoteControllerActionPayload(SendControllerJsonRequest(
-        target,
-        "POST",
-        "/api/v1/node-availability",
-        {{"node", *node_name},
-         {"availability", *availability},
-         {"message", message.value_or("")}}));
-  }
-  if (command == "retry-host-assignment") {
-    if (!action_id.has_value()) {
-      std::cerr << "error: --id is required\n";
-      return 1;
-    }
-    return EmitRemoteControllerActionPayload(SendControllerJsonRequest(
-        target,
-        "POST",
-        "/api/v1/retry-host-assignment",
-        {{"id", std::to_string(*action_id)}}));
-  }
-
-  std::cerr << "error: command '" << command
-            << "' is not available through --controller yet\n";
-  return 1;
+  return action ? answer.value("exit_code", 0) : 0;
 }
 
 }  // namespace naim::controller
