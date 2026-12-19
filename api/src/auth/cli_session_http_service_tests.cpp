@@ -57,10 +57,13 @@ class Fixture final {
     HttpRequest request;
     request.method = method;
     request.path = path;
-    request.remote_address = "198.51.100.1";
+    request.remote_address = remote_address;
     request.headers = {{"host", host},
                        {"content-type", "application/json"},
                        {"x-naim-session-token", session}};
+    if (!forwarded_for.empty()) {
+      request.headers["x-forwarded-for"] = forwarded_for;
+    }
     request.body = body.is_null() ? "" : body.dump();
     const auto response =
         service_.HandleRequest(Database(), naim::controller::RoutedRequest(request));
@@ -122,6 +125,8 @@ class Fixture final {
   std::string fingerprint;
   std::string key_id;
   std::string host = "NAIM.example.com:8443";
+  std::string remote_address = "198.51.100.1";
+  std::string forwarded_for;
 
  private:
   AuthHttpService service_;
@@ -182,6 +187,12 @@ void TestRefusals() {
   Expect(refuse(body).status_code == 403, "an unknown name is accepted");
   for (const auto* local : {"localhost:18080", "127.0.0.1", "[::1]:18080"}) {
     fixture.host = local;
+    fixture.remote_address = "198.51.100.1";
+    Expect(refuse(body).status_code == 403, std::string("another computer uses ") + local);
+    fixture.remote_address = "127.0.0.1";
+    fixture.forwarded_for = "198.51.100.1";
+    Expect(refuse(body).status_code == 403, std::string("a caller of a proxy uses ") + local);
+    fixture.forwarded_for.clear();
     Expect(refuse(body).status_code == 200, std::string(local) + " is refused");
   }
   // The last administrator cannot be disabled.
