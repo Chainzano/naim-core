@@ -10,6 +10,7 @@
 #include "naim/api/mcp/mcp_reply.h"
 #include "naim/api/mcp/mcp_request_claim.h"
 #include "naim/api/mcp/mcp_result_summary.h"
+#include "naim/api/mcp/mcp_training_owner.h"
 #include "naim/control/training/training_artifact_cleanup.h"
 #include "naim/control/training/training_budget.h"
 #include "naim/knowledge/context_budget.h"
@@ -140,6 +141,9 @@ HttpRequest McpToolCalls::Request(const Call& call, const std::string& remote_ad
 
 void McpToolCalls::CheckObjectOwner(const Call& call) {
   const auto& name = call.operation.name;
+  if (McpTrainingOwner(store_, call.Owner()).Check(name, call.arguments)) {
+    return;
+  }
   if (!call.arguments.contains("id") || !name.starts_with("training.")) {
     return;
   }
@@ -289,17 +293,19 @@ HttpResponse McpToolCalls::Finish(const Call& call, const HttpResponse& response
   output["status_code"] = response.status_code;
   output["operation"] = name;
   if (call.operation.apply && output.dump().size() > kMaxResultBytes) {
-    output = {{"operation", name},
-              {"status_code", response.status_code},
-              {"data", Receipt(call, result)},
-              {"pages", Json::array()}};
+    output = Receipt(call, result, response.status_code);
   }
   // The list of the calls keeps 200 bytes of the name of an object.
   const auto object =
       knowledge::ContextUtf8Prefix(call.arguments.value("id", std::string{}), kMaxObjectBytes);
   keys_.Audit(call.KeyId(), name, object, response.status_code);
   if (call.operation.apply && response.status_code < 500) {
-    keys_.FinishRequest(call.KeyId(), call.request_id, output);
+    // chat.sessions.delete must leave no copy of an answer. An error of a chat
+    // can have a part of the answer.
+    keys_.FinishRequest(call.KeyId(), call.request_id,
+                        call.operation.module == "chat"
+                            ? Receipt(call, result, response.status_code)
+                            : output);
   }
   if (output.dump().size() > kMaxResultBytes) {
     return McpReply::Of(413, {{"code", "result_too_large"},
@@ -311,6 +317,7 @@ HttpResponse McpToolCalls::Finish(const Call& call, const HttpResponse& response
 }
 
 void McpToolCalls::KeepOwned(const Call& call, Json& result) {
+  McpTrainingOwner(store_, call.Owner()).Filter(call.operation.name, result);
   if (call.operation.name == "training.drafts" && result.contains("drafts")) {
     auto& items = result["drafts"];
     items.erase(std::remove_if(items.begin(), items.end(),
@@ -335,7 +342,7 @@ void McpToolCalls::KeepOwned(const Call& call, Json& result) {
   }
 }
 
-nlohmann::json McpToolCalls::Receipt(const Call& call, const Json& result) {
+nlohmann::json McpToolCalls::Receipt(const Call& call, const Json& result, const int status) {
   Json receipt{{"receipt_only", true},
                {"request_id", call.request_id},
                {"message",
@@ -344,13 +351,14 @@ nlohmann::json McpToolCalls::Receipt(const Call& call, const Json& result) {
   const auto is_short = [](const Json& value) {
     return value.is_string() && value.get_ref<const std::string&>().size() <= 200;
   };
-  for (const auto* field : {"draft", "run", "job", "plan", "block", "skill"}) {
+  for (const auto* field : {"draft", "run", "job", "plan", "block", "skill", "session"}) {
     if (result.contains(field) && result.at(field).is_object() &&
         result.at(field).contains("id") && is_short(result.at(field).at("id"))) {
       receipt[std::string(field) + "_id"] = result.at(field).at("id");
     }
   }
-  for (const auto* field : {"id", "run_id", "job_id", "plan_id", "model_id", "revision"}) {
+  for (const auto* field :
+       {"id", "run_id", "job_id", "plan_id", "model_id", "session_id", "revision"}) {
     if (result.contains(field) &&
         (result.at(field).is_number() || is_short(result.at(field)))) {
       receipt[field] = result.at(field);
@@ -359,7 +367,10 @@ nlohmann::json McpToolCalls::Receipt(const Call& call, const Json& result) {
   if (call.arguments.contains("id")) {
     receipt["target_id"] = call.arguments.at("id");
   }
-  return receipt;
+  return {{"operation", call.operation.name},
+          {"status_code", status},
+          {"data", receipt},
+          {"pages", Json::array()}};
 }
 
 }  // namespace naim::controller

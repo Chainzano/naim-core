@@ -360,8 +360,9 @@ int BundleCliService::ImportBundle(
     const std::string& bundle_dir) const {
   naim::ControllerStore store(db_path);
   store.Initialize();
-  const naim::DesiredState desired_state = naim::ImportPlaneBundle(bundle_dir);
-  naim::RequireSchedulingPolicy(desired_state);
+  const naim::DesiredState desired_state =
+      AdmitDesiredState(store, naim::ImportPlaneBundle(bundle_dir));
+  EnsureKnowledgeVaultCommonSkillRecords(store);
   const int desired_generation =
       store.LoadDesiredGeneration(desired_state.plane_name).value_or(0) + 1;
   store.ReplaceDesiredState(desired_state, desired_generation, 0);
@@ -398,9 +399,10 @@ int BundleCliService::ApplyBundle(
     const std::string& artifacts_root) const {
   naim::ControllerStore store(db_path);
   store.Initialize();
-  const naim::DesiredState desired_state = naim::ImportPlaneBundle(bundle_dir);
+  const naim::DesiredState desired_state =
+      AdmitDesiredState(store, naim::ImportPlaneBundle(bundle_dir));
+  EnsureKnowledgeVaultCommonSkillRecords(store);
   const auto current_state = store.LoadDesiredState(desired_state.plane_name);
-  naim::RequireSchedulingPolicy(desired_state);
   const int desired_generation =
       store.LoadDesiredGeneration(desired_state.plane_name).value_or(0) + 1;
   const naim::ReconcilePlan plan =

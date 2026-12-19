@@ -3,6 +3,9 @@ import { publicPath } from "./publicPath.js";
 import "./mcpSettings.css";
 
 const root = "/api/v1/mcp";
+const readOnlyModules = ["system", "storage", "events", "notifications"];
+// Each user can give the change right of these modules.
+const openModules = ["chat", "delegation"];
 const blank = () => ({ name: "", model: "", enabled: true, expires_at_unix: 0,
   gpu_limit_hours: 0, permissions: {}, model_delete: "none" });
 const hours = (milliseconds = 0) => (milliseconds / 3600000).toLocaleString(undefined, { maximumFractionDigits: 3 });
@@ -154,7 +157,7 @@ export default function McpSettings({ fetchJson }) {
             <div className="mcp-permission-labels" aria-hidden="true"><span>Module</span><span>Read</span><span>Manage</span></div>
             {Object.entries(catalog.modules).map(([module, label]) => <div className="mcp-permission-row" key={module}><strong>{label}</strong>
               {["read", "manage"].map((right) => <label className="mcp-choice" key={right}><input type="checkbox" aria-label={`${label}: ${right}`} checked={Boolean(form.permissions[module]?.[right])}
-                disabled={right === "manage" && (["system", "storage", "events"].includes(module) || !(admin || module === "training" && trainingOperator))}
+                disabled={right === "manage" && (readOnlyModules.includes(module) || !(admin || openModules.includes(module) || module === "training" && trainingOperator))}
                 onChange={(event) => permission(module, right, event.target.checked)} /><span className="mcp-mobile-label">{right === "read" ? "Read" : "Manage"}</span></label>)}</div>)}
           </fieldset>
           <div className="mcp-delete-field"><label htmlFor="mcp-model-delete">Model deletion</label><select id="mcp-model-delete" className="text-input" value={form.model_delete} onChange={(event) => change("model_delete", event.target.value)}>

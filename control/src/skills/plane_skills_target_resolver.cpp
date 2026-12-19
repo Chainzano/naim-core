@@ -229,6 +229,7 @@ PlaneSkillsTargetResolver::ResolvePlaneLocalTarget(
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
+  store.AbandonProxyAssignment(assignment_id, "superseded after skills runtime proxy timeout");
   return BuildProxyErrorResponse(
       504,
       "skills_runtime_proxy_timeout",

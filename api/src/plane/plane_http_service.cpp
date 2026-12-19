@@ -18,6 +18,7 @@
 #include "naim/control/infra/service_outcome_code.h"
 #include "naim/control/office/plane_reflection_service.h"
 #include "naim/control/office/vault_reflection_knowledge_transport.h"
+#include "naim/control/plane/plane_approval_guard.h"
 #include "naim/control/plane/plane_schema.h"
 #include "naim/control/plane/plane_start_refused.h"
 #include "naim/control/plane/plane_state_lock.h"
@@ -270,6 +271,7 @@ HttpResponse SendPlaneAppRequest(
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
+  store.AbandonProxyAssignment(assignment_id, "superseded after app runtime proxy timeout");
   return BuildAppProxyErrorResponse(
       504, "app_runtime_proxy_timeout",
       "timed out waiting for hostd app runtime proxy response");
@@ -364,6 +366,10 @@ HttpResponse PlaneHttpService::CreatePlane(
   try {
     const json body = support_.parse_json_request_body(request);
     const auto parsed_request = request_parser_.ParseUpsertRequestBody(body);
+    if (request.mcp_identity) {
+      naim::controller::PlaneApprovalGuard::Check(db_path,
+                                                  parsed_request.desired_state_payload);
+    }
     const std::string artifacts_root = support_.resolve_artifacts_root(
         body.contains("artifacts_root") && body["artifacts_root"].is_string()
             ? std::optional<std::string>(
@@ -1153,9 +1159,12 @@ HttpResponse PlaneHttpService::PatchPlane(
     const json body =
         request.body.empty() ? json::object() : json::parse(request.body);
     replacement.method = "PUT";
-    replacement.body = PlaneDesiredStateRequestParser{}
-                           .BuildPatchedUpsertBody(current, body, plane_name)
-                           .dump();
+    const json patched = PlaneDesiredStateRequestParser{}.BuildPatchedUpsertBody(
+        current, body, plane_name);
+    if (request.mcp_identity) {
+      naim::controller::PlaneApprovalGuard::Check(db_path, patched.at("desired_state_v2"));
+    }
+    replacement.body = patched.dump();
   } catch (const json::exception& error) {
     return update_response(
         400, json{{"status", "bad_request"}, {"message", error.what()}});

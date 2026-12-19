@@ -21,6 +21,7 @@
 #include "naim/api/interaction/interaction_http_support.h"
 #include "naim/api/notifications/email_http.h"
 #include "naim/control/auth/auth_support_service.h"
+#include "naim/control/auth/mcp_keys.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/desired_state_v2_validator.h"
@@ -1079,6 +1080,18 @@ void TestPersonalEmailSessionAndOriginGuards() {
   result=naim::controller::HandleEmailRequest(db.string(),auth,naim::controller::RoutedRequest(request));Expect(result&&result->status_code==403,"email rejects cross-origin writes");
   request.headers["origin"]="https://naim.example";result=naim::controller::HandleEmailRequest(db.string(),auth,naim::controller::RoutedRequest(request));Expect(result&&result->status_code==200&&json::parse(result->body).value("enabled",false),"first personal email save enables delivery");
   session.token_hash=naim::ComputeSha256Hex("email-service-token");session.session_kind="service";store.InsertAuthSession(session);request.headers["cookie"]="naim.sid=email-service-token";request.method="GET";result=naim::controller::HandleEmailRequest(db.string(),auth,naim::controller::RoutedRequest(request));Expect(result&&result->status_code!=200,"service session cannot manage personal email");
+  // An MCP key reads the email settings of its owner, but it does not change them.
+  request.headers.erase("cookie");
+  request.mcp_identity = McpRequestIdentity{admin.id, "key", true};
+  result = naim::controller::HandleEmailRequest(db.string(), auth, naim::controller::RoutedRequest(request));
+  Expect(result && result->status_code == 200 &&
+             json::parse(result->body).at("email") == "one@example.com",
+         "an MCP key reads the email settings of its owner");
+  request.mcp_identity = McpRequestIdentity{admin.id, "key", false};
+  request.method = "PUT";
+  request.body = R"({"email":"other@example.com"})";
+  result = naim::controller::HandleEmailRequest(db.string(), auth, naim::controller::RoutedRequest(request));
+  Expect(result && result->status_code != 200, "an MCP key cannot change the email settings");
 }
 
 void TestOperatorRoutesRequireAccess() {
@@ -1247,6 +1260,58 @@ void TestOperatorRoutesRequireAccess() {
   std::cout << "ok: operator-routes-require-access" << '\n';
 }
 
+// The key of an MCP client is a service account row. Only its owner gets a new
+// secret, on the key routes. An administrator can still revoke it.
+void TestServiceAccountRoutesKeepMcpKeys() {
+  auto temp = MakeTempDir("naim-service-account-mcp-key");
+  const auto db_path = (temp.path / "controller.sqlite").string();
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  const auto admin = store.CreateBootstrapAdmin("admin");
+  store.CreateRegistrationInvite(admin.id, "invite-user", "2099-01-01 00:00:00");
+  const auto user = store.CreateInvitedUser("invite-user", "user");
+  AuthSupportService auth;
+  AuthHttpService service{AuthHttpSupport(auth)};
+  const auto admin_session = auth.CreateControllerSession(store, admin.id, "web");
+  naim::controller::McpKeys keys(db_path);
+  const auto issued = keys.Issue(
+      user.id, {{"name", "Reader"}, {"model", "Any"}, {"permissions", {{"planes", {{"read", true}}}}}});
+  const auto id = issued.at("key").at("id").get<std::string>();
+  const auto secret = issued.at("secret").get<std::string>();
+  const auto call = [&](const std::string& method, const std::string& suffix, const json& body) {
+    HttpRequest request;
+    request.method = method;
+    request.path = "/api/v1/auth/service-accounts" + suffix;
+    request.headers["x-naim-session-token"] = admin_session;
+    request.body = body.dump();
+    return *service.HandleRequest(db_path, naim::controller::RoutedRequest(request));
+  };
+  const auto name = store.LoadServiceAccountById(id)->name;
+  const auto refused = [&](const HttpResponse& response, int status, const std::string& code) {
+    Expect(response.status_code == status && response.body.find(code) != std::string::npos,
+           "expected " + code + ": " + response.body);
+    Expect(!keys.Authenticate(secret).is_null(), "the key of the user must stay valid");
+  };
+  refused(call("POST", "/" + id + "/rotate", json::object()), 403, "mcp_key_owner_required");
+  for (const bool ensure : {true, false}) {
+    for (const auto& taken : {name, std::string("key-other")}) {
+      refused(call("POST", "",
+                   {{"name", taken}, {"scopes", json::array({"controller:read"})},
+                    {"ensure", ensure}}),
+              400, "reserved_service_account_name");
+    }
+  }
+  Expect(call("DELETE", "/" + id, json::object()).status_code == 200,
+         "an administrator revokes the MCP key of a user");
+  bool accepted = true;
+  try {
+    accepted = !keys.Authenticate(secret).is_null();
+  } catch (const std::exception&) {
+    accepted = false;
+  }
+  Expect(!accepted, "a revoked MCP key must stop");
+}
+
 void TestSkillAuthoringJobRoutes() {
   auto temp = MakeTempDir("naim-skill-authoring-job-routes");
   const auto db_path = temp.path / "controller.sqlite";
@@ -1335,6 +1400,53 @@ void TestSkillAuthoringJobRoutes() {
     request.query_params["limit"] = "0";
     request.headers["cookie"] = "naim.sid=admin-web";
     Expect(router.HandleRequest(request).status_code == 400, "the limit is checked");
+  }
+  {
+    add_job("admin-job", "user", admin.id, "s4");
+    HttpRequest request;
+    request.method = "GET";
+    request.path = base;
+    request.mcp_identity = McpRequestIdentity{admin.id, "key", true};
+    const auto response = router.HandleRequest(request);
+    Expect(response.status_code == 200 &&
+               ids(json::parse(response.body)) == std::vector<std::string>{"admin-job"},
+           "the MCP key of an administrator sees only the jobs of its owner");
+  }
+  {
+    // The chat of a user: the MCP key of another owner does not find it.
+    for (const auto &[id, owner] : std::vector<std::pair<std::string, int>>{
+             {"reader-chat", reader.id}, {"admin-chat", admin.id}}) {
+      naim::InteractionSessionRecord record;
+      record.session_id = id;
+      record.plane_name = plane;
+      record.owner_kind = "user";
+      record.owner_user_id = owner;
+      record.auth_session_kind = "web";
+      store.UpsertInteractionSession(record);
+    }
+    const auto chat = [&](const std::string &method, const std::string &suffix, int owner) {
+      HttpRequest request;
+      request.method = method;
+      request.path = "/api/v1/planes/" + plane + "/interaction/sessions" + suffix;
+      request.mcp_identity = McpRequestIdentity{owner, "key", false};
+      return router.HandleRequest(request);
+    };
+    const auto own = chat("GET", "", reader.id);
+    Expect(own.status_code == 200 && own.body.contains("reader-chat") &&
+               !own.body.contains("admin-chat"),
+           "an MCP key lists only the chats of its owner: " + own.body);
+    const auto admin_list = chat("GET", "", admin.id);
+    Expect(admin_list.status_code == 200 && admin_list.body.contains("admin-chat") &&
+               !admin_list.body.contains("reader-chat"),
+           "the MCP key of an administrator lists only the chats of its owner");
+    Expect(chat("GET", "/admin-chat", reader.id).status_code == 404 &&
+               chat("GET", "/reader-chat", admin.id).status_code == 404 &&
+               chat("DELETE", "/reader-chat", admin.id).status_code == 404,
+           "an MCP key must not read or delete the chat of another user");
+    Expect(chat("GET", "/reader-chat", reader.id).status_code == 200 &&
+               chat("DELETE", "/reader-chat", reader.id).status_code == 200 &&
+               chat("GET", "/reader-chat", reader.id).status_code == 404,
+           "an MCP key reads and deletes the chat of its owner");
   }
   auto read = call("GET", base + "/reader-job", "reader-web");
   Expect(read.first == 200 && read.second.at("status") == "queued" &&
@@ -1440,6 +1552,7 @@ int auth_http_service_tests() {
   TestPendingAuthFlowCapacityIsBounded();
   TestPersonalEmailSessionAndOriginGuards();
   TestOperatorRoutesRequireAccess();
+  TestServiceAccountRoutesKeepMcpKeys();
   TestSkillAuthoringJobRoutes();
   TestSkillCallRoutes();
   std::cout << "auth_http_service_tests passed" << '\n';

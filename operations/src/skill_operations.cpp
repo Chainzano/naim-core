@@ -181,8 +181,7 @@ std::vector<Operation> SkillOperations::List() {
        .body = true,
        .fields = {OperationField::Required("path", "string",
                                            "The path of the group, for example news/daily.")},
-       .scopes = {"skills:write"},
-       .mcp_exclusion = McpExclusion::kNoSchema},
+       .scopes = {"skills:write"}},
       {.name = "skills.groups.rename",
        .module = "skills",
        .method = "POST",
@@ -192,8 +191,7 @@ std::vector<Operation> SkillOperations::List() {
        .body = true,
        .fields = {OperationField::Required("from_path", "string", "The path of the group."),
                   OperationField::Required("to_path", "string", "The new path.")},
-       .scopes = {"skills:write"},
-       .mcp_exclusion = McpExclusion::kNoSchema},
+       .scopes = {"skills:write"}},
       {.name = "skills.groups.delete",
        .module = "skills",
        .method = "POST",
@@ -202,8 +200,7 @@ std::vector<Operation> SkillOperations::List() {
        .apply = true,
        .body = true,
        .fields = {OperationField::Required("path", "string", "The path of the group.")},
-       .scopes = {"skills:write"},
-       .mcp_exclusion = McpExclusion::kNoSchema},
+       .scopes = {"skills:write"}},
   };
 }
 

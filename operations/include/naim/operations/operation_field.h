@@ -10,6 +10,9 @@ namespace naim::operations {
 struct OperationField {
   static OperationField Optional(std::string name, std::string type, std::string help);
   static OperationField Required(std::string name, std::string type, std::string help);
+  // An optional field that MCP does not offer, for example an image or a
+  // folder on the controller. An MCP call with the field is refused.
+  static OperationField NotForMcp(std::string name, std::string type, std::string help);
 
   std::string name;
   std::string type;
@@ -21,6 +24,10 @@ struct OperationField {
   std::vector<std::string> values = {};
   // The only fields of an object. Empty: the object can have all fields.
   std::vector<OperationField> properties = {};
+  // true: the value can also be null.
+  bool nullable = false;
+  // false: see NotForMcp.
+  bool mcp = true;
 };
 
 }  // namespace naim::operations

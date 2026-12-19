@@ -426,6 +426,31 @@ void CompletedProxyAssignmentsCanReleasePayloads() {
   std::cout << "ok: completed-proxy-payload-compaction\n";
 }
 
+// The caller no longer waits: no node may run the request, and the row keeps
+// no body, also when a node holds it.
+void AbandonedProxyAssignmentsKeepNoPayload() {
+  const auto db_path = TempDbPath("naim-assignment-abandon-test");
+  naim::ControllerStore store(db_path.string());
+  store.Initialize();
+  auto assignment = MakeAssignment("buildhost", "runtime-http-proxy:abandoned");
+  assignment.desired_state_json = R"({"body":"private question"})";
+  store.EnqueueHostAssignments({assignment, assignment}, "test");
+  const auto claimed = store.ClaimNextHostAssignment("buildhost");
+  Expect(claimed.has_value(), "expected a claimed request");
+  for (const auto& row : store.LoadHostAssignments(std::optional<std::string>("buildhost"))) {
+    store.AbandonProxyAssignment(row.id, "timed out");
+    const auto abandoned = store.LoadHostAssignment(row.id);
+    Expect(abandoned->status == naim::HostAssignmentStatus::Superseded &&
+               abandoned->status_message == "timed out" &&
+               abandoned->desired_state_json.find("private") == std::string::npos,
+           "an abandoned request must end without its body");
+  }
+  Expect(!store.ClaimNextHostAssignment("buildhost").has_value(),
+         "a node must not get an abandoned request");
+  std::filesystem::remove(db_path);
+  std::cout << "ok: abandoned-proxy-assignment\n";
+}
+
 void TerminalProxyAssignmentsAreRetainedWithinBounds() {
   const auto db_path = TempDbPath("naim-assignment-retention-test");
   setenv("NAIM_PROXY_ASSIGNMENT_RETENTION_CAPACITY", "100", 1);
@@ -857,6 +882,7 @@ int assignment_repository_tests() {
   ExpiredClaimedAssignmentsAreRequeuedBeforeClaim();
   ExpiredClaimedAssignmentsFailAfterExhaustedAttempts();
   CompletedProxyAssignmentsCanReleasePayloads();
+  AbandonedProxyAssignmentsKeepNoPayload();
   TerminalProxyAssignmentsAreRetainedWithinBounds();
   CacheTrimHistoryIsShortForEachNode();
   FailedAssignmentRetryUsesItsOwnPlaneGeneration();

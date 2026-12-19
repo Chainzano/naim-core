@@ -1,5 +1,7 @@
 #include "naim/api/mcp/mcp_operations.h"
+#include "naim/api/mcp/mcp_operation_fields.h"
 #include "naim/control/auth/mcp_keys.h"
+#include "naim/control/auth/service_account_scopes.h"
 #include "naim/operations/operation_input_schema.h"
 #include <algorithm>
 #include <cctype>
@@ -17,6 +19,7 @@ bool Sensitive(std::string name) {
       name == "tokenizer" || name == "tokenizer_path" || name == "max_tokens" ||
       name == "max_new_tokens" || name == "input_tokens" ||
       name == "output_tokens" || name == "total_tokens" ||
+      name == "prompt_tokens" || name == "completion_tokens" ||
       name == "tokens_per_second" || name == "token_count" ||
       name == "num_tokens" || name == "ctc_beam_tokens" ||
       // Plane desired state limits, not credentials.
@@ -67,7 +70,7 @@ Json McpOperationDescription(const operations::Operation &operation) {
           {"module", operation.module},
           {"manage", operation.apply},
           {"description", operation.description},
-          {"input_schema", operations::OperationInputSchema::Of(operation)}};
+          {"input_schema", operations::OperationInputSchema::ForMcp(operation)}};
 }
 bool McpOperationAllowed(const Json &key,
                          const operations::Operation &operation) {
@@ -78,23 +81,26 @@ bool McpOperationAllowed(const Json &key,
   if (!McpKeys::Allows(key, module, manage))
     return false;
   const std::string role = key.value("owner_role", std::string{});
-  if (manage && role != "admin" &&
-      !(module == "training" && role == "training_operator"))
+  if (manage && !OwnerRoleAllowsMcpManage(role, module))
     return false;
   if ((operation.name.starts_with("training.cleanup.") ||
        operation.name == "training.storage.plan" ||
-       operation.name == "training.storage.execute") &&
+       operation.name == "training.storage.execute" ||
+       operation.name == "training.jobs.delete") &&
       key.value("model_delete", std::string("none")) == "none")
     return false;
-  if (operation.name == "models.delete" &&
+  // The deletion of a job can remove the files that it made.
+  if ((operation.name == "models.delete" ||
+       operation.name == "models.jobs.delete") &&
       key.value("model_delete", std::string("none")) != "all")
     return false;
   return true;
 }
 HttpRequest McpOperationRequest(const operations::Operation &operation,
                                 const Json &arguments) {
+  McpOperationFields::Check(operation, arguments);
   nlohmann::json_schema::json_validator validator;
-  validator.set_root_schema(operations::OperationInputSchema::Of(operation));
+  validator.set_root_schema(operations::OperationInputSchema::ForMcp(operation));
   validator.validate(arguments);
   HttpRequest request;
   request.method = operation.method;

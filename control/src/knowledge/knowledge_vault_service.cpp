@@ -1448,11 +1448,7 @@ HttpResponse KnowledgeVaultService::SendHostdRuntimeProxy(
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
-  store.UpdateHostAssignmentStatus(
-      assignment_id,
-      naim::HostAssignmentStatus::Superseded,
-      "superseded after knowledge vault proxy timeout");
-  store.CompactCompletedProxyAssignmentPayload(assignment_id);
+  store.AbandonProxyAssignment(assignment_id, "superseded after knowledge vault proxy timeout");
   return LocalAnswer(
       504,
       nlohmann::json{

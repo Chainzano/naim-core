@@ -57,7 +57,8 @@ class McpToolCalls final {
   HttpResponse Perform(const Call& call, const HttpRequest& request);
   HttpResponse Finish(const Call& call, const HttpResponse& response);
   void KeepOwned(const Call& call, Json& result);
-  static Json Receipt(const Call& call, const Json& result);
+  // The output of a change without the data of the module.
+  static Json Receipt(const Call& call, const Json& result, int status);
 
   naim::ControllerStore store_;
   McpKeys keys_;
