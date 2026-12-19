@@ -17,9 +17,8 @@ class RemoteControllerCliService final {
  public:
   explicit RemoteControllerCliService(std::string address);
 
-  // The address of --controller, of NAIM_CONTROLLER or of the file
-  // naim/controller in the configuration folder of the user. A local database
-  // (--db) comes first: then there is no address.
+  // See client::AddressSource. A local database (--db) comes first: then there
+  // is no address.
   static std::optional<std::string> FindAddress(const ControllerCommandLine& cli);
 
   // Gives the exit code. The credential comes from the environment. Throws
@@ -37,7 +36,6 @@ class RemoteControllerCliService final {
   static client::ClientRequest Request(const RemoteCommand& command,
                                        const std::map<std::string, std::string>& options);
   static int Print(const RemoteCommand& command, const client::ClientResponse& response);
-  static std::optional<std::string> ReadAddressFile();
 
   std::string address_;
 };
