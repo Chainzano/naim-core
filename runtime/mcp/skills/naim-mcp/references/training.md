@@ -81,6 +81,9 @@ General `models.delete` needs Model Library management and general deletion.
 For a saved model it returns a checked deletion plan and source run id. Read
 `models.deletion.status` until all workers confirm removal. A protected or
 unreleased copy prevents deletion. Reports and immutable history remain.
+For any other model it returns a `job` of the kind `deletion`. Read `models.jobs`
+until that job is `completed` or `failed`. A failed job gives its reason and does
+not start again without a new request.
 
 
 ## Local disk lifecycle

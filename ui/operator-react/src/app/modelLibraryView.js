@@ -1,4 +1,4 @@
-import { MODEL_LIBRARY_GGUF_QUANTIZATIONS, MODEL_LIBRARY_VLLM_FP8_SCALE_QUANTIZATION, modelLibraryJobProgress, normalizeModelLibraryItemQuantization } from "../modelLibrary.js";
+import { MODEL_LIBRARY_GGUF_QUANTIZATIONS, MODEL_LIBRARY_VLLM_FP8_SCALE_QUANTIZATION, modelLibraryJobProgress, normalizeModelLibraryItemQuantization, normalizeModelLibraryJobKind } from "../modelLibrary.js";
 import { compactBytes } from "./format.js";
 
 export function modelLibraryJobStatusClass(status) {
@@ -43,6 +43,22 @@ export function modelLibraryJobProgressLabel(job) {
     return "Stopped";
   }
   return "Downloading";
+}
+
+export function isActiveModelDeletion(job) {
+  return normalizeModelLibraryJobKind(job?.job_kind) === "deletion" &&
+    ["queued", "running"].includes(job.status);
+}
+
+export function modelDeletionSummary(job) {
+  const place = job.node_name ? `the node ${job.node_name}` : "the Controller";
+  if (job.status === "queued") return `Waiting for ${place}.`;
+  if (job.status === "running") return `Files are being deleted on ${place}.`;
+  if (job.status === "completed") return `All files were deleted on ${place}.`;
+  if (job.node_name) return `The deletion on ${place} is not complete. Files can be missing on the node.`;
+  const deleted = (job.deleted_paths || []).length;
+  const remaining = (job.remaining_paths || []).length;
+  return `Files deleted: ${deleted}. Files left: ${remaining}.`;
 }
 
 export function modelLibraryJobByteSummary(job) {

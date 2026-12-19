@@ -161,10 +161,9 @@ export function modelLibraryJobProgress(job) {
   return Math.max(0, Math.min(100, (bytesDone / bytesTotal) * 100));
 }
 
+// A kind that this page does not know keeps its name. It is not a download.
 export function normalizeModelLibraryJobKind(value) {
-  return String(value || "").trim().toLowerCase() === "quantization"
-    ? "quantization"
-    : "download";
+  return String(value || "").trim().toLowerCase();
 }
 
 export function normalizeModelLibraryItemQuantization(value) {

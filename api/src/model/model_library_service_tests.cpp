@@ -1886,8 +1886,12 @@ int model_library_service_tests() {
     Expect(CallHttp(service, db_path.string(), delete_input).status_code == 409 && fs::exists(protected_model),
            "general deletion ignored a nested executor input");
     active_model_user.status = "completed"; store.UpsertModelTrainingJob(active_model_user);
-    Expect(CallHttp(service, db_path.string(), delete_input).status_code == 200 && !fs::exists(protected_model),
+    Expect(CallHttp(service, db_path.string(), delete_input).status_code == 202,
            "an unused ordinary model could not be deleted");
+    for (int attempt = 0; attempt < 80 && fs::exists(protected_model); ++attempt) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    Expect(!fs::exists(protected_model), "the deletion job left the model file");
     unsetenv("NAIM_NODE_MODEL_LIBRARY_ROOTS");
 
     // A model of a completed download on another node. The Controller host
@@ -1944,10 +1948,13 @@ int model_library_service_tests() {
            "the remote delete must name the item path");
     Expect(catalog_has_remote_item(), "the item must stay until the node reports the delete");
     ModelLibraryService::ApplyRemoteDeleteResult(store, *remote_assignment, false, "disk error");
-    const auto failed_remote_job = store.LoadModelLibraryDownloadJob(remote_job.id);
-    Expect(failed_remote_job.has_value() &&
-               failed_remote_job->error_message.find("disk error") != std::string::npos,
-           "a failed remote delete must keep the record with the error");
+    const auto deletion_id =
+        nlohmann::json::parse(remote_delete.body).at("job").at("id").get<std::string>();
+    const auto failed_deletion = store.LoadModelLibraryDownloadJob(deletion_id);
+    Expect(store.LoadModelLibraryDownloadJob(remote_job.id).has_value() &&
+               failed_deletion && failed_deletion->status == "failed" &&
+               failed_deletion->error_message.find("disk error") != std::string::npos,
+           "a failed remote delete must keep the download and the error");
     ModelLibraryService::ApplyRemoteDeleteResult(store, *remote_assignment, true, "");
     Expect(!store.LoadModelLibraryDownloadJob(remote_job.id).has_value() &&
                !catalog_has_remote_item(),

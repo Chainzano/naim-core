@@ -1,4 +1,5 @@
 #include "naim/control/model/model_library_service.h"
+#include "naim/control/infra/controller_time_support.h"
 #include "naim/control/model/model_library_metadata.h"
 #include "naim/control/training/training_artifacts.h"
 
@@ -10,6 +11,7 @@
 #include <ctime>
 #include <fstream>
 #include <future>
+#include <iostream>
 #include <iterator>
 #include <set>
 #include <stdexcept>
@@ -25,7 +27,11 @@
 #include <unistd.h>
 #endif
 
+#include "naim/control/model/model_deletion_job.h"
+#include "naim/control/model/model_library_job_kind.h"
 #include "naim/control/model/model_library_node_placement.h"
+#include "naim/control/model/model_library_paths.h"
+#include "naim/control/model/model_usage.h"
 #include "naim/core/platform_compat.h"
 #include "naim/runtime/hugging_face_auth.h"
 #include "naim/runtime/hugging_face_auth_header_file.h"
@@ -33,6 +39,11 @@
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 
+using naim::controller::ControllerTimeSupport;
+using naim::controller::ModelDeletionJob;
+using naim::controller::ModelLibraryJobKind;
+using naim::controller::ModelLibraryPaths;
+using naim::controller::ModelUsage;
 using naim::controller::ServiceOutcome;
 using naim::controller::ServiceResult;
 using nlohmann::json;
@@ -48,6 +59,9 @@ constexpr std::array<std::string_view, 5> kKnownGgufQuantizations = {
     "Q4_K_M",
     "IQ4_NL",
 };
+// A node renews the lease of its work every 10 seconds. A node without a sign
+// of life in this time lost its deletion.
+constexpr long long kLostNodeSeconds = 300;
 constexpr std::string_view kDefaultGgufQuantization = "Q8_0";
 constexpr std::string_view kVllmFp8ScaleQuantization = "VLLM_FP8_SCALES";
 constexpr std::string_view kVllmFp8ScaleFormat = "vllm/fp8-scales";
@@ -398,30 +412,6 @@ std::vector<HuggingFaceRepoFile> ResolveHuggingFaceRepoFiles(
   return files;
 }
 
-std::string LexicalPath(const std::string& value) {
-  auto text = std::filesystem::path(value).lexically_normal().generic_string();
-  while (text.size() > 1 && text.back() == '/') {
-    text.pop_back();
-  }
-  return text;
-}
-
-bool PathIsWithin(const std::string& path, const std::string& parent) {
-  const auto child = LexicalPath(path);
-  const auto root = LexicalPath(parent);
-  return child == root || child.starts_with(root == "/" ? root : root + "/");
-}
-
-bool AnyPathExists(const std::vector<std::string>& paths) {
-  for (const auto& path : paths) {
-    std::error_code error;
-    if (std::filesystem::exists(std::filesystem::path(path), error) && !error) {
-      return true;
-    }
-  }
-  return false;
-}
-
 // Completed downloads on a node whose output paths are the given item paths
 // or are inside them. The catalog shows these downloads when the Controller
 // host does not have the files.
@@ -430,7 +420,8 @@ std::vector<naim::ModelLibraryDownloadJobRecord> NodeDownloadJobsForItem(
     const std::vector<std::string>& item_paths) {
   std::vector<naim::ModelLibraryDownloadJobRecord> result;
   for (const auto& job : store.LoadModelLibraryDownloadJobs()) {
-    if (job.status != "completed" || job.node_name.empty()) {
+    if (!ModelLibraryJobKind::MakesFiles(job) || job.status != "completed" ||
+        job.node_name.empty()) {
       continue;
     }
     std::vector<std::string> job_paths =
@@ -443,7 +434,7 @@ std::vector<naim::ModelLibraryDownloadJobRecord> NodeDownloadJobsForItem(
         job_paths.begin(), job_paths.end(), [&](const std::string& job_path) {
           return std::any_of(
               item_paths.begin(), item_paths.end(), [&](const std::string& item_path) {
-                return PathIsWithin(job_path, item_path);
+                return ModelLibraryPaths::IsWithin(job_path, item_path);
               });
         });
     if (owns_item) {
@@ -455,12 +446,15 @@ std::vector<naim::ModelLibraryDownloadJobRecord> NodeDownloadJobsForItem(
 
 }  // namespace
 
-ModelLibraryService::ModelLibraryService(ModelLibrarySupport support,
-                                         LlamaCppToolPaths conversion_tools)
+ModelLibraryService::ModelLibraryService(
+    ModelLibrarySupport support,
+    LlamaCppToolPaths conversion_tools,
+    std::shared_ptr<const naim::controller::ModelDeletionRuntime> deletion_runtime)
     : support_(std::move(support)),
       state_(std::make_shared<State>()),
       conversion_service_(std::make_shared<ModelConversionService>(
-          std::filesystem::path{}, std::move(conversion_tools))) {}
+          std::filesystem::path{}, std::move(conversion_tools))),
+      deletion_runtime_(std::move(deletion_runtime)) {}
 
 json ModelLibraryService::BuildHuggingFaceAuthPayload() const {
   const auto username = naim::ReadHuggingFaceUsername();
@@ -492,10 +486,14 @@ ServiceResult ModelLibraryService::SetHuggingFaceAuth(const json& body) const {
 json ModelLibraryService::BuildPayload(const std::string& db_path) const {
   ReconcileRemoteDownloadStorageFailover(db_path);
   ResumePersistentJobs(db_path);
-  const auto roots = DiscoverRoots(db_path);
-  const auto entries = ScanEntries(db_path);
   naim::ControllerStore store(db_path);
   store.Initialize();
+  {
+    std::lock_guard<std::mutex> lock(state_->paths_mutex);
+    SettleRemoteDeletions(store);
+  }
+  const auto roots = DiscoverRoots(db_path);
+  const auto entries = ScanEntries(db_path);
   std::map<std::string, ModelLibraryNodeSummary> node_summaries;
   for (const auto& host : store.LoadRegisteredHosts()) {
     const auto summary = ModelLibraryNodePlacement::BuildSummary(host);
@@ -690,6 +688,10 @@ nlohmann::json ModelLibraryService::BuildJobsPayload(const std::string& db_path)
   ResumePersistentJobs(db_path);
   naim::ControllerStore store(db_path);
   store.Initialize();
+  {
+    std::lock_guard<std::mutex> lock(state_->paths_mutex);
+    SettleRemoteDeletions(store);
+  }
   json jobs = json::array();
   for (const auto& job : store.LoadModelLibraryDownloadJobs()) {
     if (job.hidden) {
@@ -726,8 +728,30 @@ ServiceResult ModelLibraryService::DeleteEntryByPath(
         json{{"status", "bad_request"},
              {"message", "path must be an absolute host path"}}};
   }
-  const auto entries = ScanEntries(db_path);
   const auto normalized_path = NormalizePathString(path);
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  const auto answer = [this](const ModelLibraryDownloadJob& job, const std::string& message) {
+    return ServiceResult{
+        ServiceOutcome::Accepted,
+        json{{"status", job.status},
+             {"message", message},
+             {"path", ModelDeletionJob::ItemPath(job)},
+             {"paths", job.target_paths},
+             {"job", BuildJobPayload(job)}}};
+  };
+  std::unique_lock<std::mutex> lock(state_->paths_mutex);
+  SettleRemoteDeletions(store);
+  auto jobs = store.LoadModelLibraryDownloadJobs();
+  // The files can be gone while the job still runs.
+  const auto same = std::ranges::find_if(jobs, [&](const ModelLibraryDownloadJob& job) {
+    return ModelDeletionJob::IsActive(job) &&
+           ModelDeletionJob::ItemPath(job) == normalized_path;
+  });
+  if (same != jobs.end()) {
+    return answer(*same, "The deletion of this model is not finished yet.");
+  }
+  const auto entries = ScanEntries(db_path);
   const auto it = std::find_if(
       entries.begin(),
       entries.end(),
@@ -739,92 +763,395 @@ ServiceResult ModelLibraryService::DeleteEntryByPath(
         ServiceOutcome::NotFound,
         json{{"status", "not_found"}, {"message", "model entry not found"}}};
   }
-  if (!it->deletable) {
+  const ModelUsage usage(store);
+  const auto planes = it->deletable ? usage.Planes(it->paths) : it->referenced_by;
+  if (!it->deletable || !planes.empty()) {
     return ServiceResult{
         ServiceOutcome::Conflict,
         json{{"status", "conflict"},
              {"message", "model is referenced by one or more planes"},
-             {"referenced_by", it->referenced_by}}};
+             {"referenced_by", planes}}};
   }
-
-  naim::ControllerStore store(db_path);
-  std::function<bool(const json &, int)> uses_model = [&](const json &value, int depth) {
-    if (depth > 32) return true;
-    if (value.is_string()) {
-      const std::filesystem::path input(value.get<std::string>());
-      if (!input.is_absolute()) return false;
-      for (const auto &file : it->paths) {
-        const auto relative = input.lexically_normal().lexically_relative(std::filesystem::path(file).lexically_normal());
-        if (!relative.empty() && !relative.is_absolute() && *relative.begin() != "..") return true;
-      }
-    } else if (value.is_structured())
-      for (const auto &child : value) if (uses_model(child, depth + 1)) return true;
-    return false;
-  };
-  for (const auto &job : store.LoadModelTrainingJobs()) {
-    if (job.status != "queued" && job.status != "running" && job.status != "stopping") continue;
-    if (uses_model(job.base_model_path, 0) || uses_model(json::parse(job.training_config_json), 0))
-      return ServiceResult{ServiceOutcome::Conflict,
-          {{"status", "conflict"}, {"message", "This model is used by unfinished training."}, {"job_id", job.id}}};
+  if (const auto training_job = usage.TrainingJob(it->paths)) {
+    return ServiceResult{
+        ServiceOutcome::Conflict,
+        json{{"status", "conflict"},
+             {"message", "This model is used by unfinished training."},
+             {"job_id", *training_job}}};
   }
-
-  const auto node_jobs = NodeDownloadJobsForItem(store, it->paths);
-  if (!AnyPathExists(it->paths)) {
-    // The files are on another node. A local remove of a missing path does not
-    // fail, so only the Hostd of that node can delete them.
-    std::map<std::string, std::vector<std::string>> job_ids_by_node;
-    for (const auto& job : node_jobs) {
-      job_ids_by_node[job.node_name].push_back(job.id);
-    }
-    if (job_ids_by_node.empty()) {
-      return ServiceResult{
-          ServiceOutcome::NotFound,
-          json{{"status", "not_found"},
-               {"message",
-                "the model files are not on the Controller host, and no node "
-                "has a completed download of them"}}};
-    }
-    if (job_ids_by_node.size() > 1) {
+  for (const auto& job : jobs) {
+    const bool deletion = ModelDeletionJob::IsActive(job);
+    const bool writer = ModelLibraryJobKind::MakesFiles(job) &&
+                        (job.status == "queued" || job.status == "running" ||
+                         job.status == "stopping");
+    if ((deletion || writer) &&
+        ModelLibraryPaths::Overlap(
+            deletion ? job.target_paths : ModelDeletionJob::PathsOf(job), it->paths)) {
       return ServiceResult{
           ServiceOutcome::Conflict,
           json{{"status", "conflict"},
-               {"message", "more than one node has downloads of this model"}}};
+               {"message", "An unfinished " + ModelLibraryJobKind::Of(job) +
+                               " job uses files of this model."},
+               {"job", BuildJobPayload(job)}}};
     }
-    const auto& [node_name, job_ids] = *job_ids_by_node.begin();
-    return QueueRemoteDelete(store, node_name, it->path, it->paths, job_ids);
   }
 
-  std::vector<std::string> deleted_paths;
-  std::error_code error;
-  if (it->kind == "directory") {
-    std::filesystem::remove_all(it->path, error);
-    if (error) {
+  ModelLibraryDownloadJob job;
+  job.id = GenerateJobId();
+  job.job_kind = ModelLibraryJobKind::kDeletion;
+  job.model_id = it->name;
+  job.target_root = it->root;
+  job.target_paths = it->paths;
+  job.desired_output_format = it->format;
+  job.bytes_total = it->size_bytes;
+  job.part_count = it->part_count;
+  job.created_at = support_.utc_now_sql_timestamp();
+  job.updated_at = job.created_at;
+
+  if (ModelLibraryPaths::AnyExists(it->paths)) {
+    try {
+      job.source_urls = ModelLibraryPaths::Files(it->paths);
+    } catch (const std::filesystem::filesystem_error& error) {
       return ServiceResult{
           ServiceOutcome::InternalError,
-          json{{"status", "internal_error"}, {"message", error.message()}}};
+          json{{"status", "internal_error"}, {"message", error.what()}}};
     }
-    deleted_paths.push_back(it->path);
-  } else {
-    for (const auto& current_path : it->paths) {
-      std::filesystem::remove(current_path, error);
-      if (error) {
-        return ServiceResult{
-            ServiceOutcome::InternalError,
-            json{{"status", "internal_error"}, {"message", error.message()}}};
+    const auto resolved_paths = ResolvePaths(it->paths);
+    store.UpsertModelLibraryDownloadJob(job);
+    lock.unlock();
+    try {
+      deletion_runtime_->Start([service = *this, db_path, id = job.id, resolved_paths] {
+        service.RunLocalDeletion(db_path, id, resolved_paths);
+      });
+    } catch (const std::system_error& error) {
+      FinishLocalDeletion(store, job, error.what());
+      return ServiceResult{
+          ServiceOutcome::InternalError,
+          json{{"status", "internal_error"}, {"message", error.what()}}};
+    }
+    return answer(job, "The Controller deletes the model files.");
+  }
+
+  // The files are on another node. A local remove of a missing path does not
+  // fail, so only the Hostd of that node can delete them.
+  std::map<std::string, std::vector<std::string>> job_ids_by_node;
+  for (const auto& node_job : NodeDownloadJobsForItem(store, it->paths)) {
+    job_ids_by_node[node_job.node_name].push_back(node_job.id);
+  }
+  if (job_ids_by_node.empty()) {
+    return ServiceResult{
+        ServiceOutcome::NotFound,
+        json{{"status", "not_found"},
+             {"message",
+              "the model files are not on the Controller host, and no node "
+              "has a completed download of them"}}};
+  }
+  if (job_ids_by_node.size() > 1) {
+    return ServiceResult{
+        ServiceOutcome::Conflict,
+        json{{"status", "conflict"},
+             {"message", "more than one node has downloads of this model"}}};
+  }
+  const auto& [node_name, job_ids] = *job_ids_by_node.begin();
+  job.node_name = node_name;
+  store.UpsertModelLibraryDownloadJob(job);
+  auto result = QueueRemoteDelete(store, node_name, it->path, it->paths, job_ids, job.id);
+  result.payload["job"] = BuildJobPayload(job);
+  return result;
+}
+
+std::vector<std::string> ModelLibraryService::ResolvePaths(
+    const std::vector<std::string>& paths) {
+  std::vector<std::string> resolved;
+  for (const auto& path : paths) {
+    std::error_code error;
+    resolved.push_back(std::filesystem::weakly_canonical(path, error).string());
+  }
+  return resolved;
+}
+
+std::string ModelLibraryService::RefuseLocalDeletion(
+    const std::string& db_path,
+    const naim::ControllerStore& store,
+    const ModelLibraryDownloadJob& job,
+    const std::vector<std::string>& resolved_paths) const {
+  const ModelUsage usage(store);
+  if (const auto planes = usage.Planes(job.target_paths); !planes.empty()) {
+    return "The plane " + planes.front() + " uses this model now.";
+  }
+  if (const auto training_job = usage.TrainingJob(job.target_paths)) {
+    return "The training job " + *training_job + " uses this model now.";
+  }
+  if (ResolvePaths(job.target_paths) != resolved_paths ||
+      ModelLibraryPaths::Files(job.target_paths) != job.source_urls) {
+    return "The files of the model changed after the request.";
+  }
+  // The catalog also knows a plane that names only the first part of the name.
+  const auto entries = ScanEntries(db_path);
+  const auto entry = std::ranges::find(
+      entries, ModelDeletionJob::ItemPath(job), &ModelLibraryEntry::path);
+  if (entry == entries.end() || entry->paths != job.target_paths) {
+    return "The model changed after the request.";
+  }
+  return entry->deletable ? "" : "A plane uses this model now.";
+}
+
+void ModelLibraryService::RunLocalDeletion(
+    const std::string& db_path,
+    const std::string& job_id,
+    const std::vector<std::string>& resolved_paths) const {
+  try {
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    auto job = store.LoadModelLibraryDownloadJob(job_id);
+    if (!job || !ModelDeletionJob::IsActive(*job)) {
+      return;
+    }
+    std::string failure;
+    try {
+      job->status = "running";
+      job->phase = "running";
+      job->updated_at = support_.utc_now_sql_timestamp();
+      store.UpsertModelLibraryDownloadJob(*job);
+
+      failure = RefuseLocalDeletion(db_path, store, *job, resolved_paths);
+      for (const auto& file : job->source_urls) {
+        if (!failure.empty()) {
+          break;
+        }
+        std::error_code error;
+        deletion_runtime_->Remove(file, error);
+        if (error) {
+          failure = "Could not delete " + file + ": " + error.message();
+        }
       }
-      deleted_paths.push_back(current_path);
+      for (const auto& path : job->target_paths) {
+        std::error_code error;
+        // Only empty folders are left. A file that came later is not deleted.
+        if (failure.empty() && std::filesystem::is_directory(
+                                   std::filesystem::symlink_status(path, error))) {
+          RemoveEmptyFolders(path);
+          if (std::filesystem::exists(path)) {
+            failure = "The folder " + path + " has new files.";
+          }
+        }
+      }
+    } catch (const std::exception& error) {
+      failure = error.what();
+    }
+    FinishLocalDeletion(store, *job, failure);
+  } catch (const std::exception& error) {
+    // The database does not answer. The next start of the Controller ends the job.
+    std::cerr << "model deletion " << job_id << " could not store its result: "
+              << error.what() << '\n';
+  }
+}
+
+void ModelLibraryService::RemoveEmptyFolders(const std::filesystem::path& root) const {
+  std::vector<std::filesystem::path> folders{root};
+  for (const auto& entry : std::filesystem::recursive_directory_iterator(root)) {
+    if (std::filesystem::is_directory(entry.symlink_status())) {
+      folders.push_back(entry.path());
     }
   }
-  // Download records of the deleted files would keep the item in the catalog.
-  for (const auto& job : node_jobs) {
-    RemoveDownloadJobMetadata(job);
-    store.DeleteModelLibraryDownloadJob(job.id);
+  // A folder comes after its parent, so the last one goes first.
+  for (auto folder = folders.rbegin(); folder != folders.rend(); ++folder) {
+    std::error_code error;
+    deletion_runtime_->Remove(*folder, error);
   }
+}
+
+void ModelLibraryService::FinishLocalDeletion(
+    naim::ControllerStore& store,
+    ModelLibraryDownloadJob job,
+    const std::string& failure) const {
+  const auto remaining = ModelLibraryPaths::Existing(job.source_urls);
+  // The catalog shows the model of a download record as complete, without a look
+  // at its files. So the record goes when one of its files was deleted.
+  const auto was_deleted = [&](const std::string& path) {
+    return std::ranges::contains(job.source_urls, path) &&
+           !std::ranges::contains(remaining, path);
+  };
+  for (const auto& download : NodeDownloadJobsForItem(store, job.target_paths)) {
+    if (failure.empty() || std::ranges::any_of(download.target_paths, was_deleted)) {
+      RemoveDownloadJobMetadata(download);
+      store.DeleteModelLibraryDownloadJob(download.id);
+    }
+  }
+  if (failure.empty()) {
+    ModelDeletionJob::Complete(job, support_.utc_now_sql_timestamp());
+  } else {
+    ModelDeletionJob::Fail(job, failure, remaining, support_.utc_now_sql_timestamp());
+  }
+  store.UpsertModelLibraryDownloadJob(job);
+}
+
+void ModelLibraryService::EndInterruptedJobs(const std::string& db_path) const {
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  std::lock_guard<std::mutex> lock(state_->paths_mutex);
+  for (auto job : store.LoadModelLibraryDownloadJobs()) {
+    if (ModelLibraryJobKind::MakesFiles(job) && job.node_name.empty() &&
+        job.status == "stopping") {
+      // Its work ended with the previous process.
+      job.status = "stopped";
+      job.phase = "stopped";
+      job.updated_at = support_.utc_now_sql_timestamp();
+      store.UpsertModelLibraryDownloadJob(job);
+      PersistDownloadJobMetadata(job);
+      continue;
+    }
+    if (!ModelDeletionJob::IsActive(job)) {
+      continue;
+    }
+    if (job.node_name.empty()) {
+      FinishLocalDeletion(store, job, "The Controller stopped before the deletion was finished.");
+      continue;
+    }
+    const auto assignment = LoadDeletionAssignment(store, job);
+    if (assignment && assignment->status == naim::HostAssignmentStatus::Pending) {
+      const std::string reason = "The Controller stopped before the node started the deletion.";
+      store.SupersedeHostAssignmentsForPlane(assignment->plane_name, reason);
+      ModelDeletionJob::Fail(job, reason, {}, support_.utc_now_sql_timestamp());
+    } else {
+      // The node could not send a sign of life while the Controller was off.
+      job.updated_at = support_.utc_now_sql_timestamp();
+    }
+    store.UpsertModelLibraryDownloadJob(job);
+  }
+  SettleRemoteDeletions(store);
+}
+
+std::string ModelLibraryService::DeletionAssignmentPlane(const std::string& item_path) {
+  return "model-library-delete:" + naim::ComputeSha256Hex(item_path).substr(0, 16);
+}
+
+std::optional<naim::HostAssignment> ModelLibraryService::LoadDeletionAssignment(
+    const naim::ControllerStore& store,
+    const ModelLibraryDownloadJob& job) {
+  std::optional<naim::HostAssignment> result;
+  for (const auto& assignment : store.LoadHostAssignments(
+           job.node_name, std::nullopt,
+           DeletionAssignmentPlane(ModelDeletionJob::ItemPath(job)))) {
+    const auto payload = json::parse(assignment.desired_state_json, nullptr, false);
+    if (payload.is_object() && payload.value("deletion_job_id", std::string{}) == job.id) {
+      result = assignment;
+    }
+  }
+  return result;
+}
+
+void ModelLibraryService::SettleRemoteDeletions(naim::ControllerStore& store) const {
+  for (auto job : store.LoadModelLibraryDownloadJobs()) {
+    if (!ModelDeletionJob::IsActive(job) || job.node_name.empty()) {
+      continue;
+    }
+    const auto assignment = LoadDeletionAssignment(store, job);
+    if (!assignment) {
+      ModelDeletionJob::Fail(job, "The node did not get the deletion.", {},
+                             support_.utc_now_sql_timestamp());
+      store.UpsertModelLibraryDownloadJob(job);
+      continue;
+    }
+    if (assignment->status != naim::HostAssignmentStatus::Pending &&
+        assignment->status != naim::HostAssignmentStatus::Claimed) {
+      ApplyRemoteDeleteResult(store, *assignment,
+                              assignment->status == naim::HostAssignmentStatus::Applied,
+                              assignment->status_message);
+      continue;
+    }
+    std::string reason;
+    const bool silent =
+        ControllerTimeSupport::HeartbeatAgeSeconds(job.updated_at).value_or(0) > kLostNodeSeconds;
+    if (assignment->status == naim::HostAssignmentStatus::Pending &&
+        assignment->attempt_count >= assignment->max_attempts) {
+      // The answer with the assignment did not go out, and no attempt is left.
+      reason = assignment->status_message;
+    } else if (silent && job.status == "running") {
+      reason = "The node gave no sign of life.";
+    } else if (silent) {
+      // A connected node can have other work first.
+      const auto host = store.LoadRegisteredHost(job.node_name);
+      if (!host || !ModelLibraryNodePlacement::HasFreshSession(
+                       ModelLibraryNodePlacement::BuildSummary(*host))) {
+        reason = "The node is not connected.";
+      }
+    }
+    if (!reason.empty()) {
+      store.SupersedeHostAssignmentsForPlane(assignment->plane_name, reason);
+      ApplyRemoteDeleteResult(store, *assignment, false, reason);
+    }
+  }
+}
+
+std::optional<ServiceResult> ModelLibraryService::RefuseDuringDeletion(
+    const naim::ControllerStore& store,
+    const ModelLibraryDownloadJob& job) const {
+  const auto paths = ModelDeletionJob::PathsOf(job);
+  for (const auto& deletion : store.LoadModelLibraryDownloadJobs()) {
+    if (ModelDeletionJob::IsActive(deletion) &&
+        ModelLibraryPaths::Overlap(paths, deletion.target_paths)) {
+      return ServiceResult{
+          ServiceOutcome::Conflict,
+          json{{"status", "conflict"},
+               {"message", "The deletion of " + ModelDeletionJob::ItemPath(deletion) +
+                               " is not finished yet."},
+               {"job", BuildJobPayload(deletion)}}};
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<ServiceResult> ModelLibraryService::StoreNewJob(
+    naim::ControllerStore& store,
+    const ModelLibraryDownloadJob& job) const {
+  std::lock_guard<std::mutex> lock(state_->paths_mutex);
+  SettleRemoteDeletions(store);
+  if (auto refusal = RefuseDuringDeletion(store, job)) {
+    return refusal;
+  }
+  store.UpsertModelLibraryDownloadJob(job);
+  return std::nullopt;
+}
+
+ServiceResult ModelLibraryService::RefuseJobAction(
+    const ModelLibraryDownloadJob& job,
+    const std::string& action) const {
   return ServiceResult{
-      ServiceOutcome::Ok,
-      json{{"status", "deleted"},
-           {"path", it->path},
-           {"deleted_paths", deleted_paths}}};
+      ServiceOutcome::Conflict,
+      json{{"status", "conflict"},
+           {"message", "A job of the kind " + ModelLibraryJobKind::Of(job) + " cannot be " +
+                           action + "."},
+           {"job", BuildJobPayload(job)}}};
+}
+
+void ModelLibraryService::AddIncompleteEntries(
+    const std::vector<ModelLibraryDownloadJob>& jobs,
+    std::vector<ModelLibraryEntry>& entries) const {
+  for (const auto& job : jobs) {
+    if (!ModelLibraryJobKind::IsDeletion(job) || job.status != "failed") {
+      continue;
+    }
+    const auto paths = ModelLibraryPaths::Existing(job.target_paths);
+    const bool shown = std::ranges::any_of(entries, [&](const ModelLibraryEntry& entry) {
+      return ModelLibraryPaths::Overlap(entry.paths, paths);
+    });
+    if (paths.empty() || shown) {
+      continue;
+    }
+    ModelLibraryEntry entry;
+    entry.path = paths.front();
+    entry.name = job.model_id;
+    entry.kind = std::filesystem::is_directory(entry.path) ? "directory" : "file";
+    entry.format = "incomplete";
+    entry.root = job.target_root;
+    entry.paths = paths;
+    entry.part_count = static_cast<int>(paths.size());
+    for (const auto& path : paths) {
+      entry.size_bytes += FileSizeIfExists(path).value_or(0);
+    }
+    entries.push_back(std::move(entry));
+  }
 }
 
 ServiceResult ModelLibraryService::QueueRemoteDelete(
@@ -832,18 +1159,23 @@ ServiceResult ModelLibraryService::QueueRemoteDelete(
     const std::string& node_name,
     const std::string& item_path,
     const std::vector<std::string>& paths,
-    const std::vector<std::string>& job_ids) const {
+    const std::vector<std::string>& job_ids,
+    const std::string& deletion_job_id) const {
   naim::HostAssignment assignment;
   assignment.node_name = node_name;
   // One plane name for each item: a second delete of the same item replaces a
   // queued one.
-  assignment.plane_name =
-      "model-library-delete:" + naim::ComputeSha256Hex(item_path).substr(0, 16);
+  assignment.plane_name = DeletionAssignmentPlane(item_path);
   assignment.desired_generation = 0;
-  assignment.max_attempts = 3;
+  // A deletion of a model starts one time. A new try needs a new request.
+  assignment.max_attempts = deletion_job_id.empty() ? 3 : 1;
   assignment.assignment_type = "model-library-delete";
   assignment.desired_state_json =
-      json{{"item_path", item_path}, {"paths", paths}, {"job_ids", job_ids}}.dump();
+      json{{"item_path", item_path},
+           {"paths", paths},
+           {"job_ids", job_ids},
+           {"deletion_job_id", deletion_job_id}}
+          .dump();
   assignment.status_message = "queued model library delete";
   assignment.progress_json =
       json{{"phase", "queued"},
@@ -873,33 +1205,92 @@ bool ModelLibraryService::IsStopRequested(
   return job.status == "stopping" || job.status == "stopped";
 }
 
+std::optional<std::string> ModelLibraryService::BeginRemoteDelete(
+    naim::ControllerStore& store,
+    const naim::HostAssignment& assignment) {
+  const json payload = json::parse(assignment.desired_state_json, nullptr, false);
+  if (!payload.is_object()) {
+    return "The deletion has no valid content.";
+  }
+  const auto job_id = payload.value("deletion_job_id", std::string{});
+  if (job_id.empty() && payload.value("job_ids", json::array()).empty()) {
+    return std::nullopt;  // The partial files of a download that was removed.
+  }
+  auto job = store.LoadModelLibraryDownloadJob(job_id);
+  if (!job || !ModelDeletionJob::IsActive(*job)) {
+    return "The deletion has no active job.";
+  }
+  const ModelUsage usage(store);
+  if (const auto planes = usage.Planes(job->target_paths); !planes.empty()) {
+    return "The plane " + planes.front() + " uses this model now.";
+  }
+  if (const auto training_job = usage.TrainingJob(job->target_paths)) {
+    return "The training job " + *training_job + " uses this model now.";
+  }
+  if (payload.value("paths", json::array()) != json(job->target_paths)) {
+    return "The paths of the deletion are not the accepted paths.";
+  }
+  job->status = "running";
+  job->phase = "running";
+  job->updated_at = ControllerTimeSupport::UtcNowSqlTimestamp();
+  store.UpsertModelLibraryDownloadJob(*job);
+  return std::nullopt;
+}
+
+void ModelLibraryService::ApplyRemoteDeleteProgress(
+    naim::ControllerStore& store,
+    const naim::HostAssignment& assignment,
+    const json& progress) {
+  if (progress.contains("model_library_delete")) {
+    ApplyRemoteDeleteResult(store, assignment, true, "");
+    return;
+  }
+  // A late report must not change a job that has its result.
+  const auto current = store.LoadHostAssignment(assignment.id);
+  const json payload = json::parse(assignment.desired_state_json, nullptr, false);
+  if (!current || current->status != naim::HostAssignmentStatus::Claimed ||
+      !payload.is_object()) {
+    return;
+  }
+  auto job = store.LoadModelLibraryDownloadJob(payload.value("deletion_job_id", std::string{}));
+  if (job && ModelDeletionJob::IsActive(*job)) {
+    job->updated_at = ControllerTimeSupport::UtcNowSqlTimestamp();
+    store.UpsertModelLibraryDownloadJob(*job);
+  }
+}
+
 void ModelLibraryService::ApplyRemoteDeleteResult(
     naim::ControllerStore& store,
     const naim::HostAssignment& assignment,
     bool applied,
     const std::string& message) {
   const json payload = json::parse(assignment.desired_state_json, nullptr, false);
-  if (!payload.is_object() || !payload.contains("job_ids") ||
-      !payload.at("job_ids").is_array()) {
+  if (!payload.is_object()) {
     return;
   }
-  for (const auto& job_id_value : payload.at("job_ids")) {
-    if (!job_id_value.is_string()) {
-      continue;
+  if (applied) {
+    for (const auto& id : payload.value("job_ids", json::array())) {
+      const auto download = id.is_string()
+                                ? store.LoadModelLibraryDownloadJob(id.get<std::string>())
+                                : std::nullopt;
+      if (download && ModelLibraryJobKind::MakesFiles(*download)) {
+        store.DeleteModelLibraryDownloadJob(download->id);
+      }
     }
-    const auto job_id = job_id_value.get<std::string>();
-    auto job = store.LoadModelLibraryDownloadJob(job_id);
-    if (!job.has_value()) {
-      continue;
-    }
-    if (applied) {
-      store.DeleteModelLibraryDownloadJob(job_id);
-      continue;
-    }
-    job->error_message =
-        "Delete on node " + assignment.node_name + " failed: " + message;
-    store.UpsertModelLibraryDownloadJob(*job);
   }
+  auto job = store.LoadModelLibraryDownloadJob(payload.value("deletion_job_id", std::string{}));
+  if (!job || !ModelLibraryJobKind::IsDeletion(*job) || job->status == "completed") {
+    return;
+  }
+  const auto now = ControllerTimeSupport::UtcNowSqlTimestamp();
+  if (applied) {
+    ModelDeletionJob::Complete(*job, now);
+  } else if (ModelDeletionJob::IsActive(*job)) {
+    ModelDeletionJob::Fail(
+        *job, "The node " + assignment.node_name + " did not finish the deletion: " + message,
+        {}, now);
+  }
+  store.UpsertModelLibraryDownloadJob(*job);
 }
 
 ServiceResult ModelLibraryService::EnqueueDownload(
@@ -1189,7 +1580,9 @@ ServiceResult ModelLibraryService::EnqueueDownload(
       job.part_count = static_cast<int>(source_urls.size());
       job.created_at = support_.utc_now_sql_timestamp();
       job.updated_at = job.created_at;
-      store.UpsertModelLibraryDownloadJob(job);
+      if (auto refusal = StoreNewJob(store, job)) {
+        return *refusal;
+      }
       PersistDownloadJobMetadata(job);
       StartDownloadJob(db_path, job_id);
       return ServiceResult{
@@ -1237,7 +1630,9 @@ ServiceResult ModelLibraryService::EnqueueDownload(
   job.part_count = static_cast<int>(source_urls.size());
   job.created_at = support_.utc_now_sql_timestamp();
   job.updated_at = job.created_at;
-  store.UpsertModelLibraryDownloadJob(job);
+  if (auto refusal = StoreNewJob(store, job)) {
+    return *refusal;
+  }
   if (!target_node_name.empty()) {
     EnqueueRemoteDownloadAssignment(db_path, job);
     return ServiceResult{
@@ -1439,7 +1834,9 @@ ServiceResult ModelLibraryService::EnqueueQuantization(
       job.keep_base_gguf = false;
       job.created_at = support_.utc_now_sql_timestamp();
       job.updated_at = job.created_at;
-      store.UpsertModelLibraryDownloadJob(job);
+      if (auto refusal = StoreNewJob(store, job)) {
+        return *refusal;
+      }
       PersistDownloadJobMetadata(job);
       StartDownloadJob(db_path, job_id);
       return ServiceResult{
@@ -1491,7 +1888,9 @@ ServiceResult ModelLibraryService::EnqueueQuantization(
     job.keep_base_gguf = true;
     job.created_at = support_.utc_now_sql_timestamp();
     job.updated_at = job.created_at;
-    store.UpsertModelLibraryDownloadJob(job);
+    if (auto refusal = StoreNewJob(store, job)) {
+      return *refusal;
+    }
     PersistDownloadJobMetadata(job);
     StartDownloadJob(db_path, job_id);
     return ServiceResult{
@@ -1517,6 +1916,9 @@ ServiceResult ModelLibraryService::StopDownloadJob(
     return ServiceResult{
         ServiceOutcome::NotFound,
         json{{"status", "not_found"}, {"message", "download job not found"}}};
+  }
+  if (!ModelLibraryJobKind::MakesFiles(*job)) {
+    return RefuseJobAction(*job, "stopped");
   }
   if (job->status == "completed" || job->status == "failed") {
     return ServiceResult{
@@ -1577,6 +1979,9 @@ ServiceResult ModelLibraryService::ResumeDownloadJob(
         ServiceOutcome::NotFound,
         json{{"status", "not_found"}, {"message", "download job not found"}}};
   }
+  if (!ModelLibraryJobKind::MakesFiles(*job)) {
+    return RefuseJobAction(*job, "resumed");
+  }
   if (job->status == "running" || job->status == "stopping") {
     return ServiceResult{
         ServiceOutcome::Conflict,
@@ -1592,17 +1997,26 @@ ServiceResult ModelLibraryService::ResumeDownloadJob(
              {"job", BuildJobPayload(*job)}}};
   }
 
-  ClearStopRequest(*job_id);
-  UpdateJob(
-      db_path,
-      *job_id,
-      [](ModelLibraryDownloadJob& current) {
-        current.status = "queued";
-        current.phase = "queued";
-        current.current_item.clear();
-        current.error_message.clear();
-        current.bytes_done = ExistingDownloadBytesForJob(current);
-      });
+  {
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    std::lock_guard<std::mutex> lock(state_->paths_mutex);
+    SettleRemoteDeletions(store);
+    if (auto refusal = RefuseDuringDeletion(store, *job)) {
+      return *refusal;
+    }
+    ClearStopRequest(*job_id);
+    UpdateJob(
+        db_path,
+        *job_id,
+        [](ModelLibraryDownloadJob& current) {
+          current.status = "queued";
+          current.phase = "queued";
+          current.current_item.clear();
+          current.error_message.clear();
+          current.bytes_done = ExistingDownloadBytesForJob(current);
+        });
+  }
   const auto resumed = LoadDownloadJob(db_path, *job_id);
   if (resumed.has_value() && !resumed->node_name.empty()) {
     EnqueueRemoteDownloadAssignment(db_path, *resumed);
@@ -1672,6 +2086,33 @@ ServiceResult ModelLibraryService::DeleteDownloadJob(
         ServiceOutcome::NotFound,
         json{{"status", "not_found"}, {"message", "download job not found"}}};
   }
+  if (!ModelLibraryJobKind::MakesFiles(*job)) {
+    if (job->status == "queued" || job->status == "running") {
+      return RefuseJobAction(*job, "removed before it is finished");
+    }
+    // The catalog shows an incomplete model only because of this record.
+    const auto entries = ScanEntries(db_path);
+    if (std::ranges::any_of(entries, [&](const ModelLibraryEntry& entry) {
+          return entry.format == "incomplete" &&
+                 ModelLibraryPaths::Overlap(entry.paths, job->target_paths);
+        })) {
+      return ServiceResult{
+          ServiceOutcome::Conflict,
+          json{{"status", "conflict"},
+               {"message", "Files of this model are left. Delete the model again before you "
+                           "remove this record."},
+               {"job", BuildJobPayload(*job)}}};
+    }
+    // Only the record goes. Such a job made no files.
+    naim::ControllerStore store(db_path);
+    store.DeleteModelLibraryDownloadJob(*job_id);
+    return ServiceResult{
+        ServiceOutcome::Ok,
+        json{{"status", "deleted"},
+             {"job_id", *job_id},
+             {"deleted_paths", json::array()},
+             {"kept_paths", json::array()}}};
+  }
   if (job->status == "running" || job->status == "stopping") {
     return ServiceResult{
         ServiceOutcome::Conflict,
@@ -1698,7 +2139,8 @@ ServiceResult ModelLibraryService::DeleteDownloadJob(
   // because that job can write to it or resume from it.
   std::vector<std::string> other_job_paths;
   for (const auto& other : store.LoadModelLibraryDownloadJobs()) {
-    if (other.id == job->id || other.status == "completed") {
+    if (other.id == job->id || other.status == "completed" ||
+        !ModelLibraryJobKind::MakesFiles(other)) {
       continue;
     }
     for (const auto& target_path_text : other.target_paths) {
@@ -1720,7 +2162,7 @@ ServiceResult ModelLibraryService::DeleteDownloadJob(
   for (const auto& path : partial_paths) {
     const bool shared = std::any_of(
         other_job_paths.begin(), other_job_paths.end(), [&](const std::string& other) {
-          return PathIsWithin(other, path) || PathIsWithin(path, other);
+          return ModelLibraryPaths::Overlap({other}, {path});
         });
     (shared ? kept_paths : job_paths).push_back(path);
   }
@@ -1731,13 +2173,13 @@ ServiceResult ModelLibraryService::DeleteDownloadJob(
     store.DeleteModelLibraryDownloadJob(*job_id);
   };
 
-  if (!job->node_name.empty() && !job_paths.empty() && !AnyPathExists(job_paths)) {
+  if (!job->node_name.empty() && !job_paths.empty() && !ModelLibraryPaths::AnyExists(job_paths)) {
     // The download ran on another node. Only its Hostd can delete the files.
     // The record goes at once: the node deletes only partial files, so the
     // list does not wait for the node. The partial path is the queue key, so
     // this delete does not replace a queued delete of the model itself.
     auto result = QueueRemoteDelete(
-        store, job->node_name, job_paths.front(), job_paths, {});
+        store, job->node_name, job_paths.front(), job_paths, {}, "");
     delete_record();
     result.payload["job_id"] = *job_id;
     result.payload["kept_paths"] = kept_paths;
@@ -1846,12 +2288,11 @@ std::string ModelLibraryService::Lowercase(const std::string& value) {
 
 std::string ModelLibraryService::NormalizePathString(
     const std::filesystem::path& path) {
-  return path.lexically_normal().string();
+  return ModelLibraryPaths::Normalize(path);
 }
 
 bool ModelLibraryService::IsUsableAbsoluteHostPath(const std::string& value) {
-  return !value.empty() && value.front() == '/' &&
-         value.rfind("/naim/", 0) != 0;
+  return ModelLibraryPaths::IsUsable(value);
 }
 
 std::string ModelLibraryService::FilenameFromUrl(
@@ -2077,15 +2518,6 @@ bool ModelLibraryService::ParseMultipartGgufFilename(
   return true;
 }
 
-std::string ModelLibraryService::NormalizeJobKind(const std::string& value) {
-  const auto normalized = Lowercase(Trim(value));
-  return normalized == "quantization" ? "quantization" : "download";
-}
-
-bool ModelLibraryService::IsQuantizationJob(const ModelLibraryDownloadJob& job) {
-  return NormalizeJobKind(job.job_kind) == "quantization";
-}
-
 bool ModelLibraryService::IsVllmFp8ScaleQuantization(const std::string& quantization) {
   const auto normalized = Lowercase(Trim(quantization));
   return normalized == "vllm_fp8_scales" || normalized == "vllm-fp8-scales" ||
@@ -2095,7 +2527,7 @@ bool ModelLibraryService::IsVllmFp8ScaleQuantization(const std::string& quantiza
 }
 
 bool ModelLibraryService::IsVllmFp8ScaleJob(const ModelLibraryDownloadJob& job) {
-  if (NormalizeJobKind(job.job_kind) != "quantization") {
+  if (!ModelLibraryJobKind::IsQuantization(job)) {
     return false;
   }
   if (NormalizeModelOutputFormat(job.desired_output_format) == kVllmFp8ScaleFormat) {
@@ -2195,6 +2627,9 @@ std::vector<std::string> ModelLibraryService::DiscoverRoots(
     roots.insert(NormalizePathString(path.parent_path()));
   }
   for (const auto& job : jobs) {
+    if (!ModelLibraryJobKind::MakesFiles(job)) {
+      continue;
+    }
     if (IsUsableAbsoluteHostPath(job.target_root)) {
       roots.insert(NormalizePathString(std::filesystem::path(job.target_root)));
     }
@@ -2224,7 +2659,8 @@ std::filesystem::path ModelLibraryService::DownloadJobMetadataDirectory(
 std::filesystem::path ModelLibraryService::DownloadJobMetadataPath(
     const ModelLibraryDownloadJob& job) const {
   const auto directory = DownloadJobMetadataDirectory(job);
-  if (directory.empty()) {
+  // Only a job that makes files has a metadata file next to them.
+  if (directory.empty() || !ModelLibraryJobKind::MakesFiles(job)) {
     return {};
   }
   return directory /
@@ -2244,7 +2680,7 @@ void ModelLibraryService::PersistDownloadJobMetadata(
   }
   json payload{
       {"id", job.id},
-      {"job_kind", NormalizeJobKind(job.job_kind)},
+      {"job_kind", ModelLibraryJobKind::Of(job)},
       {"status", job.status},
       {"phase", job.phase},
       {"model_id", job.model_id},
@@ -2350,7 +2786,10 @@ void ModelLibraryService::RecoverPersistentJobsFromMetadata(
       if (job.id.empty() || existing_job_ids.count(job.id) != 0) {
         continue;
       }
-      job.job_kind = NormalizeJobKind(payload.value("job_kind", std::string("download")));
+      job.job_kind = payload.value("job_kind", std::string(ModelLibraryJobKind::kDownload));
+      if (!ModelLibraryJobKind::MakesFiles(job)) {
+        continue;
+      }
       job.status = payload.value("status", std::string("queued"));
       job.phase = payload.value("phase", job.status);
       job.model_id = payload.value("model_id", std::string{});
@@ -2392,7 +2831,7 @@ void ModelLibraryService::RecoverPersistentJobsFromMetadata(
 
       std::uintmax_t observed_bytes_done = 0;
       bool all_targets_complete = !job.target_paths.empty();
-      if (IsQuantizationJob(job) && job.status != "completed") {
+      if (ModelLibraryJobKind::IsQuantization(job) && job.status != "completed") {
         all_targets_complete = false;
       }
       for (const auto& target_path_text : job.target_paths) {
@@ -2428,43 +2867,14 @@ void ModelLibraryService::RecoverPersistentJobsFromMetadata(
   }
 }
 
-std::map<std::string, std::vector<std::string>>
-ModelLibraryService::BuildReferenceMap(const std::string& db_path) const {
-  naim::ControllerStore store(db_path);
-  const auto desired_states = store.LoadDesiredStates();
-  std::map<std::string, std::vector<std::string>> references;
-  for (const auto& desired_state : desired_states) {
-    if (desired_state.bootstrap_model.has_value() &&
-        desired_state.bootstrap_model->local_path.has_value()) {
-      const std::string& local_path = *desired_state.bootstrap_model->local_path;
-      if (IsUsableAbsoluteHostPath(local_path)) {
-        references[NormalizePathString(local_path)].push_back(
-            desired_state.plane_name);
-      }
-    }
-    for (const auto& instance : desired_state.instances) {
-      for (const auto& mount : instance.app_model_mounts) {
-        if (IsUsableAbsoluteHostPath(mount.source_path)) {
-          references[NormalizePathString(mount.source_path)].push_back(
-              desired_state.plane_name + ":" + instance.name);
-        }
-        for (const auto& source_path : mount.source_paths) {
-          if (IsUsableAbsoluteHostPath(source_path)) {
-            references[NormalizePathString(source_path)].push_back(
-                desired_state.plane_name + ":" + instance.name);
-          }
-        }
-      }
-    }
-  }
-  return references;
-}
-
 json ModelLibraryService::BuildJobPayload(
     const ModelLibraryDownloadJob& job) const {
-  return json{
+  const bool makes_files = ModelLibraryJobKind::MakesFiles(job);
+  const bool active =
+      job.status == "queued" || job.status == "running" || job.status == "stopping";
+  json payload{
       {"id", job.id},
-      {"job_kind", NormalizeJobKind(job.job_kind)},
+      {"job_kind", ModelLibraryJobKind::Of(job)},
       {"status", job.status},
       {"phase", job.phase.empty() ? job.status : job.phase},
       {"model_id", job.model_id},
@@ -2486,15 +2896,16 @@ json ModelLibraryService::BuildJobPayload(
        job.staging_directory.empty() ? json(nullptr) : json(job.staging_directory)},
       {"retained_output_paths", job.retained_output_paths},
       {"current_item", job.current_item},
-      {"can_stop", job.status == "queued" || job.status == "running"},
-      {"can_resume", job.status == "stopped" || job.status == "failed"},
+      {"can_stop", makes_files && (job.status == "queued" || job.status == "running")},
+      {"can_resume", makes_files && (job.status == "stopped" || job.status == "failed")},
       {"can_hide",
        !job.hidden &&
            (job.status == "completed" || job.status == "failed" ||
             job.status == "stopped")},
       {"can_delete",
-       job.status != "running" && job.status != "stopping" &&
-           job.status != "completed"},
+       makes_files ? job.status != "running" && job.status != "stopping" &&
+                         job.status != "completed"
+                   : !active},
       {"hidden", job.hidden},
       {"bytes_total",
        job.bytes_total.has_value() ? json(*job.bytes_total) : json(nullptr)},
@@ -2505,6 +2916,10 @@ json ModelLibraryService::BuildJobPayload(
       {"created_at", job.created_at},
       {"updated_at", job.updated_at},
   };
+  if (ModelLibraryJobKind::IsDeletion(job)) {
+    ModelDeletionJob::Describe(job, payload);
+  }
+  return payload;
 }
 
 void ModelLibraryService::ResumePersistentJobs(const std::string& db_path) const {
@@ -2519,7 +2934,7 @@ void ModelLibraryService::ResumePersistentJobs(const std::string& db_path) const
   naim::ControllerStore store(db_path);
   store.Initialize();
   for (const auto& job : store.LoadModelLibraryDownloadJobs()) {
-    if (!job.node_name.empty()) {
+    if (!job.node_name.empty() || !ModelLibraryJobKind::MakesFiles(job)) {
       continue;
     }
     if (job.status == "queued" || job.status == "running") {
@@ -2547,7 +2962,7 @@ void ModelLibraryService::ReconcileRemoteDownloadStorageFailover(
   }
 
   for (auto job : store.LoadModelLibraryDownloadJobs()) {
-    if (job.node_name.empty() || IsQuantizationJob(job) ||
+    if (job.node_name.empty() || !ModelLibraryJobKind::IsDownload(job) ||
         (job.status != "queued" && job.status != "running")) {
       continue;
     }
@@ -2625,7 +3040,10 @@ void ModelLibraryService::ReconcileRemoteDownloadStorageFailover(
     job.bytes_done = 0;
     job.error_message.clear();
     job.updated_at = support_.utc_now_sql_timestamp();
-    store.UpsertModelLibraryDownloadJob(job);
+    // The next read tries again when the deletion on the new node is finished.
+    if (StoreNewJob(store, job)) {
+      continue;
+    }
 
     naim::HostAssignment assignment;
     assignment.node_name = job.node_name;
@@ -2731,12 +3149,12 @@ void ModelLibraryService::ClearActiveJobProcess(
 std::vector<ModelLibraryService::ModelLibraryEntry>
 ModelLibraryService::ScanEntries(const std::string& db_path) const {
   const auto roots = DiscoverRoots(db_path);
-  const auto reference_map = BuildReferenceMap(db_path);
   naim::ControllerStore store(db_path);
   store.Initialize();
+  const auto reference_map = ModelUsage(store).PlanesByPath();
   PendingDownloadState pending_downloads;
   for (const auto& job : store.LoadModelLibraryDownloadJobs()) {
-    if (IsDownloadJobComplete(job)) {
+    if (!ModelLibraryJobKind::MakesFiles(job) || IsDownloadJobComplete(job)) {
       continue;
     }
     for (const auto& target_path_text : job.target_paths) {
@@ -2891,7 +3309,8 @@ ModelLibraryService::ScanEntries(const std::string& db_path) const {
   }
 
   for (const auto& job : store.LoadModelLibraryDownloadJobs()) {
-    if (job.status != "completed" || job.node_name.empty()) {
+    if (!ModelLibraryJobKind::MakesFiles(job) || job.status != "completed" ||
+        job.node_name.empty()) {
       continue;
     }
     const auto job_paths =
@@ -3113,6 +3532,7 @@ ModelLibraryService::ScanEntries(const std::string& db_path) const {
   for (auto& [_, entry] : entries_by_path) {
     entries.push_back(std::move(entry));
   }
+  AddIncompleteEntries(store.LoadModelLibraryDownloadJobs(), entries);
   std::sort(
       entries.begin(),
       entries.end(),
@@ -3320,7 +3740,7 @@ void ModelLibraryService::StartDownloadJob(
       naim::ControllerStore store(db_path);
       store.Initialize();
       auto snapshot = store.LoadModelLibraryDownloadJob(job_id);
-      if (!snapshot.has_value()) {
+      if (!snapshot.has_value() || !ModelLibraryJobKind::MakesFiles(*snapshot)) {
         service.ClearStopRequest(job_id);
         clear_active();
         return;
@@ -3334,7 +3754,7 @@ void ModelLibraryService::StartDownloadJob(
       const bool requires_conversion =
           NormalizeModelOutputFormat(snapshot->detected_source_format) == "safetensors" &&
           NormalizeModelOutputFormat(snapshot->desired_output_format) == "gguf";
-      const bool is_quantization_job = IsQuantizationJob(*snapshot);
+      const bool is_quantization_job = ModelLibraryJobKind::IsQuantization(*snapshot);
       service.UpdateJob(
           db_path,
           job_id,

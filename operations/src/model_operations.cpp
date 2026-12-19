@@ -24,7 +24,7 @@ std::vector<Operation> ModelOperations::List() {
        .module = "models",
        .method = "GET",
        .path = "/api/v1/model-library/jobs",
-       .description = "Model import and quantization jobs.",
+       .description = "Model import, quantization and deletion jobs.",
        .scopes = {"controller:read"}},
       {.name = "models.jobs.stop",
        .module = "models",
@@ -161,7 +161,9 @@ std::vector<Operation> ModelOperations::List() {
        .module = "models",
        .method = "DELETE",
        .path = "/api/v1/model-library",
-       .description = "Delete an unused model by model_id. Requires general deletion.",
+       .description = "Delete an unused model by model_id. Requires general deletion. Answers "
+                      "with a job of the kind deletion: follow it with models.jobs. For a saved "
+                      "training model, follow run_id and plan_id with models.deletion.status.",
        .apply = true,
        .body = true,
        .fields = {{.name = "model_id",

@@ -1171,6 +1171,98 @@ void TestModelDownloadStopIsKept() {
   std::cout << "ok: model-download-stop-is-kept\n";
 }
 
+// The node gets a deletion only after the last check, and the deletion job has
+// the result. A completed deletion is not a source of model files.
+void TestModelDeletionJob() {
+  const auto db = MakeTempDbPath("model-deletion-job");
+  const auto keys = naim::GenerateSigningKeypair();
+  naim::ControllerStore store(db);
+  store.Initialize();
+  naim::RegisteredHostRecord host;
+  host.node_name = "store01";
+  host.registration_state = "registered";
+  host.onboarding_state = "completed";
+  host.public_key_base64 = keys.public_key_base64;
+  store.UpsertRegisteredHost(host);
+  HostdHttpService service{HostdHttpSupport(TestEventSink())};
+  const auto token = OpenSession(service, db, host.node_name,
+                                 keys.private_key_base64, "deletion fixture");
+  std::uint64_t sequence = 0;
+  const auto send = [&](const std::string& message, const json& body) {
+    return DecryptResponse(
+        Send(service, db,
+             EncryptedHostRequest("/api/v1/hostd/" + message, host.node_name,
+                                  token, message, ++sequence, body)),
+        host.node_name, token, message);
+  };
+  const auto next = [&] {
+    return send("assignments/next", {{"node_name", host.node_name},
+                                     {"preferred_control_transport", "http-long-poll"},
+                                     {"wait_ms", 1}})
+        .at("assignment");
+  };
+  const std::string path = "/naim-deletion-test/model.gguf";
+  const auto queue = [&](const std::string& id) {
+    naim::ModelLibraryDownloadJobRecord job;
+    job.id = id;
+    job.job_kind = "deletion";
+    job.status = "queued";
+    job.node_name = host.node_name;
+    job.target_paths = {path};
+    store.UpsertModelLibraryDownloadJob(job);
+    naim::HostAssignment assignment;
+    assignment.node_name = host.node_name;
+    assignment.assignment_type = "model-library-delete";
+    assignment.plane_name = "model-library-delete:" + id;
+    assignment.max_attempts = 1;
+    assignment.desired_state_json = json{{"item_path", path},
+                                         {"paths", {path}},
+                                         {"job_ids", json::array()},
+                                         {"deletion_job_id", id}}
+                                        .dump();
+    store.EnqueueHostAssignments({assignment});
+  };
+  const auto status = [&](const std::string& id) {
+    return store.LoadModelLibraryDownloadJob(id)->status;
+  };
+
+  queue("accepted");
+  const auto assignment = next();
+  Expect(!assignment.is_null() && status("accepted") == "running",
+         "the node did not get the deletion");
+  const auto action = "assignments/" + std::to_string(assignment.at("id").get<int>()) + "/";
+  send(action + "failed", {{"status_message", "disk error"}, {"retry", false}});
+  Expect(status("accepted") == "failed", "the job does not show the failure of the node");
+  const auto receipt = send(
+      action + "progress", {{"model_library_delete", {{"deleted", {path}}, {"missing", {}}}}});
+  Expect(receipt.at("updated") == false, "the fixture assignment is still open");
+  Expect(status("accepted") == "completed", "the late result of the node was lost");
+
+  queue("in-use");
+  naim::DesiredState plane;
+  plane.plane_name = "user-plane";
+  plane.plane_mode = naim::PlaneMode::Llm;
+  naim::BootstrapModelSpec model;
+  model.model_id = "fixture";
+  model.served_model_name = "fixture";
+  model.local_path = path;
+  plane.bootstrap_model = model;
+  plane.inference.runtime_engine = "llama.cpp";
+  naim::NodeInventory node;
+  node.name = "worker-a";
+  plane.nodes.push_back(node);
+  naim::InstanceSpec infer;
+  infer.name = "infer-user-plane";
+  infer.role = naim::InstanceRole::Infer;
+  infer.plane_name = plane.plane_name;
+  infer.node_name = node.name;
+  plane.instances.push_back(infer);
+  store.ReplaceDesiredState(plane, 1);
+  Expect(next().is_null() && status("in-use") == "failed" &&
+             store.LoadModelLibraryDownloadJob("in-use")->error_message.contains("user-plane"),
+         "the node got the deletion of a model that a plane uses");
+}
+
 }  // namespace
 
 int hostd_http_service_tests() {
@@ -1181,6 +1273,7 @@ int hostd_http_service_tests() {
   TestTrainingUploadRequiresBoundEncryptedSession();
   TestEmptyFileUploadTicket();
   TestModelDownloadStopIsKept();
+  TestModelDeletionJob();
   TestExpiredTicketsAreRemoved();
   TestStorageRelativeTransferTicket();
   TestImageTransferTicket();

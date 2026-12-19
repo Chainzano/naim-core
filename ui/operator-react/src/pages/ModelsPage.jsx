@@ -1,11 +1,12 @@
 import { MODEL_LIBRARY_PAGE_SIZE } from "../app/constants.js";
-import { isModelLibraryBaseGguf, isModelLibraryVllmModelDirectory, modelLibraryJobByteSummary, modelLibraryJobProgressLabel, modelLibraryJobStatusClass, modelLibraryQuantizationOptionsForItem } from "../app/modelLibraryView.js";
+import { isActiveModelDeletion, isModelLibraryBaseGguf, isModelLibraryVllmModelDirectory, modelLibraryJobByteSummary, modelLibraryJobProgressLabel, modelLibraryJobStatusClass, modelLibraryQuantizationOptionsForItem } from "../app/modelLibraryView.js";
 import { useState } from "react";
 import { Link } from "react-router";
 import { useFeedback } from "../app/feedback.jsx";
 import { useOperator } from "../app/OperatorContext.jsx";
 import { pagePath, planeEditorPath } from "../app/routes.js";
 import { ActionIcon } from "../components/ActionIcon.jsx";
+import { ModelDeletionJobs } from "../components/ModelDeletionJobs.jsx";
 import { EmptyState, ModelLibraryFacts, statusDot } from "../components/common.jsx";
 import { MODEL_LIBRARY_QUANTIZATION_FILTERS, formatModelLibraryDisplayName, modelDownloadTransportLabel, modelLibraryJobProgress } from "../modelLibrary.js";
 
@@ -57,6 +58,7 @@ export function ModelsPage() {
     currentModelJobPage,
     deleteModelLibraryEntry,
     deleteModelLibraryJob,
+    deletionModelJobs,
     downloadModelJobs,
     enqueueModelQuantization,
     handleModelLibraryScroll,
@@ -87,6 +89,9 @@ export function ModelsPage() {
     visibleModelItems,
     visibleModelJobs,
   } = useOperator();
+  const deletingPaths = new Set(
+    deletionModelJobs.filter(isActiveModelDeletion).map((job) => job.path),
+  );
   const renderLibraryCatalog = () => (
     <div className="subpanel models-catalog-panel">
       <div className="subpanel-header">
@@ -116,7 +121,9 @@ export function ModelsPage() {
             detail="Use Add model to download a model into the library."
           />
         ) : (
-          visibleModelItems.map((item) => (
+          visibleModelItems.map((item) => {
+            const deleting = deletingPaths.has(item.path);
+            return (
             <article className="list-card" key={item.path}>
               <div className="card-row">
                 <strong>{item.name}</strong>
@@ -136,14 +143,15 @@ export function ModelsPage() {
                 <button
                   className="ghost-button compact-button danger-button"
                   type="button"
-                  disabled={modelLibraryBusy !== "" || item.deletable === false}
+                  disabled={modelLibraryBusy !== "" || item.deletable === false || deleting}
                   onClick={() => deleteModelLibraryEntry(item)}
                 >
-                  Delete
+                  {deleting ? "Deleting" : "Delete"}
                 </button>
               </div>
             </article>
-          ))
+            );
+          })
         )}
         {hasMoreModelItems ? (
           <div
@@ -472,7 +480,13 @@ export function ModelsPage() {
           ))}
         </div>
         {modelsTab === "library" ? (
-          <div className="models-page-stack">{renderLibraryCatalog()}</div>
+          <div className="models-page-stack">
+            {deletionModelJobs.length > 0 ? (
+              <ModelDeletionJobs jobs={deletionModelJobs} busy={modelLibraryBusy !== ""}
+                onHide={hideModelLibraryJob} onRemove={deleteModelLibraryJob} />
+            ) : null}
+            {renderLibraryCatalog()}
+          </div>
         ) : null}
         {modelsTab === "downloads" ? (
           <div className="models-page-stack">

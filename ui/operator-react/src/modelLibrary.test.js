@@ -1,6 +1,7 @@
 import {describe, expect, it} from "vitest";
 
 import {
+  normalizeModelLibraryJobKind,
   canAutomaticallySelectModel,
   countModelsUsedByRunningPlanes,
   defaultModelDownloadTarget,
@@ -12,6 +13,7 @@ import {
   normalizeModelLibraryItemQuantization,
   shouldShowGgufConversionOptions,
 } from "./modelLibrary.js";
+import { isActiveModelDeletion, modelDeletionSummary } from "./app/modelLibraryView.js";
 
 it("excludes experimental or unchecked training output from automatic selection",
    () => {
@@ -162,5 +164,19 @@ describe("model library uploader helpers", () => {
     expect(modelDownloadTransportLabel("http")).toBe("HTTP with resume");
     expect(modelDownloadTransportLabel("xet")).toBe("Hugging Face client (Xet)");
     expect(modelDownloadTransportLabel(undefined)).toBe("Hugging Face client (Xet)");
+  });
+
+  it("keeps the kind of a job and never makes an unknown kind a download", () => {
+    expect(["download", " Quantization ", "deletion", "other", undefined].map(normalizeModelLibraryJobKind))
+      .toEqual(["download", "quantization", "deletion", "other", ""]);
+  });
+
+  it("describes a model deletion", () => {
+    const job = { job_kind: "deletion", status: "running", node_name: "store01" };
+    expect(isActiveModelDeletion(job)).toBe(true);
+    expect(isActiveModelDeletion({ ...job, job_kind: "download" })).toBe(false);
+    expect(modelDeletionSummary(job)).toBe("Files are being deleted on the node store01.");
+    expect(modelDeletionSummary({ status: "failed", deleted_paths: ["/a"], remaining_paths: ["/b", "/c"] }))
+      .toBe("Files deleted: 1. Files left: 2.");
   });
 });

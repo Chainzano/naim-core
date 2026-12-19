@@ -26,6 +26,7 @@
 #include "naim/control/infra/controller_action.h"
 
 #include "naim/control/infra/controller_time_support.h"
+#include "naim/control/model/model_library_job_kind.h"
 #include "naim/control/model/model_library_service.h"
 
 #include "naim/control/training/training_budget.h"
@@ -481,7 +482,7 @@ std::optional<std::string> ResolveModelArtifactSourceNode(
   }
 
   for (const auto& job : store.LoadModelLibraryDownloadJobs("completed")) {
-    if (job.node_name.empty()) {
+    if (job.node_name.empty() || !naim::controller::ModelLibraryJobKind::MakesFiles(job)) {
       continue;
     }
     std::vector<std::string> paths = job.retained_output_paths;
@@ -1827,7 +1828,21 @@ HttpResponse HostdHttpService::HandleNextAssignment(
           decrypted.value("download_allowed", true));
       if (assignment.has_value()) {
         claimed_assignment = assignment;
-        break;
+        if (assignment->assignment_type != "model-library-delete") {
+          break;
+        }
+        const auto refusal =
+            ModelLibraryService::BeginRemoteDelete(context.store(), *assignment);
+        if (!refusal) {
+          break;
+        }
+        context.store().TransitionClaimedHostAssignment(
+            assignment->id, naim::HostAssignmentStatus::Failed, *refusal);
+        ModelLibraryService::ApplyRemoteDeleteResult(
+            context.store(), *assignment, false, *refusal);
+        assignment.reset();
+        claimed_assignment.reset();
+        continue;
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(250));
     } while (std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1942,6 +1957,9 @@ HttpResponse HostdHttpService::HandleAssignmentAction(
                 payload.at("job_id"));
         }
       }
+      if (assignment->assignment_type == "model-library-delete") {
+        ModelLibraryService::ApplyRemoteDeleteProgress(context.store(), *assignment, body);
+      }
       if (body.value("lease_only", false)) {
         const bool updated = context.store().RenewHostAssignmentLease(assignment_id);
         return context.EncryptedResponse(&host,
@@ -2007,7 +2025,8 @@ HttpResponse HostdHttpService::HandleAssignmentAction(
           }
         }
       }
-      if (updated && assignment->assignment_type == "model-library-delete") {
+      // The files are gone also when the result comes after the lease expired.
+      if (assignment->assignment_type == "model-library-delete") {
         ModelLibraryService::ApplyRemoteDeleteResult(
             context.store(), *assignment, true, status_message);
       }
