@@ -1,0 +1,892 @@
+[
+  {
+    "version": 2,
+    "plane_name": "turboquant",
+    "model": {"source": {"type": "local", "path": "/models/a"}, "served_model_name": "a"},
+    "runtime": {
+      "engine": "vllm",
+      "workers": 1,
+      "attention_backend": "auto",
+      "vllm_fp8_scale_policy": "required"
+    },
+    "placement": {"execution_node": "node-a"},
+    "features": {"turboquant": {"enabled": true}},
+    "models": [
+      {
+        "name": "second",
+        "model": {"source": {"type": "local", "path": "/models/b"}, "served_model_name": "b"},
+        "runtime": {"attention_backend": "auto"}
+      }
+    ]
+  },
+  {
+    "version": 2,
+    "plane_name": "mixed-engines",
+    "plane_mode": "llm",
+    "runtime": {"engine": "llama.cpp", "workers": 1},
+    "infer": {"replicas": 1},
+    "model": {"source": {"type": "local", "ref": "example/model"}, "served_model_name": "m"},
+    "worker": {"gpu_devices": ["0"]},
+    "placement": {
+      "execution_node": "node-a",
+      "app_host": {"address": "10.0.0.2", "ssh_key_path": "/keys/a"}
+    },
+    "models": [
+      {
+        "name": "second",
+        "model": {"source": {"type": "local", "path": "/models/b"}, "served_model_name": "b"},
+        "runtime": {"engine": "vllm"},
+        "infer": {"replicas": null},
+        "worker": {"gpu_device": "1", "gpu_devices": null},
+        "placement": {"app_host": null, "services": {"app": "node-a"}}
+      }
+    ]
+  },
+  {
+    "version": 2,
+    "plane_name": "fp8-scales",
+    "model": {"source": {"type": "local", "path": "/models/a"}, "served_model_name": "a"},
+    "runtime": {
+      "engine": "vllm",
+      "workers": 1,
+      "kv_cache_dtype": "turboquant_k8v4",
+      "attention_backend": "auto",
+      "vllm_fp8_scale_policy": "prefer"
+    },
+    "placement": {"execution_node": "node-a"}
+  },
+  {
+    "version": 2,
+    "plane_name": "fp8-policy",
+    "model": {"source": {"type": "local", "path": "/models/a"}, "served_model_name": "a"},
+    "runtime": {"engine": "vllm", "workers": 1, "vllm_fp8_scale_policy": "prefer"},
+    "placement": {"execution_node": "node-a"}
+  },
+  {
+    "version": 2,
+    "plane_name": "one-replica",
+    "plane_mode": "llm",
+    "runtime": {"engine": "llama.cpp", "workers": 2},
+    "infer": {"replicas": 1},
+    "model": {"source": {"type": "local", "ref": "example/model"}, "served_model_name": "m"},
+    "placement": {"execution_node": "node-a", "worker_nodes": ["node-a", "node-a"]}
+  },
+  {
+    "version": 2,
+    "plane_name": "skills-off",
+    "model": {"source": {"type": "local", "path": "/models/a"}, "served_model_name": "a"},
+    "runtime": {"engine": "vllm", "workers": 1},
+    "placement": {"execution_node": "node-a"},
+    "skills": {"enabled": false}
+  },
+  {
+    "version": 2,
+    "plane_name": "full-runtime",
+    "plane_mode": "llm",
+    "protected": true,
+    "district": "North",
+    "model": {
+      "source": {"type": "local", "ref": "example/model", "path": "/models/main"},
+      "materialization": {
+        "mode": "reference",
+        "local_path": "/models/main",
+        "source_node_name": "node-a",
+        "source_paths": ["/models/main"],
+        "source_format": "safetensors",
+        "source_quantization": "base",
+        "desired_output_format": "safetensors",
+        "quantization": "base",
+        "keep_source": true,
+        "writeback": {"enabled": true, "if_missing": true, "target_node_name": "node-a"}
+      },
+      "served_model_name": "main",
+      "target_filename": "main",
+      "sha256": "abc"
+    },
+    "runtime": {
+      "engine": "vllm",
+      "gpu_backend": "cuda",
+      "gpu_backend_by_node": {"node-a": "cuda"},
+      "workers": 2,
+      "distributed_backend": "mp",
+      "data_parallel_mode": "off",
+      "max_model_len": 8192,
+      "llama_ctx_size": 8192,
+      "max_num_seqs": 8,
+      "max_num_batched_tokens": 8192,
+      "gpu_memory_utilization": 0.5,
+      "kv_cache_memory_bytes": 1024,
+      "tensor_parallel_size": 2,
+      "pipeline_parallel_size": 1,
+      "enable_expert_parallel": false,
+      "enforce_eager": false,
+      "dtype": "auto",
+      "tokenizer_mode": "slow",
+      "quantization": "fp8",
+      "quantization_config": "/config/q.json",
+      "kv_cache_dtype": "auto",
+      "calculate_kv_scales": false,
+      "enable_prefix_caching": true,
+      "prefix_match_unit": 16,
+      "speculative_config": {"method": "mtp", "num_speculative_tokens": 2},
+      "compilation_config": {"level": 1},
+      "reasoning_parser": "qwen3",
+      "reasoning_end_text": "I answer now.",
+      "tool_call_parser": "hermes",
+      "enable_auto_tool_choice": true,
+      "language_model_only": true,
+      "vllm_fp8_scale_artifact": "/config/scales",
+      "vllm_fp8_scale_policy": "prefer",
+      "vllm_tuned_config_folder": "/config/tuned",
+      "moe_backend": "auto",
+      "attention_backend": "auto",
+      "gdn_prefill_backend": "auto",
+      "flashinfer_sampler": "auto",
+      "flashinfer_autotune": false,
+      "trust_remote_code": false
+    },
+    "infer": {
+      "enabled": true,
+      "backend_images": {"cuda": "example/cuda:dev", "rocm": "example/rocm:dev"},
+      "image": "example/image:dev",
+      "start": {"type": "command", "command": "run"},
+      "env": {"A_NAME": "value"},
+      "publish": [{"host_ip": "127.0.0.1", "host_port": 18010, "container_port": 8080}],
+      "storage": {"size_gb": 8, "mount_path": "/naim/private"}
+    },
+    "worker": {
+      "backend_images": {"cuda": "example/cuda:dev", "rocm": "example/rocm:dev"},
+      "gpu_devices": ["0", "1"],
+      "image": "example/image:dev",
+      "start": {"type": "command", "command": "run"},
+      "env": {"A_NAME": "value"},
+      "publish": [{"host_ip": "127.0.0.1", "host_port": 18010, "container_port": 8080}],
+      "storage": {"size_gb": 8, "mount_path": "/naim/private"}
+    },
+    "placement": {"execution_node": "node-a", "worker_nodes": ["node-a", "node-a"]},
+    "network": {
+      "gateway_port": 18084,
+      "inference_port": 18094,
+      "rendezvous_port": 29500,
+      "server_name": "full.local",
+      "listen_host": "0.0.0.0"
+    },
+    "resources": {
+      "worker": {
+        "placement_mode": "manual",
+        "share_mode": "shared",
+        "gpu_fraction": 0.5,
+        "memory_cap_mb": 8192,
+        "priority": 1,
+        "preemptible": false
+      },
+      "shared_disk_gb": 40
+    },
+    "hooks": {"post_deploy_script": "bundle://deploy/post.sh"}
+  },
+  {
+    "version": 2,
+    "plane_name": "full-voice",
+    "model": {"source": {"type": "local", "path": "/models/a"}, "served_model_name": "a"},
+    "runtime": {"engine": "vllm", "workers": 1},
+    "placement": {"execution_node": "node-a"},
+    "worker": {"gpu_device": "0"},
+    "resources": {
+      "worker": {
+        "placement_mode": "manual",
+        "share_mode": "shared",
+        "gpu_fraction": 0.5,
+        "memory_cap_mb": 8192,
+        "priority": 1,
+        "preemptible": false
+      },
+      "voice_module": {
+        "enabled": true,
+        "gpu_enabled": true,
+        "share_mode": "shared",
+        "gpu_fraction": 0.2,
+        "memory_cap_mb": 2048,
+        "priority": 1,
+        "preemptible": false
+      },
+      "voice_maker": {
+        "enabled": true,
+        "gpu_enabled": true,
+        "share_mode": "shared",
+        "gpu_fraction": 0.2,
+        "memory_cap_mb": 2048,
+        "priority": 1,
+        "preemptible": false
+      }
+    },
+    "features": {
+      "voice_listener": {
+        "enabled": true,
+        "image": "example/image:dev",
+        "start": {"type": "command", "command": "run"},
+        "env": {"A_NAME": "value"},
+        "publish": [{"host_ip": "127.0.0.1", "host_port": 18010, "container_port": 8080}],
+        "storage": {"size_gb": 8, "mount_path": "/naim/private"},
+        "language": "auto",
+        "wake_phrase": "Hey",
+        "model": {
+          "name": "whisper",
+          "source": {
+            "type": "library",
+            "path": "/models/whisper",
+            "paths": ["/models/whisper"],
+            "node": "node-a"
+          },
+          "mount_path": "/models/whisper.bin",
+          "env": "WHISPER_MODEL_PATH",
+          "required": true
+        }
+      },
+      "voice_maker": {
+        "enabled": true,
+        "image": "example/image:dev",
+        "start": {"type": "command", "command": "run"},
+        "env": {"A_NAME": "value"},
+        "publish": [{"host_ip": "127.0.0.1", "host_port": 18010, "container_port": 8080}],
+        "storage": {"size_gb": 8, "mount_path": "/naim/private"},
+        "language": "en",
+        "model": {
+          "name": "tts",
+          "source": {
+            "type": "library",
+            "path": "/models/tts",
+            "paths": ["/models/tts"],
+            "node": "node-a"
+          },
+          "mount_path": "/models/tts",
+          "env": "QWEN3_TTS_MODEL_PATH",
+          "required": true
+        },
+        "engine": "qwen3-tts-vllm-omni",
+        "voice_profile": "voice",
+        "supported_languages": ["en", "de"],
+        "prewarm": true,
+        "prewarm_profile": "short",
+        "codec_chunk_frames": 8,
+        "initial_codec_chunk_frames": 1,
+        "codec_chunk_ramp": [1, 2, 4, 8],
+        "codec_left_context_frames": 72,
+        "active_stream_window": 2,
+        "max_num_seqs": 4,
+        "stage_kv_cache_memory_mb": {"0": 1280},
+        "format": "pcm_s16le"
+      }
+    }
+  },
+  {
+    "version": 2,
+    "plane_name": "full-apps",
+    "model": {"source": {"type": "local", "path": "/models/a"}, "served_model_name": "a"},
+    "runtime": {"engine": "vllm", "workers": 1},
+    "placement": {"execution_node": "node-a", "services": {"app": "node-c"}},
+    "apps": [
+      {
+        "name": "one",
+        "primary": true,
+        "enabled": true,
+        "image": "example/image:dev",
+        "start": {"type": "script", "script_ref": "bundle://deploy/run.sh"},
+        "env": {"A_NAME": "value"},
+        "publish": [{"host_ip": "127.0.0.1", "host_port": 18010, "container_port": 8080}],
+        "storage": {"size_gb": 8, "mount_path": "/naim/private"},
+        "memory_limit_mb": 1024,
+        "memory_swap_limit_mb": 2048,
+        "models": [
+          {
+            "name": "m",
+            "source": {
+              "type": "library",
+              "path": "/models/m",
+              "paths": ["/models/m"],
+              "node": "node-a"
+            },
+            "mount_path": "/models/m",
+            "env": "M_PATH",
+            "required": false
+          }
+        ]
+      },
+      {
+        "name": "two",
+        "primary": false,
+        "enabled": true,
+        "image": "example/image:dev",
+        "start": {"type": "script", "script_ref": "bundle://deploy/run.sh"},
+        "env": {"A_NAME": "value"},
+        "publish": [{"host_ip": "127.0.0.1", "host_port": 18010, "container_port": 8080}],
+        "storage": {"size_gb": 8, "mount_path": "/naim/private"},
+        "memory_limit_mb": 1024,
+        "memory_swap_limit_mb": 2048,
+        "models": [
+          {
+            "name": "m",
+            "source": {
+              "type": "library",
+              "path": "/models/m",
+              "paths": ["/models/m"],
+              "node": "node-a"
+            },
+            "mount_path": "/models/m",
+            "env": "M_PATH",
+            "required": false
+          }
+        ]
+      }
+    ],
+    "features": {
+      "maglev_service": {
+        "enabled": true,
+        "image": "example/maglev:dev",
+        "command": "run",
+        "model_base_url": "http://infer:80/v1",
+        "ttl_seconds": 120,
+        "model_family": "family",
+        "runtime_profile": "vllm",
+        "modalities": "text",
+        "active_modalities": "text",
+        "vision_available": false,
+        "vision_enabled": false,
+        "image_payload_limit_bytes": 0,
+        "video_payload_limit_bytes": 0,
+        "visual_context_window": 0
+      },
+      "turboquant": {"enabled": true, "cache_type_k": "turbo4", "cache_type_v": "turbo4"},
+      "context_compression": {
+        "enabled": true,
+        "mode": "auto",
+        "target": "dialog_and_knowledge",
+        "memory_priority": "balanced"
+      },
+      "tool_disclosure": {"enabled": true, "minimum_schema_bytes": 4096},
+      "secured_connection": {"enabled": true, "user_ids": ["u1", "u2"]}
+    }
+  },
+  {
+    "version": 2,
+    "plane_name": "full-interaction",
+    "model": {"source": {"type": "local", "path": "/models/a"}, "served_model_name": "a"},
+    "runtime": {"engine": "vllm", "workers": 1, "reasoning_parser": "qwen3", "max_num_seqs": 8},
+    "placement": {"execution_node": "node-a"},
+    "skills": {
+      "enabled": true,
+      "factory_skill_ids": ["skill-a", "skill-b"],
+      "image": "example/image:dev",
+      "start": {"type": "command", "command": "run"},
+      "env": {"A_NAME": "value"},
+      "publish": [{"host_ip": "127.0.0.1", "host_port": 18010, "container_port": 8080}],
+      "storage": {"size_gb": 8, "mount_path": "/naim/private"},
+      "programs": {
+        "enabled": true,
+        "runner_image": "example/runner:dev",
+        "model_authoring": {
+          "enabled": true,
+          "allowed_effects": ["read", "network"],
+          "max_call_tokens": 2048
+        },
+        "services": [{"name": "search", "url": "http://search:8080/api"}]
+      }
+    },
+    "interaction": {
+      "image": "example/interaction:dev",
+      "env": {"A_NAME": "value"},
+      "system_prompt": "Answer.",
+      "analysis_system_prompt": "Think.",
+      "response_streaming_enabled": true,
+      "action_explanations_enabled": true,
+      "thinking_enabled": true,
+      "reasoning_summaries_enabled": true,
+      "reasoning_trace": false,
+      "intermediate_output_enabled": false,
+      "response_protocol": "public-v1",
+      "response_skill_id": "skill-a",
+      "default_response_language": "en",
+      "supported_response_languages": ["en", "de"],
+      "follow_user_language": true,
+      "default_temperature": 0.5,
+      "default_top_p": 0.9,
+      "knowledge_context_token_budget": 2048,
+      "reasoning": {"instant_budget": 128, "standard_budget": 2048},
+      "completion_policy": {
+        "response_mode": "long",
+        "max_tokens": 1024,
+        "target_completion_tokens": 1500,
+        "max_continuations": 4,
+        "max_total_completion_tokens": 4096,
+        "max_elapsed_time_ms": 90000,
+        "semantic_goal": "a full answer"
+      },
+      "long_completion_policy": {
+        "response_mode": "long",
+        "max_tokens": 1024,
+        "target_completion_tokens": 1500,
+        "max_continuations": 4,
+        "max_total_completion_tokens": 4096,
+        "max_elapsed_time_ms": 90000,
+        "semantic_goal": "a full answer"
+      },
+      "analysis_completion_policy": {
+        "response_mode": "long",
+        "max_tokens": 1024,
+        "target_completion_tokens": 1500,
+        "max_continuations": 4,
+        "max_total_completion_tokens": 4096,
+        "max_elapsed_time_ms": 90000,
+        "semantic_goal": "a full answer"
+      },
+      "analysis_long_completion_policy": {
+        "response_mode": "long",
+        "max_tokens": 1024,
+        "target_completion_tokens": 1500,
+        "max_continuations": 4,
+        "max_total_completion_tokens": 4096,
+        "max_elapsed_time_ms": 90000,
+        "semantic_goal": "a full answer"
+      },
+      "max_prompt_tokens": 4096,
+      "dispatch": {"mode": "fifo", "active_generations": 2},
+      "profiles": {
+        "fast": {
+          "image": "example/interaction:dev",
+          "env": {"A_NAME": "value"},
+          "system_prompt": "Answer.",
+          "analysis_system_prompt": "Think.",
+          "response_streaming_enabled": true,
+          "action_explanations_enabled": true,
+          "thinking_enabled": true,
+          "reasoning_summaries_enabled": true,
+          "reasoning_trace": false,
+          "intermediate_output_enabled": false,
+          "response_protocol": "public-v1",
+          "response_skill_id": "skill-a",
+          "default_response_language": "en",
+          "supported_response_languages": ["en", "de"],
+          "follow_user_language": true,
+          "default_temperature": 0.5,
+          "default_top_p": 0.9,
+          "knowledge_context_token_budget": 2048,
+          "reasoning": {"instant_budget": 128, "standard_budget": 2048},
+          "completion_policy": {
+            "response_mode": "long",
+            "max_tokens": 1024,
+            "target_completion_tokens": 1500,
+            "max_continuations": 4,
+            "max_total_completion_tokens": 4096,
+            "max_elapsed_time_ms": 90000,
+            "semantic_goal": "a full answer"
+          },
+          "long_completion_policy": {
+            "response_mode": "long",
+            "max_tokens": 1024,
+            "target_completion_tokens": 1500,
+            "max_continuations": 4,
+            "max_total_completion_tokens": 4096,
+            "max_elapsed_time_ms": 90000,
+            "semantic_goal": "a full answer"
+          },
+          "analysis_completion_policy": {
+            "response_mode": "long",
+            "max_tokens": 1024,
+            "target_completion_tokens": 1500,
+            "max_continuations": 4,
+            "max_total_completion_tokens": 4096,
+            "max_elapsed_time_ms": 90000,
+            "semantic_goal": "a full answer"
+          },
+          "analysis_long_completion_policy": {
+            "response_mode": "long",
+            "max_tokens": 1024,
+            "target_completion_tokens": 1500,
+            "max_continuations": 4,
+            "max_total_completion_tokens": 4096,
+            "max_elapsed_time_ms": 90000,
+            "semantic_goal": "a full answer"
+          },
+          "max_prompt_tokens": 2048,
+          "model": "primary"
+        }
+      }
+    }
+  },
+  {
+    "version": 2,
+    "plane_name": "full-webgateway",
+    "model": {"source": {"type": "local", "path": "/models/a"}, "served_model_name": "a"},
+    "runtime": {"engine": "vllm", "workers": 1},
+    "placement": {"execution_node": "node-a"},
+    "webgateway": {
+      "enabled": true,
+      "image": "example/image:dev",
+      "start": {"type": "command", "command": "run"},
+      "env": {"A_NAME": "value"},
+      "publish": [{"host_ip": "127.0.0.1", "host_port": 18010, "container_port": 8080}],
+      "storage": {"size_gb": 8, "mount_path": "/naim/private"},
+      "outbound_broker": {"enabled": true, "image": "example/broker:dev"},
+      "policy": {
+        "cef_enabled": true,
+        "browser_session_enabled": true,
+        "rendered_browser_enabled": true,
+        "login_enabled": false,
+        "response_review_enabled": true,
+        "policy_version": "v1",
+        "allowed_domains": ["example.com"],
+        "blocked_domains": ["internal"],
+        "blocked_targets": ["127.0.0.1"],
+        "max_search_results": 6,
+        "max_fetch_bytes": 65536,
+        "max_browser_sessions": 4,
+        "browser_session_idle_timeout_seconds": 900
+      }
+    },
+    "knowledge": {
+      "enabled": true,
+      "service_id": "kv_default",
+      "selection_mode": "latest",
+      "selected_knowledge_ids": ["k1"],
+      "context_policy": {"include_graph": true, "max_graph_depth": 1, "token_budget": 12000}
+    }
+  },
+  {
+    "version": 2,
+    "plane_name": "full-office",
+    "model": {"source": {"type": "local", "path": "/models/a"}, "served_model_name": "a"},
+    "runtime": {"engine": "vllm", "workers": 1},
+    "placement": {
+      "execution_node": "node-a",
+      "services": {"skills": "node-a", "office": "node-a"}
+    },
+    "skills": {"enabled": true},
+    "office": {
+      "enabled": true,
+      "image": "example/office:dev",
+      "orchestrator": {"prompt": "Plan."},
+      "limits": {
+        "max_agents": 6,
+        "max_active_workers": 2,
+        "goal_token_budget": 100000,
+        "lease_seconds": 600,
+        "max_turns": 16,
+        "max_messages_per_task": 50,
+        "loop_message_limit": 5,
+        "max_tasks_per_goal": 8,
+        "max_rounds": 3,
+        "max_output_tokens": 2048,
+        "goal_max_age_seconds": 86400,
+        "approval_ttl_seconds": 3600,
+        "question_ttl_seconds": 3600
+      },
+      "policies": {
+        "external": {"allow": [{"tool": "mail", "arguments": {"folder": ["inbox"]}}]},
+        "dangerous": {"allow": [{"tool": "erase", "arguments": {"path": ["/tmp"]}}]}
+      },
+      "roles": [
+        {"name": "reviewer", "prompt": "Review.", "tools": ["mail"], "priority": 10, "agents": 2},
+        {"name": "writer", "prompt": "Write."}
+      ],
+      "rooms": [{"name": "Main room", "tools": ["mail"]}],
+      "tools": {
+        "mail": {
+          "effect": "external",
+          "description": "Mail",
+          "parameters": {"type": "object"},
+          "risk": "normal"
+        },
+        "erase": {"effect": "dangerous"}
+      },
+      "agents": [{"text": "First reviewer", "role": "reviewer"}, {"text": "Universal"}],
+      "reflection": {
+        "enabled": true,
+        "knowledge_interval_seconds": 3600,
+        "skills_interval_seconds": 0
+      }
+    }
+  },
+  {
+    "version": 2,
+    "plane_name": "several-models",
+    "model": {"source": {"type": "local", "path": "/models/a"}, "served_model_name": "a"},
+    "models": [
+      {
+        "name": "second",
+        "model": {
+          "source": {"type": "local", "ref": "example/model", "path": "/models/main"},
+          "materialization": {
+            "mode": "reference",
+            "local_path": "/models/main",
+            "source_node_name": "node-a",
+            "source_paths": ["/models/main"],
+            "source_format": "safetensors",
+            "source_quantization": "base",
+            "desired_output_format": "safetensors",
+            "quantization": "base",
+            "keep_source": true,
+            "writeback": {"enabled": true, "if_missing": true, "target_node_name": "node-a"}
+          },
+          "served_model_name": "main",
+          "target_filename": "main",
+          "sha256": "abc"
+        },
+        "runtime": {
+          "engine": "vllm",
+          "gpu_backend": "cuda",
+          "gpu_backend_by_node": {"node-a": "cuda"},
+          "workers": 2,
+          "distributed_backend": "mp",
+          "data_parallel_mode": "off",
+          "max_model_len": 8192,
+          "llama_ctx_size": 8192,
+          "max_num_seqs": 8,
+          "max_num_batched_tokens": 8192,
+          "gpu_memory_utilization": 0.5,
+          "kv_cache_memory_bytes": 1024,
+          "tensor_parallel_size": 2,
+          "pipeline_parallel_size": 1,
+          "enable_expert_parallel": false,
+          "enforce_eager": false,
+          "dtype": "auto",
+          "tokenizer_mode": "slow",
+          "quantization": "fp8",
+          "quantization_config": "/config/q.json",
+          "kv_cache_dtype": "auto",
+          "calculate_kv_scales": false,
+          "enable_prefix_caching": true,
+          "prefix_match_unit": 16,
+          "speculative_config": {"method": "mtp", "num_speculative_tokens": 2},
+          "compilation_config": {"level": 1},
+          "reasoning_parser": "qwen3",
+          "reasoning_end_text": "I answer now.",
+          "tool_call_parser": "hermes",
+          "enable_auto_tool_choice": true,
+          "language_model_only": true,
+          "vllm_fp8_scale_artifact": "/config/scales",
+          "vllm_fp8_scale_policy": "prefer",
+          "vllm_tuned_config_folder": "/config/tuned",
+          "moe_backend": "auto",
+          "attention_backend": "auto",
+          "gdn_prefill_backend": "auto",
+          "flashinfer_sampler": "auto",
+          "flashinfer_autotune": false,
+          "trust_remote_code": false
+        },
+        "worker": {
+          "backend_images": {"cuda": "example/cuda:dev"},
+          "gpu_devices": ["1", "2"],
+          "image": "example/image:dev",
+          "start": {"type": "command", "command": "run"},
+          "env": {"A_NAME": "value"},
+          "publish": [{"host_ip": "127.0.0.1", "host_port": 18010, "container_port": 8080}],
+          "storage": {"size_gb": 8, "mount_path": "/naim/private"}
+        },
+        "infer": {
+          "enabled": true,
+          "backend_images": {"cuda": "example/cuda:dev"},
+          "image": "example/image:dev",
+          "start": {"type": "command", "command": "run"},
+          "env": {"A_NAME": "value"},
+          "publish": [{"host_ip": "127.0.0.1", "host_port": 18010, "container_port": 8080}],
+          "storage": {"size_gb": 8, "mount_path": "/naim/private"}
+        },
+        "placement": {"execution_node": "node-a", "worker_nodes": ["node-a", "node-a"]},
+        "network": {
+          "gateway_port": 18084,
+          "inference_port": 18094,
+          "rendezvous_port": 29500,
+          "server_name": "full.local",
+          "listen_host": "0.0.0.0"
+        },
+        "resources": {
+          "worker": {
+            "placement_mode": "manual",
+            "share_mode": "shared",
+            "gpu_fraction": 0.5,
+            "memory_cap_mb": 8192,
+            "priority": 1,
+            "preemptible": false
+          }
+        }
+      }
+    ],
+    "runtime": {"engine": "vllm", "workers": 1},
+    "placement": {"execution_node": "node-a"},
+    "resources": {
+      "worker": {
+        "placement_mode": "manual",
+        "share_mode": "shared",
+        "gpu_fraction": 0.5,
+        "memory_cap_mb": 8192,
+        "priority": 1,
+        "preemptible": false
+      }
+    },
+    "interaction": {
+      "profiles": {
+        "fast": {
+          "model": "second",
+          "max_prompt_tokens": 2048,
+          "completion_policy": {
+            "response_mode": "long",
+            "max_tokens": 1024,
+            "target_completion_tokens": 1500,
+            "max_continuations": 4,
+            "max_total_completion_tokens": 4096,
+            "max_elapsed_time_ms": 90000,
+            "semantic_goal": "a full answer"
+          }
+        }
+      }
+    }
+  },
+  {
+    "version": 2,
+    "plane_name": "other--member",
+    "runtime": {
+      "engine": "llama.cpp",
+      "gpu_backend": "vulkan",
+      "gpu_backend_by_node": {"node-a": "cpu"},
+      "workers": 2,
+      "distributed_backend": "local",
+      "max_model_len": 4096,
+      "llama_ctx_size": 4096,
+      "max_num_seqs": 2,
+      "gpu_memory_utilization": 0.8,
+      "enable_prefix_caching": false,
+      "speculative_config": {"method": "mtp", "num_speculative_tokens": 2}
+    },
+    "model": {
+      "source": {"type": "library", "ref": "example/model"},
+      "materialization": {
+        "mode": "prepare_on_worker",
+        "source_node_name": "node-a",
+        "source_paths": ["/models/a"]
+      },
+      "served_model_name": "m"
+    },
+    "infer": {
+      "replicas": 2,
+      "image": "example/infer:dev",
+      "backend_images": {"cpu": "example/cpu:dev", "vulkan": "example/vulkan:dev"}
+    },
+    "worker": {
+      "gpu_device": "0",
+      "backend_images": {"cpu": "example/cpu:dev", "vulkan": "example/vulkan:dev"}
+    },
+    "parent_plane": "other",
+    "placement": {
+      "execution_node": "node-a",
+      "app_host": {"address": "10.0.0.2", "username": "user", "password": "example"}
+    },
+    "resources": {
+      "worker": {"share_mode": "exclusive", "gpu_fraction": 1.0},
+      "voice_listener": {
+        "enabled": true,
+        "gpu_enabled": false,
+        "share_mode": "shared",
+        "gpu_fraction": 0.2,
+        "memory_cap_mb": 2048,
+        "priority": 1,
+        "preemptible": false
+      }
+    },
+    "app": {
+      "name": "main",
+      "primary": true,
+      "enabled": true,
+      "image": "example/image:dev",
+      "start": {"type": "script", "script_ref": "bundle://deploy/run.sh"},
+      "env": {"A_NAME": "value"},
+      "publish": [{"host_ip": "127.0.0.1", "host_port": 18010, "container_port": 8080}],
+      "storage": {"size_gb": 8, "mount_path": "/naim/private"},
+      "memory_limit_mb": 1024,
+      "memory_swap_limit_mb": 2048,
+      "models": [
+        {
+          "name": "m",
+          "source": {
+            "type": "library",
+            "path": "/models/m",
+            "paths": ["/models/m"],
+            "node": "node-a"
+          },
+          "mount_path": "/models/m",
+          "env": "M_PATH",
+          "required": false
+        }
+      ]
+    },
+    "browsing": {"enabled": true},
+    "interaction": {"default_response_language": "en"},
+    "features": {"turboquant": {"enabled": false}, "secured_connection": {"enabled": false}}
+  },
+  {
+    "version": 2,
+    "plane_name": "small",
+    "plane_mode": "llm",
+    "runtime": {"engine": "llama.cpp", "workers": 1},
+    "infer": {"replicas": 1},
+    "model": {"source": {"type": "url", "url": "http://models/a.gguf"}, "served_model_name": "m"}
+  },
+  {
+    "version": 2,
+    "plane_name": "small",
+    "plane_mode": "llm",
+    "runtime": {"engine": "llama.cpp", "workers": 1},
+    "infer": {"replicas": 1},
+    "model": {
+      "source": {"type": "url", "urls": ["http://models/a.gguf"]},
+      "served_model_name": "m"
+    }
+  },
+  {
+    "version": 2,
+    "plane_name": "small",
+    "plane_mode": "llm",
+    "runtime": {"engine": "llama.cpp", "workers": 1},
+    "infer": {"replicas": 1},
+    "model": {
+      "source": {"type": "huggingface", "ref": "example/model"},
+      "served_model_name": "m"
+    }
+  },
+  {
+    "version": 2,
+    "plane_name": "small",
+    "plane_mode": "llm",
+    "runtime": {"engine": "llama.cpp", "workers": 1},
+    "infer": {"replicas": 1},
+    "model": {"source": {"type": "local", "ref": "example/model"}, "served_model_name": "m"}
+  },
+  {
+    "version": 2,
+    "plane_name": "full-compute",
+    "plane_mode": "compute",
+    "runtime": {"engine": "custom", "gpu_backend": "rocm", "workers": 2, "max_model_len": 4096},
+    "worker": {
+      "gpu_devices": ["0", "1"],
+      "image": "example/image:dev",
+      "start": {"type": "command", "command": "run"},
+      "env": {"A_NAME": "value"},
+      "publish": [{"host_ip": "127.0.0.1", "host_port": 18010, "container_port": 8080}],
+      "storage": {"size_gb": 8, "mount_path": "/naim/private"}
+    },
+    "infer": {
+      "image": "example/image:dev",
+      "start": {"type": "command", "command": "run"},
+      "env": {"A_NAME": "value"},
+      "publish": [{"host_ip": "127.0.0.1", "host_port": 18010, "container_port": 8080}],
+      "storage": {"size_gb": 8, "mount_path": "/naim/private"}
+    },
+    "placement": {
+      "execution_node": "node-a",
+      "app_host": {"address": "10.0.0.2", "ssh_key_path": "/keys/a"}
+    },
+    "resources": {"worker": {"placement_mode": "auto"}},
+    "app": {"enabled": false},
+    "interaction": {"default_response_language": "en"},
+    "knowledge": {"enabled": false},
+    "office": {"enabled": false}
+  }
+]

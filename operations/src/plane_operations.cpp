@@ -92,6 +92,23 @@ std::vector<Operation> PlaneOperations::List() {
                    .help = "The complete desired state.",
                    .required = false}},
        .scopes = {"planes:write"}},
+      {.name = "planes.schema",
+       .module = "planes",
+       .method = "GET",
+       .path = "/api/v1/plane-editor/schema",
+       .description = "Read the JSON Schema of desired_state_v2: fields, limits, defaults and "
+                      "help. planes.validate also checks the rules between fields.",
+       .scopes = {"controller:read"},
+       .mcp_exclusion = McpExclusion::kNoSchema},
+      {.name = "planes.template",
+       .module = "planes",
+       .method = "GET",
+       .path = "/api/v1/plane-editor/templates/{mode}",
+       .description = "Read the desired state for a new plane. The mode is llm or compute. The "
+                      "answer names the fields that still need a value. The names with new-plane "
+                      "and the node local-hostd are examples.",
+       .scopes = {"controller:read"},
+       .mcp_exclusion = McpExclusion::kNoSchema},
       {.name = "planes.delete",
        .module = "planes",
        .method = "DELETE",

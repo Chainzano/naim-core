@@ -18,8 +18,10 @@
 #include "naim/control/infra/service_outcome_code.h"
 #include "naim/control/office/plane_reflection_service.h"
 #include "naim/control/office/vault_reflection_knowledge_transport.h"
+#include "naim/control/plane/plane_schema.h"
 #include "naim/control/plane/plane_start_refused.h"
 #include "naim/control/plane/plane_state_lock.h"
+#include "naim/control/plane/plane_template.h"
 #include "naim/control/skills/plane_skill_catalog_service.h"
 #include "naim/control/skills/plane_skills_service.h"
 #include "naim/control/voice/plane_voice_service.h"
@@ -299,6 +301,8 @@ PlaneHttpService::HandleRequest(const std::string &db_path,
       {"planes.stop", &PlaneHttpService::StopPlane},
       {"planes.restart", &PlaneHttpService::RestartPlane},
       {"planes.validate", &PlaneHttpService::ValidatePlane},
+      {"planes.schema", &PlaneHttpService::ReadPlaneSchema},
+      {"planes.template", &PlaneHttpService::ReadPlaneTemplate},
       {"office.policy.allow.add", &PlaneHttpService::AddOfficeAllowRule},
       {"office.workorder.update", &PlaneHttpService::UpdateOfficeWorkOrder},
       {"planes.skills.list", &PlaneHttpService::HandleSkills},
@@ -501,6 +505,26 @@ HttpResponse PlaneHttpService::RestartPlane(
   } catch (const std::exception &error) {
     return answer(500, json{{"status", "internal_error"}, {"message", error.what()}});
   }
+}
+
+HttpResponse PlaneHttpService::ReadPlaneSchema(
+    const std::string &, const std::string &, const RoutedRequest &) const {
+  return support_.build_json_response(
+      200, json{{"schema", naim::controller::PlaneSchema::Document()}}, {});
+}
+
+HttpResponse PlaneHttpService::ReadPlaneTemplate(
+    const std::string &, const std::string &, const RoutedRequest &routed) const {
+  const std::string &mode = routed.Argument("mode");
+  const auto plane_template = naim::controller::PlaneTemplate::Of(mode);
+  if (!plane_template.has_value()) {
+    return support_.build_json_response(
+        404,
+        json{{"status", "not_found"},
+             {"message", "no template for plane mode '" + mode + "'; use llm or compute"}},
+        {});
+  }
+  return support_.build_json_response(200, *plane_template, {});
 }
 
 // The answer is 200 also for a plane that the controller does not accept: the

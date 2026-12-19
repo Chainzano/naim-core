@@ -513,6 +513,8 @@ void TestControllerRouteScopeMatrix() {
       {"POST", "/api/v1/planes", "planes:write"},
       {"PATCH", "/api/v1/planes/p", "planes:write"},
       {"POST", "/api/v1/planes/p/restart", "planes:write"},
+      {"GET", "/api/v1/plane-editor/schema", "controller:read"},
+      {"GET", "/api/v1/plane-editor/templates/llm", "controller:read"},
       {"POST", "/api/v1/plane-editor/validation", "planes:write"},
       {"POST", "/api/v1/planes/p/office-policy/allow", "planes:write"},
       {"PUT", "/api/v1/planes/p/office-workorder", "planes:write"},

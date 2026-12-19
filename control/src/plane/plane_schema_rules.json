@@ -1,0 +1,305 @@
+{
+  "/app/memory_limit_mb": [
+    "desired-state v2 app.memory_swap_limit_mb must be at least memory_limit_mb"
+  ],
+  "/app/memory_swap_limit_mb": [
+    "desired-state v2 app.memory_swap_limit_mb must be at least memory_limit_mb",
+    "the server accepts added 2048"
+  ],
+  "/app/models": ["desired-state v2 app.models[] names must be unique"],
+  "/apps": ["desired-state v2 apps names must be unique"],
+  "/apps/*/memory_limit_mb": [
+    "desired-state v2 apps[].memory_swap_limit_mb must be at least memory_limit_mb"
+  ],
+  "/apps/*/memory_swap_limit_mb": [
+    "desired-state v2 apps[].memory_swap_limit_mb must be at least memory_limit_mb"
+  ],
+  "/apps/*/models": ["desired-state v2 apps[].models[] names must be unique"],
+  "/apps/*/primary": ["desired-state v2 apps supports at most one primary app"],
+  "/features/maglev_service/model_base_url": [
+    "desired-state v2 placement.services.app is not the infer node: Maglev Service then needs features.maglev_service.model_base_url"
+  ],
+  "/features/voice_listener/start/command": ["the server accepts removed"],
+  "/features/voice_listener/start/type": ["the server accepts \"script\""],
+  "/features/voice_maker/codec_chunk_frames": [
+    "desired-state v2 features.voice_maker.codec_chunk_ramp values must be positive and not exceed codec_chunk_frames"
+  ],
+  "/features/voice_maker/codec_chunk_ramp/*": [
+    "desired-state v2 features.voice_maker.codec_chunk_ramp values must be positive and not exceed codec_chunk_frames"
+  ],
+  "/features/voice_maker/initial_codec_chunk_frames": [
+    "desired-state v2 features.voice_maker.initial_codec_chunk_frames must not exceed codec_chunk_frames"
+  ],
+  "/features/voice_maker/start/command": ["the server accepts removed"],
+  "/features/voice_maker/start/type": ["the server accepts \"script\""],
+  "/infer/backend_images": [
+    "runtime.gpu_backend_by_node.node-a requires infer.backend_images.cpu"
+  ],
+  "/infer/backend_images/cpu": [
+    "runtime.gpu_backend_by_node.node-a requires infer.backend_images.cpu"
+  ],
+  "/infer/replicas": [
+    "desired-state v2 infer.replicas requires runtime.workers to be divisible by replicas"
+  ],
+  "/interaction": ["desired-state v2 interaction profile '' references unknown model ''"],
+  "/interaction/dispatch/active_generations": [
+    "interaction.dispatch.active_generations must not exceed the model slots of the plane (runtime.max_num_seqs times infer.replicas)"
+  ],
+  "/interaction/profiles": ["desired-state v2 interaction profile '' references unknown model ''"],
+  "/interaction/profiles/fast/completion_policy/max_tokens": [
+    "invalid interaction profile completion limits"
+  ],
+  "/interaction/profiles/fast/completion_policy/max_total_completion_tokens": [
+    "invalid interaction profile completion limits"
+  ],
+  "/interaction/profiles/fast/model": [
+    "desired-state v2 interaction profile '' references unknown model ''"
+  ],
+  "/interaction/profiles/fast/reasoning/instant_budget": [
+    "interaction.reasoning needs instant_budget and standard_budget from 64 to 65536, and instant_budget not above standard_budget"
+  ],
+  "/interaction/profiles/fast/reasoning/standard_budget": [
+    "interaction.reasoning needs instant_budget and standard_budget from 64 to 65536, and instant_budget not above standard_budget"
+  ],
+  "/interaction/profiles/fast/response_skill_id": [
+    "public-v1 requires an enabled Skills service and an attached response Skill"
+  ],
+  "/interaction/reasoning/instant_budget": [
+    "interaction.reasoning needs instant_budget and standard_budget from 64 to 65536, and instant_budget not above standard_budget"
+  ],
+  "/interaction/reasoning/standard_budget": [
+    "interaction.reasoning needs instant_budget and standard_budget from 64 to 65536, and instant_budget not above standard_budget"
+  ],
+  "/interaction/response_skill_id": [
+    "public-v1 requires an enabled Skills service and an attached response Skill"
+  ],
+  "/models": [
+    "desired-state v2 interaction profile '' references unknown model ''",
+    "desired-state v2 models entry '': desired-state v2 infer.replicas requires llama.cpp",
+    "desired-state v2 models entry '': desired-state v2 placement.execution_node must be a non-empty string",
+    "desired-state v2 models entry '': desired-state v2 worker.gpu_devices cannot be used with worker.gpu_device",
+    "desired-state v2 models entry name must be unique, not '', and match [a-z0-9][a-z0-9-]{0,23}"
+  ],
+  "/models/*/infer": [
+    "desired-state v2 models entry '': desired-state v2 infer.replicas requires llama.cpp"
+  ],
+  "/models/*/infer/replicas": [
+    "desired-state v2 models entry '': desired-state v2 infer.replicas requires llama.cpp"
+  ],
+  "/models/*/model/served_model_name": [
+    "desired-state v2 models entry '': desired-state v2 LLM model requires served_model_name"
+  ],
+  "/models/*/name": ["desired-state v2 interaction profile '' references unknown model ''"],
+  "/models/*/placement": [
+    "desired-state v2 models entry '': desired-state v2 placement.worker_nodes size must match runtime.workers"
+  ],
+  "/models/*/placement/app_host": [
+    "desired-state v2 models entry '': desired-state v2 placement.services.app and placement.app_host cannot be used together"
+  ],
+  "/models/*/placement/execution_node": [
+    "desired-state v2 models entry '': desired-state v2 vLLM workers must be on the infer node: placement.worker_nodes"
+  ],
+  "/models/*/placement/worker_nodes": [
+    "desired-state v2 models entry '': desired-state v2 placement.worker_nodes size must match runtime.workers"
+  ],
+  "/models/*/placement/worker_nodes/*": [
+    "desired-state v2 models entry '': desired-state v2 placement.worker_nodes size must match runtime.workers",
+    "desired-state v2 models entry '': desired-state v2 vLLM workers must be on the infer node: placement.worker_nodes"
+  ],
+  "/models/*/resources/worker/share_mode": [
+    "desired-state v2 models entry '': desired-state v2 resources.worker.gpu_fraction must be 1.0 when share_mode=exclusive"
+  ],
+  "/models/*/runtime": [
+    "desired-state v2 models entry '': desired-state v2 llm planes require infer.replicas for llama replica-parallel layout",
+    "desired-state v2 models entry '': desired-state v2 placement.worker_nodes size must match runtime.workers"
+  ],
+  "/models/*/runtime/attention_backend": [
+    "desired-state v2 models entry '': desired-state v2 runtime.attention_backend=TRITON_ATTN is not compatible with vLLM TurboQuant KV cache; use auto"
+  ],
+  "/models/*/runtime/distributed_backend": [
+    "desired-state v2 models entry '': desired-state v2 runtime.distributed_backend is not supported for runtime.engine"
+  ],
+  "/models/*/runtime/enable_auto_tool_choice": [
+    "desired-state v2 models entry '': desired-state v2 runtime.enable_auto_tool_choice requires runtime.tool_call_parser"
+  ],
+  "/models/*/runtime/enable_prefix_caching": [
+    "desired-state v2 models entry '': desired-state v2 runtime.prefix_match_unit requires prefix caching"
+  ],
+  "/models/*/runtime/enforce_eager": [
+    "desired-state v2 models entry '': desired-state v2 runtime.compilation_config cannot be combined with enforce_eager"
+  ],
+  "/models/*/runtime/engine": [
+    "desired-state v2 models entry '': desired-state v2 llm planes require infer.replicas for llama replica-parallel layout",
+    "desired-state v2 models entry '': desired-state v2 runtime.distributed_backend is not supported for runtime.engine",
+    "desired-state v2 models entry '': desired-state v2 runtime.engine must be llama.cpp or vllm"
+  ],
+  "/models/*/runtime/gpu_backend": [
+    "desired-state v2 models entry '': Vulkan inference requires the llama.cpp GGUF runtime",
+    "desired-state v2 models entry '': runtime.gpu_backend_by_node.node-a: only llama.cpp replicas can run another GPU backend than runtime.gpu_backend"
+  ],
+  "/models/*/runtime/gpu_backend_by_node/*": [
+    "desired-state v2 models entry '': runtime.gpu_backend_by_node.*: the node is not placement.execution_node or in placement.worker_nodes"
+  ],
+  "/models/*/runtime/gpu_backend_by_node/node-a": [
+    "desired-state v2 models entry '': Vulkan inference requires the llama.cpp GGUF runtime",
+    "desired-state v2 models entry '': runtime.gpu_backend_by_node.node-a: only llama.cpp replicas can run another GPU backend than runtime.gpu_backend"
+  ],
+  "/models/*/runtime/tool_call_parser": [
+    "desired-state v2 models entry '': desired-state v2 runtime.enable_auto_tool_choice requires runtime.tool_call_parser",
+    "desired-state v2 models entry '': desired-state v2 runtime.enable_auto_tool_choice requires runtime.tool_call_parser (value)"
+  ],
+  "/models/*/runtime/workers": [
+    "desired-state v2 models entry '': desired-state v2 placement.worker_nodes size must match runtime.workers"
+  ],
+  "/models/*/worker": [
+    "desired-state v2 models entry '': desired-state v2 worker.gpu_devices size must match runtime.workers"
+  ],
+  "/models/*/worker/gpu_device": [
+    "desired-state v2 models entry '': desired-state v2 worker.gpu_devices cannot be used with worker.gpu_device"
+  ],
+  "/models/*/worker/gpu_devices": [
+    "desired-state v2 models entry '': desired-state v2 worker.gpu_devices cannot be used with worker.gpu_device",
+    "desired-state v2 models entry '': desired-state v2 worker.gpu_devices cannot be used with worker.gpu_device (value)",
+    "desired-state v2 models entry '': desired-state v2 worker.gpu_devices size must match runtime.workers"
+  ],
+  "/models/*/worker/gpu_devices/*": [
+    "desired-state v2 models entry '': desired-state v2 worker.gpu_devices size must match runtime.workers"
+  ],
+  "/office/agents": [
+    "desired-state v2 office: agents entry role must name a roles entry with agents"
+  ],
+  "/office/agents/*/role": [
+    "desired-state v2 office: agents entry role must name a roles entry with agents"
+  ],
+  "/office/limits/max_active_workers": [
+    "desired-state v2 office: limits.max_active_workers must not exceed limits.max_agents"
+  ],
+  "/office/limits/max_agents": [
+    "desired-state v2 office: limits.max_active_workers must not exceed limits.max_agents",
+    "desired-state v2 office: the universal agents and the agents of the roles must not exceed limits.max_agents"
+  ],
+  "/office/policies": [
+    "desired-state v2 office: policies.external.allow entry must name a tool with effect external"
+  ],
+  "/office/policies/dangerous/allow/*/tool": [
+    "desired-state v2 office: policies.dangerous.allow entry must name a tool with effect dangerous"
+  ],
+  "/office/policies/external/allow/*/tool": [
+    "desired-state v2 office: policies.external.allow entry must name a tool with effect external"
+  ],
+  "/office/roles": [
+    "desired-state v2 office: agents entry role must name a roles entry with agents",
+    "desired-state v2 office: roles entry needs a unique name that matches [a-z0-9][a-z0-9_-]{0,47}",
+    "desired-state v2 office: roles.reviewer.tools must name tools of office.tools"
+  ],
+  "/office/roles/*": [
+    "desired-state v2 office: agents entry role must name a roles entry with agents"
+  ],
+  "/office/roles/*/agents": [
+    "desired-state v2 office: agents entry role must name a roles entry with agents",
+    "desired-state v2 office: the agents of the roles must not exceed limits.max_agents"
+  ],
+  "/office/roles/*/name": [
+    "desired-state v2 office: agents entry role must name a roles entry with agents"
+  ],
+  "/office/roles/*/tools/*": [
+    "desired-state v2 office: roles.reviewer.tools must name tools of office.tools"
+  ],
+  "/office/rooms": [
+    "desired-state v2 office: rooms entry needs a unique name of letters, digits, spaces, '' or ''",
+    "desired-state v2 office: rooms.Main room.tools must name tools of office.tools"
+  ],
+  "/office/rooms/*/tools/*": [
+    "desired-state v2 office: rooms.Main room.tools must name tools of office.tools"
+  ],
+  "/office/tools": [
+    "desired-state v2 office: roles.reviewer.tools must name tools of office.tools"
+  ],
+  "/office/tools/erase": [
+    "desired-state v2 office: policies.dangerous.allow entry must name a tool with effect dangerous"
+  ],
+  "/office/tools/erase/effect": [
+    "desired-state v2 office: policies.dangerous.allow entry must name a tool with effect dangerous"
+  ],
+  "/office/tools/mail": [
+    "desired-state v2 office: roles.reviewer.tools must name tools of office.tools"
+  ],
+  "/office/tools/mail/effect": [
+    "desired-state v2 office: policies.external.allow entry must name a tool with effect external"
+  ],
+  "/parent_plane": [
+    "desired-state v2 parent_plane must name the plane that this member plane belongs to"
+  ],
+  "/placement": [
+    "desired-state v2 models entry '': desired-state v2 placement.execution_node must be a non-empty string",
+    "desired-state v2 placement.worker_nodes size must match runtime.workers"
+  ],
+  "/placement/execution_node": [
+    "desired-state v2 vLLM workers must be on the infer node: placement.worker_nodes",
+    "runtime.gpu_backend_by_node.node-a: the node is not placement.execution_node or in placement.worker_nodes"
+  ],
+  "/placement/worker_nodes": [
+    "desired-state v2 placement.worker_nodes size must match runtime.workers"
+  ],
+  "/placement/worker_nodes/*": [
+    "desired-state v2 llama.cpp replica workers must be on one node: placement.worker_nodes",
+    "desired-state v2 placement.worker_nodes size must match runtime.workers",
+    "desired-state v2 vLLM workers must be on the infer node: placement.worker_nodes"
+  ],
+  "/plane_mode": ["the server accepts \"\""],
+  "/plane_name": [
+    "desired-state v2 member plane name '' is longer than 63 characters",
+    "desired-state v2 parent_plane must name the plane that this member plane belongs to"
+  ],
+  "/runtime/gpu_backend": [
+    "desired-state v2 models entry '': Vulkan inference requires the llama.cpp GGUF runtime",
+    "runtime.gpu_backend_by_node.node-a: only llama.cpp replicas can run another GPU backend than runtime.gpu_backend"
+  ],
+  "/runtime/gpu_backend_by_node": [
+    "runtime.gpu_backend_by_node.node-a requires infer.backend_images.cpu",
+    "runtime.gpu_backend_by_node.node-a: only llama.cpp replicas can run another GPU backend than runtime.gpu_backend"
+  ],
+  "/runtime/gpu_backend_by_node/*": [
+    "runtime.gpu_backend_by_node.*: the node is not placement.execution_node or in placement.worker_nodes"
+  ],
+  "/runtime/gpu_backend_by_node/node-a": [
+    "runtime.gpu_backend_by_node.node-a requires infer.backend_images.cuda",
+    "runtime.gpu_backend_by_node.node-a requires infer.backend_images.rocm",
+    "runtime.gpu_backend_by_node.node-a: only llama.cpp replicas can run another GPU backend than runtime.gpu_backend"
+  ],
+  "/runtime/max_num_seqs": [
+    "interaction.dispatch.active_generations must not exceed the model slots of the plane (runtime.max_num_seqs times infer.replicas)"
+  ],
+  "/runtime/speculative_config/num_speculative_tokens": [
+    "the server accepts 1.5",
+    "the server accepts true"
+  ],
+  "/runtime/workers": [
+    "desired-state v2 infer.replicas requires runtime.workers to be divisible by replicas",
+    "desired-state v2 placement.worker_nodes size must match runtime.workers",
+    "desired-state v2 worker.gpu_devices size must match runtime.workers"
+  ],
+  "/skills/factory_skill_ids/*": [
+    "public-v1 requires an enabled Skills service and an attached response Skill"
+  ],
+  "/skills/programs/services": [
+    "desired-state v2 skills.programs.services names must be unique and use a-z, 0-9 and '' (at most 63 characters)"
+  ],
+  "/worker": [
+    "desired-state v2 models entry '': desired-state v2 worker.gpu_devices cannot be used with worker.gpu_device",
+    "desired-state v2 resources.voice_module requires a worker with gpu_device on a node of runtime.gpu_backend",
+    "desired-state v2 worker.gpu_devices size must match runtime.workers",
+    "runtime.gpu_backend_by_node.node-a requires worker.backend_images.cpu"
+  ],
+  "/worker/backend_images": [
+    "runtime.gpu_backend_by_node.node-a requires worker.backend_images.cpu"
+  ],
+  "/worker/backend_images/cpu": [
+    "runtime.gpu_backend_by_node.node-a requires worker.backend_images.cpu"
+  ],
+  "/worker/gpu_device": [
+    "desired-state v2 resources.voice_module requires a worker with gpu_device on a node of runtime.gpu_backend"
+  ],
+  "/worker/gpu_devices": ["desired-state v2 worker.gpu_devices size must match runtime.workers"],
+  "/worker/gpu_devices/*": ["desired-state v2 worker.gpu_devices size must match runtime.workers"]
+}
