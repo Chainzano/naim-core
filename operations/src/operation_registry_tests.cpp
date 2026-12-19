@@ -45,6 +45,8 @@ void TestEachOperationIsUnique() {
     Expect(!operation.body || operation.method == "*" || operation.revision ||
                operation.fields.empty() == without_fields.contains(operation.name),
            operation.name + " must name the fields of its body");
+    Expect(operation.stream || operation.last_event.empty(),
+           operation.name + " has a last event, but its answer is not a stream");
     Expect(operation.method != "*" || (operation.body && !operation.body_required),
            operation.name + " forwards requests with and without a body");
   }

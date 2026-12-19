@@ -44,6 +44,9 @@ struct Operation {
   std::vector<std::string> scopes = {};
   // true: the answer is a stream of server-sent events.
   bool stream = false;
+  // The name or the data of the event that ends the stream. Empty: the stream
+  // has no end, so the controller ends it only when it stops.
+  std::string last_event = {};
   // Why MCP does not offer the operation. Empty: MCP offers it.
   std::string mcp_exclusion = {};
 };

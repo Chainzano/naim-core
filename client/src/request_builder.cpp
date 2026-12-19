@@ -27,6 +27,8 @@ HttpCall RequestBuilder::Build(const ClientRequest& request) {
   call.target += Query(*operation, request);
   call.body = Body(*operation, call.method, request);
   call.timeout = request.timeout;
+  call.subject_id = Subject(*operation, request);
+  call.last_event = operation->last_event;
   return call;
 }
 
@@ -127,6 +129,24 @@ std::optional<std::string> RequestBuilder::Body(const Operation& operation,
     // The text of this error has a part of the body.
     Refuse(operation, "the body has text that is not UTF-8");
   }
+}
+
+std::optional<std::string> RequestBuilder::Subject(const Operation& operation,
+                                                   const ClientRequest& request) {
+  if (!request.subject_id) {
+    return std::nullopt;
+  }
+  // The rule of the controller. It would also remove a space at the start or
+  // the end, and then the request would be for another person.
+  const auto& subject = *request.subject_id;
+  const bool control = std::ranges::any_of(
+      subject, [](const unsigned char letter) { return letter < 0x20 || letter == 0x7f; });
+  if (subject.empty() || subject.size() > 256 || control || subject.front() == ' ' ||
+      subject.back() == ' ') {
+    Refuse(operation,
+           "the subject must have 1 to 256 bytes, no control character and no space at its ends");
+  }
+  return subject;
 }
 
 std::string RequestBuilder::PathPart(const Operation& operation, const std::string& name,

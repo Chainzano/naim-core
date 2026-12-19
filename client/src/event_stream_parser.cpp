@@ -6,8 +6,9 @@
 
 namespace naim::client {
 
-EventStreamParser::EventStreamParser(EventHandler& handler, const std::size_t limit)
-    : handler_(handler), limit_(limit) {}
+EventStreamParser::EventStreamParser(EventHandler& handler, const std::size_t limit,
+                                     std::string last_event)
+    : handler_(handler), limit_(limit), last_event_(std::move(last_event)) {}
 
 bool EventStreamParser::Read(std::string_view bytes) {
   while (!bytes.empty()) {
@@ -29,10 +30,6 @@ bool EventStreamParser::Read(std::string_view bytes) {
   return true;
 }
 
-bool EventStreamParser::Complete() const {
-  return line_.empty() && !in_event_;
-}
-
 void EventStreamParser::Append(const std::string_view bytes) {
   if (bytes.size() > limit_ || line_.size() + data_.size() > limit_ - bytes.size()) {
     throw ClientTransportError("An event of the controller is larger than the limit.");
@@ -45,7 +42,6 @@ bool EventStreamParser::EndLine() {
   if (std::exchange(first_line_, false) && line.starts_with("\xEF\xBB\xBF")) {
     line.erase(0, 3);
   }
-  in_event_ = !line.empty() && (in_event_ || !line.starts_with(':'));
   if (line.empty()) {
     auto name = std::exchange(name_, {});
     auto data = std::exchange(data_, {});
@@ -53,8 +49,11 @@ bool EventStreamParser::EndLine() {
       return true;
     }
     data.pop_back();
-    return handler_.OnEvent(
-        {.id = id_, .name = name.empty() ? "message" : std::move(name), .data = std::move(data)});
+    const ServerEvent event{
+        .id = id_, .name = name.empty() ? "message" : std::move(name), .data = std::move(data)};
+    const bool last =
+        !last_event_.empty() && (event.name == last_event_ || event.data == last_event_);
+    return handler_.OnEvent(event) && !last;
   }
   // A line that starts with ":" is a comment. It has an empty field name.
   const auto colon = line.find(':');

@@ -75,6 +75,7 @@ std::vector<Operation> ChatOperations::List() {
        .fields = ChatFields(),
        .scopes = {"plane:access"},
        .stream = true,
+       .last_event = "[DONE]",
        .mcp_exclusion = McpExclusion::kStream},
       {.name = "chat.sessions.list",
        .module = "chat",

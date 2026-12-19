@@ -14,6 +14,7 @@ std::vector<Operation> OfficeOperations::List() {
        .query = {OperationField::Optional("after", "integer", "Only events after this event.")},
        .scopes = {"plane:access", "agents:invoke"},
        .stream = true,
+       .last_event = "office.error",
        .mcp_exclusion = McpExclusion::kStream},
       {.name = "office.forward",
        .module = "office",

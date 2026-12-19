@@ -14,6 +14,9 @@ struct HttpCall {
   // JSON text.
   std::optional<std::string> body = std::nullopt;
   std::optional<std::chrono::milliseconds> timeout = std::nullopt;
+  std::optional<std::string> subject_id = std::nullopt;
+  // See operations::Operation::last_event.
+  std::string last_event = {};
 };
 
 }  // namespace naim::client

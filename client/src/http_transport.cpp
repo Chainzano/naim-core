@@ -38,7 +38,8 @@ ClientResponse HttpTransport::Stream(const HttpCall& call, const ClientCredentia
   return Perform(call, credentials,
                  {.limit = options_.max_response_bytes,
                   .handler = &handler,
-                  .idle_timeout = options_.stream_idle_timeout});
+                  .idle_timeout = options_.stream_idle_timeout,
+                  .last_event = call.last_event});
 }
 
 ClientResponse HttpTransport::Perform(const HttpCall& call, const ClientCredentials& credentials,
@@ -56,6 +57,9 @@ ClientResponse HttpTransport::Perform(const HttpCall& call, const ClientCredenti
   }
   if (const auto& header = credentials.Header()) {
     lines.push_back(header->first + ": " + header->second);
+  }
+  if (call.subject_id) {
+    lines.push_back("X-Naim-Subject-Id: " + *call.subject_id);
   }
   std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(nullptr,
                                                                       curl_slist_free_all);
@@ -126,8 +130,8 @@ ClientResponse HttpTransport::Perform(const HttpCall& call, const ClientCredenti
     throw ClientTransportError(std::string("The controller gave no complete answer: ") +
                                curl_easy_strerror(result) + ".");
   }
-  if (transfer.events && !transfer.ended && !transfer.events->Complete()) {
-    throw ClientTransportError("The stream of the controller ended in the middle of an event.");
+  if (transfer.events && !transfer.ended) {
+    throw ClientTransportError("The stream of the controller ended before its last event.");
   }
   const auto status = transfer.response.status;
   if (status >= 300 && status < 400 && status != 304) {
@@ -172,7 +176,7 @@ std::size_t HttpTransport::ReceiveHeader(char* bytes, std::size_t size, std::siz
       const auto type = response.headers.find("content-type");
       if (type != response.headers.end() &&
           curl_strnequal(type->second.c_str(), kEventStream.data(), kEventStream.size()) != 0) {
-        transfer.events.emplace(*transfer.handler, transfer.limit);
+        transfer.events.emplace(*transfer.handler, transfer.limit, transfer.last_event);
       }
     }
   } catch (...) {
