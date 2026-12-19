@@ -615,7 +615,6 @@ int ControllerHttpServer::Serve(const Config& config) {
   if (config.ui_root.has_value()) {
     std::cout << "ui_root=" << config.ui_root->string() << "\n";
   }
-  std::cout << "routes=" << config.routes_summary << "\n";
   std::cout.flush();
   if (config.on_ready) config.on_ready();
 

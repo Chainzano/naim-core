@@ -14,7 +14,6 @@
 #include "naim/control/interaction/interaction_request_identity_support.h"
 #include "naim/control/interaction/interaction_sse_frame_builder.h"
 #include "naim/controller/app/controller_knowledge_maintenance_service.h"
-#include "naim/controller/app/controller_route_summary_builder.h"
 #include "naim/http/controller_network_manager.h"
 #include "naim/http/controller_request_context.h"
 
@@ -141,7 +140,6 @@ int ServeControllerHttp(
   const ControllerListenerPolicy listener_policy;
   const bool webgateway_routes_enabled =
       listener_policy.WebGatewayRoutesEnabledForListener(listen_host);
-  const ControllerRouteSummaryBuilder route_summary_builder;
 
   ControllerHttpRouter router(
       db_path,
@@ -239,8 +237,6 @@ int ServeControllerHttp(
       listen_host,
       listen_port,
       ui_root,
-      route_summary_builder.BuildControllerRoutesSummary(
-          webgateway_routes_enabled),
       true,
       listener_policy.AdditionalListenHosts(listen_host, internal_listen_host),
       start_training_worker,
@@ -282,7 +278,6 @@ int ServeSkillsFactoryHttp(
       listen_host,
       listen_port,
       std::nullopt,
-      ControllerRouteSummaryBuilder{}.BuildSkillsFactoryRoutesSummary(),
   });
 }
 
