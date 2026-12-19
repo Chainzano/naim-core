@@ -105,8 +105,7 @@ HttpResponse ModelLibraryHttpService::Delete(const std::string& db_path,
         400, json{{"status", "bad_request"}, {"message", "model_id must be in the body"}}, {});
   }
   if (body.contains("model_id")) {
-    // An empty id must not become a deletion by path: that one has no checks
-    // for a saved training model.
+    // An empty id must not become a deletion by path: it can name another model.
     if (body.at("model_id").is_string()) {
       model_id = body.at("model_id").get<std::string>();
     }
@@ -156,6 +155,9 @@ HttpResponse ModelLibraryHttpService::DeletionStatus(const std::string& db_path,
         {});
   } catch (const std::out_of_range& error) {
     return support_.build_json_response(404, json{{"message", error.what()}}, {});
+  } catch (const std::invalid_argument& error) {
+    // The report of a node does not agree with the plan.
+    return support_.build_json_response(422, json{{"message", error.what()}}, {});
   }
 }
 

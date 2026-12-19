@@ -32,6 +32,7 @@
 #include "naim/control/model/model_library_node_placement.h"
 #include "naim/control/model/model_library_paths.h"
 #include "naim/control/model/model_usage.h"
+#include "naim/control/model/saved_training_models.h"
 #include "naim/core/platform_compat.h"
 #include "naim/runtime/hugging_face_auth.h"
 #include "naim/runtime/hugging_face_auth_header_file.h"
@@ -779,6 +780,14 @@ ServiceResult ModelLibraryService::DeleteEntryByPath(
              {"message", "This model is used by unfinished training."},
              {"job_id", *training_job}}};
   }
+  if (const auto saved = naim::controller::SavedTrainingModels(store).FindOverlap(it->paths)) {
+    return ServiceResult{
+        ServiceOutcome::Conflict,
+        json{{"code", "path_has_a_saved_training_model"},
+             {"message", "The path has files of the saved training model " + saved->name +
+                             ". Only the deletion of that model can remove them."},
+             {"sha256", saved->sha256}}};
+  }
   for (const auto& job : jobs) {
     const bool deletion = ModelDeletionJob::IsActive(job);
     const bool writer = ModelLibraryJobKind::MakesFiles(job) &&
@@ -872,7 +881,7 @@ std::vector<std::string> ModelLibraryService::ResolvePaths(
 
 std::string ModelLibraryService::RefuseLocalDeletion(
     const std::string& db_path,
-    const naim::ControllerStore& store,
+    naim::ControllerStore& store,
     const ModelLibraryDownloadJob& job,
     const std::vector<std::string>& resolved_paths) const {
   const ModelUsage usage(store);
@@ -881,6 +890,10 @@ std::string ModelLibraryService::RefuseLocalDeletion(
   }
   if (const auto training_job = usage.TrainingJob(job.target_paths)) {
     return "The training job " + *training_job + " uses this model now.";
+  }
+  if (const auto saved =
+          naim::controller::SavedTrainingModels(store).FindOverlap(job.target_paths)) {
+    return "The path has files of the saved training model " + saved->name + " now.";
   }
   if (ResolvePaths(job.target_paths) != resolved_paths ||
       ModelLibraryPaths::Files(job.target_paths) != job.source_urls) {
@@ -1226,6 +1239,10 @@ std::optional<std::string> ModelLibraryService::BeginRemoteDelete(
   }
   if (const auto training_job = usage.TrainingJob(job->target_paths)) {
     return "The training job " + *training_job + " uses this model now.";
+  }
+  if (const auto saved =
+          naim::controller::SavedTrainingModels(store).FindOverlap(job->target_paths)) {
+    return "The path has files of the saved training model " + saved->name + " now.";
   }
   if (payload.value("paths", json::array()) != json(job->target_paths)) {
     return "The paths of the deletion are not the accepted paths.";

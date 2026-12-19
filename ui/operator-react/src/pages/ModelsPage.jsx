@@ -86,12 +86,14 @@ export function ModelsPage() {
     setQuantizationSearch,
     setVisibleModelCount,
     stopModelLibraryJob,
+    trainedModelDeletions,
     visibleModelItems,
     visibleModelJobs,
   } = useOperator();
-  const deletingPaths = new Set(
-    deletionModelJobs.filter(isActiveModelDeletion).map((job) => job.path),
-  );
+  const deletingPaths = new Set([
+    ...deletionModelJobs.filter(isActiveModelDeletion).map((job) => job.path),
+    ...trainedModelDeletions,
+  ]);
   const renderLibraryCatalog = () => (
     <div className="subpanel models-catalog-panel">
       <div className="subpanel-header">
