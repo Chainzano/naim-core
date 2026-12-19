@@ -28,6 +28,8 @@ class ModelLibraryHttpService {
 
   HttpResponse List(const std::string& db_path, const HttpRequest& request) const;
   HttpResponse Update(const std::string& db_path, const HttpRequest& request) const;
+  // The model of the body field "model_id" or "path", else of the query field
+  // "path".
   HttpResponse Delete(const std::string& db_path, const HttpRequest& request) const;
   // The receipt of a model deletion: body fields plan_id and run_id.
   HttpResponse DeletionStatus(const std::string& db_path, const HttpRequest& request) const;
@@ -44,8 +46,6 @@ class ModelLibraryHttpService {
   HttpResponse DeleteJob(const std::string& db_path, const HttpRequest& request) const;
 
   HttpResponse BuildResultResponse(const naim::controller::ServiceResult& result) const;
-  // The entry path of a delete: the "path" body field, else the query.
-  static std::string EntryPath(const HttpRequest& request);
   // The job of a job operation: the "job_id" body field, else the query.
   static std::optional<std::string> JobId(const HttpRequest& request);
 

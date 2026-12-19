@@ -34,6 +34,7 @@ class ModelLibraryService {
   naim::controller::ServiceResult SetHuggingFaceAuth(const nlohmann::json& body) const;
   naim::controller::ServiceResult UpdateMetadata(const std::string& db_path,
                                                  const nlohmann::json& body) const;
+  static std::string NormalizePathString(const std::filesystem::path& path);
   // `path` is the absolute host path of the model entry. An accepted deletion
   // is a job (Accepted). A second request for the path of a job that is not
   // finished gives the same job.
@@ -130,7 +131,6 @@ class ModelLibraryService {
       const std::string& suffix);
   static bool IsAllDigits(const std::string& value);
   static std::string Lowercase(const std::string& value);
-  static std::string NormalizePathString(const std::filesystem::path& path);
   static bool IsUsableAbsoluteHostPath(const std::string& value);
   static std::string FilenameFromUrl(const std::string& source_url);
   static std::string TargetFilenameFromUrl(
