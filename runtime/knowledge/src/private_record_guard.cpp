@@ -4,6 +4,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/runtime/knowledge/knowledge_store_keys.h"
+
 namespace naim::knowledge_runtime {
 
 PrivateRecordGuard::PrivateRecordGuard(const RocksDbJsonRepository& repository,
@@ -14,8 +16,7 @@ PrivateRecordGuard::PrivateRecordGuard(const RocksDbJsonRepository& repository,
 }
 
 bool PrivateRecordGuard::AdmitWrite(const naim::knowledge::KnowledgeBlock& block) const {
-  const auto knowledge_id =
-      block.knowledge_id.empty() ? "knowledge." + block.block_id : block.knowledge_id;
+  const auto knowledge_id = KnowledgeStoreKeys::KnowledgeId(block.knowledge_id, block.block_id);
   const auto record = naim::knowledge::KnowledgeJsonCodec::ToJson(block);
   return AdmitHead(knowledge_id, block.block_id) && (!active_ || !IsPrivateBlock(record));
 }

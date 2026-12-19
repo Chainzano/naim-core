@@ -3,6 +3,7 @@
 
 #include "naim/knowledge/client_sync_access_codec.h"
 #include "naim/runtime/knowledge/client_sync_record_policy.h"
+#include "naim/runtime/knowledge/knowledge_store_keys.h"
 
 #include <algorithm>
 #include <map>
@@ -111,7 +112,9 @@ void KnowledgeStore::IndexClientSyncBlockDeletion(rocksdb::WriteBatch& batch,
   batch.Put(prefix + block.at("block_id").get<std::string>(),
             json{{"block_id", block.at("block_id")}}.dump());
   const auto id = block.value("knowledge_id", std::string{});
-  if (!id.empty()) batch.Put("client-sync-knowledge-ownership:" + id, owner.dump());
+  // A deletion keeps the owner of the knowledge object, also another owner.
+  const auto key = "client-sync-knowledge-ownership:" + id;
+  if (!id.empty() && !repository_->GetRaw(key).has_value()) batch.Put(key, owner.dump());
 }
 
 void KnowledgeStore::IndexClientSyncRelationDeletion(rocksdb::WriteBatch& batch,
@@ -328,7 +331,8 @@ json KnowledgeStore::ClientSyncPush(const json& payload, const Access& access) {
   const auto account_block = [&](const std::string& id, const json& incoming) {
     auto block = incoming;
     block["block_id"] = id;
-    block["knowledge_id"] = incoming.value("knowledge_id", id);
+    block["knowledge_id"] =
+        KnowledgeStoreKeys::KnowledgeId(incoming.value("knowledge_id", id), id);
     block["owner_plane_id"] = access.plane_id;
     block["scope_ids"] = json::array({access.owner_scope});
     auto data = incoming.value("payload", json::object());
@@ -367,7 +371,8 @@ json KnowledgeStore::ClientSyncPush(const json& payload, const Access& access) {
         if (incoming.value("block_id", id) != id || incoming.value("type", json()) == "skill_data") {
           throw Denied();
         }
-        const auto knowledge_id = incoming.value("knowledge_id", id);
+        const auto knowledge_id =
+            account_block(id, incoming).at("knowledge_id").get<std::string>();
         const auto owner = repository_->GetJson("client-sync-knowledge-ownership:" + knowledge_id);
         if (owner.has_value() && (owner->value("plane_id", std::string{}) != access.plane_id ||
             owner->value("owner_scope", std::string{}) != access.owner_scope)) throw Denied();

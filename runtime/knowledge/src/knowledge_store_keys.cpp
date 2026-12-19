@@ -7,6 +7,11 @@
 
 namespace naim::knowledge_runtime {
 
+std::string KnowledgeStoreKeys::KnowledgeId(const std::string& knowledge_id,
+                                            const std::string& block_id) {
+  return knowledge_id.empty() ? "knowledge." + block_id : knowledge_id;
+}
+
 std::string KnowledgeStoreKeys::EventKey(naim::knowledge::KnowledgeSequence sequence) {
   std::ostringstream stream;
   stream << "events:" << std::setw(20) << std::setfill('0') << sequence;

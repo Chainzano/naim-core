@@ -232,6 +232,78 @@ void BadWriteKeepsTheBatchResultTest() {
          "fields that the server does not use must not refuse a write");
 }
 
+// An empty knowledge id gets a default id. The owner check must use that id.
+void DefaultKnowledgeIdHasAnOwnerTest() {
+  TemporaryDirectory directory;
+  Store store(directory.path());
+  store.Open();
+  const Access alice{"plane-one", "external_subject:stable-service:alice", {}, true, true, true};
+  auto bob = alice;
+  bob.owner_scope = "external_subject:stable-service:bob";
+  const auto unnamed = [](const std::string& id) {
+    auto block = Block(id);
+    block["knowledge_id"] = "";
+    return block;
+  };
+  const auto head = [&] {
+    return store.ResolveHead("knowledge.note").at("head").at("head_block_id").get<std::string>();
+  };
+  auto named = Block("bob-note");
+  named["knowledge_id"] = "knowledge.note";
+  Push(store, bob, json::array({Write("kv_block", "bob-note", named)}));
+  ExpectThrows<naim::knowledge::ClientSyncAccessDenied>(
+      [&] { Push(store, alice, json::array({Write("kv_block", "note", unnamed("note"))})); },
+      "a default knowledge id of another account must be refused");
+  Expect(head() == "bob-note", "the head of another account must stay");
+
+  // Each account writes and updates its own blocks with a default id.
+  for (const auto& [account, id] : {std::pair{alice, "alice-own"}, std::pair{bob, "bob-own"}}) {
+    for (const auto* text : {"first text", "second text"}) {
+      auto block = unnamed(id);
+      block["body"] = text;
+      const auto result = Push(store, account, json::array({Write("kv_block", id, block)}));
+      Expect(result.at("accepted_outbox_ids").size() == 1 &&
+                 Read(store, id).at("knowledge_id") == std::string("knowledge.") + id &&
+                 Read(store, id).at("body") == text,
+             "an account must write its own block with a default knowledge id");
+    }
+  }
+  auto claimed = Block("claimed");
+  claimed["knowledge_id"] = "knowledge.alice-own";
+  ExpectThrows<naim::knowledge::ClientSyncAccessDenied>(
+      [&] { Push(store, bob, json::array({Write("kv_block", "claimed", claimed)})); },
+      "a default knowledge id must have its owner");
+
+  // Two blocks of two accounts in one knowledge object: a deletion of one of
+  // them does not change the owner of the object.
+  auto shared = unnamed("note");
+  shared["owner_plane_id"] = alice.plane_id;
+  shared["scope_ids"] = json::array({alice.owner_scope});
+  store.WriteBlock(shared);
+  Push(store, alice, json::array({Write("kv_block", "note", json::object(), "delete")}));
+  named["body"] = "after the deletion";
+  Expect(Push(store, bob, json::array({Write("kv_block", "bob-note", named)}))
+                 .at("accepted_outbox_ids").size() == 1 && head() == "bob-note",
+         "the owner of a knowledge object must keep it");
+
+  // A new block without ids gets its block id before the check.
+  auto bare = Block("bare");
+  bare["knowledge_id"] = "knowledge.";
+  Push(store, alice, json::array({Write("kv_block", "bare", bare)}));
+  const json fresh{{"title", "no id"}, {"private_closed", true}};
+  Expect(store.WriteBlock(fresh).contains("block"), "a new block without ids must stay open");
+  const auto pushed = store.ClientSyncPush(
+      {{"writes", json::array({Write("kv_block", "", {{"title", "pushed"}})})}});
+  Expect(pushed.at("accepted_outbox_ids").size() == 1 && !store.ReadBlock("").contains("block"),
+         "a pushed block without ids must get an id");
+  store.WriteOverlay({{"plane_id", "plane-one"}, {"capsule_id", "c"}, {"confidence", 0.9},
+                      {"plane_only", true},
+                      {"proposed_blocks", json::array({{{"title", "no id"}, {"body", "b"}}})}});
+  Expect(store.TriggerReplicaMerge({{"plane_id", "plane-one"}, {"capsule_id", "c"}})
+                 .at("accepted") == 1,
+         "a proposal of a new block without ids must stay open");
+}
+
 void TwoTenantIsolationTest() {
   TemporaryDirectory directory;
   Store store(directory.path());
@@ -809,6 +881,7 @@ int knowledge_client_sync_access_tests() {
                                          "typed array failure must retain its exception contract");
   DeletedSubjectDataStaysClosedTest();
   BadWriteKeepsTheBatchResultTest();
+  DefaultKnowledgeIdHasAnOwnerTest();
   TwoTenantIsolationTest();
   CursorAndConflictTest();
   DeletionPropagationTest();
