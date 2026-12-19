@@ -634,6 +634,18 @@ data of one owner (subject memory, skill data).
   plane. A refused write is an item of `conflicts` with the reason `write_refused` and without
   `remote_payload`. The other writes of the batch are processed. The knowledge runtime applies the
   limit: an earlier runtime ignores it.
+- The same limit applies for an access key on the path of a plane to `DELETE` of `blocks`,
+  `relations` and `sources`, `POST relations`, `blocks/purge-prefix`, and the proposals: `overlays`,
+  `markdown-import`, `replica-merges` and `PUT reviews/<id>`. A refused delete, relation or review
+  decision gives 403 `write_refused` without data of the stored record, also for a record with a
+  wrong type. `purge-prefix` keeps the closed blocks and does not count them. Its cursor is opaque.
+- A merge writes nothing of a proposal with a closed record. Such a proposal gets a review item of
+  the type `plane_limit`. A stored proposal of an access key keeps the limit in each merge.
+  An access key decides only the review items of its plane, and its accept has the limit. An
+  administrator accepts each record of a proposal.
+- `POST blocks`, `blocks/purge-batch`, `heads`, `log-segments`, `source-ingest`, `capsules` and
+  `catalog` do not have this limit: planes that share a vault replace and purge the blocks of each
+  other. An earlier runtime ignores each limit and stores a proposal without it.
 - Only the exact form of a Knowledge Vault path is accepted, with and without a plane. Another form
   gives 404.
 

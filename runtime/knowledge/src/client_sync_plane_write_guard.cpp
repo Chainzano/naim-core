@@ -19,12 +19,39 @@ std::optional<nlohmann::json> ClientSyncPlaneWriteGuard::Admit(const nlohmann::j
     return record;
   }
   const auto id = write.value("entity_id", std::string{});
-  if (id.empty() || PrivateId(id) || !record.is_object()) {
+  if (id.empty()) {
     return std::nullopt;
   }
-  const bool deleting = write.value("operation", std::string{"upsert"}) == "delete";
+  return AdmitRecord(write.value("entity_type", std::string{}), id, std::move(record),
+                     write.value("operation", std::string{"upsert"}) == "delete");
+}
+
+std::optional<nlohmann::json> ClientSyncPlaneWriteGuard::AdmitWrite(const std::string& type,
+                                                                    nlohmann::json record) const {
+  if (!filter_.active()) {
+    return record;
+  }
+  const auto id = record.find(type == "kv_relation" ? "relation_id" : "block_id");
+  if (id != record.end() && !id->is_string()) {
+    return std::nullopt;
+  }
+  const auto value = id == record.end() ? std::string{} : id->get<std::string>();
+  return AdmitRecord(type, value, std::move(record), false);
+}
+
+bool ClientSyncPlaneWriteGuard::AdmitDelete(const std::string& type, const std::string& id) const {
+  return !filter_.active() || AdmitRecord(type, id, nlohmann::json::object(), true).has_value();
+}
+
+std::optional<nlohmann::json> ClientSyncPlaneWriteGuard::AdmitRecord(const std::string& type,
+                                                                     const std::string& id,
+                                                                     nlohmann::json record,
+                                                                     bool deleting) const {
+  if (PrivateId(id) || !record.is_object()) {
+    return std::nullopt;
+  }
   try {
-    return write.value("entity_type", std::string{}) == "kv_relation"
+    return type == "kv_relation"
                ? AdmitRelation(id, std::move(record), deleting)
                : AdmitBlock(id, std::move(record), deleting);
   } catch (const nlohmann::json::type_error&) {
@@ -37,7 +64,7 @@ nlohmann::json ClientSyncPlaneWriteGuard::Refusal(const nlohmann::json& write) {
           {"entity_type", write.value("entity_type", std::string{})},
           {"entity_id", write.value("entity_id", std::string{})},
           {"operation", write.value("operation", std::string{"upsert"})},
-          {"reason", "write_refused"}};
+          {"reason", kRefused}};
 }
 
 std::optional<nlohmann::json> ClientSyncPlaneWriteGuard::AdmitBlock(const std::string& id,

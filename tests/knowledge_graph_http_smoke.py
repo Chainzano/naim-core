@@ -31,14 +31,15 @@ def main(binary):
         with (root / "server.log").open("w") as log:
             process = subprocess.Popen([binary], env=env, stdout=log, stderr=log)
             try:
-                def call(path, data=None, authenticated=True, trace=None):
+                def call(path, data=None, authenticated=True, trace=None, method=None):
                     headers = {"Content-Type": "application/json"}
                     if authenticated:
                         headers["x-naim-knowledge-service-token"] = token
                     if trace is not None:
                         headers["x-naim-knowledge-retrieval-trace"] = json.dumps(trace)
                     request = urllib.request.Request(f"http://127.0.0.1:{port}{path}",
-                        data=None if data is None else json.dumps(data).encode(), headers=headers)
+                        data=None if data is None else json.dumps(data).encode(), headers=headers,
+                        method=method)
                     with urllib.request.urlopen(request, timeout=10) as response:
                         return json.load(response)
                 for _ in range(100):
@@ -96,6 +97,20 @@ def main(binary):
                 assert {"retrieval.started", "node.read", "edge.traversed", "context.included", "retrieval.completed"} <= types
                 assert call("/v1/status")["latest_event_sequence"] == status_before
                 assert not call("/v1/graph-activity", dict(query, scope_ids=["other"]))["events"]
+                limit = {"plane_only": True, "plane_id": "other-plane"}
+                link = dict(limit, relation_id="new-link", type="depends_on",
+                            from_block_id="center", to_block_id="neighbor")
+                for path, data, method in [("/v1/blocks/center", limit, "DELETE"),
+                                           ("/v1/relations/visible-link", limit, "DELETE"),
+                                           ("/v1/relations", link, "POST")]:
+                    try:
+                        call(path, data, method=method)
+                        raise AssertionError(f"Another plane changed a record: {method} {path}")
+                    except urllib.error.HTTPError as error:
+                        body = error.read().decode()
+                        assert error.code == 403 and "write_refused" in body, (error.code, body)
+                        assert "Test evidence" not in body, body
+                assert call("/v1/status")["latest_event_sequence"] == status_before
                 print(json.dumps({"status": "passed", "nodes": len(graph["nodes"]), "edges": len(graph["edges"]),
                                   "scoped": True, "bounded": True, "runtime_auth": True, "retrieval_events": len(events), "no_canonical_writes": True}))
             finally:

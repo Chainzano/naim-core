@@ -1692,7 +1692,7 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
         if (auto refused = KnowledgeVaultHttpService::GuardProtectedKnowledge(&guarded)) {
           return *refused;
         }
-        KnowledgeVaultHttpService::LimitClientSyncToPlane(&guarded);
+        KnowledgeVaultHttpService::LimitToPlane(&guarded);
       }
       const RoutedRequest guarded_routed(guarded);
       for (const auto &handler : post_auth_handlers_) {

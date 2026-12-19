@@ -792,7 +792,25 @@ naim::knowledge::KnowledgeHead KnowledgeStore::UpdateHeadImpl(const knowledge::K
 }
 
 nlohmann::json KnowledgeStore::WriteRelation(const nlohmann::json& payload) {
-  return WriteRelationWithAccess(payload, nullptr);
+  std::lock_guard lock(mutation_mutex_);
+  const auto record =
+      ClientSyncPlaneWriteGuard(*repository_, payload).AdmitWrite("kv_relation", payload);
+  return record.has_value() ? WriteRelationWithAccess(*record, nullptr) : Refused();
+}
+
+nlohmann::json KnowledgeStore::PlaneLimit(const nlohmann::json& request) {
+  const auto limit = request.find("plane_only");
+  if (limit == request.end() || *limit != true) {
+    return nlohmann::json::object();
+  }
+  return {{"plane_only", true},
+          {"selected_knowledge_ids",
+           request.value("selected_knowledge_ids", nlohmann::json::array())}};
+}
+
+nlohmann::json KnowledgeStore::Refused() {
+  return {{"error", ClientSyncPlaneWriteGuard::kRefused},
+          {"message", "the plane cannot change this record"}};
 }
 
 nlohmann::json KnowledgeStore::WriteRelationWithAccess(const nlohmann::json& payload,
@@ -862,6 +880,9 @@ nlohmann::json KnowledgeStore::DeleteRelation(
   if (relation_id.empty()) {
     throw std::runtime_error("relation_id is required");
   }
+  if (!ClientSyncPlaneWriteGuard(*repository_, payload).AdmitDelete("kv_relation", relation_id)) {
+    return Refused();
+  }
 
   const std::string primary_key = "relations:" + relation_id;
   const auto outgoing_key = repository_->GetRaw(primary_key);
@@ -907,6 +928,9 @@ nlohmann::json KnowledgeStore::DeleteBlock(
   const std::string& block_id,
   const nlohmann::json& payload) {
   std::lock_guard lock(mutation_mutex_);
+  if (!ClientSyncPlaneWriteGuard(*repository_, payload).AdmitDelete("kv_block", block_id)) {
+    return Refused();
+  }
   const auto current = repository_->GetJson("blocks:" + block_id);
   if (!current.has_value()) {
     return nlohmann::json{{"error", "not_found"}, {"message", "block not found"}};
@@ -1068,11 +1092,16 @@ nlohmann::json KnowledgeStore::PurgeBlocks(const nlohmann::json& payload) {
         batch.Delete("acl:" + scope_id.get<std::string>() + ":" + block_id);
       }
     }
+    // An id can have a colon: the rows of the block "a:b" start with "a:" too.
     for (const auto& [key, relation] : repository_->ScanJson("edges_out:" + block_id + ":")) {
-      remove_relation(key, relation);
+      if (relation.value("from_block_id", std::string{}) == block_id) {
+        remove_relation(key, relation);
+      }
     }
     for (const auto& [key, relation] : repository_->ScanJson("edges_in:" + block_id + ":")) {
-      remove_relation(key, relation);
+      if (relation.value("to_block_id", std::string{}) == block_id) {
+        remove_relation(key, relation);
+      }
     }
     batch.Delete("blocks:" + block_id);
     batch.Delete("tombstones:blocks:" + block_id);
@@ -1103,8 +1132,20 @@ nlohmann::json KnowledgeStore::PurgeBlocks(const nlohmann::json& payload) {
 }
 
 nlohmann::json KnowledgeStore::PurgeBlocksByPrefix(const nlohmann::json& payload) {
+  // With `plane_only`, the blocks that the plane cannot delete stay. The cursor
+  // is encrypted then, because the last row of a page can be such a block.
+  const ClientSyncPlaneFilter plane_filter(*repository_, payload);
+  const ClientSyncPlaneWriteGuard write_guard(*repository_, payload);
+  std::unique_lock lock(mutation_mutex_, std::defer_lock);
+  if (write_guard.active()) {
+    lock.lock();
+  }
   const auto block_id_prefix = payload.value("block_id_prefix", std::string{});
-  const auto start_after = payload.value("start_after", std::string{});
+  auto start_after = payload.value("start_after", std::string{});
+  if (write_guard.active()) {
+    start_after = ClientSyncDecodeCursor(start_after, plane_filter.CursorScope(), "purge")
+                      .value("after", std::string{});
+  }
   const auto version_id_before = payload.value("version_id_before", std::string{});
   const auto limit = std::clamp<std::size_t>(
       payload.value("limit", std::size_t{500}), 1, 1000);
@@ -1128,18 +1169,24 @@ nlohmann::json KnowledgeStore::PurgeBlocksByPrefix(const nlohmann::json& payload
   const std::string storage_cursor =
       start_after.empty() ? std::string{} : "blocks:" + start_after;
   const auto rows = repository_->ScanJsonPage(storage_prefix, storage_cursor, limit);
+  std::size_t processed_count = 0;
   std::size_t purged_count = 0;
   std::size_t already_absent_count = 0;
   for (std::size_t offset = 0; offset < rows.size(); offset += 100) {
     nlohmann::json block_ids = nlohmann::json::array();
     const auto end = std::min(rows.size(), offset + 100);
     for (std::size_t index = offset; index < end; ++index) {
+      const auto id = rows[index].first.substr(std::string("blocks:").size());
+      if (!write_guard.AdmitDelete("kv_block", id)) {
+        continue;
+      }
+      ++processed_count;
       const auto version_id = rows[index].second.value("version_id", std::string{});
       if (!version_id_before.empty() &&
           (version_id.empty() || version_id >= version_id_before)) {
         continue;
       }
-      block_ids.push_back(rows[index].first.substr(std::string("blocks:").size()));
+      block_ids.push_back(id);
     }
     if (block_ids.empty()) {
       continue;
@@ -1152,15 +1199,19 @@ nlohmann::json KnowledgeStore::PurgeBlocksByPrefix(const nlohmann::json& payload
     purged_count += result.value("purged", nlohmann::json::array()).size();
     already_absent_count += result.value("already_absent", nlohmann::json::array()).size();
   }
-  const auto next_cursor = rows.empty()
+  auto next_cursor = rows.empty()
       ? std::string{}
       : rows.back().first.substr(std::string("blocks:").size());
+  if (write_guard.active() && !next_cursor.empty()) {
+    next_cursor =
+        ClientSyncEncodeCursor({{"after", next_cursor}}, plane_filter.CursorScope(), "purge");
+  }
   return nlohmann::json{
     {"schema", "knowledge.block-prefix-purge.v1"},
     {"status", "completed"},
     {"block_id_prefix", block_id_prefix},
     {"version_id_before", version_id_before},
-    {"processed", rows.size()},
+    {"processed", processed_count},
     {"purged", purged_count},
     {"already_absent", already_absent_count},
     {"next_cursor", next_cursor},
@@ -1216,6 +1267,9 @@ nlohmann::json KnowledgeStore::DeleteSource(
   auto block_result = block_id.empty()
                         ? nlohmann::json{{"status", "not_applicable"}}
                         : DeleteBlock(block_id, payload);
+  if (block_result.value("error", std::string{}) == ClientSyncPlaneWriteGuard::kRefused) {
+    return block_result;
+  }
 
   rocksdb::WriteBatch batch;
   batch.Delete("sources:" + *source_key);
@@ -2217,6 +2271,8 @@ nlohmann::json KnowledgeStore::WriteOverlay(const nlohmann::json& payload) {
   if (ProtectedPlaneRequested(payload)) {
     proposal_json["protected_plane"] = true;
   }
+  // The limit stays with the proposal, whoever starts the merge.
+  proposal_json.update(PlaneLimit(payload));
   const std::string sequence_key = KnowledgeStoreKeys::EventKey(sequence).substr(std::string("events:").size());
   rocksdb::WriteBatch batch;
   batch.Put(
@@ -2284,11 +2340,11 @@ nlohmann::json KnowledgeStore::RunScheduledReplicaMerges(const nlohmann::json& p
         schedule.value("capsule_id", std::string{})));
       continue;
     }
-    auto result = TriggerReplicaMerge(nlohmann::json{
-                                                     {"plane_id", plane_id},
-                                                     {"capsule_id", schedule.value("capsule_id", std::string{})},
-                                                     {"reason", "scheduled"},
-                                                     });
+    auto merge = PlaneLimit(payload);
+    merge["plane_id"] = plane_id;
+    merge["capsule_id"] = schedule.value("capsule_id", std::string{});
+    merge["reason"] = "scheduled";
+    auto result = TriggerReplicaMerge(merge);
     jobs.push_back(result);
     auto updated = schedule;
     updated["last_checkpoint"] = result.value("checkpoint", nlohmann::json::object());
@@ -2361,12 +2417,20 @@ nlohmann::json KnowledgeStore::TriggerReplicaMerge(const nlohmann::json& payload
           }
         }
       }
-      if (conflict || proposal.confidence < 0.5) {
+      // The check of the records and their write are one step for other writers.
+      std::lock_guard lock(mutation_mutex_);
+      const auto records = AdmitProposal(
+          ClientSyncPlaneWriteGuard(
+              *repository_, PlaneLimit(payload).empty() ? overlay_json : payload),
+          overlay_json);
+      if (conflict || proposal.confidence < 0.5 || !records.has_value()) {
         naim::knowledge::ReviewItem item;
         item.review_id = NewId("rev");
         item.overlay_change_id = overlay_json.value("overlay_change_id", std::string{});
         item.knowledge_id = conflict_knowledge_id.empty() ? proposal.plane_id : conflict_knowledge_id;
-        item.type = conflict ? "version_conflict" : "low_confidence";
+        item.type = conflict                     ? "version_conflict"
+                    : proposal.confidence < 0.5 ? "low_confidence"
+                                                 : "plane_limit";
         item.created_at = UtcNow();
         item.safe_summary = "Knowledge overlay requires review";
         item.affected_scopes = {};
@@ -2375,19 +2439,7 @@ nlohmann::json KnowledgeStore::TriggerReplicaMerge(const nlohmann::json& payload
         ++review;
         continue;
       }
-      for (const auto& block : proposal.proposed_blocks) {
-        if (!block.is_object()) {
-          continue;
-        }
-        WriteBlock(block);
-        ++accepted;
-      }
-      for (const auto& relation : proposal.proposed_relations) {
-        if (relation.is_object()) {
-          WriteRelation(relation);
-          ++accepted;
-        }
-      }
+      WriteProposal(*records, accepted);
     }
     checkpoint.overlay_event_seq_to = max_overlay_seq;
     checkpoint.status = "completed";
@@ -2456,11 +2508,11 @@ nlohmann::json KnowledgeStore::ReconcileDailyReplicaSchedules(const nlohmann::js
                                        {"reason", "protected_plane"}});
       continue;
     }
-    reconciled.push_back(TriggerReplicaMerge(nlohmann::json{
-                                                            {"plane_id", plane_id},
-                                                            {"capsule_id", schedule.value("capsule_id", std::string{})},
-                                                            {"reason", "daily_reconcile"},
-                                                            }));
+    auto merge = PlaneLimit(payload);
+    merge["plane_id"] = plane_id;
+    merge["capsule_id"] = schedule.value("capsule_id", std::string{});
+    merge["reason"] = "daily_reconcile";
+    reconciled.push_back(TriggerReplicaMerge(merge));
   }
   return nlohmann::json{{"status", "completed"}, {"reconciled", reconciled}, {"skipped", skipped}};
 }
@@ -2579,6 +2631,39 @@ nlohmann::json KnowledgeStore::ListReviewItems(const nlohmann::json& payload) co
   return nlohmann::json{{"items", items}, {"status", status}};
 }
 
+std::optional<KnowledgeStore::ProposalRecords> KnowledgeStore::AdmitProposal(
+    const ClientSyncPlaneWriteGuard& guard, const nlohmann::json& overlay) const {
+  ProposalRecords records;
+  const auto admit = [&](const char* field, const char* type, auto& admitted) {
+    for (const auto& item : overlay.value(field, nlohmann::json::array())) {
+      if (!item.is_object()) {
+        continue;
+      }
+      auto record = guard.AdmitWrite(type, item);
+      if (!record.has_value()) {
+        return false;
+      }
+      admitted.push_back(std::move(*record));
+    }
+    return true;
+  };
+  return admit("proposed_blocks", "kv_block", records.first) &&
+                 admit("proposed_relations", "kv_relation", records.second)
+             ? std::optional(std::move(records))
+             : std::nullopt;
+}
+
+void KnowledgeStore::WriteProposal(const ProposalRecords& records, int& written) {
+  for (const auto& block : records.first) {
+    WriteBlock(block);
+    ++written;
+  }
+  for (const auto& relation : records.second) {
+    WriteRelationWithAccess(relation, nullptr);
+    ++written;
+  }
+}
+
 nlohmann::json KnowledgeStore::DecideReviewItem(
   const std::string& review_id,
   const nlohmann::json& payload) {
@@ -2597,6 +2682,24 @@ nlohmann::json KnowledgeStore::DecideReviewItem(
     return nlohmann::json{{"error", "not_found"}, {"message", "review item not found"}};
   }
   auto item_json = *existing;
+  const auto conflicts = item_json.value("conflicts", nlohmann::json::array());
+  const auto overlay = conflicts.is_array() && !conflicts.empty() && conflicts.front().is_object()
+                           ? conflicts.front()
+                           : nlohmann::json::object();
+  // All records of the proposal are checked before the first write.
+  std::lock_guard lock(mutation_mutex_);
+  const ClientSyncPlaneWriteGuard guard(*repository_, payload);
+  if (guard.active() &&
+      overlay.value("plane_id", std::string{}) != payload.value("plane_id", std::string{})) {
+    return Refused();
+  }
+  std::optional<ProposalRecords> records;
+  if (action == "accept") {
+    records = AdmitProposal(guard, overlay);
+    if (!records.has_value()) {
+      return Refused();
+    }
+  }
   std::string new_status = action == "accept" ? "accepted" : action;
   if (action == "request-more-evidence") {
     new_status = "needs_evidence";
@@ -2608,22 +2711,9 @@ nlohmann::json KnowledgeStore::DecideReviewItem(
                                          {"decided_at", UtcNow()},
                                          };
   repository_->PutJson("review_items:" + review_id, item_json);
-  if (action == "accept" && item_json.contains("conflicts") && item_json.at("conflicts").is_array() &&
-      !item_json.at("conflicts").empty()) {
-    const auto overlay_json = item_json.at("conflicts").front();
-    if (overlay_json.is_object()) {
-      for (const auto& block : overlay_json.value("proposed_blocks", nlohmann::json::array())) {
-        if (!block.is_object()) {
-          continue;
-        }
-        WriteBlock(block);
-      }
-      for (const auto& relation : overlay_json.value("proposed_relations", nlohmann::json::array())) {
-        if (relation.is_object()) {
-          WriteRelation(relation);
-        }
-      }
-    }
+  if (records.has_value()) {
+    int written = 0;
+    WriteProposal(*records, written);
   }
   AppendEvent(
     "review." + new_status,
@@ -3167,7 +3257,7 @@ nlohmann::json KnowledgeStore::MarkdownImport(const nlohmann::json& payload) {
     const std::string knowledge_id = frontmatter.value(
       "knowledge_id",
       "markdown." + naim::ComputeSha256Hex(title).substr(0, 16));
-    const auto overlay = WriteOverlay(nlohmann::json{
+    nlohmann::json proposal{
                                                      {"plane_id", plane_id},
                                                      {"capsule_id", capsule_id},
                                                      {"change_type", "markdown_import"},
@@ -3189,8 +3279,9 @@ nlohmann::json KnowledgeStore::MarkdownImport(const nlohmann::json& payload) {
                                                                                                }},
                                                                                             }})},
                                                      {"rationale", "Imported Markdown is treated as a proposal, not canonical truth."},
-                                                     });
-    accepted_for_review.push_back(overlay);
+                                                     };
+    proposal.update(PlaneLimit(payload));
+    accepted_for_review.push_back(WriteOverlay(proposal));
   }
   AppendEvent(
     "markdown.import.proposed",
@@ -3620,7 +3711,7 @@ nlohmann::json KnowledgeStore::ClientSyncPush(const nlohmann::json& payload) {
                                            });
         continue;
       }
-      WriteRelation(local_payload);
+      WriteRelationWithAccess(local_payload, nullptr);
       accepted.push_back(outbox_id);
     }
   }

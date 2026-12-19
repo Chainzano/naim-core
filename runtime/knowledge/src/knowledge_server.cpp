@@ -1,4 +1,5 @@
 #include "naim/runtime/knowledge/knowledge_server.h"
+#include "naim/runtime/knowledge/client_sync_plane_write_guard.h"
 
 #include "naim/knowledge/client_sync_access_codec.h"
 
@@ -312,7 +313,9 @@ HttpResponse KnowledgeServer::HandlePost(const HttpRequest& request) {
     return BuildJsonResponse(202, store_.WriteLogSegments(ParseJsonBody(request)));
   }
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "relations") {
-    return BuildJsonResponse(201, store_.WriteRelation(ParseJsonBody(request)));
+    const auto result = store_.WriteRelation(ParseJsonBody(request));
+    ThrowOnError(result);
+    return BuildJsonResponse(201, result);
   }
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "search") {
     return BuildJsonResponse(200, store_.Search(ParseReadBody(request)));
@@ -444,9 +447,7 @@ HttpResponse KnowledgeServer::HandlePut(const HttpRequest& request) {
   }
   if (parts.size() == 3 && parts[0] == "v1" && parts[1] == "reviews") {
     const auto result = store_.DecideReviewItem(parts[2], ParseJsonBody(request));
-    if (result.contains("error")) {
-      throw ApiError(404, result.value("error", "not_found"), result.value("message", "not found"));
-    }
+    ThrowOnError(result);
     return BuildJsonResponse(200, result);
   }
   throw ApiError(404, "not_found", "route not found");
@@ -456,26 +457,29 @@ HttpResponse KnowledgeServer::HandleDelete(const HttpRequest& request) {
   const auto parts = SplitPath(request.path);
   if (parts.size() == 3 && parts[0] == "v1" && parts[1] == "blocks") {
     const auto result = store_.DeleteBlock(parts[2], ParseJsonBody(request));
-    if (result.contains("error")) {
-      throw ApiError(404, result.value("error", "not_found"), result.value("message", "not found"));
-    }
+    ThrowOnError(result);
     return BuildJsonResponse(200, result);
   }
   if (parts.size() == 3 && parts[0] == "v1" && parts[1] == "relations") {
     const auto result = store_.DeleteRelation(parts[2], ParseJsonBody(request));
-    if (result.contains("error")) {
-      throw ApiError(404, result.value("error", "not_found"), result.value("message", "not found"));
-    }
+    ThrowOnError(result);
     return BuildJsonResponse(200, result);
   }
   if (parts.size() == 3 && parts[0] == "v1" && parts[1] == "sources") {
     const auto result = store_.DeleteSource(parts[2], ParseJsonBody(request));
-    if (result.contains("error")) {
-      throw ApiError(404, result.value("error", "not_found"), result.value("message", "not found"));
-    }
+    ThrowOnError(result);
     return BuildJsonResponse(200, result);
   }
   throw ApiError(404, "not_found", "route not found");
+}
+
+void KnowledgeServer::ThrowOnError(const nlohmann::json& result) {
+  if (!result.contains("error")) {
+    return;
+  }
+  const auto code = result.value("error", std::string("not_found"));
+  throw ApiError(code == ClientSyncPlaneWriteGuard::kRefused ? 403 : 404, code,
+                 result.value("message", "not found"));
 }
 
 std::vector<std::string> KnowledgeServer::SplitPath(const std::string& path) const {

@@ -862,6 +862,344 @@
   {
     "response": {
       "body": {
+        "answered": "/v1/overlays",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "plane record operator",
+    "upstream": [
+      {
+        "body": {
+          "capsule_id": "c",
+          "plane_id": "alpha",
+          "protected_plane": false,
+          "selected_knowledge_ids": [
+            "knowledge.alpha"
+          ]
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "method": "POST",
+        "path": "/v1/overlays"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/overlays",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "plane record overlay",
+    "upstream": [
+      {
+        "body": {
+          "capsule_id": "c",
+          "plane_id": "alpha",
+          "plane_only": true,
+          "protected_plane": false,
+          "selected_knowledge_ids": [
+            "knowledge.alpha"
+          ]
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "method": "POST",
+        "path": "/v1/overlays"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/markdown-import",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "plane record import",
+    "upstream": [
+      {
+        "body": {
+          "files": [],
+          "plane_id": "alpha",
+          "plane_only": true,
+          "protected_plane": false,
+          "selected_knowledge_ids": [
+            "knowledge.alpha"
+          ]
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "method": "POST",
+        "path": "/v1/markdown-import"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/replica-merges/trigger",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "plane record merge",
+    "upstream": [
+      {
+        "body": {
+          "capsule_id": "c",
+          "plane_id": "alpha",
+          "plane_only": true,
+          "protected_plane": false,
+          "selected_knowledge_ids": [
+            "knowledge.alpha"
+          ]
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "method": "POST",
+        "path": "/v1/replica-merges/trigger"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/reviews/r1",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "plane record review",
+    "upstream": [
+      {
+        "body": {
+          "action": "accept",
+          "plane_id": "alpha",
+          "plane_only": true,
+          "protected_plane": false,
+          "selected_knowledge_ids": [
+            "knowledge.alpha"
+          ]
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "method": "PUT",
+        "path": "/v1/reviews/r1"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/blocks/b1",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "plane record block delete",
+    "upstream": [
+      {
+        "body": {
+          "plane_id": "alpha",
+          "plane_only": true,
+          "protected_plane": false,
+          "selected_knowledge_ids": [
+            "knowledge.alpha"
+          ]
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "method": "DELETE",
+        "path": "/v1/blocks/b1"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/sources/s1",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "plane record source delete",
+    "upstream": [
+      {
+        "body": {
+          "plane_id": "alpha",
+          "plane_only": true,
+          "protected_plane": false,
+          "selected_knowledge_ids": [
+            "knowledge.alpha"
+          ]
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "method": "DELETE",
+        "path": "/v1/sources/s1"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/blocks/purge-prefix",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "plane record purge prefix",
+    "upstream": [
+      {
+        "body": {
+          "block_id_prefix": "b",
+          "plane_id": "alpha",
+          "plane_only": true,
+          "protected_plane": false,
+          "selected_knowledge_ids": [
+            "knowledge.alpha"
+          ]
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "method": "POST",
+        "path": "/v1/blocks/purge-prefix"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/relations",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "plane record relation",
+    "upstream": [
+      {
+        "body": {
+          "from_block_id": "b1",
+          "plane_id": "alpha",
+          "plane_only": true,
+          "protected_plane": false,
+          "relation_id": "r1",
+          "selected_knowledge_ids": [
+            "knowledge.alpha"
+          ],
+          "to_block_id": "b2"
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "method": "POST",
+        "path": "/v1/relations"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/relations/r1",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "plane record relation delete",
+    "upstream": [
+      {
+        "body": {
+          "plane_id": "alpha",
+          "plane_only": true,
+          "protected_plane": false,
+          "selected_knowledge_ids": [
+            "knowledge.alpha"
+          ]
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "method": "DELETE",
+        "path": "/v1/relations/r1"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
         "answered": "/v1/client-sync/export",
         "results": []
       },
