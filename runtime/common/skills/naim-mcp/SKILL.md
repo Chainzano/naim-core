@@ -85,12 +85,19 @@ Check `models.huggingface.status` before a gated Hugging Face download. If no
 account is connected, or the account has not accepted the model terms, ask the
 user to do that in NAIM Settings and on the Hugging Face site. Read the access
 terms and the files of a public repository with `models.inspect`. Start the
-import with `models.download` and follow it with `models.jobs`.
+import with `models.download` and follow it with `models.jobs`. Each variant and
+the complete repository of `models.inspect` have `download`: the body for
+`models.download`.
 
 Read the plane with `planes.get` before a change. Send only the changed fields
 of `desired_state_v2` to `planes.update` as a JSON merge patch. Hidden
-credentials stay unchanged. A vLLM model directory needs `runtime.engine` set to
-`vllm` and a `model-directory` format in the model materialization.
+credentials stay unchanged. Send `desired_generation` from `planes.get` as
+`expected_generation`, so that your change does not overwrite a change of another
+user. Check the change with `planes.validate` first. If a warning has
+`detaches_data`, ask the user before you save.
+
+For a new plane or another model, get the values from `planes.template` with
+the model from `models.list`. It gives the engine, the format and the files.
 
 ## Choose and execute work
 

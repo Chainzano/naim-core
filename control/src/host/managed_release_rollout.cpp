@@ -9,6 +9,8 @@
 
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/control/knowledge/knowledge_vault_service_repository.h"
+#include "naim/control/model/model_library_node_placement.h"
+#include "naim/core/node_program.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/state/sqlite_store.h"
 
@@ -22,7 +24,41 @@ constexpr std::string_view kHostdReleasePlaneName = "system:hostd-release";
 constexpr std::string_view kHostdSelfUpdateAssignmentType = "hostd-self-update";
 constexpr std::string_view kKnowledgeVaultApplyAssignmentType = "knowledge-vault-apply";
 
+// The GPU backend that each node reports. A node without GPU telemetry is not
+// in the map: it runs the build of the release backend and keeps it.
+std::map<std::string, std::string> ReportedBackends(const naim::ControllerStore& store) {
+  std::map<std::string, std::string> backends;
+  for (const auto& observation : store.LoadHostObservations()) {
+    if (observation.gpu_telemetry_json.empty()) {
+      continue;
+    }
+    try {
+      // An older hostd reports no backend field; the source of its telemetry
+      // tells the backend.
+      const auto backend =
+          naim::DeserializeGpuTelemetryJson(observation.gpu_telemetry_json).ReportedBackend();
+      if (!backend.empty()) {
+        backends[observation.node_name] = backend;
+      }
+    } catch (const std::exception&) {
+      // Unreadable telemetry is the same as no telemetry.
+    }
+  }
+  return backends;
+}
+
 }  // namespace
+
+struct ManagedReleaseRollout::Plan {
+  ReleaseImages images;
+  std::string source;
+  std::string notify_at;
+  std::vector<naim::HostAssignment> assignments;
+  json targeted_nodes = json::array();
+  json skipped_nodes = json::array();
+  json vaults = json::array();
+  json skipped_vaults = json::array();
+};
 
 ManagedReleaseRollout::ManagedReleaseRollout(std::string db_path) : db_path_(std::move(db_path)) {}
 
@@ -34,25 +70,6 @@ json ManagedReleaseRollout::LoadManifest(const std::string& path) {
   return json::parse(input, nullptr, true, true);
 }
 
-void ManagedReleaseRollout::CheckManifest(const json& manifest) {
-  if (!manifest.is_object()) {
-    throw std::invalid_argument("release manifest must be a JSON object");
-  }
-  if (!manifest.contains("tag") || !manifest.at("tag").is_string()) {
-    throw std::invalid_argument("release manifest is missing string field 'tag'");
-  }
-  if (!manifest.contains("images") || !manifest.at("images").is_object()) {
-    throw std::invalid_argument("release manifest is missing object field 'images'");
-  }
-  const auto& images = manifest.at("images");
-  if (!images.contains("hostd") || !images.at("hostd").is_string()) {
-    throw std::invalid_argument("release manifest is missing string field 'images.hostd'");
-  }
-  if (manifest.contains("gpu_backend") && !manifest.at("gpu_backend").is_string()) {
-    throw std::invalid_argument("release manifest field 'gpu_backend' must be a string");
-  }
-}
-
 json ManagedReleaseRollout::ParseObject(const std::string& text) {
   if (text.empty()) {
     return json::object();
@@ -61,170 +78,158 @@ json ManagedReleaseRollout::ParseObject(const std::string& text) {
   return parsed.is_object() ? parsed : json::object();
 }
 
-json ManagedReleaseRollout::Start(
-    const json& manifest,
-    const std::string& source,
-    const std::optional<std::string>& status_message) const {
-  CheckManifest(manifest);
-  const std::string release_tag = manifest.at("tag").get<std::string>();
-  const std::string hostd_image = manifest.at("images").at("hostd").get<std::string>();
-  const auto knowledge_image_it = manifest.at("images").find("knowledge-runtime");
-  const std::optional<std::string> knowledge_image =
-      (knowledge_image_it != manifest.at("images").end() && knowledge_image_it->is_string())
-          ? std::make_optional(knowledge_image_it->get<std::string>())
-          : std::nullopt;
-  const std::string now = ControllerTimeSupport::UtcNowSqlTimestamp();
+std::string ManagedReleaseRollout::Absence(const std::optional<RegisteredHostRecord>& host) {
+  if (!host || host->registration_state != "registered") {
+    return "node_not_registered";
+  }
+  // The session state of a node that went away stays "connected".
+  const auto summary = ModelLibraryNodePlacement::BuildSummary(*host);
+  return ModelLibraryNodePlacement::HasFreshSession(summary) ? "" : "node_not_connected";
+}
+
+void ManagedReleaseRollout::AddAssignment(Plan& plan, const std::string& node_name,
+                                          const std::string& plane_name, const std::string& type,
+                                          const json& payload, const std::string& message) {
+  naim::HostAssignment assignment;
+  assignment.node_name = node_name;
+  assignment.plane_name = plane_name;
+  assignment.desired_generation = 0;
+  assignment.max_attempts = 3;
+  assignment.assignment_type = type;
+  assignment.desired_state_json = payload.dump();
+  assignment.status = naim::HostAssignmentStatus::Pending;
+  assignment.status_message = message;
+  plan.assignments.push_back(std::move(assignment));
+}
+
+void ManagedReleaseRollout::PlanNodes(ControllerStore& store, Plan& plan) const {
+  if (!plan.images.UpdatesNodes()) {
+    return;
+  }
+  const auto backends = ReportedBackends(store);
+  for (const auto& host : store.LoadRegisteredHosts(std::nullopt)) {
+    if (host.registration_state != "registered") {
+      continue;
+    }
+    const auto reported = backends.find(host.node_name);
+    const auto backend =
+        reported == backends.end() ? plan.images.gpu_backend() : reported->second;
+    // A naim-hostd of an earlier release does not report its program.
+    const auto program = ParseObject(host.capabilities_json)
+                             .value("program", std::string(NodeProgram::kHostd));
+    auto reason = Absence(host);
+    if (reason.empty() && !plan.images.ForNode(program, backend)) {
+      reason = "no_image";
+    }
+    if (!reason.empty()) {
+      plan.skipped_nodes.push_back({{"node_name", host.node_name},
+                                    {"program", program},
+                                    {"gpu_backend", backend},
+                                    {"reason", reason}});
+      continue;
+    }
+    // A node takes the image of its program. Both are here if the release has
+    // them: a node can change its program before it does the assignment.
+    json payload{{"release_tag", plan.images.tag()},
+                 {"notify_at", plan.notify_at},
+                 {"source_manifest_path", plan.source}};
+    if (const auto image = plan.images.ForNode(NodeProgram::kHostd, backend)) {
+      payload["hostd_image"] = *image;
+    }
+    if (const auto image = plan.images.ForNode(NodeProgram::kNaimCli, backend)) {
+      payload["cli_image"] = *image;
+    }
+    AddAssignment(plan, host.node_name, std::string(kHostdReleasePlaneName),
+                  std::string(kHostdSelfUpdateAssignmentType), payload,
+                  "queued node program update for release " + plan.images.tag());
+    plan.targeted_nodes.push_back(host.node_name);
+  }
+}
+
+void ManagedReleaseRollout::PlanKnowledgeVaults(ControllerStore& store, Plan& plan) const {
+  const auto image = plan.images.KnowledgeRuntime();
+  if (!image) {
+    return;
+  }
+  const auto message = "queued knowledge vault refresh for release " + plan.images.tag();
+  const KnowledgeVaultServiceRepository repository;
+  for (auto record : repository.LoadServices(db_path_)) {
+    const auto reason = Absence(store.LoadRegisteredHost(record.node_name));
+    if (!reason.empty()) {
+      plan.skipped_vaults.push_back({{"service_id", record.service_id},
+                                     {"node_name", record.node_name},
+                                     {"reason", reason}});
+      continue;
+    }
+    auto desired_state = ParseObject(record.desired_state_json);
+    desired_state["service_id"] = record.service_id;
+    desired_state["node_name"] = record.node_name;
+    desired_state["image"] = *image;
+    desired_state["endpoint_host"] = record.endpoint_host;
+    desired_state["endpoint_port"] = record.endpoint_port;
+    desired_state["release_tag"] = plan.images.tag();
+    desired_state["source_manifest_path"] = plan.source;
+
+    record.image = *image;
+    record.desired_state_json = desired_state.dump();
+    record.status = "starting";
+    record.status_message = message;
+    repository.UpsertService(db_path_, record);
+
+    AddAssignment(plan, record.node_name, "knowledge-vault:" + record.service_id,
+                  std::string(kKnowledgeVaultApplyAssignmentType), desired_state, message);
+    plan.vaults.push_back({{"service_id", record.service_id},
+                           {"node_name", record.node_name},
+                           {"image", record.image}});
+  }
+}
+
+json ManagedReleaseRollout::Start(const json& manifest, const std::string& source,
+                                  const std::optional<std::string>& status_message) const {
+  Plan plan{.images = ReleaseImages(manifest),
+            .source = source,
+            .notify_at = ControllerTimeSupport::UtcNowSqlTimestamp()};
+  const auto& tag = plan.images.tag();
 
   naim::ControllerStore store(db_path_);
   store.Initialize();
-
-  // Each GPU backend has its own hostd build. images.hostd is the build of the
-  // release backend (manifest gpu_backend, default cuda). A host that reports
-  // another backend gets images.hostd-<backend>, or no update when the release
-  // has no such build. An older hostd reports no backend field; its telemetry
-  // source tells the backend. A host without GPU telemetry runs the release
-  // build and keeps it.
-  const std::string release_backend = manifest.value("gpu_backend", std::string("cuda"));
-  std::map<std::string, std::string> host_backends;
-  for (const auto& observation : store.LoadHostObservations()) {
-    if (observation.gpu_telemetry_json.empty()) {
-      continue;
-    }
-    try {
-      const auto backend =
-          naim::DeserializeGpuTelemetryJson(observation.gpu_telemetry_json).ReportedBackend();
-      if (!backend.empty()) {
-        host_backends[observation.node_name] = backend;
-      }
-    } catch (const std::exception&) {
-      // Unreadable telemetry: the host keeps the release backend below.
-    }
+  PlanNodes(store, plan);
+  PlanKnowledgeVaults(store, plan);
+  if (!plan.assignments.empty()) {
+    store.EnqueueHostAssignments(plan.assignments,
+                                 "superseded by managed release rollout " + tag);
   }
 
-  std::vector<naim::HostAssignment> assignments;
-  json targeted_nodes = json::array();
-  json skipped_nodes = json::array();
-  json knowledge_vault_services = json::array();
-  for (const auto& host : store.LoadRegisteredHosts(std::nullopt)) {
-    if (host.registration_state != "registered" || host.session_state != "connected") {
-      continue;
-    }
-    const auto backend_it = host_backends.find(host.node_name);
-    const std::string backend =
-        backend_it == host_backends.end() ? release_backend : backend_it->second;
-    std::string host_image = hostd_image;
-    if (backend != release_backend) {
-      const auto image_it = manifest.at("images").find("hostd-" + backend);
-      if (image_it == manifest.at("images").end() || !image_it->is_string()) {
-        skipped_nodes.push_back(json{{"node_name", host.node_name}, {"gpu_backend", backend}});
-        continue;
-      }
-      host_image = image_it->get<std::string>();
-    }
-    naim::HostAssignment assignment;
-    assignment.node_name = host.node_name;
-    assignment.plane_name = std::string(kHostdReleasePlaneName);
-    assignment.desired_generation = 0;
-    assignment.max_attempts = 3;
-    assignment.assignment_type = std::string(kHostdSelfUpdateAssignmentType);
-    assignment.desired_state_json = json{
-        {"release_tag", release_tag},
-        {"hostd_image", host_image},
-        {"notify_at", now},
-        {"source_manifest_path", source},
-    }.dump();
-    assignment.status = naim::HostAssignmentStatus::Pending;
-    assignment.status_message = "queued hostd self-update for release " + release_tag;
-    assignments.push_back(std::move(assignment));
-    targeted_nodes.push_back(host.node_name);
+  json summary{{"release_tag", tag},
+               {"targeted_nodes", plan.targeted_nodes},
+               {"skipped_nodes", plan.skipped_nodes},
+               {"knowledge_vault_services", plan.vaults},
+               {"skipped_knowledge_vault_services", plan.skipped_vaults}};
+  const auto& backend = plan.images.gpu_backend();
+  if (const auto image = plan.images.ForNode(NodeProgram::kHostd, backend)) {
+    summary["hostd_image"] = *image;
   }
-
-  if (knowledge_image.has_value()) {
-    KnowledgeVaultServiceRepository repository;
-    for (auto record : repository.LoadServices(db_path_)) {
-      if (record.node_name.empty()) {
-        continue;
-      }
-      const auto host = store.LoadRegisteredHost(record.node_name);
-      if (!host.has_value() || host->registration_state != "registered" ||
-          host->session_state != "connected") {
-        continue;
-      }
-
-      auto desired_state = ParseObject(record.desired_state_json);
-      desired_state["service_id"] = record.service_id;
-      desired_state["node_name"] = record.node_name;
-      desired_state["image"] = *knowledge_image;
-      desired_state["endpoint_host"] = record.endpoint_host;
-      desired_state["endpoint_port"] = record.endpoint_port;
-      desired_state["release_tag"] = release_tag;
-      desired_state["source_manifest_path"] = source;
-
-      record.image = *knowledge_image;
-      record.desired_state_json = desired_state.dump();
-      record.status = "starting";
-      record.status_message = "queued knowledge vault refresh for release " + release_tag;
-      repository.UpsertService(db_path_, record);
-
-      naim::HostAssignment assignment;
-      assignment.node_name = record.node_name;
-      assignment.plane_name = "knowledge-vault:" + record.service_id;
-      assignment.desired_generation = 0;
-      assignment.max_attempts = 3;
-      assignment.assignment_type = std::string(kKnowledgeVaultApplyAssignmentType);
-      assignment.desired_state_json = record.desired_state_json;
-      assignment.status = naim::HostAssignmentStatus::Pending;
-      assignment.status_message = "queued knowledge vault refresh for release " + release_tag;
-      assignments.push_back(std::move(assignment));
-
-      knowledge_vault_services.push_back(json{
-          {"service_id", record.service_id},
-          {"node_name", record.node_name},
-          {"image", record.image},
-      });
-    }
+  if (const auto image = plan.images.ForNode(NodeProgram::kNaimCli, backend)) {
+    summary["cli_image"] = *image;
   }
+  naim::EventRecord event;
+  event.plane_name = std::string(kHostdReleasePlaneName);
+  event.category = "release";
+  event.event_type = "managed-release-rollout-enqueued";
+  event.severity = "info";
+  event.message =
+      status_message.value_or("controller queued managed release rollout for " + tag);
+  event.payload_json = summary.dump();
+  store.AppendEvent(event);
 
-  if (!assignments.empty()) {
-    store.EnqueueHostAssignments(
-        assignments,
-        "superseded by managed release rollout " + release_tag);
-  }
-  store.AppendEvent(naim::EventRecord{
-      0,
-      std::string(kHostdReleasePlaneName),
-      "",
-      "",
-      std::nullopt,
-      std::nullopt,
-      "release",
-      "managed-release-rollout-enqueued",
-      "info",
-      status_message.value_or("controller queued managed release rollout for " + release_tag),
-      json{
-          {"release_tag", release_tag},
-          {"hostd_image", hostd_image},
-          {"targeted_nodes", targeted_nodes},
-          {"skipped_nodes", skipped_nodes},
-          {"knowledge_vault_services", knowledge_vault_services},
-      }.dump(),
-      "",
-  });
-
-  json result{
-      {"service", "naim-controller"},
-      {"release_tag", release_tag},
-      {"hostd_image", hostd_image},
-      {"notify_at", now},
-      {"targeted_nodes", targeted_nodes},
-      {"targeted_count", targeted_nodes.size()},
-      {"skipped_nodes", skipped_nodes},
-      {"managed_assignment_count", assignments.size()},
-      {"knowledge_vault_services", knowledge_vault_services},
-      {"knowledge_vault_apply_count", knowledge_vault_services.size()},
-  };
-  if (knowledge_image.has_value()) {
-    result["knowledge_runtime_image"] = *knowledge_image;
+  auto result = std::move(summary);
+  result["service"] = "naim-controller";
+  result["notify_at"] = plan.notify_at;
+  result["targeted_count"] = plan.targeted_nodes.size();
+  result["managed_assignment_count"] = plan.assignments.size();
+  result["knowledge_vault_apply_count"] = plan.vaults.size();
+  if (const auto image = plan.images.KnowledgeRuntime()) {
+    result["knowledge_runtime_image"] = *image;
   }
   return result;
 }

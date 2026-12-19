@@ -10,7 +10,10 @@ namespace naim::hostd {
 struct HostdSelfUpdateRequest {
   std::string release_tag;
   std::string node_name;
-  std::string hostd_image;
+  // naim::NodeProgram
+  std::string program;
+  // The new image of the program.
+  std::string image;
   std::filesystem::path hostd_root;
   std::filesystem::path compose_file;
   std::filesystem::path registry_config_dir;
@@ -30,7 +33,13 @@ class HostdSelfUpdateSupport final {
  public:
   HostdSelfUpdatePlan BuildPlan(const HostdSelfUpdateRequest& request) const;
 
+  // The compose file has an image of the program, from any registry, for any
+  // GPU backend.
+  static bool HasImage(const std::filesystem::path& compose_file, const std::string& program);
+
  private:
+  // Group 1 of the expression is the text before the image.
+  static std::string ImageLineExpression(const std::string& program);
   static bool IsPathWithin(
       const std::filesystem::path& child,
       const std::filesystem::path& parent);

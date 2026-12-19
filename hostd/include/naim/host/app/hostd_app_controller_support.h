@@ -2,6 +2,7 @@
 
 #include <map>
 #include <string>
+#include <string_view>
 
 #include <nlohmann/json.hpp>
 
@@ -11,6 +12,8 @@ namespace naim::hostd {
 
 class HostdAppControllerSupport final : public IHttpHostdBackendSupport {
  public:
+  explicit HostdAppControllerSupport(std::string_view program);
+
   std::string Trim(const std::string& value) const override;
   nlohmann::json SendControllerJsonRequest(
       const std::string& controller_url,
@@ -27,6 +30,9 @@ class HostdAppControllerSupport final : public IHttpHostdBackendSupport {
       const naim::DiskRuntimeState& state) const override;
   naim::DiskRuntimeState ParseDiskRuntimeStatePayload(
       const nlohmann::json& payload) const override;
+
+ private:
+  std::string program_;
 };
 
 }  // namespace naim::hostd

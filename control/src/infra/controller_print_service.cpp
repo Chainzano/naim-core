@@ -1,7 +1,6 @@
 #include "naim/control/infra/controller_print_service.h"
 
 #include <iomanip>
-#include <iostream>
 #include <sstream>
 #include <set>
 #include <stdexcept>
@@ -44,137 +43,141 @@ std::string ControllerPrintService::FormatDisplayTimestamp(
   return output.str();
 }
 
-void ControllerPrintService::PrintStateSummary(const naim::DesiredState& state) const {
-  std::cout << "plane: " << state.plane_name << "\n";
-  std::cout << "control_root: " << state.control_root << "\n";
-  std::cout << "inference:\n";
-  std::cout << "  primary_infer_node=" << state.inference.primary_infer_node
-            << " net_if=" << state.inference.net_if
-            << " llama_port=" << state.inference.llama_port
-            << " context_window_tokens=" << state.inference.max_model_len
-            << " llama_context_tokens=" << state.inference.llama_ctx_size
-            << " concurrent_sequences=" << state.inference.max_num_seqs
-            << " scheduler_batch_token_budget="
-            << state.inference.max_num_batched_tokens
-            << " gpu_memory_utilization=" << state.inference.gpu_memory_utilization
-            << "\n";
-  std::cout << "gateway:\n";
-  std::cout << "  listen=" << state.gateway.listen_host << ":" << state.gateway.listen_port
-            << " server_name=" << state.gateway.server_name << "\n";
-  std::cout << "nodes:\n";
+void ControllerPrintService::PrintStateSummary(
+    std::ostream& out,
+    const naim::DesiredState& state) const {
+  out << "plane: " << state.plane_name << "\n";
+  out << "control_root: " << state.control_root << "\n";
+  out << "inference:\n";
+  out << "  primary_infer_node=" << state.inference.primary_infer_node
+      << " net_if=" << state.inference.net_if
+      << " llama_port=" << state.inference.llama_port
+      << " context_window_tokens=" << state.inference.max_model_len
+      << " llama_context_tokens=" << state.inference.llama_ctx_size
+      << " concurrent_sequences=" << state.inference.max_num_seqs
+      << " scheduler_batch_token_budget="
+      << state.inference.max_num_batched_tokens
+      << " gpu_memory_utilization=" << state.inference.gpu_memory_utilization
+      << "\n";
+  out << "gateway:\n";
+  out << "  listen=" << state.gateway.listen_host << ":" << state.gateway.listen_port
+      << " server_name=" << state.gateway.server_name << "\n";
+  out << "nodes:\n";
   for (const auto& node : state.nodes) {
-    std::cout << "  - " << node.name << " (" << node.platform << "), gpus=";
+    out << "  - " << node.name << " (" << node.platform << "), gpus=";
     for (std::size_t index = 0; index < node.gpu_devices.size(); ++index) {
       if (index > 0) {
-        std::cout << ",";
+        out << ",";
       }
       const auto it = node.gpu_memory_mb.find(node.gpu_devices[index]);
-      std::cout << node.gpu_devices[index];
+      out << node.gpu_devices[index];
       if (it != node.gpu_memory_mb.end()) {
-        std::cout << "(" << it->second << "MB)";
+        out << "(" << it->second << "MB)";
       }
     }
-    std::cout << "\n";
+    out << "\n";
   }
 
-  std::cout << "disks:\n";
+  out << "disks:\n";
   for (const auto& disk : state.disks) {
-    std::cout << "  - " << disk.name
-              << " kind=" << naim::ToString(disk.kind)
-              << " node=" << disk.node_name
-              << " host_path=" << disk.host_path
-              << " container_path=" << disk.container_path
-              << " size_gb=" << disk.size_gb
-              << "\n";
+    out << "  - " << disk.name
+        << " kind=" << naim::ToString(disk.kind)
+        << " node=" << disk.node_name
+        << " host_path=" << disk.host_path
+        << " container_path=" << disk.container_path
+        << " size_gb=" << disk.size_gb
+        << "\n";
   }
 
-  std::cout << "instances:\n";
+  out << "instances:\n";
   for (const auto& instance : state.instances) {
-    std::cout << "  - " << instance.name
-              << " role=" << naim::ToString(instance.role)
-              << " node=" << instance.node_name;
+    out << "  - " << instance.name
+        << " role=" << naim::ToString(instance.role)
+        << " node=" << instance.node_name;
     if (instance.gpu_device.has_value()) {
-      std::cout << " gpu=" << *instance.gpu_device
-                << " fraction=" << instance.gpu_fraction
-                << " placement_mode=" << naim::ToString(instance.placement_mode)
-                << " share_mode=" << naim::ToString(instance.share_mode)
-                << " priority=" << instance.priority
-                << " preemptible=" << (instance.preemptible ? "true" : "false");
+      out << " gpu=" << *instance.gpu_device
+          << " fraction=" << instance.gpu_fraction
+          << " placement_mode=" << naim::ToString(instance.placement_mode)
+          << " share_mode=" << naim::ToString(instance.share_mode)
+          << " priority=" << instance.priority
+          << " preemptible=" << (instance.preemptible ? "true" : "false");
       if (instance.memory_cap_mb.has_value()) {
-        std::cout << " memory_cap_mb=" << *instance.memory_cap_mb;
+        out << " memory_cap_mb=" << *instance.memory_cap_mb;
       }
       const auto placement_it = instance.labels.find("naim.placement");
       if (placement_it != instance.labels.end()) {
-        std::cout << " placement=" << placement_it->second;
+        out << " placement=" << placement_it->second;
       }
       const auto action_it = instance.labels.find("naim.placement.action");
       if (action_it != instance.labels.end()) {
-        std::cout << " placement_action=" << action_it->second;
+        out << " placement_action=" << action_it->second;
       }
       const auto score_it = instance.labels.find("naim.placement.score");
       if (score_it != instance.labels.end()) {
-        std::cout << " placement_score=" << score_it->second;
+        out << " placement_score=" << score_it->second;
       }
       const auto decision_it = instance.labels.find("naim.placement.decision");
       if (decision_it != instance.labels.end()) {
-        std::cout << " placement_decision=" << decision_it->second;
+        out << " placement_decision=" << decision_it->second;
       }
       const auto next_action_it = instance.labels.find("naim.placement.next_action");
       if (next_action_it != instance.labels.end()) {
-        std::cout << " next_action=" << next_action_it->second;
+        out << " next_action=" << next_action_it->second;
       }
       const auto next_target_it = instance.labels.find("naim.placement.next_target");
       if (next_target_it != instance.labels.end()) {
-        std::cout << " next_target=" << next_target_it->second;
+        out << " next_target=" << next_target_it->second;
       }
       const auto victims_it = instance.labels.find("naim.preemption.victims");
       if (victims_it != instance.labels.end()) {
-        std::cout << " preemption_victims=" << victims_it->second;
+        out << " preemption_victims=" << victims_it->second;
       }
       const auto defer_reason_it = instance.labels.find("naim.placement.defer_reason");
       if (defer_reason_it != instance.labels.end()) {
-        std::cout << " defer_reason=" << defer_reason_it->second;
+        out << " defer_reason=" << defer_reason_it->second;
       }
     }
-    std::cout << "\n";
+    out << "\n";
   }
 }
 
 void ControllerPrintService::PrintDiskRuntimeStates(
+    std::ostream& out,
     const std::vector<naim::DiskRuntimeState>& runtime_states) const {
-  std::cout << "disk-runtime-state:\n";
+  out << "disk-runtime-state:\n";
   if (runtime_states.empty()) {
-    std::cout << "  (empty)\n";
+    out << "  (empty)\n";
     return;
   }
   for (const auto& runtime_state : runtime_states) {
-    std::cout << "  - disk=" << runtime_state.disk_name
-              << " node=" << runtime_state.node_name
-              << " state="
-              << (runtime_state.runtime_state.empty() ? "(empty)" : runtime_state.runtime_state);
+    out << "  - disk=" << runtime_state.disk_name
+        << " node=" << runtime_state.node_name
+        << " state="
+        << (runtime_state.runtime_state.empty() ? "(empty)" : runtime_state.runtime_state);
     if (!runtime_state.mount_point.empty()) {
-      std::cout << " mount_point=" << runtime_state.mount_point;
+      out << " mount_point=" << runtime_state.mount_point;
     }
     if (!runtime_state.filesystem_type.empty()) {
-      std::cout << " filesystem=" << runtime_state.filesystem_type;
+      out << " filesystem=" << runtime_state.filesystem_type;
     }
     if (!runtime_state.image_path.empty()) {
-      std::cout << " image=" << runtime_state.image_path;
+      out << " image=" << runtime_state.image_path;
     }
     if (!runtime_state.loop_device.empty()) {
-      std::cout << " loop_device=" << runtime_state.loop_device;
+      out << " loop_device=" << runtime_state.loop_device;
     }
     if (!runtime_state.last_verified_at.empty()) {
-      std::cout << " last_verified_at=" << runtime_state.last_verified_at;
+      out << " last_verified_at=" << runtime_state.last_verified_at;
     }
-    std::cout << "\n";
+    out << "\n";
     if (!runtime_state.status_message.empty()) {
-      std::cout << "    message=" << runtime_state.status_message << "\n";
+      out << "    message=" << runtime_state.status_message << "\n";
     }
   }
 }
 
 void ControllerPrintService::PrintDetailedDiskState(
+    std::ostream& out,
     const naim::DesiredState& state,
     const std::vector<naim::DiskRuntimeState>& runtime_states,
     const std::vector<naim::HostObservation>& observations,
@@ -194,7 +197,7 @@ void ControllerPrintService::PrintDetailedDiskState(
     }
   }
 
-  std::cout << "disk-state:\n";
+  out << "disk-state:\n";
   bool printed = false;
   for (const auto& disk : state.disks) {
     if (node_name.has_value() && disk.node_name != *node_name) {
@@ -203,56 +206,56 @@ void ControllerPrintService::PrintDetailedDiskState(
     printed = true;
     const std::string key = disk.name + "@" + disk.node_name;
     const auto runtime_it = runtime_by_key.find(key);
-    std::cout << "  - disk=" << disk.name
-              << " kind=" << naim::ToString(disk.kind)
-              << " node=" << disk.node_name
-              << " size_gb=" << disk.size_gb
-              << " desired_host_path=" << disk.host_path
-              << " desired_container_path=" << disk.container_path;
+    out << "  - disk=" << disk.name
+        << " kind=" << naim::ToString(disk.kind)
+        << " node=" << disk.node_name
+        << " size_gb=" << disk.size_gb
+        << " desired_host_path=" << disk.host_path
+        << " desired_container_path=" << disk.container_path;
     if (runtime_it == runtime_by_key.end()) {
-      std::cout << " realized_state=missing-runtime-state\n";
+      out << " realized_state=missing-runtime-state\n";
       continue;
     }
     const auto& runtime_state = runtime_it->second;
-    std::cout << " realized_state="
-              << (runtime_state.runtime_state.empty() ? "(empty)" : runtime_state.runtime_state);
+    out << " realized_state="
+        << (runtime_state.runtime_state.empty() ? "(empty)" : runtime_state.runtime_state);
     if (!runtime_state.mount_point.empty()) {
-      std::cout << " mount_point=" << runtime_state.mount_point;
+      out << " mount_point=" << runtime_state.mount_point;
     }
     if (!runtime_state.filesystem_type.empty()) {
-      std::cout << " filesystem=" << runtime_state.filesystem_type;
+      out << " filesystem=" << runtime_state.filesystem_type;
     }
     if (!runtime_state.image_path.empty()) {
-      std::cout << " image=" << runtime_state.image_path;
+      out << " image=" << runtime_state.image_path;
     }
     if (!runtime_state.loop_device.empty()) {
-      std::cout << " loop_device=" << runtime_state.loop_device;
+      out << " loop_device=" << runtime_state.loop_device;
     }
     if (!runtime_state.last_verified_at.empty()) {
-      std::cout << " last_verified_at=" << runtime_state.last_verified_at;
+      out << " last_verified_at=" << runtime_state.last_verified_at;
     }
     const auto telemetry_it = telemetry_by_key.find(key);
     if (telemetry_it != telemetry_by_key.end()) {
-      std::cout << " usage_bytes=" << telemetry_it->second.used_bytes
-                << "/" << telemetry_it->second.total_bytes
-                << " free_bytes=" << telemetry_it->second.free_bytes
-                << " read_bytes=" << telemetry_it->second.read_bytes
-                << " write_bytes=" << telemetry_it->second.write_bytes
-                << " read_ios=" << telemetry_it->second.read_ios
-                << " write_ios=" << telemetry_it->second.write_ios
-                << " io_time_ms=" << telemetry_it->second.io_time_ms
-                << " fault_count=" << telemetry_it->second.fault_count
-                << " warning_count=" << telemetry_it->second.warning_count
-                << " perf_counters="
-                << (telemetry_it->second.perf_counters_available ? "yes" : "no")
-                << " io_error_counters="
-                << (telemetry_it->second.io_error_counters_available ? "yes" : "no")
-                << " mount_health="
-                << (telemetry_it->second.health.empty() ? "(empty)" : telemetry_it->second.health);
+      out << " usage_bytes=" << telemetry_it->second.used_bytes
+          << "/" << telemetry_it->second.total_bytes
+          << " free_bytes=" << telemetry_it->second.free_bytes
+          << " read_bytes=" << telemetry_it->second.read_bytes
+          << " write_bytes=" << telemetry_it->second.write_bytes
+          << " read_ios=" << telemetry_it->second.read_ios
+          << " write_ios=" << telemetry_it->second.write_ios
+          << " io_time_ms=" << telemetry_it->second.io_time_ms
+          << " fault_count=" << telemetry_it->second.fault_count
+          << " warning_count=" << telemetry_it->second.warning_count
+          << " perf_counters="
+          << (telemetry_it->second.perf_counters_available ? "yes" : "no")
+          << " io_error_counters="
+          << (telemetry_it->second.io_error_counters_available ? "yes" : "no")
+          << " mount_health="
+          << (telemetry_it->second.health.empty() ? "(empty)" : telemetry_it->second.health);
     }
-    std::cout << "\n";
+    out << "\n";
     if (!runtime_state.status_message.empty()) {
-      std::cout << "    message=" << runtime_state.status_message << "\n";
+      out << "    message=" << runtime_state.status_message << "\n";
     }
   }
 
@@ -272,50 +275,51 @@ void ControllerPrintService::PrintDetailedDiskState(
       continue;
     }
     printed = true;
-    std::cout << "  - disk=" << runtime_state.disk_name
-              << " node=" << runtime_state.node_name
-              << " realized_state="
-              << (runtime_state.runtime_state.empty() ? "(empty)" : runtime_state.runtime_state)
-              << " desired_state=(orphan-runtime-state)";
+    out << "  - disk=" << runtime_state.disk_name
+        << " node=" << runtime_state.node_name
+        << " realized_state="
+        << (runtime_state.runtime_state.empty() ? "(empty)" : runtime_state.runtime_state)
+        << " desired_state=(orphan-runtime-state)";
     if (!runtime_state.mount_point.empty()) {
-      std::cout << " mount_point=" << runtime_state.mount_point;
+      out << " mount_point=" << runtime_state.mount_point;
     }
     if (!runtime_state.image_path.empty()) {
-      std::cout << " image=" << runtime_state.image_path;
+      out << " image=" << runtime_state.image_path;
     }
     if (!runtime_state.loop_device.empty()) {
-      std::cout << " loop_device=" << runtime_state.loop_device;
+      out << " loop_device=" << runtime_state.loop_device;
     }
     const auto telemetry_it = telemetry_by_key.find(key);
     if (telemetry_it != telemetry_by_key.end()) {
-      std::cout << " usage_bytes=" << telemetry_it->second.used_bytes
-                << "/" << telemetry_it->second.total_bytes
-                << " free_bytes=" << telemetry_it->second.free_bytes
-                << " read_bytes=" << telemetry_it->second.read_bytes
-                << " write_bytes=" << telemetry_it->second.write_bytes
-                << " read_ios=" << telemetry_it->second.read_ios
-                << " write_ios=" << telemetry_it->second.write_ios
-                << " io_time_ms=" << telemetry_it->second.io_time_ms
-                << " fault_count=" << telemetry_it->second.fault_count
-                << " warning_count=" << telemetry_it->second.warning_count
-                << " perf_counters="
-                << (telemetry_it->second.perf_counters_available ? "yes" : "no")
-                << " io_error_counters="
-                << (telemetry_it->second.io_error_counters_available ? "yes" : "no")
-                << " mount_health="
-                << (telemetry_it->second.health.empty() ? "(empty)" : telemetry_it->second.health);
+      out << " usage_bytes=" << telemetry_it->second.used_bytes
+          << "/" << telemetry_it->second.total_bytes
+          << " free_bytes=" << telemetry_it->second.free_bytes
+          << " read_bytes=" << telemetry_it->second.read_bytes
+          << " write_bytes=" << telemetry_it->second.write_bytes
+          << " read_ios=" << telemetry_it->second.read_ios
+          << " write_ios=" << telemetry_it->second.write_ios
+          << " io_time_ms=" << telemetry_it->second.io_time_ms
+          << " fault_count=" << telemetry_it->second.fault_count
+          << " warning_count=" << telemetry_it->second.warning_count
+          << " perf_counters="
+          << (telemetry_it->second.perf_counters_available ? "yes" : "no")
+          << " io_error_counters="
+          << (telemetry_it->second.io_error_counters_available ? "yes" : "no")
+          << " mount_health="
+          << (telemetry_it->second.health.empty() ? "(empty)" : telemetry_it->second.health);
     }
-    std::cout << "\n";
+    out << "\n";
     if (!runtime_state.status_message.empty()) {
-      std::cout << "    message=" << runtime_state.status_message << "\n";
+      out << "    message=" << runtime_state.status_message << "\n";
     }
   }
   if (!printed) {
-    std::cout << "  (empty)\n";
+    out << "  (empty)\n";
   }
 }
 
 void ControllerPrintService::PrintSchedulerDecisionSummary(
+    std::ostream& out,
     const naim::DesiredState& state) const {
   bool has_decisions = false;
   for (const auto& instance : state.instances) {
@@ -326,35 +330,36 @@ void ControllerPrintService::PrintSchedulerDecisionSummary(
       continue;
     }
     if (!has_decisions) {
-      std::cout << "scheduler-decisions:\n";
+      out << "scheduler-decisions:\n";
       has_decisions = true;
     }
-    std::cout << "  - worker=" << instance.name;
+    out << "  - worker=" << instance.name;
     const auto decision_it = instance.labels.find("naim.placement.decision");
     if (decision_it != instance.labels.end()) {
-      std::cout << " decision=" << decision_it->second;
+      out << " decision=" << decision_it->second;
     }
     const auto next_action_it = instance.labels.find("naim.placement.next_action");
     if (next_action_it != instance.labels.end()) {
-      std::cout << " next_action=" << next_action_it->second;
+      out << " next_action=" << next_action_it->second;
     }
     const auto next_target_it = instance.labels.find("naim.placement.next_target");
     if (next_target_it != instance.labels.end()) {
-      std::cout << " next_target=" << next_target_it->second;
+      out << " next_target=" << next_target_it->second;
     }
     const auto victims_it = instance.labels.find("naim.preemption.victims");
     if (victims_it != instance.labels.end()) {
-      std::cout << " victims=" << victims_it->second;
+      out << " victims=" << victims_it->second;
     }
     const auto defer_reason_it = instance.labels.find("naim.placement.defer_reason");
     if (defer_reason_it != instance.labels.end()) {
-      std::cout << " defer_reason=" << defer_reason_it->second;
+      out << " defer_reason=" << defer_reason_it->second;
     }
-    std::cout << "\n";
+    out << "\n";
   }
 }
 
 void ControllerPrintService::PrintRolloutGateSummary(
+    std::ostream& out,
     const naim::SchedulingPolicyReport& scheduling_report) const {
   if (scheduling_report.rollout_actions.empty()) {
     return;
@@ -369,66 +374,69 @@ void ControllerPrintService::PrintRolloutGateSummary(
       node_names.insert(action.target_node_name);
     }
   }
-  std::cout << "rollout-gates:\n";
-  std::cout << "  gated_workers=" << worker_names.size()
-            << " gated_nodes=" << node_names.size()
-            << " deferred_actions=" << scheduling_report.rollout_actions.size() << "\n";
+  out << "rollout-gates:\n";
+  out << "  gated_workers=" << worker_names.size()
+      << " gated_nodes=" << node_names.size()
+      << " deferred_actions=" << scheduling_report.rollout_actions.size() << "\n";
 }
 
 void ControllerPrintService::PrintPersistedRolloutActions(
+    std::ostream& out,
     const std::vector<naim::RolloutActionRecord>& actions) const {
-  std::cout << "rollout-actions:\n";
+  out << "rollout-actions:\n";
   if (actions.empty()) {
-    std::cout << "  (empty)\n";
+    out << "  (empty)\n";
     return;
   }
   for (const auto& action : actions) {
-    std::cout << "  - id=" << action.id
-              << " generation=" << action.desired_generation
-              << " step=" << action.step
-              << " worker=" << action.worker_name
-              << " action=" << action.action
-              << " target=" << action.target_node_name << ":" << action.target_gpu_device
-              << " status=" << naim::ToString(action.status);
+    out << "  - id=" << action.id
+        << " generation=" << action.desired_generation
+        << " step=" << action.step
+        << " worker=" << action.worker_name
+        << " action=" << action.action
+        << " target=" << action.target_node_name << ":" << action.target_gpu_device
+        << " status=" << naim::ToString(action.status);
     if (!action.victim_worker_names.empty()) {
-      std::cout << " victims=";
+      out << " victims=";
       for (std::size_t index = 0; index < action.victim_worker_names.size(); ++index) {
         if (index > 0) {
-          std::cout << ",";
+          out << ",";
         }
-        std::cout << action.victim_worker_names[index];
+        out << action.victim_worker_names[index];
       }
     }
     if (!action.reason.empty()) {
-      std::cout << " reason=" << action.reason;
+      out << " reason=" << action.reason;
     }
-    std::cout << "\n";
+    out << "\n";
     if (!action.status_message.empty()) {
-      std::cout << "    message=" << action.status_message << "\n";
+      out << "    message=" << action.status_message << "\n";
     }
   }
 }
 
 void ControllerPrintService::PrintNodeAvailabilityOverrides(
+    std::ostream& out,
     const std::vector<naim::NodeAvailabilityOverride>& availability_overrides) const {
-  std::cout << "node-availability:\n";
+  out << "node-availability:\n";
   if (availability_overrides.empty()) {
-    std::cout << "  (empty)\n";
+    out << "  (empty)\n";
     return;
   }
   for (const auto& availability_override : availability_overrides) {
-    std::cout << "  - node=" << availability_override.node_name
-              << " availability=" << naim::ToString(availability_override.availability)
-              << " updated_at="
-              << FormatDisplayTimestamp(availability_override.updated_at)
-              << "\n";
+    out << "  - node=" << availability_override.node_name
+        << " availability=" << naim::ToString(availability_override.availability)
+        << " updated_at="
+        << FormatDisplayTimestamp(availability_override.updated_at)
+        << "\n";
     if (!availability_override.status_message.empty()) {
-      std::cout << "    message=" << availability_override.status_message << "\n";
+      out << "    message=" << availability_override.status_message << "\n";
     }
   }
 }
 
 void ControllerPrintService::PrintAssignmentDispatchSummary(
+    std::ostream& out,
     const naim::DesiredState& desired_state,
     const std::map<std::string, naim::NodeAvailabilityOverride>& availability_overrides,
     const std::vector<naim::HostObservation>& observations,
@@ -450,26 +458,27 @@ void ControllerPrintService::PrintAssignmentDispatchSummary(
     }
     ++schedulable_nodes;
   }
-  std::cout << "assignment-dispatch:\n";
-  std::cout << "  schedulable_nodes=" << schedulable_nodes << "/"
-            << desired_state.nodes.size() << "\n";
+  out << "assignment-dispatch:\n";
+  out << "  schedulable_nodes=" << schedulable_nodes << "/"
+      << desired_state.nodes.size() << "\n";
   if (!skipped_nodes.empty()) {
-    std::cout << "  skipped_nodes=";
+    out << "  skipped_nodes=";
     for (std::size_t index = 0; index < skipped_nodes.size(); ++index) {
       if (index > 0) {
-        std::cout << ",";
+        out << ",";
       }
-      std::cout << skipped_nodes[index];
+      out << skipped_nodes[index];
     }
-    std::cout << "\n";
+    out << "\n";
   }
 }
 
 void ControllerPrintService::PrintHostAssignments(
+    std::ostream& out,
     const std::vector<naim::HostAssignment>& assignments) const {
-  std::cout << "host-assignments:\n";
+  out << "host-assignments:\n";
   if (assignments.empty()) {
-    std::cout << "  (empty)\n";
+    out << "  (empty)\n";
     return;
   }
   for (const auto& assignment : assignments) {
@@ -481,27 +490,28 @@ void ControllerPrintService::PrintHostAssignments(
     } catch (const std::exception&) {
       instance_count = 0;
     }
-    std::cout << "  - id=" << assignment.id
-              << " node=" << assignment.node_name
-              << " plane=" << assignment.plane_name
-              << " generation=" << assignment.desired_generation
-              << " attempts=" << assignment.attempt_count << "/" << assignment.max_attempts
-              << " type=" << assignment.assignment_type
-              << " status=" << naim::ToString(assignment.status)
-              << " instances=" << instance_count
-              << " artifacts_root=" << assignment.artifacts_root << "\n";
+    out << "  - id=" << assignment.id
+        << " node=" << assignment.node_name
+        << " plane=" << assignment.plane_name
+        << " generation=" << assignment.desired_generation
+        << " attempts=" << assignment.attempt_count << "/" << assignment.max_attempts
+        << " type=" << assignment.assignment_type
+        << " status=" << naim::ToString(assignment.status)
+        << " instances=" << instance_count
+        << " artifacts_root=" << assignment.artifacts_root << "\n";
     if (!assignment.status_message.empty()) {
-      std::cout << "    message=" << assignment.status_message << "\n";
+      out << "    message=" << assignment.status_message << "\n";
     }
   }
 }
 
 void ControllerPrintService::PrintHostObservations(
+    std::ostream& out,
     const std::vector<naim::HostObservation>& observations,
     int stale_after_seconds) const {
-  std::cout << "host-observations:\n";
+  out << "host-observations:\n";
   if (observations.empty()) {
-    std::cout << "  (empty)\n";
+    out << "  (empty)\n";
     return;
   }
   for (const auto& observation : observations) {
@@ -522,54 +532,54 @@ void ControllerPrintService::PrintHostObservations(
     const auto cpu_telemetry = runtime_support_service_.ParseCpuTelemetry(observation);
     const auto age_seconds = runtime_support_service_.HeartbeatAgeSeconds(observation.heartbeat_at);
 
-    std::cout << "  - node=" << observation.node_name
-              << " plane=" << (observation.plane_name.empty() ? "(none)" : observation.plane_name)
-              << " status=" << naim::ToString(observation.status);
+    out << "  - node=" << observation.node_name
+        << " plane=" << (observation.plane_name.empty() ? "(none)" : observation.plane_name)
+        << " status=" << naim::ToString(observation.status);
     if (observation.applied_generation.has_value()) {
-      std::cout << " applied_generation=" << *observation.applied_generation;
+      out << " applied_generation=" << *observation.applied_generation;
     }
     if (observation.last_assignment_id.has_value()) {
-      std::cout << " last_assignment_id=" << *observation.last_assignment_id;
+      out << " last_assignment_id=" << *observation.last_assignment_id;
     }
-    std::cout << " disks=" << disk_count
-              << " instances=" << instance_count
-              << " heartbeat_at="
-              << FormatDisplayTimestamp(observation.heartbeat_at);
+    out << " disks=" << disk_count
+        << " instances=" << instance_count
+        << " heartbeat_at="
+        << FormatDisplayTimestamp(observation.heartbeat_at);
     if (age_seconds.has_value()) {
-      std::cout << " age_seconds=" << *age_seconds
-                << " health="
-                << runtime_support_service_.HealthFromAge(age_seconds, stale_after_seconds);
+      out << " age_seconds=" << *age_seconds
+          << " health="
+          << runtime_support_service_.HealthFromAge(age_seconds, stale_after_seconds);
     }
     if (runtime_status.has_value()) {
-      std::cout << " runtime_backend="
-                << (runtime_status->runtime_backend.empty()
+      out << " runtime_backend="
+          << (runtime_status->runtime_backend.empty()
                         ? "(empty)"
                         : runtime_status->runtime_backend)
-                << " runtime_phase="
-                << (runtime_status->runtime_phase.empty()
+          << " runtime_phase="
+          << (runtime_status->runtime_phase.empty()
                         ? "(empty)"
                         : runtime_status->runtime_phase)
-                << " runtime_launch_ready="
-                << (runtime_status->launch_ready ? "yes" : "no")
-                << " runtime_model="
-                << (runtime_status->active_model_id.empty()
+          << " runtime_launch_ready="
+          << (runtime_status->launch_ready ? "yes" : "no")
+          << " runtime_model="
+          << (runtime_status->active_model_id.empty()
                         ? "(empty)"
                         : runtime_status->active_model_id)
-                << " gateway="
-                << (runtime_status->gateway_listen.empty()
+          << " gateway="
+          << (runtime_status->gateway_listen.empty()
                         ? "(empty)"
                         : runtime_status->gateway_listen);
     }
     if (gpu_telemetry.has_value()) {
-      std::cout << " telemetry_source="
-                << (gpu_telemetry->source.empty() ? "(empty)" : gpu_telemetry->source)
-                << " telemetry_degraded=" << (gpu_telemetry->degraded ? "yes" : "no")
-                << " gpu_devices=" << gpu_telemetry->devices.size();
+      out << " telemetry_source="
+          << (gpu_telemetry->source.empty() ? "(empty)" : gpu_telemetry->source)
+          << " telemetry_degraded=" << (gpu_telemetry->degraded ? "yes" : "no")
+          << " gpu_devices=" << gpu_telemetry->devices.size();
     }
     if (disk_telemetry.has_value()) {
-      std::cout << " disk_telemetry_source="
-                << (disk_telemetry->source.empty() ? "(empty)" : disk_telemetry->source)
-                << " disk_count=" << disk_telemetry->items.size();
+      out << " disk_telemetry_source="
+          << (disk_telemetry->source.empty() ? "(empty)" : disk_telemetry->source)
+          << " disk_count=" << disk_telemetry->items.size();
       std::uint64_t total_read_bytes = 0;
       std::uint64_t total_write_bytes = 0;
       int total_fault_count = 0;
@@ -580,154 +590,155 @@ void ControllerPrintService::PrintHostObservations(
         total_fault_count += disk.fault_count;
         total_warning_count += disk.warning_count;
       }
-      std::cout << " disk_read_bytes=" << total_read_bytes
-                << " disk_write_bytes=" << total_write_bytes
-                << " disk_faults=" << total_fault_count
-                << " disk_warnings=" << total_warning_count;
+      out << " disk_read_bytes=" << total_read_bytes
+          << " disk_write_bytes=" << total_write_bytes
+          << " disk_faults=" << total_fault_count
+          << " disk_warnings=" << total_warning_count;
     }
     if (network_telemetry.has_value()) {
-      std::cout << " network_telemetry_source="
-                << (network_telemetry->source.empty() ? "(empty)" : network_telemetry->source)
-                << " net_ifaces=" << network_telemetry->interfaces.size();
+      out << " network_telemetry_source="
+          << (network_telemetry->source.empty() ? "(empty)" : network_telemetry->source)
+          << " net_ifaces=" << network_telemetry->interfaces.size();
     }
     if (cpu_telemetry.has_value()) {
-      std::cout << " cpu_telemetry_source="
-                << (cpu_telemetry->source.empty() ? "(empty)" : cpu_telemetry->source)
-                << " cpu_utilization_pct=" << static_cast<int>(cpu_telemetry->utilization_pct)
-                << " cpu_cores=" << cpu_telemetry->core_count;
+      out << " cpu_telemetry_source="
+          << (cpu_telemetry->source.empty() ? "(empty)" : cpu_telemetry->source)
+          << " cpu_utilization_pct=" << static_cast<int>(cpu_telemetry->utilization_pct)
+          << " cpu_cores=" << cpu_telemetry->core_count;
     }
     if (!instance_statuses.empty()) {
-      std::cout << " instance_runtimes=" << instance_statuses.size();
+      out << " instance_runtimes=" << instance_statuses.size();
     }
-    std::cout << "\n";
+    out << "\n";
     if (!observation.status_message.empty()) {
-      std::cout << "    message=" << observation.status_message << "\n";
+      out << "    message=" << observation.status_message << "\n";
     }
     if (runtime_status.has_value()) {
-      std::cout << "    runtime aliases=";
+      out << "    runtime aliases=";
       if (runtime_status->aliases.empty()) {
-        std::cout << "(empty)";
+        out << "(empty)";
       } else {
         for (std::size_t index = 0; index < runtime_status->aliases.size(); ++index) {
           if (index > 0) {
-            std::cout << ",";
+            out << ",";
           }
-          std::cout << runtime_status->aliases[index];
+          out << runtime_status->aliases[index];
         }
       }
-      std::cout << " runtime_profile="
-                << (runtime_status->active_runtime_profile.empty()
+      out << " runtime_profile="
+          << (runtime_status->active_runtime_profile.empty()
                         ? "(empty)"
                         : runtime_status->active_runtime_profile)
-                << " inference_ready=" << (runtime_status->inference_ready ? "yes" : "no")
-                << " gateway_ready=" << (runtime_status->gateway_ready ? "yes" : "no")
-                << "\n";
+          << " inference_ready=" << (runtime_status->inference_ready ? "yes" : "no")
+          << " gateway_ready=" << (runtime_status->gateway_ready ? "yes" : "no")
+          << "\n";
     }
     if (gpu_telemetry.has_value()) {
       for (const auto& device : gpu_telemetry->devices) {
-        std::cout << "    gpu device=" << device.gpu_device
-                  << " used_vram_mb=" << device.used_vram_mb
-                  << "/" << device.total_vram_mb
-                  << " free_vram_mb=" << device.free_vram_mb
-                  << " util_pct=" << device.gpu_utilization_pct;
+        out << "    gpu device=" << device.gpu_device
+            << " used_vram_mb=" << device.used_vram_mb
+            << "/" << device.total_vram_mb
+            << " free_vram_mb=" << device.free_vram_mb
+            << " util_pct=" << device.gpu_utilization_pct;
         if (!device.processes.empty()) {
-          std::cout << " processes=";
+          out << " processes=";
           for (std::size_t index = 0; index < device.processes.size(); ++index) {
             if (index > 0) {
-              std::cout << ",";
+              out << ",";
             }
-            std::cout << device.processes[index].instance_name
-                      << ":" << device.processes[index].pid
-                      << ":" << device.processes[index].used_vram_mb << "MB";
+            out << device.processes[index].instance_name
+                << ":" << device.processes[index].pid
+                << ":" << device.processes[index].used_vram_mb << "MB";
           }
         }
-        std::cout << "\n";
+        out << "\n";
       }
     }
     if (disk_telemetry.has_value()) {
       for (const auto& disk : disk_telemetry->items) {
-        std::cout << "    disk name=" << disk.disk_name
-                  << " phase="
-                  << (disk.runtime_state.empty() ? "(empty)" : disk.runtime_state)
-                  << " mounted=" << (disk.mounted ? "yes" : "no")
-                  << " health=" << (disk.health.empty() ? "(empty)" : disk.health)
-                  << " used_bytes=" << disk.used_bytes
-                  << " free_bytes=" << disk.free_bytes
-                  << " read_bytes=" << disk.read_bytes
-                  << " write_bytes=" << disk.write_bytes
-                  << " read_ios=" << disk.read_ios
-                  << " write_ios=" << disk.write_ios
-                  << " io_time_ms=" << disk.io_time_ms
-                  << " io_in_progress=" << disk.io_in_progress
-                  << " fault_count=" << disk.fault_count
-                  << " warning_count=" << disk.warning_count
-                  << " perf_counters=" << (disk.perf_counters_available ? "yes" : "no")
-                  << " io_error_counters="
-                  << (disk.io_error_counters_available ? "yes" : "no")
-                  << " read_only=" << (disk.read_only ? "yes" : "no");
+        out << "    disk name=" << disk.disk_name
+            << " phase="
+            << (disk.runtime_state.empty() ? "(empty)" : disk.runtime_state)
+            << " mounted=" << (disk.mounted ? "yes" : "no")
+            << " health=" << (disk.health.empty() ? "(empty)" : disk.health)
+            << " used_bytes=" << disk.used_bytes
+            << " free_bytes=" << disk.free_bytes
+            << " read_bytes=" << disk.read_bytes
+            << " write_bytes=" << disk.write_bytes
+            << " read_ios=" << disk.read_ios
+            << " write_ios=" << disk.write_ios
+            << " io_time_ms=" << disk.io_time_ms
+            << " io_in_progress=" << disk.io_in_progress
+            << " fault_count=" << disk.fault_count
+            << " warning_count=" << disk.warning_count
+            << " perf_counters=" << (disk.perf_counters_available ? "yes" : "no")
+            << " io_error_counters="
+            << (disk.io_error_counters_available ? "yes" : "no")
+            << " read_only=" << (disk.read_only ? "yes" : "no");
         if (!disk.mount_point.empty()) {
-          std::cout << " mount_point=" << disk.mount_point;
+          out << " mount_point=" << disk.mount_point;
         }
         if (!disk.mount_source.empty()) {
-          std::cout << " mount_source=" << disk.mount_source;
+          out << " mount_source=" << disk.mount_source;
         }
         if (!disk.filesystem_type.empty()) {
-          std::cout << " filesystem=" << disk.filesystem_type;
+          out << " filesystem=" << disk.filesystem_type;
         }
         if (!disk.fault_reasons.empty()) {
-          std::cout << " faults=";
+          out << " faults=";
           for (std::size_t index = 0; index < disk.fault_reasons.size(); ++index) {
             if (index > 0) {
-              std::cout << ",";
+              out << ",";
             }
-            std::cout << disk.fault_reasons[index];
+            out << disk.fault_reasons[index];
           }
         }
-        std::cout << "\n";
+        out << "\n";
       }
     }
     if (network_telemetry.has_value()) {
       for (const auto& interface : network_telemetry->interfaces) {
-        std::cout << "    net iface=" << interface.interface_name
-                  << " oper_state="
-                  << (interface.oper_state.empty() ? "(empty)" : interface.oper_state)
-                  << " link_state="
-                  << (interface.link_state.empty() ? "(empty)" : interface.link_state)
-                  << " rx_bytes=" << interface.rx_bytes
-                  << " tx_bytes=" << interface.tx_bytes
-                  << " loopback=" << (interface.loopback ? "yes" : "no")
-                  << "\n";
+        out << "    net iface=" << interface.interface_name
+            << " oper_state="
+            << (interface.oper_state.empty() ? "(empty)" : interface.oper_state)
+            << " link_state="
+            << (interface.link_state.empty() ? "(empty)" : interface.link_state)
+            << " rx_bytes=" << interface.rx_bytes
+            << " tx_bytes=" << interface.tx_bytes
+            << " loopback=" << (interface.loopback ? "yes" : "no")
+            << "\n";
       }
     }
     if (cpu_telemetry.has_value()) {
-      std::cout << "    cpu loadavg="
-                << cpu_telemetry->loadavg_1m << ","
-                << cpu_telemetry->loadavg_5m << ","
-                << cpu_telemetry->loadavg_15m
-                << " mem_used_bytes=" << cpu_telemetry->used_memory_bytes
-                << " mem_total_bytes=" << cpu_telemetry->total_memory_bytes
-                << " degraded=" << (cpu_telemetry->degraded ? "yes" : "no")
-                << "\n";
+      out << "    cpu loadavg="
+          << cpu_telemetry->loadavg_1m << ","
+          << cpu_telemetry->loadavg_5m << ","
+          << cpu_telemetry->loadavg_15m
+          << " mem_used_bytes=" << cpu_telemetry->used_memory_bytes
+          << " mem_total_bytes=" << cpu_telemetry->total_memory_bytes
+          << " degraded=" << (cpu_telemetry->degraded ? "yes" : "no")
+          << "\n";
     }
     if (!instance_statuses.empty()) {
       for (const auto& instance_status : instance_statuses) {
-        std::cout << "    instance name=" << instance_status.instance_name
-                  << " role=" << instance_status.instance_role
-                  << " phase=" << instance_status.runtime_phase
-                  << " ready=" << (instance_status.ready ? "yes" : "no")
-                  << " pid=" << instance_status.runtime_pid
-                  << " gpu="
-                  << (instance_status.gpu_device.empty() ? "(empty)" : instance_status.gpu_device);
+        out << "    instance name=" << instance_status.instance_name
+            << " role=" << instance_status.instance_role
+            << " phase=" << instance_status.runtime_phase
+            << " ready=" << (instance_status.ready ? "yes" : "no")
+            << " pid=" << instance_status.runtime_pid
+            << " gpu="
+            << (instance_status.gpu_device.empty() ? "(empty)" : instance_status.gpu_device);
         if (!instance_status.model_path.empty()) {
-          std::cout << " model_path=" << instance_status.model_path;
+          out << " model_path=" << instance_status.model_path;
         }
-        std::cout << "\n";
+        out << "\n";
       }
     }
   }
 }
 
 void ControllerPrintService::PrintHostHealth(
+    std::ostream& out,
     const std::optional<naim::DesiredState>& desired_state,
     const std::vector<naim::HostObservation>& observations,
     const std::vector<naim::NodeAvailabilityOverride>& availability_overrides,
@@ -759,9 +770,9 @@ void ControllerPrintService::PrintHostHealth(
     }
   }
 
-  std::cout << "host-health:\n";
+  out << "host-health:\n";
   if (nodes.empty()) {
-    std::cout << "  (empty)\n";
+    out << "  (empty)\n";
     return;
   }
 
@@ -771,12 +782,12 @@ void ControllerPrintService::PrintHostHealth(
   for (const auto& current_node_name : nodes) {
     const auto observation_it = observation_by_node.find(current_node_name);
     if (observation_it == observation_by_node.end()) {
-      std::cout << "  - node=" << current_node_name
-                << " availability="
-                << naim::ToString(
+      out << "  - node=" << current_node_name
+          << " availability="
+          << naim::ToString(
                        runtime_support_service_.ResolveNodeAvailability(
                            availability_override_map, current_node_name))
-                << " health=unknown status=(none)\n";
+          << " health=unknown status=(none)\n";
       ++unknown_count;
       continue;
     }
@@ -797,85 +808,86 @@ void ControllerPrintService::PrintHostHealth(
       ++unknown_count;
     }
 
-    std::cout << "  - node=" << current_node_name
-              << " availability="
-              << naim::ToString(
+    out << "  - node=" << current_node_name
+        << " availability="
+        << naim::ToString(
                      runtime_support_service_.ResolveNodeAvailability(
                          availability_override_map, current_node_name))
-              << " health=" << health
-              << " status=" << naim::ToString(observation_it->second.status);
+        << " health=" << health
+        << " status=" << naim::ToString(observation_it->second.status);
     if (observation_it->second.applied_generation.has_value()) {
-      std::cout << " applied_generation=" << *observation_it->second.applied_generation;
+      out << " applied_generation=" << *observation_it->second.applied_generation;
     }
     if (age_seconds.has_value()) {
-      std::cout << " age_seconds=" << *age_seconds;
+      out << " age_seconds=" << *age_seconds;
     }
     if (observation_it->second.last_assignment_id.has_value()) {
-      std::cout << " last_assignment_id=" << *observation_it->second.last_assignment_id;
+      out << " last_assignment_id=" << *observation_it->second.last_assignment_id;
     }
     if (runtime_status.has_value()) {
-      std::cout << " runtime_backend="
-                << (runtime_status->runtime_backend.empty()
+      out << " runtime_backend="
+          << (runtime_status->runtime_backend.empty()
                         ? "(empty)"
                         : runtime_status->runtime_backend)
-                << " runtime_phase="
-                << (runtime_status->runtime_phase.empty()
+          << " runtime_phase="
+          << (runtime_status->runtime_phase.empty()
                         ? "(empty)"
                         : runtime_status->runtime_phase)
-                << " runtime_launch_ready="
-                << (runtime_status->launch_ready ? "yes" : "no")
-                << " runtime_model="
-                << (runtime_status->active_model_id.empty()
+          << " runtime_launch_ready="
+          << (runtime_status->launch_ready ? "yes" : "no")
+          << " runtime_model="
+          << (runtime_status->active_model_id.empty()
                         ? "(empty)"
                         : runtime_status->active_model_id);
     }
     if (gpu_telemetry.has_value()) {
-      std::cout << " telemetry="
-                << (gpu_telemetry->degraded ? "degraded" : "ok")
-                << ":" << (gpu_telemetry->source.empty() ? "unknown" : gpu_telemetry->source);
+      out << " telemetry="
+          << (gpu_telemetry->degraded ? "degraded" : "ok")
+          << ":" << (gpu_telemetry->source.empty() ? "unknown" : gpu_telemetry->source);
     }
-    std::cout << "\n";
+    out << "\n";
     if (!observation_it->second.status_message.empty()) {
-      std::cout << "    message=" << observation_it->second.status_message << "\n";
+      out << "    message=" << observation_it->second.status_message << "\n";
     }
   }
 
-  std::cout << "summary: online=" << online_count
-            << " stale=" << stale_count
-            << " unknown=" << unknown_count << "\n";
+  out << "summary: online=" << online_count
+      << " stale=" << stale_count
+      << " unknown=" << unknown_count << "\n";
 }
 
 void ControllerPrintService::PrintEvents(
+    std::ostream& out,
     const std::vector<naim::EventRecord>& events) const {
-  std::cout << "events:\n";
+  out << "events:\n";
   if (events.empty()) {
-    std::cout << "  (empty)\n";
+    out << "  (empty)\n";
     return;
   }
   for (const auto& event : events) {
-    std::cout << "  - id=" << event.id
-              << " category=" << event.category
-              << " type=" << event.event_type
-              << " severity=" << event.severity;
+    out << "  - id=" << event.id
+        << " category=" << event.category
+        << " type=" << event.event_type
+        << " severity=" << event.severity;
     if (!event.plane_name.empty()) {
-      std::cout << " plane=" << event.plane_name;
+      out << " plane=" << event.plane_name;
     }
     if (!event.node_name.empty()) {
-      std::cout << " node=" << event.node_name;
+      out << " node=" << event.node_name;
     }
     if (!event.worker_name.empty()) {
-      std::cout << " worker=" << event.worker_name;
+      out << " worker=" << event.worker_name;
     }
     if (event.assignment_id.has_value()) {
-      std::cout << " assignment_id=" << *event.assignment_id;
+      out << " assignment_id=" << *event.assignment_id;
     }
     if (event.rollout_action_id.has_value()) {
-      std::cout << " rollout_action_id=" << *event.rollout_action_id;
+      out << " rollout_action_id=" << *event.rollout_action_id;
     }
-    std::cout << " at=" << FormatDisplayTimestamp(event.created_at)
-              << " message="
-              << (event.message.empty() ? "(empty)" : event.message)
-              << "\n";
+    out << " at=" << FormatDisplayTimestamp(event.created_at)
+        << " message="
+        << (event.message.empty() ? "(empty)" : event.message)
+        << "\n";
   }
 }
 

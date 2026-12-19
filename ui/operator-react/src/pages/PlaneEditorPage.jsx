@@ -5,8 +5,9 @@ import { useOperator } from "../app/OperatorContext.jsx";
 import { toRequestJson } from "../planeEditor/formPatch.js";
 import { PlaneForm } from "../planeEditor/PlaneForm.jsx";
 import { changePlane } from "../planeEditor/planeDialog.js";
+import { modelTemplate } from "../planeEditor/modelTemplate.js";
 import { formSchema, messagePath, pathTitle, schemaErrors } from "../planeEditor/planeSchema.js";
-import { applyLibraryModel, planeHints, valueAt } from "../planeEditor/planeState.js";
+import { valueAt, withPlaneModel } from "../planeEditor/planeState.js";
 import { PLANE_EDITOR_STEPS, stepOfSection } from "../planeEditor/presentation.js";
 
 function stepIndex(step) {
@@ -62,13 +63,14 @@ export function PlaneEditor({
   onStepChange,
   onClose,
   onSave,
+  initialModel = "",
   modelLibraryItems = [],
   hostdHosts = [],
   skillsFactoryItems = [],
   skillsFactoryGroups = [],
   userStorageItems = [],
 }) {
-  const { mode, planeName, planeState, schemaMissing, serverErrors, showValidation, state, storedState, templates } = dialog;
+  const { mode, planeName, planeState, schemaMissing, serverErrors, warnings, showValidation, state, storedState, templates } = dialog;
   const { schema } = dialog;
   const showForm = Boolean(schema && state);
   const fieldSchema = useMemo(() => schema && formSchema(schema), [schema]);
@@ -87,7 +89,7 @@ export function PlaneEditor({
           .map((pointer) => pointer.split("/").slice(1))
           .filter((path) => valueAt(state, path) === undefined && !errors.some((error) => error.path?.join() === path.join()))
           .map((path) => `${pathTitle(path)} has no value.`),
-        ...planeHints(state),
+        ...warnings.map(({ message }) => message),
       ]
     : [];
   const stepsWithErrors = new Set(errors.filter(({ path }) => path?.length > 0).map(({ path }) => stepOfSection(path[0])));
@@ -101,6 +103,38 @@ export function PlaneEditor({
     });
     return () => cancelAnimationFrame(frame);
   }, [target, step]);
+
+  // The controller knows how a plane uses a model. An older answer, or an
+  // answer after the end of the editor, has no effect.
+  const modelRequests = useRef({});
+  async function chooseModel(parameter, model, place, field = parameter) {
+    const request = {};
+    modelRequests.current[field] = request;
+    // A save must not go before the answer.
+    setDialog((current) => ({ ...current, busy: true }));
+    let change;
+    try {
+      const template = await modelTemplate(parameter, model);
+      change = (current) =>
+        changePlane(current, (plane) => place(plane, template, current.templates.llm.desired_state_v2));
+    } catch (error) {
+      change = (current) => ({ ...current, error: error.message || String(error) });
+    }
+    if (modelRequests.current[field] === request) {
+      delete modelRequests.current[field];
+      const busy = Object.keys(modelRequests.current).length > 0;
+      setDialog((current) => ({ ...change(current), busy }));
+    }
+  }
+  useEffect(() => {
+    if (initialModel && showForm) {
+      chooseModel("model", initialModel, withPlaneModel);
+    }
+    return () => {
+      modelRequests.current = {};
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialModel, showForm]);
 
   const index = stepIndex(step);
   const title = mode === "new" ? "New plane" : `Edit plane ${planeName}`;
@@ -191,6 +225,7 @@ export function PlaneEditor({
           errors={errors}
           onChange={(change) => setDialog((current) => changePlane(current, change))}
           context={{
+            chooseModel,
             hosts: hostdHosts,
             library: modelLibraryItems,
             skills: skillsFactoryItems,
@@ -264,26 +299,13 @@ export function PlaneEditorPage() {
   const mode = planeName ? "edit" : "new";
   const requestedStep = searchParams.get("step");
   const step = PLANE_EDITOR_STEPS.some(([key]) => key === requestedStep) ? requestedStep : "basics";
-  const modelPath = searchParams.get("model") || "";
   const loaded = planeDialog.open && planeDialog.mode === mode && planeDialog.planeName === planeName;
-  const appliedModelRef = useRef("");
 
   useEffect(() => {
     loadPlaneEditor(mode, planeName);
     return () => setPlaneDialog(EMPTY_PLANE_DIALOG);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, planeName]);
-
-  useEffect(() => {
-    if (!loaded || !planeDialog.state || !modelPath || appliedModelRef.current === modelPath) {
-      return;
-    }
-    const item = (modelLibrary.items || []).find((candidate) => candidate.path === modelPath);
-    if (item) {
-      appliedModelRef.current = modelPath;
-      setPlaneDialog((dialog) => changePlane(dialog, (state) => applyLibraryModel(state, item)));
-    }
-  }, [loaded, planeDialog.state, modelPath, modelLibrary.items, setPlaneDialog]);
 
   if (!loaded) {
     return (
@@ -311,6 +333,7 @@ export function PlaneEditorPage() {
       }}
       onClose={closePlaneEditor}
       onSave={savePlaneDialog}
+      initialModel={searchParams.get("model") || ""}
       modelLibraryItems={modelLibrary.items || []}
       hostdHosts={planeNodeOptions}
       skillsFactoryItems={skillsFactory.items || []}

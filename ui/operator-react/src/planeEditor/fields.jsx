@@ -4,11 +4,11 @@ import { KnowledgeBaseSelectorModal } from "../KnowledgeBaseSelectorModal.jsx";
 import { buildSkillsFactoryGroupTree, collectGroupSkillIds, collectSkillsFactoryTreePaths, filterPlaneSelectableSkills, formatSkillGroupPath, skillAvailability, skillPlaneNames } from "../skillsFactory.js";
 import { PROGRAM_BINDING_EFFECTS } from "../app/planeView.js";
 import { FieldHint, InfoLabel, ModelLibraryPicker } from "./controls.jsx";
-import { chooseDefaultPlaneNode, filterUserStorageItems, isTtsModelLibraryItem, isWhisperModelLibraryItem, parseEnvText, renderEnvText } from "./formHelpers.js";
+import { chooseDefaultPlaneNode, filterUserStorageItems, parseEnvText, renderEnvText } from "./formHelpers.js";
 import { PlaneModels } from "./PlaneModels.jsx";
 import { isPlainObject } from "./formPatch.js";
 import { errorMessages } from "./planeSchema.js";
-import { addApplication, applyLibraryModel, applyVoiceModel } from "./planeState.js";
+import { addApplication, withPlaneModel, withVoiceModel } from "./planeState.js";
 import { useDraft } from "./widgets.jsx";
 
 // The controls that need data of the fleet or of other pages.
@@ -317,7 +317,7 @@ function Effects({ schema, formData, fieldPathId, onChange }) {
 export const fields = { Effects, Environment, JsonObject, Users, FactorySkills, KnowledgeRecords, PlaneModels };
 
 function PlaneModelPicker({ context }) {
-  const { library, plane, update } = context;
+  const { chooseModel, library, plane } = context;
   if (!["library", "local"].includes(plane.model?.source?.type)) {
     return null;
   }
@@ -325,7 +325,7 @@ function PlaneModelPicker({ context }) {
     <LibraryModels
       items={library}
       path={plane.model?.source?.path}
-      onSelect={(item) => update((current) => applyLibraryModel(current, item))}
+      onSelect={(item) => chooseModel("model", item.path, withPlaneModel)}
       title="Model Library"
       info="Select a model. The form then sets its source and how the node gets its files."
     />
@@ -341,14 +341,15 @@ function LibraryModels({ items, path, onSelect, title, info }) {
   );
 }
 
-function voicePicker(feature, matches, title) {
+function voicePicker(feature, title) {
   return function VoiceModelPicker({ context }) {
-    const { library, plane, update } = context;
+    const { chooseModel, library, plane } = context;
     return (
       <LibraryModels
-        items={library.filter(matches)}
+        items={library.filter((item) => item.voice_service === feature)}
         path={plane.features?.[feature]?.model?.source?.path}
-        onSelect={(item) => update((current) => applyVoiceModel(current, feature, item))}
+        onSelect={(item) => chooseModel(`${feature}_model`, item.path, (current, template) =>
+          withVoiceModel(current, feature, template))}
         title={title}
         info="Select a model. The form then sets its source, its path in the container and a part of the GPU."
       />
@@ -397,6 +398,6 @@ export const sectionTools = {
   model: PlaneModelPicker,
   placement: PlacementTools,
   app: AddApplication,
-  "features.voice_listener.model": voicePicker("voice_listener", isWhisperModelLibraryItem, "Whisper Model Library"),
-  "features.voice_maker.model": voicePicker("voice_maker", isTtsModelLibraryItem, "TTS Model Library"),
+  "features.voice_listener.model": voicePicker("voice_listener", "Whisper Model Library"),
+  "features.voice_maker.model": voicePicker("voice_maker", "TTS Model Library"),
 };

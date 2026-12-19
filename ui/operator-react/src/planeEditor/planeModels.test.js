@@ -1,25 +1,25 @@
 import { describe, expect, it } from "vitest";
 import {
-  applyLibraryModelToPlaneModel,
   assignProfileModel,
   newPlaneModelEntry,
   planeModelFields,
   planeModelNames,
   updatePlaneModelEntry,
+  withAdditionalModel,
 } from "./planeModels.js";
 
-const libraryItem = {
-  name: "Inkling-2-Mini-Uncensored",
-  model_id: "OpenUncensored/Inkling-2-Mini-Uncensored",
-  path: "/mnt/demo-volume/naim/storage/model-directory/OpenUncensored/Inkling-2-Mini-Uncensored",
+const template = {
+  models: [{ name: "model-1", model: { source: { type: "library", path: "/models/inkling" }, served_model_name: "inkling" } }],
 };
 
 function plannerEntry() {
   let entry = newPlaneModelEntry({ worker: { gpu_device: "0" } });
-  entry = applyLibraryModelToPlaneModel(entry, libraryItem);
+  entry = withAdditionalModel(entry, template);
+  expect(entry).toMatchObject({ worker: { gpu_device: "0" }, model: { served_model_name: "inkling" } });
   entry = updatePlaneModelEntry(entry, "name", "planner");
   entry = updatePlaneModelEntry(entry, "servedModelName", "sampleapp-planner");
   entry = updatePlaneModelEntry(entry, "gpuMemoryUtilization", "0.42");
+  entry = withAdditionalModel(entry, template);
   return entry;
 }
 
@@ -30,7 +30,7 @@ describe("plane models", () => {
     expect(entry.placement).toBeUndefined();
     expect(entry.resources.worker).toEqual({ share_mode: "shared", gpu_fraction: 0.45 });
     expect(entry.runtime).toEqual({ gpu_memory_utilization: 0.42 });
-    expect(entry.model.source.path).toBe(libraryItem.path);
+    expect(entry.model.source.path).toBe("/models/inkling");
     expect(planeModelFields(entry)).toMatchObject({
       name: "planner",
       servedModelName: "sampleapp-planner",

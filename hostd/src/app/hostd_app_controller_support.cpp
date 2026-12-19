@@ -4,6 +4,9 @@
 
 namespace naim::hostd {
 
+HostdAppControllerSupport::HostdAppControllerSupport(const std::string_view program)
+    : program_(program) {}
+
 std::string HostdAppControllerSupport::Trim(const std::string& value) const {
   return controller_transport_support::Trim(value);
 }
@@ -29,7 +32,9 @@ naim::HostAssignment HostdAppControllerSupport::ParseAssignmentPayload(
 
 nlohmann::json HostdAppControllerSupport::BuildHostObservationPayload(
     const naim::HostObservation& observation) const {
-  return controller_transport_support::BuildHostObservationPayload(observation);
+  auto payload = controller_transport_support::BuildHostObservationPayload(observation);
+  payload["program"] = program_;
+  return payload;
 }
 
 nlohmann::json HostdAppControllerSupport::BuildHostTelemetryPayload(

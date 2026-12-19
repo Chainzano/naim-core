@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "naim/control/plane/plane_state_lock.h"
+#include "naim/control/plane/plane_warnings.h"
 #include "naim/control/skills/plane_skills_target_resolver.h"
 #include "naim/state/desired_state_v2_model_members.h"
 #include "naim/state/desired_state_v2_renderer.h"
@@ -70,23 +71,26 @@ ControllerActionResult PlaneMutationService::ExecuteUpsertPlaneStateAction(
     const std::string& desired_state_json,
     const std::string& artifacts_root,
     const std::optional<std::string>& expected_plane_name,
-    const std::string& source_label) const {
+    const std::string& source_label,
+    std::optional<int> expected_generation) const {
   const auto update = ReadPlaneState(desired_state_json, expected_plane_name, source_label);
-  // Wait before the action starts: an action captures std::cout of the process.
   const PlaneStateLock lock(db_path, update.state.plane_name);
   return RunControllerActionResult(
       "upsert-plane-state",
-      [&]() {
+      [&](std::ostream& out) {
         const auto& [desired_state, desired_state_v2] = update;
         const int result = deps_.apply_desired_state(
+            out,
             db_path,
             desired_state,
             artifacts_root,
-            source_label);
+            source_label,
+            expected_generation);
         if (result != 0) {
           return result;
         }
         const int members_result = ApplyModelMembers(
+            out,
             db_path,
             desired_state_v2,
             artifacts_root,
@@ -107,13 +111,40 @@ void PlaneMutationService::CheckPlaneState(
     const std::string& artifacts_root,
     const std::optional<std::string>& expected_plane_name,
     const std::string& source_label) const {
-  const auto update = ReadPlaneState(desired_state_json, expected_plane_name, source_label);
+  CheckPlaneState(db_path, ReadPlaneState(desired_state_json, expected_plane_name, source_label),
+                  artifacts_root);
+}
+
+void PlaneMutationService::CheckPlaneState(const std::string& db_path,
+                                           const PlaneStateUpdate& update,
+                                           const std::string& artifacts_root) const {
   deps_.check_desired_state(db_path, update.state, artifacts_root);
   for (const auto& member : ModelMembers(update.state_v2)) {
     if (!IsStored(db_path, member)) {
       deps_.check_desired_state(db_path, member, artifacts_root);
     }
   }
+}
+
+nlohmann::json PlaneMutationService::ValidatePlaneState(
+    const std::string& db_path,
+    const std::string& desired_state_json,
+    const std::string& artifacts_root,
+    const std::optional<std::string>& expected_plane_name,
+    const std::string& source_label) const {
+  auto errors = nlohmann::json::array();
+  auto warnings = nlohmann::json::array();
+  try {
+    const auto update = ReadPlaneState(desired_state_json, expected_plane_name, source_label);
+    ControllerStore store(db_path);
+    store.Initialize();
+    warnings = PlaneWarnings::Of(
+        store.LoadDesiredState(update.state.plane_name), update.state, update.state_v2);
+    CheckPlaneState(db_path, update, artifacts_root);
+  } catch (const std::exception& error) {
+    errors.push_back(error.what());
+  }
+  return {{"valid", errors.empty()}, {"errors", errors}, {"warnings", warnings}};
 }
 
 PlaneMutationService::PlaneStateUpdate PlaneMutationService::ReadPlaneState(
@@ -160,7 +191,8 @@ bool PlaneMutationService::IsStored(const std::string& db_path,
              nlohmann::json::parse(naim::SerializeDesiredStateV2Json(desired_state));
 }
 
-int PlaneMutationService::ApplyModelMembers(const std::string& db_path,
+int PlaneMutationService::ApplyModelMembers(std::ostream& out,
+                                            const std::string& db_path,
                                             const nlohmann::json& parent_v2,
                                             const std::string& artifacts_root,
                                             const std::string& source_label) const {
@@ -173,7 +205,8 @@ int PlaneMutationService::ApplyModelMembers(const std::string& db_path,
     if (IsStored(db_path, member)) {
       continue;
     }
-    const int result = deps_.apply_desired_state(db_path, member, artifacts_root, source_label);
+    const int result = deps_.apply_desired_state(
+        out, db_path, member, artifacts_root, source_label, std::nullopt);
     if (result != 0) {
       return result;
     }
@@ -191,7 +224,7 @@ int PlaneMutationService::ApplyModelMembers(const std::string& db_path,
   if (!removed.empty()) {
     const PlaneService plane_service = deps_.make_plane_service(db_path);
     for (const auto& member : removed) {
-      const int result = plane_service.DeletePlane(member);
+      const int result = plane_service.DeletePlane(out, member);
       if (result != 0) {
         return result;
       }
@@ -215,7 +248,7 @@ ControllerActionResult PlaneMutationService::ExecuteStartPlaneAction(
   PlaneService plane_service = deps_.make_plane_service(db_path);
   return RunControllerActionResult(
       "start-plane",
-      [&]() { return plane_service.StartPlane(plane_name); });
+      [&](std::ostream& out) { return plane_service.StartPlane(out, plane_name); });
 }
 
 ControllerActionResult PlaneMutationService::ExecuteStopPlaneAction(
@@ -224,7 +257,7 @@ ControllerActionResult PlaneMutationService::ExecuteStopPlaneAction(
   PlaneService plane_service = deps_.make_plane_service(db_path);
   return RunControllerActionResult(
       "stop-plane",
-      [&]() { return plane_service.StopPlane(plane_name); });
+      [&](std::ostream& out) { return plane_service.StopPlane(out, plane_name); });
 }
 
 ControllerActionResult PlaneMutationService::ExecuteRestartPlaneAction(
@@ -233,7 +266,7 @@ ControllerActionResult PlaneMutationService::ExecuteRestartPlaneAction(
   PlaneService plane_service = deps_.make_plane_service(db_path);
   return RunControllerActionResult(
       "restart-plane",
-      [&]() { return plane_service.RestartPlane(plane_name); });
+      [&](std::ostream& out) { return plane_service.RestartPlane(out, plane_name); });
 }
 
 ControllerActionResult PlaneMutationService::ExecuteDeletePlaneAction(
@@ -242,7 +275,7 @@ ControllerActionResult PlaneMutationService::ExecuteDeletePlaneAction(
   PlaneService plane_service = deps_.make_plane_service(db_path);
   return RunControllerActionResult(
       "delete-plane",
-      [&]() { return plane_service.DeletePlane(plane_name); });
+      [&](std::ostream& out) { return plane_service.DeletePlane(out, plane_name); });
 }
 
 }  // namespace naim::controller

@@ -1,4 +1,3 @@
-import { MODEL_LIBRARY_QUANTIZATION_FILTERS, normalizeModelLibraryItemQuantization } from "../modelLibrary.js";
 import { hostConnected, hostGpuCount, hostName, hostRoles } from "./controls.jsx";
 
 // One NAME=value in each line. A value keeps its spaces.
@@ -22,66 +21,6 @@ export function renderEnvText(env) {
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([key, value]) => `${key}=${value}`)
     .join("\n");
-}
-
-export function normalizeSearchText(value) {
-  return String(value || "").trim().toLowerCase();
-}
-
-export function modelLibraryPaths(item) {
-  if (Array.isArray(item?.paths) && item.paths.length > 0) {
-    return item.paths.map((path) => String(path || "").trim()).filter(Boolean);
-  }
-  return String(item?.path || "").trim() ? [String(item.path).trim()] : [];
-}
-
-export function inferModelFormat(item) {
-  const explicit = String(item?.format || "").trim().toLowerCase();
-  if (explicit) {
-    return explicit;
-  }
-  const paths = modelLibraryPaths(item);
-  return paths.some((path) => path.toLowerCase().endsWith(".gguf")) ? "gguf" : "";
-}
-
-export function inferModelQuantization(item) {
-  const explicit = normalizeModelLibraryItemQuantization(item?.quantization);
-  if (explicit !== "base") {
-    return explicit;
-  }
-  const text = normalizeSearchText([item?.name, item?.model_id, item?.path, ...modelLibraryPaths(item)].join(" "));
-  for (const quantization of MODEL_LIBRARY_QUANTIZATION_FILTERS) {
-    if (quantization === "base") {
-      continue;
-    }
-    if (text.includes(quantization.toLowerCase())) {
-      return quantization;
-    }
-  }
-  return explicit;
-}
-
-export function isWhisperModelLibraryItem(item) {
-  const format = inferModelFormat(item);
-  if (format === "whisper.cpp" || format === "whisper") {
-    return true;
-  }
-  const text = normalizeSearchText([item?.name, item?.model_id, item?.path, ...modelLibraryPaths(item)].join(" "));
-  return text.includes("whisper") || /(^|\/)ggml-[^/]+\.bin$/.test(text);
-}
-
-export function whisperModelMountPath(item) {
-  const name = String(item?.name || item?.path?.split("/").pop() || "model.bin").trim() || "model.bin";
-  return `/models/whisper/${name}`;
-}
-
-export function isTtsModelLibraryItem(item) {
-  const format = inferModelFormat(item);
-  if (["tts/qwen3-tts", "qwen3-tts"].includes(format)) {
-    return true;
-  }
-  const text = normalizeSearchText([item?.name, item?.model_id, item?.path, ...modelLibraryPaths(item)].join(" "));
-  return text.includes("qwen3-tts") || text.includes("text-to-speech");
 }
 
 export function normalizeNodeName(value) {

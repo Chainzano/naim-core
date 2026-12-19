@@ -1,7 +1,5 @@
 #include "naim/control/scheduler/assignment_orchestration_service.h"
 
-#include <iostream>
-
 #include "naim/state/state_json.h"
 
 namespace naim::controller {
@@ -211,6 +209,7 @@ AssignmentOrchestrationService::BuildDrainAssignmentForNode(
 }
 
 int AssignmentOrchestrationService::SetNodeAvailability(
+    std::ostream& out,
     const std::string& db_path,
     const std::string& node_name,
     naim::NodeAvailability availability,
@@ -242,8 +241,9 @@ int AssignmentOrchestrationService::SetNodeAvailability(
       "",
       std::nullopt);
 
-  std::cout << "updated node availability for " << node_name << "\n";
+  out << "updated node availability for " << node_name << "\n";
   controller_print_service_.PrintNodeAvailabilityOverrides(
+      out,
       store.LoadNodeAvailabilityOverrides(node_name));
 
   const auto desired_states = store.LoadDesiredStates();
@@ -275,9 +275,9 @@ int AssignmentOrchestrationService::SetNodeAvailability(
         store.EnqueueHostAssignments(
             drain_assignments,
             "superseded by node drain for availability transition");
-        std::cout << "queued drain assignment for " << node_name
-                  << " planes=" << drain_assignments.size() << "\n";
-        controller_print_service_.PrintHostAssignments(store.LoadHostAssignments(node_name));
+        out << "queued drain assignment for " << node_name
+            << " planes=" << drain_assignments.size() << "\n";
+        controller_print_service_.PrintHostAssignments(out, store.LoadHostAssignments(node_name));
       }
     }
 
@@ -307,11 +307,11 @@ int AssignmentOrchestrationService::SetNodeAvailability(
         store.EnqueueHostAssignments(
             resync_assignments,
             "superseded by node reactivation for availability transition");
-        std::cout << "queued resync assignment for " << node_name
-                  << " planes=" << resync_assignments.size() << "\n";
-        controller_print_service_.PrintHostAssignments(store.LoadHostAssignments(node_name));
+        out << "queued resync assignment for " << node_name
+            << " planes=" << resync_assignments.size() << "\n";
+        controller_print_service_.PrintHostAssignments(out, store.LoadHostAssignments(node_name));
       } else {
-        std::cout << "no resync assignment needed for " << node_name << "\n";
+        out << "no resync assignment needed for " << node_name << "\n";
       }
     }
   }
@@ -319,6 +319,7 @@ int AssignmentOrchestrationService::SetNodeAvailability(
 }
 
 int AssignmentOrchestrationService::RetryHostAssignment(
+    std::ostream& out,
     const std::string& db_path,
     int assignment_id) const {
   naim::ControllerStore store(db_path);
@@ -369,9 +370,9 @@ int AssignmentOrchestrationService::RetryHostAssignment(
       assignment_id);
 
   const auto updated_assignment = store.LoadHostAssignment(assignment_id);
-  std::cout << "requeued host assignment id=" << assignment_id << "\n";
+  out << "requeued host assignment id=" << assignment_id << "\n";
   if (updated_assignment.has_value()) {
-    controller_print_service_.PrintHostAssignments({*updated_assignment});
+    controller_print_service_.PrintHostAssignments(out, {*updated_assignment});
   }
   return 0;
 }
@@ -383,7 +384,9 @@ ControllerActionResult AssignmentOrchestrationService::ExecuteSetNodeAvailabilit
     const std::optional<std::string>& status_message) const {
   return RunControllerActionResult(
       "set-node-availability",
-      [&]() { return SetNodeAvailability(db_path, node_name, availability, status_message); });
+      [&](std::ostream& out) {
+        return SetNodeAvailability(out, db_path, node_name, availability, status_message);
+      });
 }
 
 ControllerActionResult AssignmentOrchestrationService::ExecuteRetryHostAssignmentAction(
@@ -391,7 +394,7 @@ ControllerActionResult AssignmentOrchestrationService::ExecuteRetryHostAssignmen
     int assignment_id) const {
   return RunControllerActionResult(
       "retry-host-assignment",
-      [&]() { return RetryHostAssignment(db_path, assignment_id); });
+      [&](std::ostream& out) { return RetryHostAssignment(out, db_path, assignment_id); });
 }
 
 }  // namespace naim::controller

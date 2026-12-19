@@ -13,6 +13,7 @@ class PlaneOperations final {
 
  private:
   static std::vector<OperationField> DesiredStateFields();
+  static OperationField ExpectedGeneration();
 };
 
 }  // namespace naim::operations

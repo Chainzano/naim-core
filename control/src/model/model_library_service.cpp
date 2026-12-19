@@ -1,10 +1,10 @@
 #include "naim/control/model/model_library_service.h"
 #include "naim/control/infra/controller_time_support.h"
+#include "naim/control/model/library_model.h"
 #include "naim/control/model/model_library_metadata.h"
 #include "naim/control/training/training_artifacts.h"
 
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <cctype>
 #include <cstdlib>
@@ -27,10 +27,12 @@
 #include <unistd.h>
 #endif
 
+#include "naim/control/model/hugging_face_download.h"
 #include "naim/control/model/model_deletion_job.h"
 #include "naim/control/model/model_library_job_kind.h"
 #include "naim/control/model/model_library_node_placement.h"
 #include "naim/control/model/model_library_paths.h"
+#include "naim/control/model/model_quantization.h"
 #include "naim/control/model/model_usage.h"
 #include "naim/control/model/saved_training_models.h"
 #include "naim/core/platform_compat.h"
@@ -44,6 +46,7 @@ using naim::controller::ControllerTimeSupport;
 using naim::controller::ModelDeletionJob;
 using naim::controller::ModelLibraryJobKind;
 using naim::controller::ModelLibraryPaths;
+using naim::controller::ModelQuantization;
 using naim::controller::ModelUsage;
 using naim::controller::ServiceOutcome;
 using naim::controller::ServiceResult;
@@ -53,18 +56,10 @@ namespace {
 
 constexpr std::string_view kJobMetadataPrefix = ".naim-model-job-";
 constexpr std::string_view kJobMetadataSuffix = ".json";
-constexpr std::array<std::string_view, 5> kKnownGgufQuantizations = {
-    "FP16",
-    "Q8_0",
-    "Q5_K_M",
-    "Q4_K_M",
-    "IQ4_NL",
-};
 // A node renews the lease of its work every 10 seconds. A node without a sign
 // of life in this time lost its deletion.
 constexpr long long kLostNodeSeconds = 300;
 constexpr std::string_view kDefaultGgufQuantization = "Q8_0";
-constexpr std::string_view kVllmFp8ScaleQuantization = "VLLM_FP8_SCALES";
 constexpr std::string_view kVllmFp8ScaleFormat = "vllm/fp8-scales";
 
 struct MultipartGroup {
@@ -681,6 +676,10 @@ json ModelLibraryService::BuildPayload(const std::string& db_path) const {
     });
   }
   naim::controller::ModelLibraryMetadata(db_path).Apply(items);
+  for (auto& item : items) {
+    const auto service = naim::controller::LibraryModel(item).VoiceService();
+    item["voice_service"] = service ? json(*service) : json(nullptr);
+  }
   return json{{"items", items}, {"roots", roots}, {"jobs", jobs}, {"nodes", nodes}};
 }
 
@@ -1316,7 +1315,7 @@ ServiceResult ModelLibraryService::EnqueueDownload(
   std::string target_root = body.value("target_root", std::string{});
   std::string target_node_name = body.value("target_node_name", std::string{});
   std::string target_subdir = body.value("target_subdir", std::string{});
-  const std::string model_id = body.value("model_id", std::string{});
+  std::string model_id = body.value("model_id", std::string{});
   const std::string source_type = body.value("source_type", std::string{});
   const std::string source_repo = body.value("source_repo", std::string{});
   const std::string source_revision = body.value("source_revision", std::string("main"));
@@ -1360,6 +1359,9 @@ ServiceResult ModelLibraryService::EnqueueDownload(
       detected_source_format = "model-directory";
       if (target_subdir.empty()) {
         target_subdir = source_repo;
+      }
+      if (model_id.empty()) {
+        model_id = naim::controller::HuggingFaceDownload::ModelId(source_repo);
       }
     } catch (const std::exception& error) {
       return ServiceResult{
@@ -1683,16 +1685,16 @@ ServiceResult ModelLibraryService::EnqueueQuantization(
         json{{"status", "bad_request"},
              {"message", "quantization must not be empty"}}};
   }
-  const bool vllm_fp8_scale_quantization = IsVllmFp8ScaleQuantization(quantization);
+  const bool vllm_fp8_scale_quantization = ModelQuantization::IsVllmFp8Scale(quantization);
   const auto normalized_quantizations =
       vllm_fp8_scale_quantization
-          ? std::vector<std::string>{std::string(kVllmFp8ScaleQuantization)}
+          ? std::vector<std::string>{std::string(ModelQuantization::kVllmFp8Scale)}
           : NormalizeQuantizationValues({quantization});
   if (normalized_quantizations.size() != 1 ||
       (!vllm_fp8_scale_quantization &&
        std::none_of(
-           kKnownGgufQuantizations.begin(),
-           kKnownGgufQuantizations.end(),
+           ModelQuantization::kGguf.begin(),
+           ModelQuantization::kGguf.end(),
            [&](std::string_view value) { return value == normalized_quantizations.front(); }))) {
     return ServiceResult{
         ServiceOutcome::InvalidRequest,
@@ -1841,7 +1843,7 @@ ServiceResult ModelLibraryService::EnqueueQuantization(
       job.desired_output_format = std::string(kVllmFp8ScaleFormat);
       job.source_urls = {normalized_source_path};
       job.target_paths = {NormalizePathString(plan.retained_artifact_path)};
-      job.quantizations = {std::string(kVllmFp8ScaleQuantization)};
+      job.quantizations = {std::string(ModelQuantization::kVllmFp8Scale)};
       job.retained_output_paths = {NormalizePathString(plan.retained_output_directory)};
       job.current_item = source_path.filename().string();
       job.staging_directory = NormalizePathString(plan.staging_directory);
@@ -2535,14 +2537,6 @@ bool ModelLibraryService::ParseMultipartGgufFilename(
   return true;
 }
 
-bool ModelLibraryService::IsVllmFp8ScaleQuantization(const std::string& quantization) {
-  const auto normalized = Lowercase(Trim(quantization));
-  return normalized == "vllm_fp8_scales" || normalized == "vllm-fp8-scales" ||
-         normalized == "vllm/fp8-scales" || normalized == "fp8_scales" ||
-         normalized == "fp8-scales" || normalized == "fp8_scale_artifact" ||
-         normalized == "fp8-scale-artifact";
-}
-
 bool ModelLibraryService::IsVllmFp8ScaleJob(const ModelLibraryDownloadJob& job) {
   if (!ModelLibraryJobKind::IsQuantization(job)) {
     return false;
@@ -2550,11 +2544,11 @@ bool ModelLibraryService::IsVllmFp8ScaleJob(const ModelLibraryDownloadJob& job) 
   if (NormalizeModelOutputFormat(job.desired_output_format) == kVllmFp8ScaleFormat) {
     return true;
   }
-  return !job.quantizations.empty() && IsVllmFp8ScaleQuantization(job.quantizations.front());
+  return !job.quantizations.empty() && ModelQuantization::IsVllmFp8Scale(job.quantizations.front());
 }
 
 std::string ModelLibraryService::DetectEntryQuantization(const std::string& stem_or_prefix) {
-  for (const auto quantization : kKnownGgufQuantizations) {
+  for (const auto quantization : ModelQuantization::kGguf) {
     const std::string suffix = "-" + std::string(quantization);
     if (stem_or_prefix.size() > suffix.size() &&
         stem_or_prefix.compare(stem_or_prefix.size() - suffix.size(), suffix.size(), suffix) == 0) {

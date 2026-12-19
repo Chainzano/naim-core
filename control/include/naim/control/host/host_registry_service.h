@@ -34,10 +34,12 @@ class HostRegistryService : public IHostRegistryService {
   int ProvisionHost(const std::string& node_name) const override;
 
   int RevokeHost(
+      std::ostream& out,
       const std::string& node_name,
       const std::optional<std::string>& status_message) const override;
 
   int RotateHostKey(
+      std::ostream& out,
       const std::string& node_name,
       const std::string& public_key_base64,
       const std::optional<std::string>& status_message) const override;

@@ -88,8 +88,9 @@ inline json ProgramVersion(const std::string& class_name, const std::vector<std:
 
 inline PlaneMutationService MakeMutationService() {
   PlaneMutationService::Deps deps;
-  deps.apply_desired_state = [](const std::string& db_path, const naim::DesiredState& state,
-                                const std::string&, const std::string&) {
+  deps.apply_desired_state = [](std::ostream&, const std::string& db_path,
+                                const naim::DesiredState& state, const std::string&,
+                                const std::string&, std::optional<int>) {
     naim::ControllerStore store(db_path);
     store.Initialize();
     store.ReplaceDesiredState(state);

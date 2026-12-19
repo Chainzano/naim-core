@@ -67,24 +67,26 @@ class SchedulerService : public ISchedulerService {
   ControllerActionResult ExecuteEnqueueRolloutEviction(int action_id) const;
   ControllerActionResult ExecuteReconcileRolloutActions() const;
   ControllerActionResult ExecuteApplyReadyRolloutAction(int action_id) const;
-  int ApplyRebalanceProposal(const std::string& worker_name) const override;
-  int ReconcileRebalanceProposals() const override;
-  int SchedulerTick() const override;
+  int ApplyRebalanceProposal(std::ostream& out, const std::string& worker_name) const override;
+  int ReconcileRebalanceProposals(std::ostream& out) const override;
+  int SchedulerTick(std::ostream& out) const override;
   int SetRolloutActionStatus(
+      std::ostream& out,
       int action_id,
       const std::string& requested_status,
       const std::optional<std::string>& message) const override;
-  int EnqueueRolloutEviction(int action_id) const override;
-  int ReconcileRolloutActions() const override;
-  int ApplyReadyRolloutAction(int action_id) const override;
+  int EnqueueRolloutEviction(std::ostream& out, int action_id) const override;
+  int ReconcileRolloutActions(std::ostream& out) const override;
+  int ApplyReadyRolloutAction(std::ostream& out, int action_id) const override;
 
  private:
   std::optional<naim::RolloutActionRecord> FindRolloutActionById(
       const std::vector<naim::RolloutActionRecord>& actions,
       int action_id) const;
 
-  int AdvanceActiveSchedulerAction() const;
+  int AdvanceActiveSchedulerAction(std::ostream& out) const;
   int SetRolloutActionStatus(
+      std::ostream& out,
       int action_id,
       naim::RolloutActionStatus status,
       const std::optional<std::string>& status_message) const;

@@ -71,9 +71,9 @@ bool factory_was_locked = false;
 
 naim::controller::PlaneMutationService MakeMutationService() {
   naim::controller::PlaneMutationService::Deps deps;
-  deps.apply_desired_state = [](const std::string& db_path,
+  deps.apply_desired_state = [](std::ostream&, const std::string& db_path,
                                 const naim::DesiredState& desired_state, const std::string&,
-                                const std::string&) {
+                                const std::string&, std::optional<int>) {
     // The controller writes the built-in skills in this step. A caller that holds
     // the mutex of the factory can stop a save that waits for it with its plane lock.
     std::thread([] {

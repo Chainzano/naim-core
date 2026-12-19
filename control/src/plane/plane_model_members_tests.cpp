@@ -1,15 +1,20 @@
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <iostream>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
 #include "naim/control/plane/plane_mutation_service.h"
 #include "naim/state/desired_state_v2_renderer.h"
+#include "naim/state/plane_generation_conflict.h"
 #include "naim/state/sqlite_store.h"
 
 namespace {
@@ -67,9 +72,10 @@ json Plane(bool with_member) {
 // A mutation service that stores staged states and records member deletions.
 naim::controller::PlaneMutationService MakeService(std::set<std::string>* staged) {
   naim::controller::PlaneMutationService::Deps deps;
-  deps.apply_desired_state = [staged](const std::string& db_path,
+  deps.apply_desired_state = [staged](std::ostream&, const std::string& db_path,
                                       const naim::DesiredState& desired_state,
-                                      const std::string&, const std::string&) {
+                                      const std::string&, const std::string&,
+                                      std::optional<int>) {
     naim::ControllerStore store(db_path);
     store.Initialize();
     store.ReplaceDesiredState(desired_state);
@@ -135,6 +141,56 @@ void TestRemovedModelDeletesItsMember() {
   throw std::runtime_error("a removed model must delete its member plane");
 }
 
+// Many clients read the same generation and save at the same time. One save
+// wins, also without the lock of the plane, as from two processes.
+void TestOneSaveForEachGeneration() {
+  Fixture fixture;
+  naim::ControllerStore(fixture.db_path).Initialize();
+  const auto state = naim::DesiredStateV2Renderer::Render(Plane(false));
+  std::atomic<int> saved = 0;
+  std::atomic<int> refused = 0;
+  {
+    std::vector<std::jthread> clients;
+    for (int client = 0; client < 8; ++client) {
+      clients.emplace_back([&] {
+        naim::ControllerStore store(fixture.db_path);
+        store.Initialize();
+        for (int generation = 0; generation < 10; ++generation) {
+          try {
+            store.ReplaceDesiredState(state, generation + 1, 0, generation);
+            ++saved;
+          } catch (const naim::PlaneGenerationConflict&) {
+            ++refused;
+          }
+        }
+      });
+    }
+  }
+  naim::ControllerStore store(fixture.db_path);
+  Expect(saved == *store.LoadDesiredGeneration(state.plane_name),
+         "each generation has one save: " + std::to_string(saved));
+  Expect(saved + refused == 80, "each other save is refused");
+}
+
+void TestExpectedGenerationReachesTheSave() {
+  Fixture fixture;
+  std::vector<std::pair<std::string, std::optional<int>>> saves;
+  naim::controller::PlaneMutationService::Deps deps;
+  deps.apply_desired_state = [&](std::ostream&, const std::string&,
+                                 const naim::DesiredState& state, const std::string&,
+                                 const std::string&, std::optional<int> expected) {
+    saves.emplace_back(state.plane_name, expected);
+    return 0;
+  };
+  deps.enable_runtime_sync_after_apply = false;
+  const naim::controller::PlaneMutationService service(std::move(deps));
+  (void)service.ExecuteUpsertPlaneStateAction(fixture.db_path, Plane(true).dump(), "/tmp/artifacts",
+                                              std::nullopt, "api/v2", 7);
+  Expect(saves == std::vector<std::pair<std::string, std::optional<int>>>{
+                      {"sampleapp-demo-shared", 7}, {"sampleapp-demo-shared--planner", std::nullopt}},
+         "the generation is that of the plane, not of its models");
+}
+
 void TestMemberCannotChangeAlone() {
   Fixture fixture;
   std::set<std::string> staged;
@@ -190,6 +246,55 @@ void TestCheckReadsMembersAndSavesNothing() {
   Expect(store.LoadPlanes().empty(), "a check saves nothing");
 }
 
+// The answer of a check names the data that a change removes.
+void TestWarnings() {
+  Fixture fixture;
+  naim::controller::PlaneMutationService::Deps deps;
+  deps.check_desired_state = [](const std::string&, const naim::DesiredState&,
+                                const std::string&) {};
+  const naim::controller::PlaneMutationService service(std::move(deps));
+  const auto check = [&](const json& plane) {
+    return service.ValidatePlaneState(fixture.db_path, plane.dump(), "/tmp/artifacts",
+                                      std::nullopt, "api/v2");
+  };
+  auto with_skills = Plane(false);
+  with_skills["skills"]["enabled"] = true;
+  auto answer = check(with_skills);
+  Expect(answer.at("valid") == true && answer.at("warnings").empty(),
+         "a new plane has a warning: " + answer.dump());
+
+  naim::ControllerStore store(fixture.db_path);
+  store.Initialize();
+  store.ReplaceDesiredState(naim::DesiredStateV2Renderer::Render(with_skills), 1, 0);
+  Expect(check(with_skills).at("warnings").empty(), "an equal plane has a warning");
+  answer = check(Plane(false));
+  Expect(answer.at("valid") == true && answer.at("warnings").size() == 1 &&
+             answer.at("warnings").at(0).at("code") == "data_not_used" &&
+             answer.at("warnings").at(0).at("detaches_data") == true,
+         "the loss of the data is not shown: " + answer.dump());
+  auto moved = with_skills;
+  moved["placement"]["execution_node"] = "node-b";
+  answer = check(moved);
+  Expect(answer.at("warnings").size() == 1 &&
+             answer.at("warnings").at(0).at("code") == "data_stays_on_node" &&
+             answer.at("warnings").at(0).at("message").get<std::string>().contains("node-b"),
+         "the move away from the data is not shown: " + answer.dump());
+  auto no_value = Plane(false);
+  no_value["runtime"]["quantization"] = nullptr;
+  Expect(check(no_value).at("valid") == true, "a field with null is refused");
+
+  auto advice = Plane(false);
+  advice["apps"] = {{{"name", "one"}, {"image", "example"}}};
+  answer = check(advice);
+  bool command = false;
+  for (const auto& warning : answer.at("warnings")) {
+    command = command || (warning.at("code") == "no_start_command" &&
+                          warning.at("detaches_data") == false);
+  }
+  Expect(command, "the advice is not shown: " + answer.dump());
+  Expect(check({{"plane_name", 1}}).at("valid") == false, "a wrong plane is valid");
+}
+
 void TestRestartRequired() {
   using naim::controller::PlaneMutationService;
   Fixture fixture;
@@ -220,7 +325,10 @@ int plane_model_members_tests() {
   TestMembersAreStagedWithTheirPlane();
   TestRemovedModelDeletesItsMember();
   TestMemberCannotChangeAlone();
+  TestOneSaveForEachGeneration();
+  TestExpectedGenerationReachesTheSave();
   TestCheckReadsMembersAndSavesNothing();
+  TestWarnings();
   TestRestartRequired();
   std::cout << "plane_model_members_tests passed\n";
   return 0;

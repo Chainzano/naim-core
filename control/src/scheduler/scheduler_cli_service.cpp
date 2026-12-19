@@ -35,7 +35,7 @@ int SchedulerCliService::ShowRolloutActions(
               << " gated_nodes=" << view.gated_node_count
               << " deferred_actions=" << view.actions.size() << "\n";
   }
-  controller_print_service_.PrintPersistedRolloutActions(view.actions);
+  controller_print_service_.PrintPersistedRolloutActions(std::cout, view.actions);
   if (view.scheduler_runtime.has_value()) {
     scheduler_view_service_.PrintSchedulerRuntimeView(
         std::cout,

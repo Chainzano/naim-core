@@ -35,12 +35,14 @@ class AssignmentOrchestrationService : public IAssignmentOrchestrationService {
       const std::vector<naim::HostAssignment>& existing_assignments) const;
 
   int SetNodeAvailability(
+      std::ostream& out,
       const std::string& db_path,
       const std::string& node_name,
       naim::NodeAvailability availability,
       const std::optional<std::string>& status_message) const override;
 
   int RetryHostAssignment(
+      std::ostream& out,
       const std::string& db_path,
       int assignment_id) const override;
 

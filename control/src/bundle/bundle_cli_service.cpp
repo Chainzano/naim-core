@@ -25,22 +25,23 @@ namespace {
 
 constexpr int kSkillsRuntimeSyncTimeoutMs = 5000;
 
-void PrintPreviewSummary(const naim::DesiredState& state) {
-  std::cout << "preview:\n";
-  std::cout << "  plane=" << state.plane_name << "\n";
-  std::cout << "  nodes=" << state.nodes.size() << "\n";
-  std::cout << "  disks=" << state.disks.size() << "\n";
-  std::cout << "  instances=" << state.instances.size() << "\n";
+void PrintPreviewSummary(std::ostream& out, const naim::DesiredState& state) {
+  out << "preview:\n";
+  out << "  plane=" << state.plane_name << "\n";
+  out << "  nodes=" << state.nodes.size() << "\n";
+  out << "  disks=" << state.disks.size() << "\n";
+  out << "  instances=" << state.instances.size() << "\n";
 
   const auto node_plans = naim::BuildNodeComposePlans(state);
   for (const auto& plan : node_plans) {
-    std::cout << "  node " << plan.node_name
-              << ": services=" << plan.services.size()
-              << " disks=" << plan.disks.size() << "\n";
+    out << "  node " << plan.node_name
+        << ": services=" << plan.services.size()
+        << " disks=" << plan.disks.size() << "\n";
   }
 }
 
 int RenderComposeForState(
+    std::ostream& out,
     const naim::DesiredState& state,
     const std::optional<std::string>& node_name) {
   if (node_name.has_value()) {
@@ -49,16 +50,16 @@ int RenderComposeForState(
       std::cerr << "error: node '" << *node_name << "' not found in state\n";
       return 1;
     }
-    std::cout << naim::RenderComposeYaml(*plan);
+    out << naim::RenderComposeYaml(*plan);
     return 0;
   }
 
   const auto plans = naim::BuildNodeComposePlans(state);
   for (std::size_t index = 0; index < plans.size(); ++index) {
     if (index > 0) {
-      std::cout << "\n---\n";
+      out << "\n---\n";
     }
-    std::cout << naim::RenderComposeYaml(plans[index]);
+    out << naim::RenderComposeYaml(plans[index]);
   }
   return 0;
 }
@@ -227,12 +228,12 @@ void BundleCliService::AppendEvent(
 }
 
 void BundleCliService::ShowDemoPlan() const {
-  controller_print_service_.PrintStateSummary(naim::BuildDemoState());
+  controller_print_service_.PrintStateSummary(std::cout, naim::BuildDemoState());
 }
 
 int BundleCliService::RenderDemoCompose(
     const std::optional<std::string>& node_name) const {
-  return RenderComposeForState(naim::BuildDemoState(), node_name);
+  return RenderComposeForState(std::cout, naim::BuildDemoState(), node_name);
 }
 
 int BundleCliService::InitDb(const std::string& db_path) const {
@@ -242,34 +243,36 @@ int BundleCliService::InitDb(const std::string& db_path) const {
   return 0;
 }
 
-int BundleCliService::ValidateBundle(const std::string& bundle_dir) const {
+int BundleCliService::ValidateBundle(std::ostream& out, const std::string& bundle_dir) const {
   const naim::DesiredState state = naim::ImportPlaneBundle(bundle_dir);
   naim::RequireSchedulingPolicy(state);
   const naim::SchedulingPolicyReport scheduling_report =
       naim::EvaluateSchedulingPolicy(state);
-  std::cout << "bundle validation: OK\n";
-  PrintPreviewSummary(state);
-  std::cout << naim::RenderSchedulingPolicyReport(scheduling_report);
-  controller_print_service_.PrintSchedulerDecisionSummary(state);
-  controller_print_service_.PrintRolloutGateSummary(scheduling_report);
+  out << "bundle validation: OK\n";
+  PrintPreviewSummary(out, state);
+  out << naim::RenderSchedulingPolicyReport(scheduling_report);
+  controller_print_service_.PrintSchedulerDecisionSummary(out, state);
+  controller_print_service_.PrintRolloutGateSummary(out, scheduling_report);
   return 0;
 }
 
 int BundleCliService::PreviewBundle(
+    std::ostream& out,
     const std::string& bundle_dir,
     const std::optional<std::string>& node_name) const {
   const naim::DesiredState state = naim::ImportPlaneBundle(bundle_dir);
   const naim::SchedulingPolicyReport scheduling_report =
       naim::EvaluateSchedulingPolicy(state);
-  PrintPreviewSummary(state);
-  std::cout << naim::RenderSchedulingPolicyReport(scheduling_report);
-  controller_print_service_.PrintSchedulerDecisionSummary(state);
-  controller_print_service_.PrintRolloutGateSummary(scheduling_report);
-  std::cout << "\ncompose-preview:\n";
-  return RenderComposeForState(state, node_name);
+  PrintPreviewSummary(out, state);
+  out << naim::RenderSchedulingPolicyReport(scheduling_report);
+  controller_print_service_.PrintSchedulerDecisionSummary(out, state);
+  controller_print_service_.PrintRolloutGateSummary(out, scheduling_report);
+  out << "\ncompose-preview:\n";
+  return RenderComposeForState(out, state, node_name);
 }
 
 int BundleCliService::PlanBundle(
+    std::ostream& out,
     const std::string& db_path,
     const std::string& bundle_dir) const {
   naim::ControllerStore store(db_path);
@@ -283,14 +286,15 @@ int BundleCliService::PlanBundle(
   const naim::SchedulingPolicyReport scheduling_report =
       naim::EvaluateSchedulingPolicy(desired_state);
 
-  std::cout << "bundle-plan:\n";
-  std::cout << "  db=" << db_path << "\n";
-  std::cout << "  bundle=" << bundle_dir << "\n";
-  std::cout << naim::RenderReconcilePlan(plan);
-  std::cout << naim::RenderSchedulingPolicyReport(scheduling_report);
-  controller_print_service_.PrintSchedulerDecisionSummary(desired_state);
-  controller_print_service_.PrintRolloutGateSummary(scheduling_report);
+  out << "bundle-plan:\n";
+  out << "  db=" << db_path << "\n";
+  out << "  bundle=" << bundle_dir << "\n";
+  out << naim::RenderReconcilePlan(plan);
+  out << naim::RenderSchedulingPolicyReport(scheduling_report);
+  controller_print_service_.PrintSchedulerDecisionSummary(out, desired_state);
+  controller_print_service_.PrintRolloutGateSummary(out, scheduling_report);
   controller_print_service_.PrintAssignmentDispatchSummary(
+      out,
       desired_state,
       runtime_support_service_.BuildAvailabilityOverrideMap(availability_overrides),
       observations,
@@ -299,6 +303,7 @@ int BundleCliService::PlanBundle(
 }
 
 int BundleCliService::PlanHostOps(
+    std::ostream& out,
     const std::string& db_path,
     const std::string& bundle_dir,
     const std::string& artifacts_root,
@@ -312,11 +317,11 @@ int BundleCliService::PlanHostOps(
           naim::BuildNodeExecutionPlans(current_state, desired_state, artifacts_root),
           node_name);
 
-  std::cout << "host-op-plan:\n";
-  std::cout << "  db=" << db_path << "\n";
-  std::cout << "  bundle=" << bundle_dir << "\n";
-  std::cout << "  artifacts_root=" << artifacts_root << "\n";
-  std::cout << naim::RenderNodeExecutionPlans(host_plans);
+  out << "host-op-plan:\n";
+  out << "  db=" << db_path << "\n";
+  out << "  bundle=" << bundle_dir << "\n";
+  out << "  artifacts_root=" << artifacts_root << "\n";
+  out << naim::RenderNodeExecutionPlans(host_plans);
   return 0;
 }
 
@@ -345,9 +350,10 @@ int BundleCliService::SeedDemo(const std::string& db_path) const {
           scheduling_report));
   std::cout << "seeded demo state into: " << db_path << "\n";
   std::cout << "desired generation: " << desired_generation << "\n";
-  controller_print_service_.PrintSchedulerDecisionSummary(desired_state);
-  controller_print_service_.PrintRolloutGateSummary(scheduling_report);
+  controller_print_service_.PrintSchedulerDecisionSummary(std::cout, desired_state);
+  controller_print_service_.PrintRolloutGateSummary(std::cout, scheduling_report);
   controller_print_service_.PrintAssignmentDispatchSummary(
+      std::cout,
       desired_state,
       runtime_support_service_.BuildAvailabilityOverrideMap(availability_overrides),
       observations,
@@ -356,6 +362,7 @@ int BundleCliService::SeedDemo(const std::string& db_path) const {
 }
 
 int BundleCliService::ImportBundle(
+    std::ostream& out,
     const std::string& db_path,
     const std::string& bundle_dir) const {
   naim::ControllerStore store(db_path);
@@ -387,13 +394,14 @@ int BundleCliService::ImportBundle(
       std::nullopt,
       std::nullopt,
       "info");
-  std::cout << "imported bundle '" << bundle_dir << "' into: " << db_path << "\n";
-  std::cout << "desired generation: " << desired_generation << "\n";
-  std::cout << "runtime rollout is staged; use start-plane to enqueue host assignments\n";
+  out << "imported bundle '" << bundle_dir << "' into: " << db_path << "\n";
+  out << "desired generation: " << desired_generation << "\n";
+  out << "runtime rollout is staged; use start-plane to enqueue host assignments\n";
   return 0;
 }
 
 int BundleCliService::ApplyBundle(
+    std::ostream& out,
     const std::string& db_path,
     const std::string& bundle_dir,
     const std::string& artifacts_root) const {
@@ -412,12 +420,12 @@ int BundleCliService::ApplyBundle(
   const auto host_plans =
       naim::BuildNodeExecutionPlans(current_state, desired_state, artifacts_root);
 
-  std::cout << "apply-plan:\n";
-  std::cout << naim::RenderReconcilePlan(plan);
-  std::cout << naim::RenderSchedulingPolicyReport(scheduling_report);
-  controller_print_service_.PrintSchedulerDecisionSummary(desired_state);
-  controller_print_service_.PrintRolloutGateSummary(scheduling_report);
-  std::cout << naim::RenderNodeExecutionPlans(host_plans);
+  out << "apply-plan:\n";
+  out << naim::RenderReconcilePlan(plan);
+  out << naim::RenderSchedulingPolicyReport(scheduling_report);
+  controller_print_service_.PrintSchedulerDecisionSummary(out, desired_state);
+  controller_print_service_.PrintRolloutGateSummary(out, scheduling_report);
+  out << naim::RenderNodeExecutionPlans(host_plans);
 
   plane_realization_service_.MaterializeArtifacts(desired_state, host_plans, artifacts_root);
   store.ReplaceDesiredState(desired_state, desired_generation, 0);
@@ -444,10 +452,10 @@ int BundleCliService::ApplyBundle(
       std::nullopt,
       std::nullopt,
       "info");
-  std::cout << "applied bundle '" << bundle_dir << "' into: " << db_path << "\n";
-  std::cout << "desired generation: " << desired_generation << "\n";
-  std::cout << "artifacts written under: " << artifacts_root << "\n";
-  std::cout << "runtime rollout is staged; use start-plane to enqueue host assignments\n";
+  out << "applied bundle '" << bundle_dir << "' into: " << db_path << "\n";
+  out << "desired generation: " << desired_generation << "\n";
+  out << "artifacts written under: " << artifacts_root << "\n";
+  out << "runtime rollout is staged; use start-plane to enqueue host assignments\n";
   return 0;
 }
 
@@ -477,13 +485,19 @@ void BundleCliService::CheckDesiredState(
 }
 
 int BundleCliService::ApplyDesiredState(
+    std::ostream& out,
     const std::string& db_path,
     const naim::DesiredState& desired_state,
     const std::string& artifacts_root,
     const std::string& source_label,
-    bool materialize_artifacts) const {
+    bool materialize_artifacts,
+    std::optional<int> expected_generation) const {
   naim::ControllerStore store(db_path);
   store.Initialize();
+  if (expected_generation.has_value()) {
+    // The save checks this again. Here it prevents the change of artifacts.
+    store.RequireGeneration(desired_state.plane_name, *expected_generation);
+  }
   const naim::DesiredState effective_desired_state = AdmitDesiredState(store, desired_state);
   EnsureKnowledgeVaultCommonSkillRecords(store);
   const auto current_state = store.LoadDesiredState(effective_desired_state.plane_name);
@@ -498,18 +512,19 @@ int BundleCliService::ApplyDesiredState(
   const auto host_plans =
       naim::BuildNodeExecutionPlans(current_state, effective_desired_state, artifacts_root);
 
-  std::cout << "apply-plan:\n";
-  std::cout << naim::RenderReconcilePlan(plan);
-  std::cout << naim::RenderSchedulingPolicyReport(scheduling_report);
-  controller_print_service_.PrintSchedulerDecisionSummary(effective_desired_state);
-  controller_print_service_.PrintRolloutGateSummary(scheduling_report);
-  std::cout << naim::RenderNodeExecutionPlans(host_plans);
+  out << "apply-plan:\n";
+  out << naim::RenderReconcilePlan(plan);
+  out << naim::RenderSchedulingPolicyReport(scheduling_report);
+  controller_print_service_.PrintSchedulerDecisionSummary(out, effective_desired_state);
+  controller_print_service_.PrintRolloutGateSummary(out, scheduling_report);
+  out << naim::RenderNodeExecutionPlans(host_plans);
 
   if (materialize_artifacts) {
     plane_realization_service_.MaterializeArtifacts(
         effective_desired_state, host_plans, artifacts_root);
   }
-  store.ReplaceDesiredState(effective_desired_state, desired_generation, 0);
+  store.ReplaceDesiredState(
+      effective_desired_state, desired_generation, 0, expected_generation);
   DetachRemovedFactorySkillBindings(store, current_state, effective_desired_state);
   VerifyStoredDesiredStateInference(store, effective_desired_state);
   store.UpdatePlaneArtifactsRoot(effective_desired_state.plane_name, artifacts_root);
@@ -554,19 +569,19 @@ int BundleCliService::ApplyDesiredState(
       std::nullopt,
       std::nullopt,
       "info");
-  std::cout << (existed ? "staged update for" : "created") << " plane '"
-            << effective_desired_state.plane_name
-            << "' in: " << db_path << "\n";
-  std::cout << "desired generation: " << desired_generation << "\n";
+  out << (existed ? "staged update for" : "created") << " plane '"
+      << effective_desired_state.plane_name
+      << "' in: " << db_path << "\n";
+  out << "desired generation: " << desired_generation << "\n";
   const auto plane = store.LoadPlane(effective_desired_state.plane_name);
   if (plane.has_value()) {
-    std::cout << "applied generation: " << plane->applied_generation << "\n";
+    out << "applied generation: " << plane->applied_generation << "\n";
   }
-  std::cout << "runtime limits: "
-            << RenderInferenceKnobs(effective_desired_state.inference) << "\n";
-  std::cout << "runtime rollout is staged; use start-plane to enqueue host assignments\n";
+  out << "runtime limits: "
+      << RenderInferenceKnobs(effective_desired_state.inference) << "\n";
+  out << "runtime rollout is staged; use start-plane to enqueue host assignments\n";
   if (!materialize_artifacts) {
-    std::cout << "managed rollout: artifacts will be materialized by hostd\n";
+    out << "managed rollout: artifacts will be materialized by hostd\n";
   }
   return 0;
 }
@@ -588,6 +603,7 @@ int BundleCliService::ApplyStateFile(
     throw std::runtime_error("failed to load desired state file '" + state_path + "'");
   }
   return ApplyDesiredState(
+      std::cout,
       db_path,
       *desired_state,
       artifacts_root,
@@ -605,7 +621,7 @@ int BundleCliService::RenderCompose(
     std::cerr << "error: no desired state found in db '" << db_path << "'\n";
     return 1;
   }
-  return RenderComposeForState(*state, node_name);
+  return RenderComposeForState(std::cout, *state, node_name);
 }
 
 int BundleCliService::RenderInferRuntime(const std::string& db_path) const {
@@ -624,7 +640,7 @@ ControllerActionResult BundleCliService::ExecuteValidateBundleAction(
     const std::string& bundle_dir) const {
   return RunControllerActionResult(
       "validate-bundle",
-      [&]() { return ValidateBundle(bundle_dir); });
+      [&](std::ostream& out) { return ValidateBundle(out, bundle_dir); });
 }
 
 ControllerActionResult BundleCliService::ExecutePreviewBundleAction(
@@ -632,14 +648,15 @@ ControllerActionResult BundleCliService::ExecutePreviewBundleAction(
     const std::optional<std::string>& node_name) const {
   return RunControllerActionResult(
       "preview-bundle",
-      [&]() { return PreviewBundle(bundle_dir, node_name); });
+      [&](std::ostream& out) { return PreviewBundle(out, bundle_dir, node_name); });
 }
 
 ControllerActionResult BundleCliService::ExecutePlanBundleAction(
     const std::string& db_path,
     const std::string& bundle_dir) const {
-  return RunControllerActionResult("plan-bundle",
-                                   [&]() { return PlanBundle(db_path, bundle_dir); });
+  return RunControllerActionResult(
+      "plan-bundle",
+      [&](std::ostream& out) { return PlanBundle(out, db_path, bundle_dir); });
 }
 
 ControllerActionResult BundleCliService::ExecutePlanHostOpsAction(
@@ -647,8 +664,8 @@ ControllerActionResult BundleCliService::ExecutePlanHostOpsAction(
     const std::string& bundle_dir,
     const std::string& artifacts_root,
     const std::optional<std::string>& node_name) const {
-  return RunControllerActionResult("plan-host-ops", [&]() {
-    return PlanHostOps(db_path, bundle_dir, artifacts_root, node_name);
+  return RunControllerActionResult("plan-host-ops", [&](std::ostream& out) {
+    return PlanHostOps(out, db_path, bundle_dir, artifacts_root, node_name);
   });
 }
 
@@ -657,7 +674,7 @@ ControllerActionResult BundleCliService::ExecuteImportBundleAction(
     const std::string& bundle_dir) const {
   return RunControllerActionResult(
       "import-bundle",
-      [&]() { return ImportBundle(db_path, bundle_dir); });
+      [&](std::ostream& out) { return ImportBundle(out, db_path, bundle_dir); });
 }
 
 ControllerActionResult BundleCliService::ExecuteApplyBundleAction(
@@ -666,7 +683,7 @@ ControllerActionResult BundleCliService::ExecuteApplyBundleAction(
     const std::string& artifacts_root) const {
   return RunControllerActionResult(
       "apply-bundle",
-      [&]() { return ApplyBundle(db_path, bundle_dir, artifacts_root); });
+      [&](std::ostream& out) { return ApplyBundle(out, db_path, bundle_dir, artifacts_root); });
 }
 
 }  // namespace naim::controller

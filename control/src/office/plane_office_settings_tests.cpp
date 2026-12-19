@@ -101,8 +101,9 @@ class Fixture {
  private:
   PlaneMutationService MakePlanes() {
     PlaneMutationService::Deps deps;
-    deps.apply_desired_state = [](const std::string& path, const naim::DesiredState& state,
-                                  const std::string&, const std::string&) {
+    deps.apply_desired_state = [](std::ostream&, const std::string& path,
+                                  const naim::DesiredState& state, const std::string&,
+                                  const std::string&, std::optional<int>) {
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
       naim::ControllerStore store(path);
       store.Initialize();

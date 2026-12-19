@@ -12,8 +12,9 @@ std::string ControllerPlaneStatePresentationSupport::FormatTimestamp(
 }
 
 void ControllerPlaneStatePresentationSupport::PrintStateSummary(
+    std::ostream& out,
     const naim::DesiredState& state) const {
-  controller_print_service_.PrintStateSummary(state);
+  controller_print_service_.PrintStateSummary(out, state);
 }
 
 }  // namespace naim::controller

@@ -53,15 +53,18 @@ export const EMPTY_PLANE_DIALOG = {
   // plane sends only the changes between them (see formPatch.js).
   state: null,
   storedState: null,
+  // The generation of the stored plane. The controller refuses a save if the
+  // plane has another one.
+  generation: null,
   // Planes of the other modes and values that the present engine or switch
   // does not permit. They come back when the operator returns.
   modes: {},
   dropped: [],
   // JSON of a plane with desired state v1.
   text: "",
-  originalSkillsEnabled: false,
-  // Messages of the controller check for the present state.
+  // Messages of the last check by the controller.
   serverErrors: [],
+  warnings: [],
   showValidation: false,
   busy: false,
   error: "",

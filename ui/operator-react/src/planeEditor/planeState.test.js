@@ -4,7 +4,7 @@ import { planes, planeSchema, planeTemplates } from "./planeContract.testdata.js
 import { changePlane } from "./planeDialog.js";
 import { schemaErrors } from "./planeSchema.js";
 import { buildMergePatch, toRequestJson } from "./formPatch.js";
-import { addApplication, applyLibraryModel, applyVoiceModel, newPlaneState, planeHints, withValue } from "./planeState.js";
+import { addApplication, newPlaneState, withPlaneModel, withValue, withVoiceModel } from "./planeState.js";
 
 function newDialog() {
   return {
@@ -57,30 +57,38 @@ describe("plane state", () => {
     expect(dialog.state.runtime).toMatchObject({ engine: "llama.cpp", workers: 1, max_model_len: 8192 });
   });
 
-  it("uses a model directory with vLLM and a GGUF file with the present engine", () => {
+  const newPlane = planeTemplates.llm.desired_state_v2;
+
+  it("takes the model from a template, and its engine only if the model needs another one", () => {
     const { state } = newDialog();
-    const directory = applyLibraryModel(state, {
-      path: "/models/Qwen-FP8", name: "Qwen-FP8", node_name: "store01", paths: ["/models/Qwen-FP8"], format: "model-directory", kind: "directory",
+    const template = (engine, files) => ({
+      ...newPlane,
+      runtime: { ...newPlane.runtime, engine },
+      model: { source: { type: "library", ref: "a", path: "/models/a" }, materialization: files, served_model_name: "other" },
     });
-    expect(directory.runtime.engine).toBe("vllm");
-    expect(directory.model.source).toEqual({ type: "library", ref: "Qwen-FP8", path: "/models/Qwen-FP8", url: undefined, urls: undefined });
-    expect(directory.model.materialization).toMatchObject({ desired_output_format: "model-directory", source_node_name: "store01" });
+    const directory = withPlaneModel(state, template("vllm", { desired_output_format: "model-directory" }), newPlane);
+    expect(directory.runtime).toEqual({ ...state.runtime, engine: "vllm" });
+    expect(toRequestJson(directory.model.source)).toEqual({ type: "library", ref: "a", path: "/models/a" });
     expect(directory.model.served_model_name).toBe("new-plane");
-    const file = applyLibraryModel(state, { path: "/models/q8.gguf", name: "q8", format: "gguf", quantization: "Q8_0" });
-    expect(file.runtime.engine).toBe("llama.cpp");
-    expect(file.model.materialization).toMatchObject({ desired_output_format: "gguf", quantization: "Q8_0" });
+    // The node of the model before does not stay.
+    expect(directory.model.materialization.source_node_name).toBeUndefined();
+    const file = withPlaneModel(directory, template("llama.cpp", { desired_output_format: "gguf" }), newPlane);
+    expect(file.runtime.engine).toBe("vllm");
+    expect(file.model.materialization.desired_output_format).toBe("gguf");
   });
 
   it("gives a voice service its model and a part of the GPU, and keeps own values", () => {
-    const item = { path: "/models/voice/ru", name: "voice-ru", node_name: "store01" };
-    const state = applyVoiceModel({ features: { voice_maker: { enabled: true } } }, "voice_maker", item);
-    expect(state.features.voice_maker).toMatchObject({
-      enabled: true,
-      model: { name: "voice-ru", source: { type: "library", path: "/models/voice/ru", node: "store01" } },
+    const template = {
+      features: { voice_maker: { enabled: true, model: { name: "ru", mount_path: "/models/qwen3-tts" } } },
+      resources: { voice_maker: { gpu_enabled: true } },
+    };
+    const state = withVoiceModel({ features: { voice_maker: { prewarm: true, model: { env: "A" } } } }, "voice_maker", template);
+    expect(state.features.voice_maker).toEqual({
+      prewarm: true, model: { env: "A", name: "ru", mount_path: "/models/qwen3-tts" },
     });
     expect(state.resources.voice_maker.gpu_enabled).toBe(true);
     const own = { resources: { voice_maker: { gpu_enabled: false } } };
-    expect(applyVoiceModel(own, "voice_maker", item).resources).toEqual(own.resources);
+    expect(withVoiceModel(own, "voice_maker", template).resources).toEqual(own.resources);
   });
 
   it("moves one application into the list when another one comes", () => {
@@ -89,11 +97,6 @@ describe("plane state", () => {
       apps: [{ enabled: true, image: "web:1", primary: true }, { name: "app-2", enabled: true }],
     });
     expect(addApplication(state).apps[2].name).toBe("app-3");
-  });
-
-  it("gives hints that do not stop a save", () => {
-    expect(planeHints({ runtime: {}, knowledge: { enabled: true } })).toHaveLength(1);
-    expect(planeHints({ plane_mode: "compute", worker: { image: "a", start: {} } })).toEqual([]);
   });
 
   function editDialog(plane) {
@@ -161,9 +164,10 @@ describe("plane state", () => {
   });
 
   it("keeps unknown fields of the model when another model is selected", () => {
-    const { model } = applyLibraryModel(
+    const { model } = withPlaneModel(
       { model: { source: { type: "url", url: "http://a", later: 1 }, materialization: { later: 2 } } },
-      { path: "/models/q8.gguf", name: "q8", format: "gguf" },
+      { ...newPlane, model: { source: { type: "library" }, materialization: {} } },
+      newPlane,
     );
     expect(model.source).toMatchObject({ type: "library", later: 1, url: undefined });
     expect(model.materialization.later).toBe(2);

@@ -76,19 +76,13 @@ export function updatePlaneModelEntry(entry, field, value) {
   return next;
 }
 
-// Returns the entry with a Model Library item as its model.
-export function applyLibraryModelToPlaneModel(entry, item) {
-  const path = item?.path || "";
-  const fallbackName = (item?.name || path.split("/").pop() || "model")
-    .replace(/\s+/g, "-")
-    .toLowerCase();
+// Returns the entry with the additional model of `template`. Its own served name
+// stays.
+export function withAdditionalModel(entry, template) {
+  const { model } = template.models[0];
   return {
     ...entry,
-    model: {
-      source: { type: "library", ref: item?.model_id || item?.name || path, path },
-      materialization: { mode: "reference", local_path: path },
-      served_model_name: entry?.model?.served_model_name || fallbackName,
-    },
+    model: { ...model, served_model_name: entry?.model?.served_model_name || model.served_model_name },
   };
 }
 

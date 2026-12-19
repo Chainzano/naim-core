@@ -81,7 +81,7 @@ std::string ControllerHostFromUrl(const std::string& url) {
 LauncherInstallService::LauncherInstallService(
     const InstallLayoutResolver& install_layout_resolver,
     const ProcessRunner& process_runner,
-    const NodeProgram program)
+    const InstalledProgram program)
     : install_layout_resolver_(install_layout_resolver),
       process_runner_(process_runner),
       program_(program) {}
@@ -371,7 +371,7 @@ void LauncherInstallService::InstallHostd(
   if (!options.controller_url.empty()) {
     std::cout << "controller_url=" << options.controller_url << "\n";
     std::cout << "next_step_register="
-              << (program_ == NodeProgram::kNaimCli
+              << (program_ == InstalledProgram::kNaimCli
                       ? "naim-cli node connect --db <controller-db> "
                       : "naim-node connect-hostd --db <controller-db> --node ")
               << options.node_name << " --public-key "
@@ -575,7 +575,7 @@ std::string LauncherInstallService::RenderControllerUnit(
   out << "[Service]\n";
   out << "Type=simple\n";
   out << "WorkingDirectory=" << options.layout.state_root.string() << "\n";
-  if (program_ == NodeProgram::kNaimCli) {
+  if (program_ == InstalledProgram::kNaimCli) {
     out << NaimCliCommand(options.binary_path, "run --role control", config_path);
   } else {
     out << "ExecStart=" << options.binary_path.string()
@@ -623,7 +623,7 @@ std::string LauncherInstallService::RenderHostdUnit(
   out << "[Service]\n";
   out << "Type=simple\n";
   out << "WorkingDirectory=" << options.layout.state_root.string() << "\n";
-  if (program_ == NodeProgram::kNaimCli) {
+  if (program_ == InstalledProgram::kNaimCli) {
     out << NaimCliCommand(options.binary_path, "run", config_path);
   } else {
     out << "ExecStart=" << options.binary_path.string()
@@ -670,7 +670,7 @@ std::string LauncherInstallService::RenderHostStateRestoreUnit(
   out << "Type=oneshot\n";
   out << "RemainAfterExit=yes\n";
   out << "TimeoutStartSec=1800\n";
-  if (program_ == NodeProgram::kNaimCli) {
+  if (program_ == InstalledProgram::kNaimCli) {
     out << NaimCliCommand(options.binary_path, "restore --phase storage", config_path);
   } else {
     out << "ExecStart=" << (options.binary_path.parent_path() / "naim-hostd").string()
@@ -715,7 +715,7 @@ std::string LauncherInstallService::RenderConnectorUnit(const ConnectorInstallOp
   out << "[Service]\n";
   out << "Type=simple\n";
   out << "WorkingDirectory=" << options.layout.state_root.string() << "\n";
-  if (program_ == NodeProgram::kNaimCli) {
+  if (program_ == InstalledProgram::kNaimCli) {
     out << NaimCliCommand(options.binary_path, "run --role connector", config_path);
   } else {
     out << "ExecStart=" << options.binary_path.string()

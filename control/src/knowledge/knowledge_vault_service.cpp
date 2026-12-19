@@ -352,20 +352,25 @@ nlohmann::json KnowledgeVaultService::BuildStatus(
     return status;
   }
 
+  const bool direct =
+      IsControllerLocalRuntime(*record) || !IsLoopbackEndpointHost(record->endpoint_host);
+  if (direct) {
+    try {
+      (void)naim::security::OperatorServiceTokenReader{}.KnowledgeFromEnvironment();
+    } catch (const std::exception& error) {
+      // This program cannot ask the runtime. It does not know the status, so it
+      // does not store one: a local command has no token file.
+      status["status"] = "unavailable";
+      status["runtime_error"] = error.what();
+      return status;
+    }
+  }
+
   try {
     const auto live =
-        IsControllerLocalRuntime(*record)
-            ? SendDirectRuntime(*record, "GET", "/v1/status", "", {})
-            : IsLoopbackEndpointHost(record->endpoint_host)
-            ? SendHostdRuntimeProxy(
-                  db_path,
-                  *record,
-                  "GET",
-                  "/v1/status",
-                  "",
-                  {},
-                  kHostdRuntimeProxyTimeoutMs)
-            : SendDirectRuntime(*record, "GET", "/v1/status", "", {});
+        direct ? SendDirectRuntime(*record, "GET", "/v1/status", "", {})
+               : SendHostdRuntimeProxy(db_path, *record, "GET", "/v1/status", "", {},
+                                       kHostdRuntimeProxyTimeoutMs);
     if (live.status_code < 200 || live.status_code >= 300)
       throw std::runtime_error("knowledge vault status probe returned HTTP " +
                                std::to_string(live.status_code));
@@ -480,6 +485,30 @@ nlohmann::json KnowledgeVaultService::EnsureServiceForDesiredState(
   payload["plane_name"] = desired_state.plane_name;
   payload["ensure_status_code"] = ServiceOutcomeCode::Of(result.outcome);
   return payload;
+}
+
+void KnowledgeVaultService::RecordApplyResult(const std::string& db_path,
+                                              const naim::HostAssignment& assignment,
+                                              const naim::HostAssignmentStatus result,
+                                              const std::string& message) const {
+  if (assignment.assignment_type != "knowledge-vault-apply") {
+    return;
+  }
+  const auto desired = nlohmann::json::parse(assignment.desired_state_json);
+  const auto service_id = desired.at("service_id").get<std::string>();
+  const KnowledgeVaultServiceRepository repository;
+  const auto record = repository.LoadService(db_path, service_id);
+  if (!record || record->node_name != assignment.node_name) {
+    return;
+  }
+  if (result == naim::HostAssignmentStatus::Applied) {
+    // The node applies a vault only after its runtime answers.
+    repository.UpdateServiceStatus(db_path, service_id, {{"status", "ready"}},
+                                   record->placement_generation);
+  } else {
+    repository.MarkServiceUnavailable(db_path, service_id, message,
+                                      record->placement_generation);
+  }
 }
 
 ServiceResult KnowledgeVaultService::ApplyService(

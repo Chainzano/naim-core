@@ -12,9 +12,6 @@ const GAUGE_SWEEP = 240;
 const RECORDER_WIDTH = 420;
 const RECORDER_HEIGHT = 200;
 const RECORDER_PAD = 12;
-// The alarm level: 90% of memory, or 90 °C. The red zone of the gauges
-// starts at the same level.
-export const ALARM_LEVEL = 0.9;
 
 // The names of the planes that run on each node. A host observation names
 // its own plane and the instances of all planes on the node.
@@ -132,7 +129,8 @@ export function recorderPoints(history = [], scaleMax = 0) {
 export const RECORDER_SIZE = { width: RECORDER_WIDTH, height: RECORDER_HEIGHT };
 
 // The fixed windows of the annunciator. A window lights amber or red when its
-// condition is true. `page` is the page that explains the alarm.
+// condition is true. `page` is the page that explains the alarm. The
+// controller gives `alarmLevels`; without them, no level gives an alarm.
 export function annunciatorWindows(input) {
   const {
     apiError = "",
@@ -145,14 +143,16 @@ export function annunciatorWindows(input) {
     activeModelJobs = 0,
     activeTrainingJobs = 0,
     knowledgeClass = "",
+    alarmLevels = null,
   } = input || {};
   const faults = planes.filter((plane) => feederState(plane) === "fault");
   const updates = planes.filter((plane) => feederState(plane) === "update");
   const down = hosts.filter((host) => nodeStatus(host).indicatorClass === "is-critical");
   const fullMemory = hosts
     .map((host) => ({ name: host.node_name, ...nodeMemoryLevel(host) }))
-    .filter((item) => item.level !== null && item.level >= ALARM_LEVEL);
-  const hot = gpuTemperatureDeviceCount > 0 && maxGpuTemperatureC >= ALARM_LEVEL * 100;
+    .filter((item) => alarmLevels && item.level !== null && item.level >= alarmLevels.memory_fraction);
+  const hot =
+    Boolean(alarmLevels) && gpuTemperatureDeviceCount > 0 && maxGpuTemperatureC >= alarmLevels.temperature_c;
   return [
     { key: "api", label: "Controller API", detail: apiError ? "no answer" : "", tone: apiError ? "red" : "off", page: "overview" },
     { key: "streams", label: "Event streams", detail: streamsHealthy ? "" : "reconnecting", tone: streamsHealthy ? "off" : "amber", page: "overview" },

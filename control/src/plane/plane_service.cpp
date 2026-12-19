@@ -37,42 +37,42 @@ std::vector<std::string> StoredModelMemberPlanes(naim::ControllerStore& store,
 
 }  // namespace
 
-int PlaneService::StartPlane(const std::string& plane_name) const {
+int PlaneService::StartPlane(std::ostream& out, const std::string& plane_name) const {
   naim::ControllerStore store(db_path_);
   store.Initialize();
   const auto members = StoredModelMemberPlanes(store, plane_name);
   // The models start before the parent: managed inference reports the parent
   // ready only when every model is ready.
   for (const auto& member : members)
-    (void)StartSinglePlane(member);
-  return StartSinglePlane(plane_name);
+    (void)StartSinglePlane(out, member);
+  return StartSinglePlane(out, plane_name);
 }
 
-int PlaneService::StopPlane(const std::string& plane_name) const {
+int PlaneService::StopPlane(std::ostream& out, const std::string& plane_name) const {
   naim::ControllerStore store(db_path_);
   store.Initialize();
   const auto members = StoredModelMemberPlanes(store, plane_name);
-  const int result = StopSinglePlane(plane_name);
+  const int result = StopSinglePlane(out, plane_name);
   for (const auto& member : members)
-    (void)StopSinglePlane(member);
+    (void)StopSinglePlane(out, member);
   return result;
 }
 
-int PlaneService::RestartPlane(const std::string& plane_name) const {
+int PlaneService::RestartPlane(std::ostream& out, const std::string& plane_name) const {
   {
     naim::ControllerStore store(db_path_);
     store.Initialize();
     const auto plane = store.LoadPlane(plane_name);
     if (plane.has_value() && plane->state == "running" &&
         plane->applied_generation >= plane->generation) {
-      std::cout << "no saved change: the nodes can keep the containers of " << plane_name << "\n";
+      out << "no saved change: the nodes can keep the containers of " << plane_name << "\n";
     }
   }
-  if (const int result = StopPlane(plane_name); result != 0) {
+  if (const int result = StopPlane(out, plane_name); result != 0) {
     return result;
   }
   try {
-    return StartPlane(plane_name);
+    return StartPlane(out, plane_name);
   } catch (const std::exception& error) {
     naim::ControllerStore store(db_path_);
     store.Initialize();
@@ -82,7 +82,7 @@ int PlaneService::RestartPlane(const std::string& plane_name) const {
     }
     // The models start before the plane: stop the models that did start.
     try {
-      (void)StopPlane(plane_name);
+      (void)StopPlane(out, plane_name);
     } catch (const std::exception& stop_error) {
       throw PlaneStartRefused(std::string(error.what()) +
                               "; a model of the plane did not stop: " + stop_error.what());
@@ -91,7 +91,7 @@ int PlaneService::RestartPlane(const std::string& plane_name) const {
   }
 }
 
-int PlaneService::DeletePlane(const std::string& plane_name) const {
+int PlaneService::DeletePlane(std::ostream& out, const std::string& plane_name) const {
   naim::ControllerStore store(db_path_);
   store.Initialize();
   if (const auto state = store.LoadDesiredState(plane_name);
@@ -103,9 +103,9 @@ int PlaneService::DeletePlane(const std::string& plane_name) const {
                                "'; remove the model from that plane instead");
   }
   const auto members = StoredModelMemberPlanes(store, plane_name);
-  const int result = DeleteSinglePlane(plane_name);
+  const int result = DeleteSinglePlane(out, plane_name);
   for (const auto& member : members)
-    (void)DeleteSinglePlane(member);
+    (void)DeleteSinglePlane(out, member);
   return result;
 }
 
@@ -252,11 +252,11 @@ int PlaneService::ShowPlane(const std::string& plane_name) const {
   std::cout << "  rebalance_iteration=" << plane->rebalance_iteration << "\n";
   std::cout << "  created_at=" << state_presentation_support_->FormatTimestamp(plane->created_at)
             << "\n";
-  state_presentation_support_->PrintStateSummary(*state);
+  state_presentation_support_->PrintStateSummary(std::cout, *state);
   return 0;
 }
 
-int PlaneService::StartSinglePlane(const std::string& plane_name) const {
+int PlaneService::StartSinglePlane(std::ostream& out, const std::string& plane_name) const {
   naim::ControllerStore store(db_path_);
   store.Initialize();
 
@@ -278,7 +278,7 @@ int PlaneService::StartSinglePlane(const std::string& plane_name) const {
   const bool stale_running_plane =
       plane->state == "running" && plane->applied_generation < plane->generation;
   if (plane->state == "running" && !stale_running_plane) {
-    std::cout << "plane already running: " << plane_name << "\n";
+    out << "plane already running: " << plane_name << "\n";
     return 0;
   }
 
@@ -325,14 +325,13 @@ int PlaneService::StartSinglePlane(const std::string& plane_name) const {
           {"desired_generation", plane->generation},
       },
       plane_name);
-  std::cout << (stale_running_plane ? "plane rollout queued: " : "plane started: ")
-            << plane_name
-            << " desired_generation=" << plane->generation << "\n";
-  std::cout.flush();
+  out << (stale_running_plane ? "plane rollout queued: " : "plane started: ")
+      << plane_name
+      << " desired_generation=" << plane->generation << "\n";
   return 0;
 }
 
-int PlaneService::StopSinglePlane(const std::string& plane_name) const {
+int PlaneService::StopSinglePlane(std::ostream& out, const std::string& plane_name) const {
   naim::ControllerStore store(db_path_);
   store.Initialize();
   const HostAssignmentReconciliationService reconciliation_service;
@@ -345,7 +344,7 @@ int PlaneService::StopSinglePlane(const std::string& plane_name) const {
     throw std::runtime_error("desired state for plane '" + plane_name + "' not found");
   }
   if (plane->state == "stopped") {
-    std::cout << "plane already stopped: " << plane_name << "\n";
+    out << "plane already stopped: " << plane_name << "\n";
     return 0;
   }
 
@@ -377,13 +376,13 @@ int PlaneService::StopSinglePlane(const std::string& plane_name) const {
           {"desired_generation", plane->generation},
       },
       plane_name);
-  std::cout << "plane stopped: " << plane_name
-            << " superseded_assignments=" << superseded
-            << " desired_generation=" << plane->generation << "\n";
+  out << "plane stopped: " << plane_name
+      << " superseded_assignments=" << superseded
+      << " desired_generation=" << plane->generation << "\n";
   return 0;
 }
 
-int PlaneService::DeleteSinglePlane(const std::string& plane_name) const {
+int PlaneService::DeleteSinglePlane(std::ostream& out, const std::string& plane_name) const {
   naim::ControllerStore store(db_path_);
   store.Initialize();
   const HostAssignmentReconciliationService reconciliation_service;
@@ -397,8 +396,8 @@ int PlaneService::DeleteSinglePlane(const std::string& plane_name) const {
   }
 
   if (plane->state == "deleting" && FinalizeDeletedPlaneIfReady(store, plane_name)) {
-    std::cout << "plane deleted: " << plane_name
-              << " desired_generation=" << plane->generation << "\n";
+    out << "plane deleted: " << plane_name
+        << " desired_generation=" << plane->generation << "\n";
     return 0;
   }
 
@@ -447,8 +446,8 @@ int PlaneService::DeleteSinglePlane(const std::string& plane_name) const {
           {"skipped_nodes", nlohmann::json::array()},
       },
       plane_name);
-  std::cout << "plane delete started: " << plane_name
-            << " desired_generation=" << plane->generation << "\n";
+  out << "plane delete started: " << plane_name
+      << " desired_generation=" << plane->generation << "\n";
   return 0;
 }
 

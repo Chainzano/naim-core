@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <string_view>
 
 namespace naim::hostd {
 
@@ -17,7 +18,8 @@ class HostdServiceComponentFactory;
 
 class HostdCompositionRoot final {
  public:
-  HostdCompositionRoot();
+  // program: naim::NodeProgram, the program that uses these services.
+  explicit HostdCompositionRoot(std::string_view program);
   ~HostdCompositionRoot();
 
   HostdCompositionRoot(const HostdCompositionRoot&) = delete;

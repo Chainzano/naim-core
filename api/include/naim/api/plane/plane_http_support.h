@@ -54,7 +54,8 @@ class PlaneHttpSupport final {
       const std::string& desired_state_json,
       const std::string& artifacts_root,
       const std::optional<std::string>& plane_name,
-      const std::string& source) const;
+      const std::string& source,
+      std::optional<int> expected_generation) const;
   naim::controller::ControllerActionResult start_plane_action(
       const std::string& db_path,
       const std::string& plane_name) const;
@@ -64,8 +65,7 @@ class PlaneHttpSupport final {
   naim::controller::ControllerActionResult restart_plane_action(
       const std::string& db_path,
       const std::string& plane_name) const;
-  // Throws the reason when the controller cannot accept the desired state.
-  void check_plane_state(
+  nlohmann::json validate_plane_state(
       const std::string& db_path,
       const std::string& desired_state_json,
       const std::string& artifacts_root,

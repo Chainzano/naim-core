@@ -163,6 +163,20 @@ void TestOperatorUpdateValidationBoundary() {
                response.headers.at("X-Test-Common-Header") == "preserved",
            "unexpected apply failures must remain HTTP 500 regardless of type or message");
   }
+  const auto conflict = HandlePlaneDesiredStateUpdate(
+      UpdateRequest(json{{"desired_state_v2", valid}, {"expected_generation", 4}}.dump()),
+      [&](const auto&, const auto& parsed) -> json {
+        Expect(parsed.expected_generation == 4, "the update must get the expected generation");
+        throw naim::PlaneGenerationConflict("test-plane", 4, 6);
+      }, TestUpdateResponse);
+  const auto conflict_error = json::parse(conflict.body).at("error");
+  Expect(conflict.status_code == 409 && conflict_error.at("code") == "generation_conflict" &&
+             conflict_error.at("details").at("generation") == 6,
+         "an old generation must be a conflict with the current generation");
+  for (const auto& wrong : {json("4"), json(-1), json(1.5), json(nullptr), json(5000000000)}) {
+    ExpectBadUpdate(json{{"desired_state_v2", valid}, {"expected_generation", wrong}}.dump(),
+                    "expected-generation");
+  }
   std::cout << "ok: operator-update-validation-boundary" << '\n';
 }
 
@@ -206,10 +220,13 @@ int plane_desired_state_request_parser_tests() {
           {"plane_mode", "llm"},
           {"runtime", {{"engine", "llama.cpp"}, {"workers", 1}}},
           {"artifacts_root", "var/artifacts"},
+          {"expected_generation", 3},
       });
       Expect(parsed.source_label == "api/v2", "raw v2 body should map to api/v2");
-      Expect(!parsed.desired_state_payload.contains("artifacts_root"),
-             "raw v2 body should strip artifacts_root envelope field");
+      Expect(!parsed.desired_state_payload.contains("artifacts_root") &&
+                 !parsed.desired_state_payload.contains("expected_generation") &&
+                 parsed.expected_generation == 3,
+             "raw v2 body should strip the envelope fields");
       std::cout << "ok: raw-v2-body-with-envelope-field" << '\n';
     }
 
@@ -233,7 +250,8 @@ int plane_desired_state_request_parser_tests() {
       const auto body = parser.BuildPatchedUpsertBody(
           current,
           json{{"patch", {{"model", {{"served_model_name", "patched"}}},
-                          {"interaction", {{"thinking_enabled", nullptr}}}}}},
+                          {"interaction", {{"thinking_enabled", nullptr}}}}},
+               {"expected_generation", 2}},
           "test-plane");
       const auto& patched = body.at("desired_state_v2");
       Expect(patched.at("model").at("served_model_name") == "patched" &&
@@ -242,8 +260,9 @@ int plane_desired_state_request_parser_tests() {
              "a merge patch must change only the named fields");
       Expect(!patched.at("interaction").contains("thinking_enabled"),
              "null in a merge patch must remove the field");
-      Expect(parser.ParseUpsertRequestBody(body).source_label == "api/v2",
-             "a patched body must parse as a v2 upsert");
+      Expect(parser.ParseUpsertRequestBody(body).source_label == "api/v2" &&
+                 parser.ParseUpsertRequestBody(body).expected_generation == 2,
+             "a patched body must parse as a v2 upsert with the expected generation");
       for (const auto& [bad, name] :
            std::vector<std::pair<json, std::string>>{
                {json::object(), "missing patch"},

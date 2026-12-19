@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  ALARM_LEVEL,
   annunciatorWindows,
   buildMimic,
   feederState,
@@ -80,11 +79,12 @@ describe("control board view model", () => {
       planes: [{ name: "a", state: "failed" }, { name: "b", state: "running", staged_update: true }],
       hosts,
       nodeStatus: status,
-      maxGpuTemperatureC: ALARM_LEVEL * 100,
+      maxGpuTemperatureC: 85,
       gpuTemperatureDeviceCount: 1,
       activeModelJobs: 0,
       activeTrainingJobs: 2,
       knowledgeClass: "is-critical",
+      alarmLevels: { temperature_c: 85, memory_fraction: 0.9 },
     });
     expect(Object.fromEntries(windows.map((item) => [item.key, item.tone]))).toEqual({
       api: "off",
@@ -100,5 +100,13 @@ describe("control board view model", () => {
     });
     expect(windows.find((item) => item.key === "memory").detail).toBe("buildhost 95%");
     expect(windows.find((item) => item.key === "node-down").detail).toBe("main");
+    // The controller gives the levels.
+    const alarm = (alarmLevels) =>
+      annunciatorWindows({ hosts, maxGpuTemperatureC: 84, gpuTemperatureDeviceCount: 1, alarmLevels })
+        .filter((item) => item.tone !== "off")
+        .map((item) => item.key);
+    expect(alarm({ temperature_c: 85, memory_fraction: 0.99 })).toEqual([]);
+    expect(alarm({ temperature_c: 84, memory_fraction: 0.99 })).toEqual(["gpu-hot"]);
+    expect(alarm(undefined)).toEqual([]);
   });
 });

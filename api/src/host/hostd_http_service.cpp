@@ -28,6 +28,7 @@
 #include "naim/control/infra/controller_action.h"
 
 #include "naim/control/infra/controller_time_support.h"
+#include "naim/control/knowledge/knowledge_vault_service.h"
 #include "naim/control/model/model_library_job_kind.h"
 #include "naim/control/model/model_library_service.h"
 
@@ -37,6 +38,7 @@
 #include "naim/control/training/training_progress_store.h"
 #include "naim/control/training/training_uploads.h"
 #include "naim/core/host_protocol_limits.h"
+#include "naim/core/node_program.h"
 #include "naim/runtime/peer_image_policy.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/security/crypto_utils.h"
@@ -1355,7 +1357,7 @@ HttpResponse HostdHttpService::HandleHostRevoke(
         naim::controller::BuildControllerActionPayload(
             naim::controller::RunControllerActionResult(
                 "revoke-hostd",
-                [&]() { return service.RevokeHost(node_name, message); })),
+                [&](std::ostream& out) { return service.RevokeHost(out, node_name, message); })),
         {});
   } catch (const std::exception& error) {
     return support_.build_failure_response(request, error);
@@ -1393,9 +1395,9 @@ HttpResponse HostdHttpService::HandleHostRotateKey(
         naim::controller::BuildControllerActionPayload(
             naim::controller::RunControllerActionResult(
                 "rotate-hostd-key",
-                [&]() {
+                [&](std::ostream& out) {
                   return service.RotateHostKey(
-                      node_name, public_key_base64, message);
+                      out, node_name, public_key_base64, message);
                 })),
         {});
   } catch (const std::exception& error) {
@@ -1967,6 +1969,10 @@ HttpResponse HostdHttpService::HandleAssignmentAction(
             "completed",
             status_message.empty() ? "training job completed" : status_message);
       }
+      if (updated) {
+        naim::controller::KnowledgeVaultService{}.RecordApplyResult(
+            db_path, *assignment, naim::HostAssignmentStatus::Applied, status_message);
+      }
       if (updated && assignment->assignment_type == "apply-node-state") {
         const auto plane_assignments = context.store().LoadHostAssignments(
             std::nullopt, std::nullopt, assignment->plane_name);
@@ -2033,6 +2039,10 @@ HttpResponse HostdHttpService::HandleAssignmentAction(
             "failed",
             "failed",
             status_message.empty() ? "training job failed" : status_message);
+      }
+      if (updated && !retry) {
+        naim::controller::KnowledgeVaultService{}.RecordApplyResult(
+            db_path, *assignment, naim::HostAssignmentStatus::Failed, status_message);
       }
       return context.EncryptedResponse(
           &host,
@@ -2494,6 +2504,8 @@ HttpResponse HostdHttpService::HandleObservations(
       const auto inventory = naim::controller::NodeInventory::Read(*current, observation);
       auto capabilities = MergeCapabilities(current->capabilities_json, inventory);
       capabilities["runtime_capabilities"] = protocols;
+      // A naim-hostd of an earlier release does not send its program.
+      capabilities["program"] = body.value("program", std::string(naim::NodeProgram::kHostd));
       if (body.contains("roles")) {
         capabilities["declared_roles"] = body.at("roles");
       }

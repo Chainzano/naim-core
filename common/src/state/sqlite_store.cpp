@@ -7,6 +7,7 @@
 #include "naim/state/desired_state_sqlite_codec.h"
 #include "naim/state/disk_runtime_repository.h"
 #include "naim/state/event_repository.h"
+#include "naim/state/plane_generation_conflict.h"
 #include "naim/state/plane_runtime_token.h"
 #include "naim/state/interaction_owner_removal.h"
 #include "naim/state/interaction_repository.h"
@@ -991,9 +992,13 @@ void ControllerStore::ReplaceDesiredState(const DesiredState &state,
 
 void ControllerStore::ReplaceDesiredState(const DesiredState &state,
                                           int generation,
-                                          int rebalance_iteration) {
+                                          int rebalance_iteration,
+                                          std::optional<int> expected_generation) {
   const DesiredState stored_state = WithoutPlaneRuntimeToken(state);
   const auto transaction = BeginTransaction();
+  if (expected_generation.has_value()) {
+    RequireGeneration(state.plane_name, *expected_generation);
+  }
   if (!LoadPlane(state.plane_name)) {
     // An older version, or a request during the deletion, can leave tokens of
     // a deleted plane with this name.
@@ -1002,6 +1007,14 @@ void ControllerStore::ReplaceDesiredState(const DesiredState &state,
   DesiredStateRepository(AsSqlite(db_))
       .ReplaceDesiredState(stored_state, generation, rebalance_iteration);
   transaction->Commit();
+}
+
+void ControllerStore::RequireGeneration(const std::string &plane_name,
+                                        int expected) const {
+  const int current = LoadDesiredGeneration(plane_name).value_or(0);
+  if (current != expected) {
+    throw PlaneGenerationConflict(plane_name, expected, current);
+  }
 }
 
 void ControllerStore::ReplaceDesiredState(const DesiredState &state) {

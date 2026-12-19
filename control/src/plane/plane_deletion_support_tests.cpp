@@ -76,7 +76,7 @@ class TestPlaneStatePresentationSupport final
 public:
   std::string FormatTimestamp(const std::string& value) const override { return value; }
 
-  void PrintStateSummary(const naim::DesiredState&) const override {}
+  void PrintStateSummary(std::ostream&, const naim::DesiredState&) const override {}
 };
 
 class TestPlaneLifecycleSupport final : public naim::controller::PlaneLifecycleSupport {
@@ -455,7 +455,7 @@ int plane_deletion_support_tests() {
 
     auto plane_service = BuildPlaneService(db_path.string(), true);
     Expect(
-      plane_service.DeletePlane("plane-delete-offline") == 0,
+      plane_service.DeletePlane(std::cout, "plane-delete-offline") == 0,
       "delete-plane should accept offline runtime cleanup");
 
     const auto plane = store.LoadPlane("plane-delete-offline");

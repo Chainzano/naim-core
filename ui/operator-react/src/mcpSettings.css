@@ -45,8 +45,7 @@
 @media (max-width: 600px) {
   .mcp-fields-grid { grid-template-columns: 1fr; }
   .mcp-key-editor, .mcp-connection { padding: 1rem; }
-  .mcp-permission-row { grid-template-columns: minmax(0, 1fr) auto auto; gap: .75rem; }
-  .mcp-permission-labels { grid-template-columns: minmax(0, 1fr) 2.75rem 3.5rem; gap: .75rem; }
+  .mcp-permission-row, .mcp-permission-labels { grid-template-columns: minmax(0, 1fr) 2.75rem 3.5rem; gap: .75rem; }
   .mcp-permission-labels span { font-size: .85rem; }
   .mcp-permissions { padding: .75rem; }
   .mcp-fields .text-input { font-size: 1rem; min-inline-size: 0; inline-size: 100%; box-sizing: border-box; }
