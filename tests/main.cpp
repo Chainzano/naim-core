@@ -49,6 +49,7 @@ int interaction_upstream_event_parser_tests();
 int interaction_utf8_payload_sanitizer_tests();
 int knowledge_vault_service_tests();
 int model_library_service_tests() ;
+int hugging_face_hub_tests();
 int plane_observation_matcher_tests();
 int dashboard_service_tests();
 int plane_deletion_support_tests();
@@ -282,6 +283,7 @@ int main(int argc, char** argv) {
         {"skill_authoring_service_tests", skill_authoring_service_tests},
         {"knowledge_store_tests", knowledge_store_tests},
         {"model_library_service_tests", model_library_service_tests},
+        {"hugging_face_hub_tests", hugging_face_hub_tests},
         {"knowledge_client_sync_access_tests",
          knowledge_client_sync_access_tests},
         {"knowledge_client_sync_version_tests",
@@ -469,6 +471,7 @@ int main(int argc, char** argv) {
     desired_state_v2_model_members_tests();
     plane_model_members_tests();
     plane_office_settings_tests();
+    hugging_face_hub_tests();
     plane_restart_tests();
     assignment_repository_tests();
     event_repository_tests();

@@ -7,13 +7,15 @@
 
 #include "naim/api/http/routed_request.h"
 #include "naim/api/model/model_library_http_support.h"
+#include "naim/control/model/hugging_face_hub.h"
 #include "naim/control/model/model_library_service.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
 
 class ModelLibraryHttpService {
  public:
-  explicit ModelLibraryHttpService(ModelLibraryHttpSupport support);
+  explicit ModelLibraryHttpService(ModelLibraryHttpSupport support,
+                                   naim::controller::HuggingFaceHub hub = {});
 
   std::optional<HttpResponse> HandleRequest(
       const std::string& db_path,
@@ -30,6 +32,8 @@ class ModelLibraryHttpService {
   HttpResponse DeletionStatus(const std::string& db_path, const HttpRequest& request) const;
   HttpResponse HuggingFaceStatus(const std::string& db_path, const HttpRequest& request) const;
   HttpResponse SaveHuggingFaceToken(const std::string& db_path, const HttpRequest& request) const;
+  // The public facts and the files of a repository, before a download.
+  HttpResponse Inspect(const std::string& db_path, const HttpRequest& request) const;
   HttpResponse Download(const std::string& db_path, const HttpRequest& request) const;
   HttpResponse Quantize(const std::string& db_path, const HttpRequest& request) const;
   HttpResponse Jobs(const std::string& db_path, const HttpRequest& request) const;
@@ -45,4 +49,5 @@ class ModelLibraryHttpService {
   static std::optional<std::string> JobId(const HttpRequest& request);
 
   ModelLibraryHttpSupport support_;
+  naim::controller::HuggingFaceHub hub_;
 };
