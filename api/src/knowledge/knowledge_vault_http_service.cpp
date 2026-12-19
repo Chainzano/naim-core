@@ -49,6 +49,21 @@ bool KnowledgeVaultHttpService::IsClientSync(std::string_view path) {
          path == "/api/v1/knowledge-vault/client-sync/push";
 }
 
+bool KnowledgeVaultHttpService::IsRecordWrite(const std::string& method, std::string_view path) {
+  constexpr std::string_view prefix = "/api/v1/knowledge-vault/";
+  if (!path.starts_with(prefix)) {
+    return false;
+  }
+  path.remove_prefix(prefix.size());
+  if (method == "POST") {
+    return path == "relations" || path == "blocks/purge-prefix" || path == "overlays" ||
+           path == "markdown-import" || path.starts_with("replica-merges/");
+  }
+  return (method == "PUT" && path.starts_with("reviews/")) ||
+         (method == "DELETE" && (path.starts_with("blocks/") || path.starts_with("relations/") ||
+                                 path.starts_with("sources/")));
+}
+
 bool KnowledgeVaultHttpService::IsPlanePath(const std::string& path) {
   return path.starts_with(kPlanePrefix);
 }
@@ -64,8 +79,10 @@ std::string KnowledgeVaultHttpService::VaultPath(const std::string& path) {
   return "/api/v1" + path.substr(end);
 }
 
-void KnowledgeVaultHttpService::LimitClientSyncToPlane(HttpRequest* request) {
-  if (!IsPlanePath(request->path) || !IsClientSync(VaultPath(request->path))) {
+void KnowledgeVaultHttpService::LimitToPlane(HttpRequest* request) {
+  const auto path = VaultPath(request->path);
+  if (!IsPlanePath(request->path) ||
+      (!IsClientSync(path) && !IsRecordWrite(request->method, path))) {
     return;
   }
   auto body = request->body.empty() ? nlohmann::json::object()
@@ -362,7 +379,8 @@ HttpRequest KnowledgeVaultHttpService::BuildPlaneScopedRequest(
   }
 
   const bool scoped_method = request.method == "POST" || request.method == "DELETE";
-  if (!scoped_method || !IsPlaneScopedKnowledgeRoute(rewritten.path)) {
+  if (!IsRecordWrite(request.method, rewritten.path) &&
+      (!scoped_method || !IsPlaneScopedKnowledgeRoute(rewritten.path))) {
     return rewritten;
   }
 
@@ -380,7 +398,7 @@ HttpRequest KnowledgeVaultHttpService::BuildPlaneScopedRequest(
   if (rewritten.path == "/api/v1/knowledge-vault/graph-activity" ||
       rewritten.path == "/api/v1/knowledge-vault/graph-overview" ||
       rewritten.path == "/api/v1/knowledge-vault/graph-neighborhood" ||
-      IsClientSync(rewritten.path)) {
+      IsClientSync(rewritten.path) || IsRecordWrite(request.method, rewritten.path)) {
     body["selected_knowledge_ids"] = selected_ids;
   }
   if (rewritten.path == "/api/v1/knowledge-vault/context" &&

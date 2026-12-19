@@ -63,6 +63,8 @@ class KnowledgeServer final {
   HttpResponse HandlePut(const HttpRequest& request);
   HttpResponse HandleDelete(const HttpRequest& request);
   std::vector<std::string> SplitPath(const std::string& path) const;
+  // Throws the answer of an error of the store.
+  static void ThrowOnError(const nlohmann::json& result);
   static nlohmann::json ParseJsonBody(const HttpRequest& request);
   // The body of a read route: only admitted protected scopes stay.
   static nlohmann::json ParseReadBody(const HttpRequest& request);

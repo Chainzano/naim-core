@@ -2410,6 +2410,229 @@ void PlaneClientSyncPushTest() {
   std::cout << "ok: knowledge-store-plane-client-sync-push\n";
 }
 
+void PlaneRecordWriteTest() {
+  using nlohmann::json;
+  const TempStoreDirectory temp_store;
+  naim::knowledge_runtime::KnowledgeStore store(temp_store.StorePath());
+  store.Open();
+  const auto subject = "external_subject:" + std::string(64, 'a');
+  const auto block = [](const std::string& id, const std::string& plane = "") {
+    json value{{"block_id", id}, {"knowledge_id", "knowledge." + id}, {"title", id},
+               {"body", "record " + id}};
+    if (!plane.empty()) value["owner_plane_id"] = plane;
+    return value;
+  };
+  const auto relation = [](const std::string& from, const std::string& to) {
+    return json{{"relation_id", from + "." + to}, {"from_block_id", from},
+                {"to_block_id", to}, {"type", "relates_to"}};
+  };
+  // The fields that the controller sets for an access key.
+  const auto limited = [](json value = json::object()) {
+    value["plane_only"] = true;
+    value["plane_id"] = "alpha";
+    value["selected_knowledge_ids"] = json::array({"knowledge.p-selected"});
+    return value;
+  };
+  for (const auto& [id, plane] : std::vector<std::pair<std::string, std::string>>{
+           {"p-own", "alpha"}, {"p-other", "beta"}, {"p-selected", "beta"}, {"p-shared", ""},
+           {"p", ""}, {"p:other", "beta"}}) {
+    store.WriteBlock(block(id, plane));
+  }
+  auto private_block = block("p-private", "alpha");
+  private_block["scope_ids"] = json::array({subject});
+  store.WriteBlock(private_block);
+  store.WriteRelation(relation("p-other", "p-selected"));
+  store.WriteRelation(relation("p:other", "p-selected"));
+  store.WriteRelation(relation("p-selected", "p:other"));
+  const auto source = store.IngestSource(
+      {{"source_kind", "document"}, {"source_ref", "doc"}, {"content", "x"}});
+  const auto source_block = source.at("source_block_id").get<std::string>();
+  store.WriteRelation(relation("p-other", source_block));
+  const auto records = [&] {
+    const auto all =
+        store.ClientSyncExport({{"limit", 1000}, {"scope_ids", json::array({subject})}});
+    return json::array({all.at("blocks"), all.at("relations")});
+  };
+  const auto before = records();
+  const auto unchanged = [&](const std::string& step) {
+    Expect(records() == before, "a refused write must change nothing: " + step);
+  };
+  const auto refused = [&](const json& answer, const std::string& step) {
+    Expect(answer == json{{"error", "write_refused"},
+                          {"message", "the plane cannot change this record"}},
+           "the write must be refused without data: " + step + ": " + answer.dump());
+    unchanged(step);
+  };
+  // A proposal, its merge and the accept of its review item.
+  int capsules = 0;
+  const auto overlay = [&](const json& blocks, const json& relations, double confidence = 0.9) {
+    return json{{"capsule_id", "capsule-" + std::to_string(++capsules)},
+                {"confidence", confidence},
+                {"proposed_blocks", blocks},
+                {"proposed_relations", relations}};
+  };
+  const auto merge = [&](const json& proposal, const std::string& plane = "alpha") {
+    return store.TriggerReplicaMerge(
+        {{"plane_id", plane}, {"capsule_id", proposal.at("capsule_id")}});
+  };
+  const auto review_of = [&](const json& proposal) {
+    const auto items = store.ListReviewItems({{"limit", 200}}).at("items");
+    for (const auto& item : items) {
+      if (item.at("conflicts").at(0).at("capsule_id") == proposal.at("capsule_id")) {
+        return item.at("review_id").get<std::string>();
+      }
+    }
+    throw std::runtime_error("the proposal must have a review item");
+  };
+
+  for (const std::string id : {"p-other", "p-selected", "p-private", "skill-data-1"}) {
+    const auto proposal = overlay(json::array({block(id)}), json::array());
+    store.WriteOverlay(limited(proposal));
+    const auto result = merge(proposal);
+    Expect(result.at("accepted") == 0 && result.at("review") == 1,
+           "a merge must not write the proposed block " + id + ": " + result.dump());
+    unchanged("merge " + id);
+
+    const auto weak = overlay(json::array({block("p-new"), block(id)}), json::array(), 0.1);
+    store.WriteOverlay(limited(weak));
+    Expect(merge(weak).at("review") == 1, "a weak proposal must need a review");
+    refused(store.DecideReviewItem(review_of(weak), limited({{"action", "accept"}})),
+            "accept " + id);
+  }
+  // A proposal from a controller without the limit, merged by a limited caller.
+  const auto earlier = overlay(json::array({block("p-other")}),
+                               json::array({relation("p-own", "p-other")}));
+  auto stored = earlier;
+  stored["plane_id"] = "alpha";
+  store.WriteOverlay(stored);
+  const auto limited_merge =
+      store.TriggerReplicaMerge(limited({{"capsule_id", earlier.at("capsule_id")}}));
+  Expect(limited_merge.at("accepted") == 0 && limited_merge.at("review") == 1,
+         "a limited merge must not write records of other planes: " + limited_merge.dump());
+  unchanged("limited merge");
+  // The two routes that merge the scheduled proposals of the plane.
+  for (const bool daily : {false, true}) {
+    auto scheduled = overlay(json::array({block("p-other")}), json::array());
+    scheduled["plane_id"] = "alpha";
+    store.WriteOverlay(scheduled);
+    store.ScheduleReplicaMerge(
+        {{"plane_id", "alpha"}, {"capsule_id", scheduled.at("capsule_id")}});
+    daily ? store.ReconcileDailyReplicaSchedules(limited())
+          : store.RunScheduledReplicaMerges(limited());
+    review_of(scheduled);
+    unchanged("scheduled merge");
+  }
+  auto foreign = overlay(json::array({block("p-new-beta", "beta")}), json::array(), 0.1);
+  foreign["plane_id"] = "beta";
+  store.WriteOverlay(foreign);
+  merge(foreign, "beta");
+  for (const std::string action : {"accept", "reject"}) {
+    refused(store.DecideReviewItem(review_of(foreign), limited({{"action", action}})),
+            action + " the review item of another plane");
+  }
+  const auto imported = store.MarkdownImport(limited(
+      {{"capsule_id", "import"},
+       {"files", json::array({{{"path", "a.md"},
+                               {"content", "---\nknowledge_id: knowledge.p-other\n---\n# A"}}})}}));
+  Expect(imported.at("accepted_for_review").size() == 1, "the import must make a proposal");
+  store.TriggerReplicaMerge({{"plane_id", "alpha"}, {"capsule_id", "import"}});
+  refused(store.DecideReviewItem(review_of({{"capsule_id", "import"}}),
+                                 limited({{"action", "accept"}})),
+          "accept an import for the head of another plane");
+
+  for (const std::string id : {"p-other", "p-selected", "p-private"}) {
+    refused(store.DeleteBlock(id, limited()), "delete " + id);
+  }
+  refused(store.DeleteSource(source_block, limited()), "delete a source with a foreign relation");
+  refused(store.WriteRelation(limited(relation("p-own", "p-other"))), "relation");
+  refused(store.WriteRelation(limited(relation("p-own", "p-private"))), "private relation");
+  auto wrong_id = relation("p-own", "p-shared");
+  wrong_id["relation_id"] = 1;
+  refused(store.WriteRelation(limited(wrong_id)), "relation with a wrong id");
+  refused(store.DeleteRelation("p-other.p-selected", limited()), "delete relation");
+
+  // The selection of the caller counts, not the selection at the time of the proposal.
+  const auto old_selection =
+      overlay(json::array(), json::array({relation("p-own", "p-selected")}));
+  store.WriteOverlay(limited(old_selection));
+  auto new_selection = limited({{"capsule_id", old_selection.at("capsule_id")}});
+  new_selection["selected_knowledge_ids"] = json::array();
+  Expect(store.TriggerReplicaMerge(new_selection).at("review") == 1,
+         "a merge must not use an old selection");
+  unchanged("old selection");
+
+  const auto good = overlay(json::array({block("p-own"), block("p-merged"), {{"title", "no id"}}}),
+                            json::array({relation("p-own", "p-selected")}));
+  store.WriteOverlay(limited(good));
+  const auto merged = merge(good);
+  Expect(merged.at("accepted") == 4 && merged.at("rejected") == 0 &&
+             store.ReadBlock("p-own").at("block").at("owner_plane_id") == "alpha",
+         "a merge must write the records of the plane: " + merged.dump());
+  const auto weak = overlay(json::array({block("p-reviewed")}), json::array(), 0.1);
+  store.WriteOverlay(limited(weak));
+  merge(weak);
+  Expect(store.DecideReviewItem(review_of(weak), limited({{"action", "accept"}})).at("status") ==
+                 "accepted" &&
+             store.ReadBlock("p-reviewed").contains("block"),
+         "a key must accept a proposal for its plane");
+  auto unnamed = relation("p-own", "p-shared");
+  unnamed.erase("relation_id");
+  Expect(store.WriteRelation(limited(unnamed)).contains("relation") &&
+             store.DeleteRelation("p-own.p-selected", limited()).at("status") == "deleted" &&
+             store.DeleteBlock("p-merged", limited()).at("status") == "deleted" &&
+             store.DeleteBlock("p-missing", limited()).at("error") == "not_found",
+         "a key must change the relations and delete the blocks of its plane");
+  Expect(store.PurgeBlocks({{"block_ids", json::array({"p"})}}).at("purged").size() == 1 &&
+             store.Neighbors("p:other").at("neighbors").size() == 2,
+         "a purge must keep the relations of other blocks");
+
+  // The purge of a prefix reads each page and keeps the closed blocks.
+  std::string pages;
+  auto request = limited({{"block_id_prefix", "p"}, {"limit", 1}});
+  for (bool complete = false; !complete;) {
+    const auto page = store.PurgeBlocksByPrefix(request);
+    pages += page.dump();
+    complete = page.at("complete").get<bool>();
+    request["start_after"] = page.at("next_cursor");
+  }
+  Expect(pages.find("p-other") == std::string::npos && pages.find("p-private") == std::string::npos,
+         "the purge of a prefix must not name a closed block: " + pages);
+  for (const std::string id : {"p-own", "p-shared", "p-reviewed"}) {
+    Expect(!store.ReadBlock(id).contains("block"), "a block of the plane must go: " + id);
+  }
+  for (const std::string id : {"p-other", "p-selected", "p-private", "p:other"}) {
+    Expect(store.ReadBlock(id).contains("block"), "a closed block must stay: " + id);
+  }
+  const auto all = store.PurgeBlocksByPrefix({{"block_id_prefix", "p-"}, {"limit", 2}});
+  Expect(all.at("processed") == 2 && all.at("purged") == 2 && all.at("next_cursor") == "p-private",
+         "an administrator must purge each block: " + all.dump());
+  Expect(store.DecideReviewItem(review_of(foreign), {{"action", "accept"}}).at("status") ==
+                 "accepted" &&
+             store.ReadBlock("p-new-beta").contains("block"),
+         "an administrator must accept each proposal");
+  // A merge of a limited caller does not lose a proposal of an administrator.
+  // A limit field in a record has no effect.
+  auto marked = relation("p-own", "p-new-beta");
+  marked["plane_only"] = true;
+  auto unlimited = overlay(json::array({block("p-new-beta")}), json::array({marked}));
+  unlimited["plane_id"] = "alpha";
+  store.WriteOverlay(unlimited);
+  store.TriggerReplicaMerge(limited({{"capsule_id", unlimited.at("capsule_id")}}));
+  Expect(store.DecideReviewItem(review_of(unlimited), {{"action", "accept"}}).at("status") ==
+                 "accepted" &&
+             store.DeleteRelation("p-own.p-new-beta", json::object()).at("status") == "deleted",
+         "an administrator must accept the proposal after a limited merge");
+  auto broken = block("p-broken");
+  broken["text_index_mode"] = "x";
+  auto failing = overlay(json::array({block("p-first"), broken}), json::array());
+  failing["plane_id"] = "alpha";
+  store.WriteOverlay(failing);
+  const auto failed = merge(failing);
+  Expect(failed.at("accepted") == 1 && failed.at("checkpoint").at("status") == "failed",
+         "a failed merge must count the written records: " + failed.dump());
+  std::cout << "ok: knowledge-store-plane-record-write\n";
+}
+
 void OwnerCandidateBudgetTest() {
   const TempStoreDirectory temp_store;
   naim::knowledge_runtime::KnowledgeStore store(temp_store.StorePath());
@@ -3193,6 +3416,7 @@ int knowledge_store_tests() {
   ProtectedReadRoutesTest();
   PlaneClientSyncExportTest();
   PlaneClientSyncPushTest();
+  PlaneRecordWriteTest();
   OwnerCandidateBudgetTest();
   ReadOnlyArchiveTest();
 

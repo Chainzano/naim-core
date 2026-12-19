@@ -569,6 +569,20 @@ std::vector<Step> KnowledgeSteps() {
        R"({"writes":[],"plane_only":false,"plane_id":"beta","selected_knowledge_ids":["other"]})"},
       {"plane push viewer", "viewer", "POST", plane + "/client-sync/push",
        R"({"writes":[],"plane_only":false})"},
+      {"plane record operator", "admin", "POST", plane + "/overlays", R"({"capsule_id":"c"})"},
+      {"plane record overlay", "writer", "POST", plane + "/overlays",
+       R"({"capsule_id":"c","plane_only":false,"plane_id":"beta","selected_knowledge_ids":["x"]})"},
+      {"plane record import", "writer", "POST", plane + "/markdown-import", R"({"files":[]})"},
+      {"plane record merge", "writer", "POST", plane + "/replica-merges/trigger",
+       R"({"capsule_id":"c"})"},
+      {"plane record review", "writer", "PUT", plane + "/reviews/r1", R"({"action":"accept"})"},
+      {"plane record block delete", "writer", "DELETE", plane + "/blocks/b1", ""},
+      {"plane record source delete", "writer", "DELETE", plane + "/sources/s1", ""},
+      {"plane record purge prefix", "writer", "POST", plane + "/blocks/purge-prefix",
+       R"({"block_id_prefix":"b"})"},
+      {"plane record relation", "writer", "POST", plane + "/relations",
+       R"({"relation_id":"r1","from_block_id":"b1","to_block_id":"b2"})"},
+      {"plane record relation delete", "writer", "DELETE", plane + "/relations/r1", ""},
       {"subject export", "subject", "POST", plane + "/client-sync/export", SyncBody()},
       {"subject push", "subject", "POST", plane + "/client-sync/push", SyncBody()},
       {"subject export identity changed", "subject", "POST", plane + "/client-sync/export",
@@ -633,7 +647,7 @@ void CheckHeaders(const json& records) {
                                             "plane push viewer"};
   int memory_requests = 0;
   int sync_requests = 0;
-  int plane_syncs = 0;
+  int plane_limits = 0;
   for (const auto& record : records) {
     const auto step = record.at("step").get<std::string>();
     for (const auto& request : record.at("upstream")) {
@@ -663,10 +677,11 @@ void CheckHeaders(const json& records) {
                    access.at("plane_id") == "alpha",
                step + ": the sync context is the checked subject");
       }
-      if (step.starts_with("plane export") || step.starts_with("plane push")) {
-        ++plane_syncs;
+      if (step.starts_with("plane export") || step.starts_with("plane push") ||
+          step.starts_with("plane record")) {
+        ++plane_limits;
         Expect(request.at("body").value("plane_only", false) == !step.ends_with("operator"),
-               step + ": only the client sync of an administrator has all planes");
+               step + ": only a request of an administrator has all planes");
         Expect(request.at("body").at("plane_id") == "alpha" &&
                    request.at("body").at("selected_knowledge_ids") ==
                        json::array({"knowledge.alpha"}),
@@ -678,7 +693,7 @@ void CheckHeaders(const json& records) {
       }
     }
   }
-  Expect(memory_requests == 5 && sync_requests == 2 && plane_syncs == 7,
+  Expect(memory_requests == 5 && sync_requests == 2 && plane_limits == 17,
          "each owner step and each subject sync step must reach the runtime");
 }
 

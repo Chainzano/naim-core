@@ -5,7 +5,9 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "naim/knowledge/client_sync_access.h"
@@ -17,6 +19,8 @@ class WriteBatch;
 }
 
 namespace naim::knowledge_runtime {
+
+class ClientSyncPlaneWriteGuard;
 
 class KnowledgeStore final {
 public:
@@ -254,6 +258,18 @@ private:
       const naim::knowledge::ClientSyncAccessContext& access) const;
   nlohmann::json ClientSyncDecodeCursor(const std::string& cursor,
       const std::string& scope, const std::string& kind) const;
+  // The answer to a write that a request with `plane_only` cannot do. It has no
+  // data of a stored record.
+  static nlohmann::json Refused();
+  // The blocks and the relations of a proposal.
+  using ProposalRecords = std::pair<std::vector<nlohmann::json>, std::vector<nlohmann::json>>;
+  // Nothing if one record is refused.
+  std::optional<ProposalRecords> AdmitProposal(const ClientSyncPlaneWriteGuard& guard,
+                                               const nlohmann::json& overlay) const;
+  // `written` is also correct when a write throws.
+  void WriteProposal(const ProposalRecords& records, int& written);
+  // The fields of a request that limit it to a plane. Empty without a limit.
+  static nlohmann::json PlaneLimit(const nlohmann::json& request);
   std::string ClientSyncEncodeCursor(const nlohmann::json& position,
       const std::string& scope, const std::string& kind) const;
 
