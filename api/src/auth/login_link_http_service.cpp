@@ -64,6 +64,13 @@ LoginLinkHttpService::RestrictLinkSession(const std::string &db_path,
       {"access.connections.list", false},
       {"access.connections.update", false},
       {"access.connections.log", false},
+      {"planes.service-tokens.issue", true},
+      {"keys.conversations.read", true},
+      {"training.operators.grant", true},
+      {"training.links.list", false},
+      {"training.links.identity", false},
+      {"training.links.revoke", false},
+      {"training.links.check", false},
   };
   const bool read = request.http().method == "GET" || request.http().method == "HEAD";
   const auto *closed = credential_paths.FindPath(request);
@@ -79,8 +86,9 @@ LoginLinkHttpService::RestrictLinkSession(const std::string &db_path,
     return std::nullopt;
   }
   return Respond(403, {{"status", "login_link_session_restricted"},
-                       {"message", "A login link session cannot manage login links, "
-                                   "access keys, passkeys, SSH keys or users."}});
+                       {"message", "A login link session cannot manage users, sign-in "
+                                   "methods, keys, tokens, training operators, "
+                                   "controller links or service conversations."}});
 }
 
 std::optional<HttpResponse>
@@ -98,7 +106,7 @@ LoginLinkHttpService::HandleRequest(const std::string &db_path,
   }
   const HttpRequest &request = routed.http();
   try {
-    if (!IsSameOriginRequest(request)) {
+    if (!support_.IsSameOriginRequest(request)) {
       return Respond(403, {{"status", "same_origin_json_required"},
                            {"message", "send JSON from the controller origin"}});
     }
@@ -280,16 +288,6 @@ std::optional<HttpResponse> LoginLinkHttpService::RefuseNonOwnerSession(
                          {"message", "sign in with a passkey to manage login links"}});
   }
   return std::nullopt;
-}
-
-bool LoginLinkHttpService::IsSameOriginRequest(const HttpRequest &request) const {
-  const auto origin = request.headers.find("origin");
-  if (origin != request.headers.end() &&
-      origin->second != support_.ResolveWebAuthnOrigin(request)) {
-    return false;
-  }
-  return request.method != "POST" ||
-         HeaderValue(request, "content-type").starts_with("application/json");
 }
 
 std::string LoginLinkHttpService::LabelField(const json &body) const {

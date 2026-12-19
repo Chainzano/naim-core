@@ -472,6 +472,8 @@ void TestControllerRouteScopeMatrix() {
          "every read needs controller:read");
   Expect(RequiredControllerServiceScope("POST", "/api/v1/training/jobs") == "training:write" &&
              !RequiredControllerServiceScope("POST", "/api/v1/training/executors").has_value() &&
+             !RequiredControllerServiceScope("PUT", "/api/v1/training/operators/3").has_value() &&
+             !naim::controller::IsTrainingOperatorPath("/api/v1/training/operators/3") &&
              !RequiredControllerServiceScope("POST", "/api/v1/state").has_value(),
          "the table maps writes to scopes and closes executor routes to keys");
   for (const auto *path : {"/api/v1/auth/users/3/unknown", "/api/v1/delegation/unknown",

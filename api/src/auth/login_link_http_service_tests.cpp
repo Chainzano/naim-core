@@ -272,9 +272,15 @@ void TestEveryCredentialRouteIsClosed() {
       "/api/v1/auth/login-links",     "/api/v1/auth/ssh-keys",
       "/api/v1/auth/users",           "/api/v1/auth/invites",
       "/api/v1/auth/service-accounts", "/api/v1/auth/installation-grants",
-      "/api/v1/user-storage"};
+      "/api/v1/user-storage",
+      "/api/v1/planes/{id}/service-tokens",
+      "/api/v1/planes/{id}/service-conversations",
+      "/api/v1/training/operators",
+      "/api/v1/training/controller-links"};
   for (const auto &route : naim::operations::RouteTable::Instance().Routes()) {
+    // A redeem needs no session, and a controller signs an exchange.
     if (route.path == "/api/v1/auth/login-links/redeem" ||
+        route.path == "/api/v1/training/controller-links/exchange" ||
         std::ranges::none_of(roots, [&](const auto &root) {
           return route.path == root || route.path.starts_with(root + "/");
         })) {

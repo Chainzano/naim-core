@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "naim/control/auth/plane_service_tokens.h"
 #include "naim/control/browsing/plane_browsing_service.h"
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/control/interaction/interaction_request_payload_support.h"
@@ -583,10 +584,6 @@ PlaneCtxReply HttpGet(const PlaneToolsScope& scope, const std::string& op, const
 // The JSON answer of a plane service is at most this size.
 constexpr std::size_t kMaxServiceBodyBytes = 256 * 1024;
 
-std::string ServiceTokenSetting(const std::string& plane, const std::string& service) {
-  return "plane_service_token:" + plane + ":" + service;
-}
-
 // service.get: a GET to a read-only HTTP service that the operator set for the
 // plane (skills.programs.services). The controller adds the bearer token of
 // the service; the program never sees it.
@@ -625,7 +622,7 @@ PlaneCtxReply ServiceGet(const PlaneToolsScope& scope, const std::string& op, co
   if (service == nullptr) throw PlaneCtxError("service_not_found", Receipt(op, target, "error", 0));
   naim::ControllerStore store(scope.db_path);
   store.Initialize();
-  const auto token = store.LoadControllerSetting(ServiceTokenSetting(state.plane_name, name));
+  const auto token = PlaneServiceTokens(store).Load(state.plane_name, name);
   if (!token || token->empty()) {
     throw PlaneCtxError("service_credential_missing", Receipt(op, target, "error", 0));
   }

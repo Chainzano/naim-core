@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "naim/api/auth/credential_admin_http_service.h"
 #include "naim/api/auth/login_link_http_service.h"
 #include "naim/api/auth/user_admin_http_service.h"
 #include "naim/api/http/route_actions.h"
@@ -282,6 +283,9 @@ AuthHttpService::HandleRequest(const std::string &db_path,
   }
   if (const auto *action = item_actions.FindPath(request)) {
     return (this->**action)(db_path, request.http(), request.arguments().begin()->second);
+  }
+  if (auto response = CredentialAdminHttpService(support_).HandleRequest(db_path, request)) {
+    return response;
   }
   return UserAdminHttpService(support_).HandleRequest(db_path, request);
 }

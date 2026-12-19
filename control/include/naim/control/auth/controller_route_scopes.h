@@ -23,11 +23,12 @@ struct ControllerRouteScope {
 // (/api/v1/hostd/ except the operator routes) have their own checks.
 inline constexpr std::array kControllerRouteScopes{
     ControllerRouteScope{true, "/api/v1/", "controller:read"},
-    // Training executor, runtime and credential routes are for
+    // Training executor, runtime, credential and operator routes are for
     // administrators only.
     ControllerRouteScope{false, "/api/v1/training/executors", ""},
     ControllerRouteScope{false, "/api/v1/training/runtime", ""},
     ControllerRouteScope{false, "/api/v1/training/credentials", ""},
+    ControllerRouteScope{false, "/api/v1/training/operators", ""},
     ControllerRouteScope{false, "/api/v1/training", "training:write"},
     ControllerRouteScope{false, "/api/v1/model-library", "model-library:write"},
     ControllerRouteScope{false, "/api/v1/planes", "planes:write"},
@@ -61,7 +62,8 @@ inline bool IsTrainingOperatorPath(std::string_view path) {
   }
   for (const std::string_view prefix :
        {"/api/v1/training/executors", "/api/v1/training/controller-links",
-        "/api/v1/training/runtime", "/api/v1/training/credentials"}) {
+        "/api/v1/training/runtime", "/api/v1/training/credentials",
+        "/api/v1/training/operators"}) {
     if (path.starts_with(prefix)) {
       return false;
     }

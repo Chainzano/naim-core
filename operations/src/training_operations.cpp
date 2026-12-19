@@ -665,6 +665,20 @@ std::vector<Operation> TrainingOperations::List() {
        .description = "Check the link to a training controller.",
        .apply = true,
        .mcp_exclusion = McpExclusion::kNoSchema},
+      {.name = "training.operators.grant",
+       .module = "training",
+       .method = "PUT",
+       .path = "/api/v1/training/operators/{user_id}",
+       .description = "Give a user the role of a training operator.",
+       .apply = true,
+       .mcp_exclusion = McpExclusion::kCredentials},
+      {.name = "training.operators.revoke",
+       .module = "training",
+       .method = "DELETE",
+       .path = "/api/v1/training/operators/{user_id}",
+       .description = "Take the role of a training operator from a user.",
+       .apply = true,
+       .mcp_exclusion = McpExclusion::kCredentials},
   };
 }
 

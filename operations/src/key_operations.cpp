@@ -130,6 +130,20 @@ std::vector<Operation> KeyOperations::List() {
        .apply = true,
        .body = true,
        .mcp_exclusion = McpExclusion::kCredentials},
+      {.name = "keys.conversations.read",
+       .module = "keys",
+       .method = "GET",
+       .path = "/api/v1/planes/{id}/service-conversations/{account_id}",
+       .description = "Count the conversations of a service account in a plane.",
+       .mcp_exclusion = McpExclusion::kCredentials},
+      {.name = "keys.conversations.delete",
+       .module = "keys",
+       .method = "DELETE",
+       .path = "/api/v1/planes/{id}/service-conversations/{account_id}",
+       .description = "Delete the conversations of a service account in a plane.",
+       .apply = true,
+       .body = true,
+       .mcp_exclusion = McpExclusion::kCredentials},
   };
 }
 

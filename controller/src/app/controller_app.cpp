@@ -3,8 +3,10 @@
 #include "naim/controller/app/controller_composition_root.h"
 #include "naim/controller/app/controller_main_includes.h"
 
+#include "naim/control/auth/plane_service_tokens.h"
 #include "naim/control/auth/registration_invites.h"
 #include "naim/control/auth/service_account_scopes.h"
+#include "naim/control/auth/training_operators.h"
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/control/interaction/service_conversation_admin_service.h"
 #include "naim/control/training/training_controller_link.h"
@@ -143,9 +145,9 @@ int ControllerApp::RunPlaneServiceTokenCommand() {
   store.Initialize();
   if (!store.LoadPlane(*plane).has_value())
     throw std::runtime_error("plane '" + *plane + "' was not found");
-  const auto key = "plane_service_token:" + *plane + ":" + *name;
+  PlaneServiceTokens tokens(store);
   if (action == "revoke") {
-    const bool removed = store.DeleteControllerSetting(key);
+    const bool removed = tokens.Revoke(*plane, *name, AuditActor::LocalCommand());
     std::cout << json{{"plane", *plane}, {"service", *name},
                       {"status", removed ? "revoked" : "absent"}}
                      .dump()
@@ -157,9 +159,9 @@ int ControllerApp::RunPlaneServiceTokenCommand() {
   const auto secret_file = cli_.secret_file();
   if (!secret_file.has_value())
     throw std::runtime_error("--secret-file is required");
-  const auto token = naim::ComputeSha256Hex(naim::RandomTokenBase64(32));
+  const auto token = PlaneServiceTokens::NewToken();
   WriteOwnerOnlyFile(*secret_file, token);
-  store.UpsertControllerSetting(key, token);
+  tokens.Save(*plane, *name, token, AuditActor::LocalCommand());
   std::cout << json{{"plane", *plane}, {"service", *name}, {"secret_file", *secret_file},
                     {"status", "issued"}}
                    .dump()
@@ -275,7 +277,7 @@ int ControllerApp::RunServiceConversationsCommand() {
   const auto payload =
       action == "show" ? service.Show(store, plane, account_id)
                        : service.Delete(store, db_path, plane, account_id,
-                                        *expected_sessions);
+                                        *expected_sessions, AuditActor::LocalCommand());
   std::cout << payload.dump() << '\n';
   return 0;
 }
@@ -334,15 +336,12 @@ int ControllerApp::Run() {
       store.Initialize();
       const auto user = store.LoadUserByUsername(*cli_.name());
       const bool enabled = command == "grant-training-operator";
-      if (!user || !store.SetTrainingOperator(user->id, enabled))
+      if (!user ||
+          !TrainingOperators(store).Set(*user, enabled, AuditActor::LocalCommand()))
         throw std::runtime_error(
             "Select an existing ordinary user or training operator");
-      store.InsertAuthAuditEvent(
-          {0, "user.training_role", "success", 0, "", "local-cli",
-           json{{"target_user_id", user->id}, {"username", user->username},
-                {"previous_role", user->role}, {"role", enabled ? "training_operator" : "user"}}.dump(), ""});
       std::cout << json{{"username", user->username},
-                        {"role", enabled ? "training_operator" : "user"}}
+                        {"role", TrainingOperators::RoleName(enabled)}}
                        .dump()
                 << '\n';
       return 0;

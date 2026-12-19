@@ -43,6 +43,9 @@ class AuthHttpSupport final {
       const std::string& required_scope) const;
   std::string ResolveWebAuthnRpId(const HttpRequest& request) const;
   std::string ResolveWebAuthnOrigin(const HttpRequest& request) const;
+  // false: a browser page of another origin sent the request, or a POST without
+  // a JSON content type.
+  bool IsSameOriginRequest(const HttpRequest& request) const;
   std::string ResolveWebAuthnRpName() const;
   std::string ResolvePublicBasePath() const;
   std::string BuildPublicPath(const std::string& path) const;

@@ -1,6 +1,7 @@
 #include "naim/state/desired_state_v2_validator.h"
 
 #include "naim/state/desired_state_v2_model_members.h"
+#include "naim/state/plane_service_name.h"
 
 #include <algorithm>
 #include <cctype>
@@ -2334,12 +2335,7 @@ void DesiredStateV2Validator::ValidateSkills() const {
           }
           const auto name = service.at("name").get<std::string>();
           const auto url = service.at("url").get<std::string>();
-          const bool valid_name =
-              !name.empty() && name.size() <= 63 &&
-              std::all_of(name.begin(), name.end(), [](unsigned char ch) {
-                return std::islower(ch) != 0 || std::isdigit(ch) != 0 || ch == '-';
-              });
-          if (!valid_name || !names.insert(name).second) {
+          if (!PlaneServiceName::IsValid(name) || !names.insert(name).second) {
             throw std::runtime_error(
                 "desired-state v2 skills.programs.services names must be unique and use "
                 "a-z, 0-9 and '-' (at most 63 characters)");

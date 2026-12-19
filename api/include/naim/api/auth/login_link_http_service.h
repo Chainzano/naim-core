@@ -24,7 +24,8 @@ inline constexpr int kLoginLinkMaxUses = 100;
 // Login links. A user with a passkey browser session makes a link to the own
 // account. A person who opens the link gets a browser session of that account
 // without a passkey. The session ends no later than the link. Revoking the
-// link ends its sessions. A link session cannot change credentials or users.
+// link ends its sessions. A link session cannot use the routes of
+// RestrictLinkSession.
 class LoginLinkHttpService final {
  public:
   explicit LoginLinkHttpService(const AuthHttpSupport &support);
@@ -33,8 +34,9 @@ class LoginLinkHttpService final {
   std::optional<HttpResponse> HandleRequest(const std::string &db_path,
                                             const naim::controller::RoutedRequest &request) const;
 
-  // Returns a 403 answer when a login link session calls a route that
-  // changes credentials, keys or users. Otherwise returns nothing.
+  // Returns a 403 answer when a login link session changes credentials, keys,
+  // users, training operators or controller links, or reads login links or the
+  // conversations of a service account. Otherwise returns nothing.
   std::optional<HttpResponse> RestrictLinkSession(
       const std::string &db_path, const naim::controller::RoutedRequest &request) const;
 
@@ -58,9 +60,6 @@ class LoginLinkHttpService final {
   std::optional<HttpResponse> RefuseNonOwnerSession(
       const std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
           &session) const;
-  // A browser request from another origin is refused, and a POST must send
-  // JSON, so a cross-site page cannot call these routes.
-  bool IsSameOriginRequest(const HttpRequest &request) const;
   std::string LabelField(const nlohmann::json &body) const;
 
   static std::string ApiTime(const std::string &value);
