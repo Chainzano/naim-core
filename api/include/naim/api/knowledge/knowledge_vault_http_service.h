@@ -1,6 +1,8 @@
 #pragma once
 
 #include <optional>
+#include <string>
+#include <string_view>
 
 #include "naim/control/knowledge/knowledge_vault_service.h"
 #include "naim/http/controller_http_transport.h"
@@ -17,6 +19,8 @@ class KnowledgeVaultHttpService final {
   std::optional<HttpResponse> HandleRequest(
       const std::string& db_path,
       const HttpRequest& request) const;
+  // Handles the data routes and the status route of the vault of the plane.
+  // Control and maintenance of a vault are not open on the path of a plane.
   std::optional<HttpResponse> HandlePlaneRequest(
       const std::string& db_path,
       const HttpRequest& request,
@@ -28,12 +32,17 @@ class KnowledgeVaultHttpService final {
   // `scope_ids` / `scope_id` or a subject memory or skill data id (path or
   // body) is refused. Returns the refusal, else changes `request` in place.
   static std::optional<HttpResponse> GuardProtectedKnowledge(HttpRequest* request);
+  // The vault of the plane. The caller cannot select it.
+  static std::string PlaneServiceId(const naim::DesiredState& desired_state);
   static HttpRequest BuildPlaneScopedRequest(
       const HttpRequest& request,
       const naim::DesiredState& desired_state,
       const std::string& plane_name);
 
  private:
+  // `path` is the path of the request without the part of the plane.
+  static bool IsOpenForPlane(const std::string& method, std::string_view path);
+  static HttpResponse RouteNotFound();
   static nlohmann::json ParseJsonBody(const HttpRequest& request);
   static KnowledgeVaultCandidatesQuery CandidatesQuery(const HttpRequest& request);
   static bool StartsWith(const std::string& value, const std::string& prefix);

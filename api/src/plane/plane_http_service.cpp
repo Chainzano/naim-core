@@ -395,8 +395,53 @@ PlaneHttpService::HandlePlanePath(const std::string &db_path,
         remainder.substr(office_pos + office_marker.size()));
   }
 
+  // Before the actions of the plane: the last part of a Knowledge Vault path
+  // can be the name of such an action.
+  const auto knowledge_vault_pos = remainder.find("/knowledge-vault");
+  if (knowledge_vault_pos != std::string::npos &&
+      remainder.find('/') == knowledge_vault_pos) {
+    const bool knowledge_vault_suffix_valid =
+        knowledge_vault_pos + std::string("/knowledge-vault").size() ==
+            remainder.size() ||
+        remainder.at(knowledge_vault_pos +
+                     std::string("/knowledge-vault").size()) == '/';
+    if (knowledge_vault_suffix_valid) {
+      const std::string plane_name = remainder.substr(0, knowledge_vault_pos);
+      try {
+        naim::ControllerStore store(db_path);
+        store.Initialize();
+        const auto desired_state = store.LoadDesiredState(plane_name);
+        if (!desired_state.has_value()) {
+          return support_.build_json_response(
+              404,
+              json{{"status", "not_found"},
+                   {"message", "plane '" + plane_name + "' not found"},
+                   {"path", request.path}},
+              {});
+        }
+        if (const auto proxied = support_.handle_plane_knowledge_vault_request(
+                db_path, request, plane_name);
+            proxied.has_value()) {
+          return *proxied;
+        }
+        return support_.build_json_response(
+            404,
+            json{{"status", "not_found"},
+                 {"message", "plane knowledge vault route not found"},
+                 {"path", request.path}},
+            {});
+      } catch (const std::exception &error) {
+        return support_.build_json_response(500,
+                                            json{{"status", "internal_error"},
+                                                 {"message", error.what()},
+                                                 {"path", request.path}},
+                                            {});
+      }
+    }
+  }
+
   const auto start_pos = remainder.find("/start");
-  if (start_pos != std::string::npos &&
+  if (start_pos != std::string::npos && start_pos == remainder.find('/') &&
       start_pos + std::string("/start").size() == remainder.size()) {
     if (request.method != "POST") {
       return support_.build_json_response(
@@ -425,7 +470,7 @@ PlaneHttpService::HandlePlanePath(const std::string &db_path,
   }
 
   const auto stop_pos = remainder.find("/stop");
-  if (stop_pos != std::string::npos &&
+  if (stop_pos != std::string::npos && stop_pos == remainder.find('/') &&
       stop_pos + std::string("/stop").size() == remainder.size()) {
     if (request.method != "POST") {
       return support_.build_json_response(
@@ -448,7 +493,7 @@ PlaneHttpService::HandlePlanePath(const std::string &db_path,
   }
 
   const auto dashboard_pos = remainder.find("/dashboard");
-  if (dashboard_pos != std::string::npos &&
+  if (dashboard_pos != std::string::npos && dashboard_pos == remainder.find('/') &&
       dashboard_pos + std::string("/dashboard").size() == remainder.size()) {
     if (request.method != "GET") {
       return support_.build_json_response(
@@ -934,48 +979,6 @@ PlaneHttpService::HandlePlanePath(const std::string &db_path,
                                    request.method,
                                    NormalizeAppPathSuffix(path_suffix),
                                    request.body, upstream_headers);
-      } catch (const std::exception &error) {
-        return support_.build_json_response(500,
-                                            json{{"status", "internal_error"},
-                                                 {"message", error.what()},
-                                                 {"path", request.path}},
-                                            {});
-      }
-    }
-  }
-
-  const auto knowledge_vault_pos = remainder.find("/knowledge-vault");
-  if (knowledge_vault_pos != std::string::npos) {
-    const bool knowledge_vault_suffix_valid =
-        knowledge_vault_pos + std::string("/knowledge-vault").size() ==
-            remainder.size() ||
-        remainder.at(knowledge_vault_pos +
-                     std::string("/knowledge-vault").size()) == '/';
-    if (knowledge_vault_suffix_valid) {
-      const std::string plane_name = remainder.substr(0, knowledge_vault_pos);
-      try {
-        naim::ControllerStore store(db_path);
-        store.Initialize();
-        const auto desired_state = store.LoadDesiredState(plane_name);
-        if (!desired_state.has_value()) {
-          return support_.build_json_response(
-              404,
-              json{{"status", "not_found"},
-                   {"message", "plane '" + plane_name + "' not found"},
-                   {"path", request.path}},
-              {});
-        }
-        if (const auto proxied = support_.handle_plane_knowledge_vault_request(
-                db_path, request, plane_name);
-            proxied.has_value()) {
-          return *proxied;
-        }
-        return support_.build_json_response(
-            404,
-            json{{"status", "not_found"},
-                 {"message", "plane knowledge vault route not found"},
-                 {"path", request.path}},
-            {});
       } catch (const std::exception &error) {
         return support_.build_json_response(500,
                                             json{{"status", "internal_error"},

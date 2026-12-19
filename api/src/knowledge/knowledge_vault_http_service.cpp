@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -50,7 +51,6 @@ bool IsPlaneScopedKnowledgeRoute(const std::string& path) {
          suffix == "query-route" ||
          suffix == "source-ingest" ||
          suffix == "log-segments" ||
-         suffix == "cleanup" ||
          suffix == "graph-neighborhood" ||
          suffix == "overlays" ||
          suffix == "markdown-import" ||
@@ -250,9 +250,7 @@ std::optional<HttpResponse> KnowledgeVaultHttpService::HandleRequest(
       return service_.ProxyServiceRequest(db_path, KnowledgeVaultRequestReader::From(request),
                                           "/v1" + suffix);
     }
-    return KnowledgeVaultHttpReply::Payload(
-        404,
-        nlohmann::json{{"status", "not_found"}, {"message", "knowledge vault route not found"}});
+    return RouteNotFound();
   } catch (const std::exception& error) {
     return KnowledgeVaultHttpReply::Payload(
         500,
@@ -265,9 +263,49 @@ std::optional<HttpResponse> KnowledgeVaultHttpService::HandlePlaneRequest(
     const HttpRequest& request,
     const naim::DesiredState& desired_state,
     const std::string& plane_name) const {
-  return HandleRequest(
-      db_path,
-      BuildPlaneScopedRequest(request, desired_state, plane_name));
+  const auto scoped = BuildPlaneScopedRequest(request, desired_state, plane_name);
+  if (!IsOpenForPlane(scoped.method, scoped.path)) {
+    return RouteNotFound();
+  }
+  return HandleRequest(db_path, scoped);
+}
+
+// The runtime drops empty path segments, the access checks do not. A path
+// that is not in its exact form is refused, so both read the same path.
+bool KnowledgeVaultHttpService::IsOpenForPlane(const std::string& method,
+                                               std::string_view path) {
+  static const std::set<std::string_view> data_routes{
+      "blocks",          "capsules",       "catalog",        "client-sync",
+      "context",         "graph-activity", "graph-overview", "graph-neighborhood",
+      "heads",           "jobs",           "log-segments",   "markdown-export",
+      "markdown-import", "overlays",       "query-route",    "relations",
+      "replica-merges",  "reviews",        "search",         "source-ingest",
+      "sources"};
+  constexpr std::string_view prefix = "/api/v1/knowledge-vault/";
+  if (!path.starts_with(prefix)) {
+    return false;
+  }
+  path.remove_prefix(prefix.size());
+  if (path == "status") {
+    return method == "GET";
+  }
+  if (!data_routes.contains(path.substr(0, path.find('/')))) {
+    return false;
+  }
+  const auto closed = std::string(path) + "/";
+  return !closed.contains("//") && !closed.contains("/./") && !closed.contains("/../");
+}
+
+HttpResponse KnowledgeVaultHttpService::RouteNotFound() {
+  return KnowledgeVaultHttpReply::Payload(
+      404,
+      nlohmann::json{{"status", "not_found"}, {"message", "knowledge vault route not found"}});
+}
+
+std::string KnowledgeVaultHttpService::PlaneServiceId(const naim::DesiredState& desired_state) {
+  return desired_state.knowledge.has_value() && !desired_state.knowledge->service_id.empty()
+             ? desired_state.knowledge->service_id
+             : std::string("kv_default");
 }
 
 HttpRequest KnowledgeVaultHttpService::BuildPlaneScopedRequest(
@@ -286,10 +324,9 @@ HttpRequest KnowledgeVaultHttpService::BuildPlaneScopedRequest(
   }
   const std::string suffix = remainder.substr(separator);
   rewritten.path = "/api/v1" + suffix;
-  if (desired_state.knowledge.has_value()) {
-    const auto& service_id = desired_state.knowledge->service_id;
-    rewritten.query_params["service_id"] =
-        service_id.empty() ? std::string("kv_default") : service_id;
+  rewritten.query_params["service_id"] = PlaneServiceId(desired_state);
+  if (rewritten.path == "/api/v1/knowledge-vault/replica-merges/status") {
+    rewritten.query_params["plane_id"] = plane_name;
   }
 
   const bool scoped_method = request.method == "POST" || request.method == "DELETE";

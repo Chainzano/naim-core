@@ -1509,16 +1509,13 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
         const bool content_request = !IsKnowledgeVaultControlRequest(request.path);
         std::string selected_service_id = "kv_default";
         if (content_request) {
-          if (const auto selected = request.query_params.find("service_id");
-              selected != request.query_params.end() && !selected->second.empty()) {
-            selected_service_id = selected->second;
-          }
           if (plane_name.has_value()) {
-            const auto desired = store.LoadDesiredState(*plane_name);
-            if (desired.has_value() && desired->knowledge.has_value()) {
-              selected_service_id = desired->knowledge->service_id.empty()
-                  ? "kv_default" : desired->knowledge->service_id;
+            if (const auto desired = store.LoadDesiredState(*plane_name); desired.has_value()) {
+              selected_service_id = KnowledgeVaultHttpService::PlaneServiceId(*desired);
             }
+          } else if (const auto selected = request.query_params.find("service_id");
+                     selected != request.query_params.end() && !selected->second.empty()) {
+            selected_service_id = selected->second;
           }
         }
         const auto selected_record = content_request
