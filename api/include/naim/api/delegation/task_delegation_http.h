@@ -42,7 +42,10 @@ private:
   HttpResponse ListExecutors(const RoutedRequest &routed, const Caller &caller);
   HttpResponse SetExecutors(const RoutedRequest &routed, const Caller &caller);
 
-  nlohmann::json Profiles() const;
+  // The stored profiles that are valid. A profile that is not valid is logged
+  // and left out, so it does not stop the other executors. `left_out` gets the
+  // index and the error of each.
+  nlohmann::json Profiles(nlohmann::json *left_out = nullptr) const;
   nlohmann::json Capabilities(const std::string &operation) const;
   nlohmann::json Profile(const nlohmann::json &capability) const;
   void Prepare(const nlohmann::json &task, const nlohmann::json &capability,

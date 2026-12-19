@@ -94,10 +94,30 @@ int task_delegation_http_tests() {
   invalid["backend"] = "vulkan";
   check(call("PUT", "/executors", Json::array({invalid})).status_code != 200,
         "Vulkan admitted a Training workflow executor");
+  // A local model runtime downloads its model through the route of the library.
+  auto local = profile;
+  local["operation"] = "llm.generate";
+  local["driver"] = "http";
+  local["endpoint"] = "http://127.0.0.1:18080";
+  local["path"] = "/v1/chat/completions";
+  local["prepare_allowed"] = true;
+  local["input_bindings"] = {{"text", "/text"}};
+  local["request_template"] = {{"text", ""}};
+  local["preparation"] = {{"path", "/api/v1/model-library/download"},
+                          {"body", Json::object()}};
+  const auto prepared = call("PUT", "/executors", Json::array({local}));
+  check(prepared.status_code == 200,
+        ("a download through the model library was refused: " + prepared.body).c_str());
+  local["preparation"]["path"] = "/api/v1/model-library/downloads";
+  check(call("PUT", "/executors", Json::array({local})).status_code != 200,
+        "a path that is no route was accepted");
   store.UpsertControllerSetting("delegation.executor-profiles",
-                                Json::array({invalid}).dump());
-  check(call("GET", "/executors").status_code != 200,
-        "a stored Vulkan Training profile bypassed current validation");
+                                Json::array({invalid, profile, "text", local}).dump());
+  const auto listed = call("GET", "/executors");
+  check(listed.status_code == 200 &&
+            Json::parse(listed.body).at("executors") == Json::array({profile}) &&
+            Json::parse(listed.body).at("left_out").size() == 3,
+        "only a valid stored profile must be used, and an invalid one must not stop it");
   store.UpsertControllerSetting("delegation.executor-profiles",
                                 Json::array({profile}).dump());
   std::atomic<int> drafts{0}, stops{0};
