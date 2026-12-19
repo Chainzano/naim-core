@@ -41,6 +41,8 @@ using naim::controller::ControllerHttpServerSupport;
 using naim::controller::ControllerTimeSupport;
 
 constexpr const char* kNotFound = "knowledge vault route not found";
+constexpr const char* kAdministratorNeeded =
+    "administrator role required for knowledge vault changes";
 constexpr const char* kExpiry = "2099-01-01 00:00:00";
 
 class TempFolder {
@@ -85,7 +87,12 @@ class PlaneVaultAccessSuite {
       PlaneSelectsTheVault(caller);
       DataRoutesStayOpen(caller);
     }
+    for (const std::string caller : {"viewer", "ssh", "secured"}) {
+      OtherWritesNeedAnAdministrator(caller);
+    }
+    OtherRoutesKeepTheirRights();
     PurgeNeedsTheDeleteScope();
+    OtherFormsWithoutAPlaneAreNotOpen();
     AccessIsCheckedFirst();
     AdministratorControlsTheVault();
     AccessSessionsAreBoundToThePlane();
@@ -165,7 +172,7 @@ class PlaneVaultAccessSuite {
     Expect(bare.status_code == 200 && json::parse(bare.body).at("service_id") == "kv_default",
            caller + ": a plane without a vault must not show the vault of the caller");
     // kv_default is not configured, so the answer names the selected vault.
-    for (const std::string rest : {"/search", "/blocks"}) {
+    for (const std::string rest : {"/search", "/client-sync/push"}) {
       const auto data = Send(caller, "POST", Path("bare", rest + "?service_id=kv_other"),
                              R"({"query":"a","service_id":"kv_other"})");
       Expect(data.status_code == 404 && json::parse(data.body).at("service_id") == "kv_default",
@@ -177,15 +184,22 @@ class PlaneVaultAccessSuite {
   // got to.
   void DataRoutesStayOpen(const std::string& caller) {
     for (const std::string rest :
-         {"/blocks", "/capsules", "/catalog", "/client-sync/export", "/client-sync/push",
-          "/context", "/graph-activity", "/graph-neighborhood", "/graph-overview",
-          "/log-segments", "/markdown-export", "/markdown-import", "/overlays", "/query-route",
-          "/relations", "/replica-merges/trigger", "/search", "/source-ingest"}) {
+         {"/client-sync/export", "/client-sync/push", "/context", "/graph-activity",
+          "/graph-neighborhood", "/graph-overview", "/query-route", "/search"}) {
       ExpectOwnVault(caller, "POST", rest);
     }
     for (const std::string rest : {"/blocks/b1", "/heads/h1", "/reviews", "/catalog",
                                    "/replica-merges/status"}) {
       ExpectOwnVault(caller, "GET", rest);
+    }
+    if (IsUserSession(caller)) {
+      return;
+    }
+    for (const std::string rest :
+         {"/blocks", "/capsules", "/catalog", "/log-segments", "/markdown-export",
+          "/markdown-import", "/overlays", "/relations", "/replica-merges/trigger",
+          "/source-ingest"}) {
+      ExpectOwnVault(caller, "POST", rest);
     }
     ExpectOwnVault(caller, "PUT", "/heads/h1");
     ExpectOwnVault(caller, "PUT", "/reviews/r1");
@@ -205,6 +219,64 @@ class PlaneVaultAccessSuite {
                answer.value("service_id", "") == "kv_alpha",
            caller + " " + method + " " + rest + " must reach the vault of the plane: " +
                response.body);
+  }
+
+  // A session of a user who is not an administrator reads the vault and
+  // synchronizes a client. A route that is not in this list is closed.
+  void OtherWritesNeedAnAdministrator(const std::string& caller) {
+    for (const std::string rest :
+         {"/blocks", "/blocks/purge-batch", "/blocks/purge-prefix", "/capsules", "/catalog",
+          "/client-sync", "/client-sync/export/", "/client-sync/other", "/heads", "/log-segments",
+          "/markdown-export", "/markdown-import", "/overlays", "/relations",
+          "/replica-merges/trigger", "/reviews", "/source-ingest", "/sources", "/new-route"}) {
+      ExpectAdministratorNeeded(caller, "POST", Path("alpha", rest));
+    }
+    for (const std::string method : {"PUT", "PATCH", "DELETE"}) {
+      for (const std::string rest : {"/blocks/b1", "/heads/h1", "/relations/r1", "/reviews/r1",
+                                     "/sources/s1", "/client-sync/push", "/search"}) {
+        ExpectAdministratorNeeded(caller, method, Path("alpha", rest));
+      }
+    }
+  }
+
+  // The last segment is the id of a skill, so this is no route of a vault.
+  void OtherRoutesKeepTheirRights() {
+    const auto response =
+        Send("viewer", "DELETE", "/api/v1/planes/alpha/skills/knowledge-vault", "");
+    Expect(response.status_code == 404 &&
+               response.body.find("skill 'knowledge-vault' is not attached") != std::string::npos,
+           "a skill route must not use the rights of the vault: " + response.body);
+  }
+
+  void ExpectAdministratorNeeded(const std::string& caller, const std::string& method,
+                                 const std::string& path) {
+    const auto response = Send(caller, method, path, "{}");
+    Expect(response.status_code == 403 &&
+               response.body.find(kAdministratorNeeded) != std::string::npos,
+           caller + " " + method + " " + path + " must need an administrator: " +
+               std::to_string(response.status_code) + " " + response.body);
+  }
+
+  // The same rule for the form of a path applies on the path without a plane.
+  void OtherFormsWithoutAPlaneAreNotOpen() {
+    const std::string vault = "/api/v1/knowledge-vault";
+    for (const std::string rest :
+         {"/blocks//purge-batch", "/blocks/purge-batch/", "/blocks/./purge-prefix",
+          "//blocks/purge-batch", "/blocks/../cleanup", "/cleanup/", "//cleanup"}) {
+      const auto path = vault + rest + "?service_id=kv_other";
+      ExpectNotFound("admin", "POST", path, "{}");
+      ExpectAdministratorNeeded("viewer", "POST", path);
+      for (const std::string key : {"key", "archive"}) {
+        Expect(Send(key, "POST", path, "{}").status_code == 401,
+               key + " must not open the vault without a plane: " + path);
+      }
+      Expect(Send("archive", "POST", vault + rest + "?service_id=kv_archive", "{}").status_code ==
+                 405,
+             "an archive is read-only: " + rest);
+    }
+    Expect(Send("admin", "POST", vault + "/blocks/purge-batch?service_id=kv_other", "{}")
+                   .status_code == 503,
+           "an administrator must reach the exact form");
   }
 
   void PurgeNeedsTheDeleteScope() {
@@ -237,6 +309,10 @@ class PlaneVaultAccessSuite {
 
   void ExpectNotFound(const std::string& caller, const std::string& method,
                       const std::string& path, const std::string& body) {
+    if (IsUserSession(caller) && method != "GET" && path.starts_with("/api/v1/planes/")) {
+      ExpectAdministratorNeeded(caller, method, path);
+      return;
+    }
     const auto response = Send(caller, method, path, body);
     const auto answer = json::parse(response.body, nullptr, false);
     Expect(response.status_code == 404 && answer.is_object() &&
@@ -254,6 +330,10 @@ class PlaneVaultAccessSuite {
     }
     Expect(!repository.LoadService(db_path_, "kv_default").has_value(),
            caller + " must not make a vault");
+  }
+
+  static bool IsUserSession(const std::string& caller) {
+    return caller == "viewer" || caller == "ssh" || caller == "secured";
   }
 
   static void Expect(bool condition, const std::string& message) {
@@ -287,7 +367,8 @@ class PlaneVaultAccessSuite {
 
   // A key opens all planes. A session of a plane has its own token.
   static std::string Token(const std::string& caller, const std::string& plane) {
-    return caller == "key" ? "naim_key_key" : "token-" + caller + "-" + plane;
+    return caller == "key" || caller == "archive" ? "naim_key_" + caller
+                                                  : "token-" + caller + "-" + plane;
   }
 
   static naim::DesiredState Plane(const std::string& name, const std::string& vault) {
@@ -323,13 +404,15 @@ class PlaneVaultAccessSuite {
       AddSession(store, viewer.id, "ssh", Token("ssh", plane), plane);
     }
     AddSecuredUser(store);
-    AddKey(store);
+    AddKey(store, "key", R"(["plane:access","knowledge:read","knowledge:write"])");
+    AddKey(store, "archive", R"(["knowledge:archive:read"])");
     store.ReplaceDesiredState(Plane("alpha", "kv_alpha"), 1);
     store.ReplaceDesiredState(Plane("other", "kv_other"), 1);
     store.ReplaceDesiredState(Plane("bare", ""), 1);
     for (const std::string vault : {"kv_alpha", "kv_other"}) {
       AddVault(vault);
     }
+    AddVault("kv_archive", R"({"read_only":true})");
   }
 
   static void AddSession(naim::ControllerStore& store, int user_id, const std::string& kind,
@@ -360,23 +443,25 @@ class PlaneVaultAccessSuite {
     }
   }
 
-  static void AddKey(naim::ControllerStore& store) {
+  static void AddKey(naim::ControllerStore& store, const std::string& name,
+                     const std::string& scopes) {
     naim::ServiceAccountRecord account;
-    account.id = "id-key";
-    account.name = "key";
-    account.token_hash = naim::ComputeSha256Hex(Token("key", ""));
-    account.scopes_json = R"(["plane:access","knowledge:read","knowledge:write"])";
+    account.id = "id-" + name;
+    account.name = name;
+    account.token_hash = naim::ComputeSha256Hex(Token(name, ""));
+    account.scopes_json = scopes;
     account.expires_at = kExpiry;
     store.InsertServiceAccount(account);
   }
 
-  void AddVault(const std::string& service_id) const {
+  void AddVault(const std::string& service_id, const std::string& desired_state = "{}") const {
     naim::controller::KnowledgeVaultServiceRecord record;
     record.service_id = service_id;
     record.node_name = "node-a";
     record.image = "knowledge-runtime:test";
     record.status = "ready";
     record.schema_version = "knowledge.v1";
+    record.desired_state_json = desired_state;
     record.updated_at = ControllerTimeSupport::UtcNowSqlTimestamp();
     naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(db_path_, record);
   }

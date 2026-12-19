@@ -632,6 +632,143 @@
       },
       "status": 200
     },
+    "step": "plane export operator",
+    "upstream": [
+      {
+        "body": {
+          "limit": 5,
+          "plane_id": "alpha",
+          "protected_plane": false,
+          "selected_knowledge_ids": [
+            "knowledge.alpha"
+          ]
+        },
+        "headers": {
+          "Content-Type": "application/json",
+          "x-naim-knowledge-client-sync-mode": "operator"
+        },
+        "method": "POST",
+        "path": "/v1/client-sync/export"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/client-sync/export",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "plane export",
+    "upstream": [
+      {
+        "body": {
+          "limit": 5,
+          "plane_id": "alpha",
+          "plane_only": true,
+          "protected_plane": false,
+          "selected_knowledge_ids": [
+            "knowledge.alpha"
+          ]
+        },
+        "headers": {
+          "Content-Type": "application/json",
+          "x-naim-knowledge-client-sync-mode": "operator"
+        },
+        "method": "POST",
+        "path": "/v1/client-sync/export"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/client-sync/export",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "plane export empty body",
+    "upstream": [
+      {
+        "body": {
+          "plane_id": "alpha",
+          "plane_only": true,
+          "protected_plane": false,
+          "selected_knowledge_ids": [
+            "knowledge.alpha"
+          ]
+        },
+        "headers": {
+          "Content-Type": "application/json",
+          "x-naim-knowledge-client-sync-mode": "operator"
+        },
+        "method": "POST",
+        "path": "/v1/client-sync/export"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/client-sync/export",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "plane export viewer",
+    "upstream": [
+      {
+        "body": {
+          "plane_id": "alpha",
+          "plane_only": true,
+          "protected_plane": false,
+          "selected_knowledge_ids": [
+            "knowledge.alpha"
+          ]
+        },
+        "headers": {
+          "Content-Type": "application/json",
+          "x-naim-knowledge-client-sync-mode": "operator"
+        },
+        "method": "POST",
+        "path": "/v1/client-sync/export"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/client-sync/export",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
     "step": "subject export",
     "upstream": [
       {
