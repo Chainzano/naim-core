@@ -11,6 +11,8 @@
 #include "naim/api/http/route_actions.h"
 #include "naim/api/knowledge/knowledge_vault_http_reply.h"
 #include "naim/api/knowledge/knowledge_vault_request_reader.h"
+#include "naim/http/http_message_support.h"
+#include "naim/http/invalid_json_body.h"
 
 namespace naim::controller {
 
@@ -213,17 +215,6 @@ std::optional<HttpResponse> KnowledgeVaultHttpService::GuardProtectedKnowledge(
 KnowledgeVaultHttpService::KnowledgeVaultHttpService(KnowledgeVaultService service)
     : service_(std::move(service)) {}
 
-nlohmann::json KnowledgeVaultHttpService::ParseJsonBody(const HttpRequest& request) {
-  if (request.body.empty()) {
-    return nlohmann::json::object();
-  }
-  const auto parsed = nlohmann::json::parse(request.body, nullptr, false);
-  if (parsed.is_discarded()) {
-    throw std::runtime_error("request body is not valid JSON");
-  }
-  return parsed;
-}
-
 KnowledgeVaultCandidatesQuery KnowledgeVaultHttpService::CandidatesQuery(
     const HttpRequest& request) {
   KnowledgeVaultCandidatesQuery query;
@@ -293,6 +284,10 @@ std::optional<HttpResponse> KnowledgeVaultHttpService::HandleRequest(
                                           "/v1" + suffix);
     }
     return RouteNotFound();
+  } catch (const InvalidJsonBody& error) {
+    return KnowledgeVaultHttpReply::Payload(
+        400,
+        nlohmann::json{{"status", "bad_request"}, {"message", error.what()}});
   } catch (const std::exception& error) {
     return KnowledgeVaultHttpReply::Payload(
         500,
@@ -315,14 +310,17 @@ HttpResponse KnowledgeVaultHttpService::Control(Action action,
       return KnowledgeVaultHttpReply::Of(
           service_.ListCandidates(db_path, CandidatesQuery(request)));
     case Action::kElect:
-      return KnowledgeVaultHttpReply::Of(service_.ElectService(db_path, ParseJsonBody(request)));
+      return KnowledgeVaultHttpReply::Of(
+          service_.ElectService(db_path, HttpMessageSupport::ParseJsonBody(request)));
     case Action::kApply:
-      return KnowledgeVaultHttpReply::Of(service_.ApplyService(db_path, ParseJsonBody(request)));
+      return KnowledgeVaultHttpReply::Of(
+          service_.ApplyService(db_path, HttpMessageSupport::ParseJsonBody(request)));
     case Action::kAttach:
       return KnowledgeVaultHttpReply::Of(
-          service_.AttachExternalService(db_path, ParseJsonBody(request)));
+          service_.AttachExternalService(db_path, HttpMessageSupport::ParseJsonBody(request)));
     case Action::kStop:
-      return KnowledgeVaultHttpReply::Of(service_.StopService(db_path, ParseJsonBody(request)));
+      return KnowledgeVaultHttpReply::Of(
+          service_.StopService(db_path, HttpMessageSupport::ParseJsonBody(request)));
   }
   throw std::logic_error("unknown Knowledge Vault action");
 }

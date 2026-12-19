@@ -3,6 +3,7 @@
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/http/http_message_support.h"
+#include "naim/http/invalid_json_body.h"
 
 HostdHttpSupport::HostdHttpSupport(
     naim::controller::HostRegistryEventSink host_registry_event_sink)
@@ -24,6 +25,19 @@ HttpResponse HostdHttpSupport::build_json_response(
       status_code,
       payload,
       headers);
+}
+
+HttpResponse HostdHttpSupport::build_failure_response(
+    const HttpRequest& request,
+    const std::exception& error) const {
+  if (dynamic_cast<const naim::controller::InvalidJsonBody*>(&error) != nullptr) {
+    return naim::controller::HttpMessageSupport::BuildFailureResponse(request, error);
+  }
+  return build_json_response(500,
+                             {{"status", "internal_error"},
+                              {"message", error.what()},
+                              {"path", request.path}},
+                             {});
 }
 
 std::string HostdHttpSupport::utc_now_sql_timestamp() const {

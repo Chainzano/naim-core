@@ -14,6 +14,10 @@ class HostdHttpSupport final {
  public:
   explicit HostdHttpSupport(naim::controller::HostRegistryEventSink host_registry_event_sink);
 
+  // The answer for an error that a handler does not expect: 400 for a body
+  // that is not JSON, 409 for a replayed session request, else 500.
+  HttpResponse build_failure_response(const HttpRequest& request,
+                                      const std::exception& error) const;
   HttpResponse build_json_response(
       int status_code,
       const nlohmann::json& payload,

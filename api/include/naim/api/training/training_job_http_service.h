@@ -33,8 +33,6 @@ class TrainingJobHttpService final {
                                         const RoutedRequest& request) const;
   // The JSON body, or the error response when the body is not valid JSON.
   static std::optional<HttpResponse> ParseBody(const HttpRequest& request,
-                                               int error_status,
-                                               const std::string& error_status_text,
                                                nlohmann::json& body);
 
   const TrainingService& training_;

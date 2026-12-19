@@ -1009,10 +1009,20 @@ HttpResponse PlaneHttpService::ReadPlane(
     if (support_.controller_state_service() == nullptr) {
       throw std::runtime_error("controller state service is not configured");
     }
-    return support_.build_json_response(
-        200,
-        support_.controller_state_service()->BuildPayload(db_path, plane_name),
-        {});
+    const json payload =
+        support_.controller_state_service()->BuildPayload(db_path, plane_name);
+    const auto &planes = payload.at("planes");
+    if (std::none_of(planes.begin(), planes.end(), [&](const json &plane) {
+          return plane.at("name") == plane_name;
+        })) {
+      return support_.build_json_response(
+          404,
+          json{{"status", "not_found"},
+               {"message", "plane '" + plane_name + "' not found"},
+               {"path", request.path}},
+          {});
+    }
+    return support_.build_json_response(200, payload, {});
   } catch (const std::exception &error) {
     return support_.build_json_response(500,
                                         json{{"status", "internal_error"},

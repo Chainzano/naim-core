@@ -1,5 +1,6 @@
 #pragma once
 
+#include <exception>
 #include <map>
 #include <optional>
 #include <string>
@@ -28,8 +29,12 @@ class HttpMessageSupport final {
   // Throws std::invalid_argument or std::out_of_range for a value that is
   // not a number.
   static std::optional<int> FindQueryInt(const HttpRequest& request, const std::string& key);
-  // The JSON body; an empty body is an empty object. Throws for bad JSON.
+  // The JSON body; an empty body is an empty object. Throws InvalidJsonBody.
   static nlohmann::json ParseJsonBody(const HttpRequest& request);
+  // The answer for an error that a handler does not expect: 400 for
+  // InvalidJsonBody, 500 for any other error.
+  static HttpResponse BuildFailureResponse(const HttpRequest& request,
+                                           const std::exception& error);
 };
 
 }  // namespace naim::controller

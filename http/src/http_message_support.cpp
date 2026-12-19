@@ -4,6 +4,7 @@
 
 #include "naim/http/controller_network_manager.h"
 #include "naim/http/controller_request_context.h"
+#include "naim/http/invalid_json_body.h"
 
 namespace naim::controller {
 
@@ -104,7 +105,20 @@ json HttpMessageSupport::ParseJsonBody(const HttpRequest& request) {
   if (request.body.empty()) {
     return json::object();
   }
-  return json::parse(request.body);
+  auto body = json::parse(request.body, nullptr, false);
+  if (body.is_discarded()) {
+    throw InvalidJsonBody();
+  }
+  return body;
+}
+
+HttpResponse HttpMessageSupport::BuildFailureResponse(const HttpRequest& request,
+                                                      const std::exception& error) {
+  const bool invalid_body = dynamic_cast<const InvalidJsonBody*>(&error) != nullptr;
+  return BuildJsonResponse(invalid_body ? 400 : 500,
+                           {{"status", invalid_body ? "bad_request" : "internal_error"},
+                            {"message", error.what()},
+                            {"path", request.path}});
 }
 
 }  // namespace naim::controller

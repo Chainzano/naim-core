@@ -10,6 +10,7 @@
 #include "naim/control/infra/service_outcome_code.h"
 #include "naim/http/http_message_support.h"
 
+using naim::controller::HttpMessageSupport;
 using nlohmann::json;
 
 ModelLibraryHttpService::ModelLibraryHttpService(ModelLibraryHttpSupport support)
@@ -21,24 +22,17 @@ HttpResponse ModelLibraryHttpService::BuildResultResponse(
       naim::controller::ServiceOutcomeCode::Of(result.outcome), result.payload, {});
 }
 
-json ModelLibraryHttpService::ParseJsonBody(const HttpRequest& request) {
-  if (request.body.empty()) {
-    return json::object();
-  }
-  return json::parse(request.body);
-}
-
 std::string ModelLibraryHttpService::EntryPath(const HttpRequest& request) {
-  const json body = ParseJsonBody(request);
+  const json body = HttpMessageSupport::ParseJsonBody(request);
   if (body.contains("path") && body.at("path").is_string()) {
     return body.at("path").get<std::string>();
   }
-  return naim::controller::HttpMessageSupport::FindQueryString(request, "path")
+  return HttpMessageSupport::FindQueryString(request, "path")
       .value_or(std::string{});
 }
 
 std::optional<std::string> ModelLibraryHttpService::JobId(const HttpRequest& request) {
-  const json body = ParseJsonBody(request);
+  const json body = HttpMessageSupport::ParseJsonBody(request);
   if (body.contains("job_id") && body.at("job_id").is_string()) {
     const auto value = ModelLibraryService::Trim(body.at("job_id").get<std::string>());
     if (!value.empty()) {
@@ -46,7 +40,7 @@ std::optional<std::string> ModelLibraryHttpService::JobId(const HttpRequest& req
     }
   }
   if (const auto query =
-          naim::controller::HttpMessageSupport::FindQueryString(request, "job_id");
+          HttpMessageSupport::FindQueryString(request, "job_id");
       query.has_value()) {
     const auto value = ModelLibraryService::Trim(*query);
     if (!value.empty()) {
@@ -83,11 +77,7 @@ std::optional<HttpResponse> ModelLibraryHttpService::HandleRequest(
   try {
     return (this->**action)(db_path, request.http());
   } catch (const std::exception& error) {
-    return support_.build_json_response(500,
-                                        json{{"status", "internal_error"},
-                                             {"message", error.what()},
-                                             {"path", request.http().path}},
-                                        {});
+    return HttpMessageSupport::BuildFailureResponse(request.http(), error);
   }
 }
 
@@ -101,7 +91,7 @@ HttpResponse ModelLibraryHttpService::Update(const std::string& db_path,
                                              const HttpRequest& request) const {
   json body;
   try {
-    body = ParseJsonBody(request);
+    body = HttpMessageSupport::ParseJsonBody(request);
   } catch (const std::exception& error) {
     return support_.build_json_response(422, json{{"message", error.what()}}, {});
   }
@@ -130,9 +120,9 @@ HttpResponse ModelLibraryHttpService::HuggingFaceStatus(const std::string&,
 
 HttpResponse ModelLibraryHttpService::SaveHuggingFaceToken(const std::string&,
                                                            const HttpRequest& request) const {
+  const json body = HttpMessageSupport::ParseJsonBody(request);
   try {
-    return BuildResultResponse(
-        support_.model_library_service().SetHuggingFaceAuth(ParseJsonBody(request)));
+    return BuildResultResponse(support_.model_library_service().SetHuggingFaceAuth(body));
   } catch (const std::exception&) {
     return support_.build_json_response(
         500,
@@ -145,13 +135,15 @@ HttpResponse ModelLibraryHttpService::SaveHuggingFaceToken(const std::string&,
 HttpResponse ModelLibraryHttpService::Download(const std::string& db_path,
                                                const HttpRequest& request) const {
   return BuildResultResponse(
-      support_.model_library_service().EnqueueDownload(db_path, ParseJsonBody(request)));
+      support_.model_library_service().EnqueueDownload(
+          db_path, HttpMessageSupport::ParseJsonBody(request)));
 }
 
 HttpResponse ModelLibraryHttpService::Quantize(const std::string& db_path,
                                                const HttpRequest& request) const {
   return BuildResultResponse(
-      support_.model_library_service().EnqueueQuantization(db_path, ParseJsonBody(request)));
+      support_.model_library_service().EnqueueQuantization(
+          db_path, HttpMessageSupport::ParseJsonBody(request)));
 }
 
 HttpResponse ModelLibraryHttpService::Jobs(const std::string& db_path,
