@@ -2,6 +2,8 @@
 
 #include <utility>
 
+#include "naim/api/http/route_actions.h"
+
 using nlohmann::json;
 
 BundleHttpService::BundleHttpService(
@@ -30,129 +32,71 @@ std::optional<std::string> BundleHttpService::FindQueryString(
 std::optional<HttpResponse> BundleHttpService::HandleRequest(
     const std::string& db_path,
     const std::string& default_artifacts_root,
+    const naim::controller::RoutedRequest& request) const {
+  static const naim::controller::RouteActions<Action> actions{
+      {"bundles.validate", &BundleHttpService::Validate},
+      {"bundles.preview", &BundleHttpService::Preview},
+      {"bundles.import", &BundleHttpService::Import},
+      {"bundles.apply", &BundleHttpService::Apply},
+  };
+  const auto* action = actions.Find(request);
+  if (action == nullptr) {
+    return actions.HasPath(request)
+               ? std::optional(BuildJsonResponse(405, json{{"status", "method_not_allowed"}}))
+               : std::nullopt;
+  }
+  const auto bundle_dir = FindQueryString(request.http(), "bundle");
+  if (!bundle_dir.has_value()) {
+    return BuildJsonResponse(400,
+                             json{{"status", "bad_request"},
+                                  {"message", "missing required query parameter 'bundle'"}});
+  }
+  try {
+    return BuildJsonResponse(
+        200,
+        naim::controller::BuildControllerActionPayload(
+            (this->**action)(db_path, default_artifacts_root, *bundle_dir, request.http())));
+  } catch (const std::exception& error) {
+    return BuildJsonResponse(500,
+                             json{{"status", "internal_error"},
+                                  {"message", error.what()},
+                                  {"path", request.http().path}});
+  }
+}
+
+naim::controller::ControllerActionResult BundleHttpService::Validate(
+    const std::string&,
+    const std::string&,
+    const std::string& bundle_dir,
+    const HttpRequest&) const {
+  return bundle_cli_service_.ExecuteValidateBundleAction(bundle_dir);
+}
+
+naim::controller::ControllerActionResult BundleHttpService::Preview(
+    const std::string&,
+    const std::string&,
+    const std::string& bundle_dir,
     const HttpRequest& request) const {
-  if (request.path == "/api/v1/bundles/validate") {
-    if (request.method != "POST") {
-      return BuildJsonResponse(
-          405, json{{"status", "method_not_allowed"}}, {});
-    }
-    const auto bundle_dir = FindQueryString(request, "bundle");
-    if (!bundle_dir.has_value()) {
-      return BuildJsonResponse(
-          400,
-          json{{"status", "bad_request"},
-               {"message", "missing required query parameter 'bundle'"}},
-          {});
-    }
-    try {
-      return BuildJsonResponse(
-          200,
-          naim::controller::BuildControllerActionPayload(
-              bundle_cli_service_.ExecuteValidateBundleAction(*bundle_dir)),
-          {});
-    } catch (const std::exception& error) {
-      return BuildJsonResponse(
-          500,
-          json{{"status", "internal_error"},
-               {"message", error.what()},
-               {"path", request.path}},
-          {});
-    }
-  }
+  return bundle_cli_service_.ExecutePreviewBundleAction(bundle_dir,
+                                                        FindQueryString(request, "node"));
+}
 
-  if (request.path == "/api/v1/bundles/preview") {
-    if (request.method != "POST") {
-      return BuildJsonResponse(
-          405, json{{"status", "method_not_allowed"}}, {});
-    }
-    const auto bundle_dir = FindQueryString(request, "bundle");
-    if (!bundle_dir.has_value()) {
-      return BuildJsonResponse(
-          400,
-          json{{"status", "bad_request"},
-               {"message", "missing required query parameter 'bundle'"}},
-          {});
-    }
-    try {
-      return BuildJsonResponse(
-          200,
-          naim::controller::BuildControllerActionPayload(
-              bundle_cli_service_.ExecutePreviewBundleAction(
-                  *bundle_dir,
-                  FindQueryString(request, "node"))),
-          {});
-    } catch (const std::exception& error) {
-      return BuildJsonResponse(
-          500,
-          json{{"status", "internal_error"},
-               {"message", error.what()},
-               {"path", request.path}},
-          {});
-    }
-  }
+naim::controller::ControllerActionResult BundleHttpService::Import(
+    const std::string& db_path,
+    const std::string&,
+    const std::string& bundle_dir,
+    const HttpRequest&) const {
+  return bundle_cli_service_.ExecuteImportBundleAction(db_path, bundle_dir);
+}
 
-  if (request.path == "/api/v1/bundles/import") {
-    if (request.method != "POST") {
-      return BuildJsonResponse(
-          405, json{{"status", "method_not_allowed"}}, {});
-    }
-    const auto bundle_dir = FindQueryString(request, "bundle");
-    if (!bundle_dir.has_value()) {
-      return BuildJsonResponse(
-          400,
-          json{{"status", "bad_request"},
-               {"message", "missing required query parameter 'bundle'"}},
-          {});
-    }
-    try {
-      return BuildJsonResponse(
-          200,
-          naim::controller::BuildControllerActionPayload(
-              bundle_cli_service_.ExecuteImportBundleAction(db_path, *bundle_dir)),
-          {});
-    } catch (const std::exception& error) {
-      return BuildJsonResponse(
-          500,
-          json{{"status", "internal_error"},
-               {"message", error.what()},
-               {"path", request.path}},
-          {});
-    }
-  }
-
-  if (request.path == "/api/v1/bundles/apply") {
-    if (request.method != "POST") {
-      return BuildJsonResponse(
-          405, json{{"status", "method_not_allowed"}}, {});
-    }
-    const auto bundle_dir = FindQueryString(request, "bundle");
-    if (!bundle_dir.has_value()) {
-      return BuildJsonResponse(
-          400,
-          json{{"status", "bad_request"},
-               {"message", "missing required query parameter 'bundle'"}},
-          {});
-    }
-    try {
-      return BuildJsonResponse(
-          200,
-          naim::controller::BuildControllerActionPayload(
-              bundle_cli_service_.ExecuteApplyBundleAction(
-                  db_path,
-                  *bundle_dir,
-                  request_support_.ResolveArtifactsRoot(
-                      FindQueryString(request, "artifacts_root"),
-                      default_artifacts_root))),
-          {});
-    } catch (const std::exception& error) {
-      return BuildJsonResponse(
-          500,
-          json{{"status", "internal_error"},
-               {"message", error.what()},
-               {"path", request.path}},
-          {});
-    }
-  }
-
-  return std::nullopt;
+naim::controller::ControllerActionResult BundleHttpService::Apply(
+    const std::string& db_path,
+    const std::string& default_artifacts_root,
+    const std::string& bundle_dir,
+    const HttpRequest& request) const {
+  return bundle_cli_service_.ExecuteApplyBundleAction(
+      db_path,
+      bundle_dir,
+      request_support_.ResolveArtifactsRoot(FindQueryString(request, "artifacts_root"),
+                                            default_artifacts_root));
 }

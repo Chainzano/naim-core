@@ -1470,9 +1470,10 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
                                        {});
     }
   }
+  const RoutedRequest routed(request);
   for (const auto &handler : pre_auth_handlers_) {
     if (const auto response =
-            handler->TryHandle(db_path_, default_artifacts_root_, request);
+            handler->TryHandle(db_path_, default_artifacts_root_, routed);
         response.has_value()) {
       return *response;
     }
@@ -1694,9 +1695,10 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
           return *refused;
         }
       }
+      const RoutedRequest guarded_routed(guarded);
       for (const auto &handler : post_auth_handlers_) {
         if (const auto response =
-                handler->TryHandle(db_path_, default_artifacts_root_, guarded);
+                handler->TryHandle(db_path_, default_artifacts_root_, guarded_routed);
             response.has_value()) {
           return *response;
         }
@@ -1705,7 +1707,7 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
     if (IsMaglevMeshRequest(request.path)) {
       for (const auto &handler : post_auth_handlers_) {
         if (const auto response =
-                handler->TryHandle(db_path_, default_artifacts_root_, request);
+                handler->TryHandle(db_path_, default_artifacts_root_, routed);
             response.has_value()) {
           return *response;
         }
@@ -1870,7 +1872,7 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
   }
   for (const auto &handler : post_auth_handlers_) {
     if (const auto response =
-            handler->TryHandle(db_path_, default_artifacts_root_, request);
+            handler->TryHandle(db_path_, default_artifacts_root_, routed);
         response.has_value()) {
       return *response;
     }

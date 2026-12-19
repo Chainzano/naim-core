@@ -21,15 +21,16 @@ class RouteTable final {
   // "/login-links/redeem" is not DELETE "/login-links/{id}". Only a forwarded
   // prefix takes a method that the exact path does not have. nullopt: no route.
   std::optional<RouteMatch> Match(std::string_view method, std::string_view path) const;
-  // The methods of a path. Empty: the API does not have the path.
-  std::vector<std::string> Methods(std::string_view path) const;
+  // The routes of a path: those of the most exact path, then those of a
+  // forwarded prefix. Empty: the API does not have the path.
+  std::vector<const Route*> RoutesOf(std::string_view path) const;
+  // The route of an operation or of an exempt route. nullptr: unknown name.
+  const Route* Find(std::string_view name) const;
 
  private:
   RouteTable();
 
   Route& RouteOf(const std::string& method, const std::string& path);
-  // The routes with the most exact path, then those of a forwarded prefix.
-  std::vector<const Route*> Candidates(std::string_view path) const;
   static std::vector<std::string_view> Split(std::string_view path);
   // How exact the pattern matches, one digit for each part of the path: 3 for
   // a fixed part, 2 for an argument, 1 for the rest. nullopt: no match.

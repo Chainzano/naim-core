@@ -3,8 +3,8 @@
 #include <optional>
 #include <string>
 
+#include "naim/api/http/routed_request.h"
 #include "naim/http/controller_http_transport.h"
-#include "naim/http/controller_http_types.h"
 
 namespace naim::controller {
 
@@ -15,9 +15,7 @@ class IControllerHttpRouteHandler {
   virtual std::optional<HttpResponse> TryHandle(
       const std::string& db_path,
       const std::string& default_artifacts_root,
-      const HttpRequest& request) const = 0;
-
-
+      const RoutedRequest& request) const = 0;
 };
 
 }  // namespace naim::controller

@@ -79,6 +79,7 @@ int training_budget_tests();
 int mcp_access_tests();
 int operation_registry_tests();
 int route_table_tests();
+int route_actions_tests();
 int training_controller_link_tests();
 int training_controller_checks_tests();
 int training_controller_http_tests();
@@ -288,6 +289,7 @@ int main(int argc, char** argv) {
         {"mcp_access_tests", mcp_access_tests},
         {"operation_registry_tests", operation_registry_tests},
         {"route_table_tests", route_table_tests},
+        {"route_actions_tests", route_actions_tests},
         {"training_controller_link_tests", training_controller_link_tests},
         {"training_controller_checks_tests", training_controller_checks_tests},
         {"training_controller_http_tests", training_controller_http_tests},
@@ -542,6 +544,7 @@ int main(int argc, char** argv) {
     mcp_access_tests();
     operation_registry_tests();
     route_table_tests();
+    route_actions_tests();
     training_controller_link_tests();
     training_controller_checks_tests();
     training_controller_http_tests();

@@ -66,11 +66,16 @@ void TestMatch() {
                            "/api/v1/auth/users/3/"}) {
     ExpectRoute("GET", path, "");
   }
-  Expect(RouteTable::Instance().Methods("/api/v1/auth/login-links/redeem") ==
-             std::vector<std::string>{"POST"},
-         "the exact path must give the methods");
-  Expect(RouteTable::Instance().Methods("/api/v1/unknown").empty(),
-         "an unknown path has no methods");
+  const auto redeem = RouteTable::Instance().RoutesOf("/api/v1/auth/login-links/redeem");
+  Expect(redeem.size() == 1 && redeem.front()->method == "POST",
+         "the exact path must give the routes");
+  Expect(RouteTable::Instance().RoutesOf("/api/v1/unknown").empty(),
+         "an unknown path has no routes");
+  Expect(RouteTable::Instance().Find("planes.start")->path == "/api/v1/planes/{id}/start" &&
+             RouteTable::Instance().Find(ExemptRoutes::All().front().name)->exempt ==
+                 &ExemptRoutes::All().front() &&
+             RouteTable::Instance().Find("planes.unknown") == nullptr,
+         "a name must give its route");
 }
 
 void TestForwardedPrefix() {

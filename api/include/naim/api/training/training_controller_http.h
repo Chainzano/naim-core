@@ -7,6 +7,6 @@ class TrainingControllerExchangeRouteHandler final
 public:
   std::optional<HttpResponse>
   TryHandle(const std::string &database, const std::string &artifacts,
-            const HttpRequest &request) const override;
+            const RoutedRequest &routed) const override;
 };
 } // namespace naim::controller

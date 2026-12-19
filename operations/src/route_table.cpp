@@ -32,7 +32,7 @@ const std::vector<Route>& RouteTable::Routes() const { return routes_; }
 
 std::optional<RouteMatch> RouteTable::Match(std::string_view method,
                                             std::string_view path) const {
-  for (const auto* route : Candidates(path)) {
+  for (const auto* route : RoutesOf(path)) {
     if (route->method == method || route->method == kAllMethods) {
       return RouteMatch{.route = route, .arguments = Arguments(route->path, path)};
     }
@@ -40,15 +40,17 @@ std::optional<RouteMatch> RouteTable::Match(std::string_view method,
   return std::nullopt;
 }
 
-std::vector<std::string> RouteTable::Methods(std::string_view path) const {
-  std::vector<std::string> methods;
-  for (const auto* route : Candidates(path)) {
-    methods.push_back(route->method);
-  }
-  return methods;
+const Route* RouteTable::Find(std::string_view name) const {
+  const auto found = std::ranges::find_if(routes_, [&](const Route& route) {
+    return (route.exempt && route.exempt->name == name) ||
+           std::ranges::any_of(route.operations, [&](const auto* operation) {
+             return operation->name == name;
+           });
+  });
+  return found != routes_.end() ? &*found : nullptr;
 }
 
-std::vector<const Route*> RouteTable::Candidates(std::string_view path) const {
+std::vector<const Route*> RouteTable::RoutesOf(std::string_view path) const {
   std::vector<const Route*> exact;
   std::vector<const Route*> forwarded;
   std::string exact_rank;

@@ -5,6 +5,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/api/http/routed_request.h"
 #include "naim/control/bundle/bundle_cli_service_interface.h"
 #include "naim/control/infra/controller_action.h"
 #include "naim/control/infra/controller_request_support.h"
@@ -20,9 +21,36 @@ class BundleHttpService {
   std::optional<HttpResponse> HandleRequest(
       const std::string& db_path,
       const std::string& default_artifacts_root,
-      const HttpRequest& request) const;
+      const naim::controller::RoutedRequest& request) const;
 
  private:
+  using Action = naim::controller::ControllerActionResult (BundleHttpService::*)(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const std::string& bundle_dir,
+      const HttpRequest& request) const;
+
+  naim::controller::ControllerActionResult Validate(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const std::string& bundle_dir,
+      const HttpRequest& request) const;
+  naim::controller::ControllerActionResult Preview(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const std::string& bundle_dir,
+      const HttpRequest& request) const;
+  naim::controller::ControllerActionResult Import(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const std::string& bundle_dir,
+      const HttpRequest& request) const;
+  naim::controller::ControllerActionResult Apply(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const std::string& bundle_dir,
+      const HttpRequest& request) const;
+
   HttpResponse BuildJsonResponse(
       int status_code,
       const nlohmann::json& payload,

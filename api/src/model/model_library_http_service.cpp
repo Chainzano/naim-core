@@ -5,6 +5,7 @@
 #include <string>
 #include <utility>
 
+#include "naim/api/http/route_actions.h"
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/infra/service_outcome_code.h"
 #include "naim/http/http_message_support.h"
@@ -57,188 +58,128 @@ std::optional<std::string> ModelLibraryHttpService::JobId(const HttpRequest& req
 
 std::optional<HttpResponse> ModelLibraryHttpService::HandleRequest(
     const std::string& db_path,
-    const HttpRequest& request) const {
-  if (request.path == "/api/v1/model-library") {
-    if (request.method == "GET") {
-      try {
-        return support_.build_json_response(
-            200, support_.model_library_service().BuildPayload(db_path), {});
-      } catch (const std::exception& error) {
-        return support_.build_json_response(
-            500,
-            json{{"status", "internal_error"},
-                 {"message", error.what()},
-                 {"path", request.path}},
-            {});
-      }
-    }
-    if (request.method == "PATCH") {
-      json body;
-      try {
-        body = ParseJsonBody(request);
-      } catch (const std::exception& error) {
-        return support_.build_json_response(422, json{{"message", error.what()}}, {});
-      }
-      return BuildResultResponse(support_.model_library_service().UpdateMetadata(db_path, body));
-    }
-    if (request.method == "DELETE") {
-      try {
-        return BuildResultResponse(
-            support_.model_library_service().DeleteEntryByPath(db_path, EntryPath(request)));
-      } catch (const std::exception& error) {
-        return support_.build_json_response(
-            500,
-            json{{"status", "internal_error"},
-                 {"message", error.what()},
-                 {"path", request.path}},
-            {});
-      }
-    }
+    const naim::controller::RoutedRequest& request) const {
+  static const naim::controller::RouteActions<Action> actions{
+      {"models.list", &ModelLibraryHttpService::List},
+      {"models.update", &ModelLibraryHttpService::Update},
+      {"models.delete", &ModelLibraryHttpService::Delete},
+      {"models.huggingface.status", &ModelLibraryHttpService::HuggingFaceStatus},
+      {"models.huggingface.save", &ModelLibraryHttpService::SaveHuggingFaceToken},
+      {"models.download", &ModelLibraryHttpService::Download},
+      {"models.quantize", &ModelLibraryHttpService::Quantize},
+      {"models.jobs", &ModelLibraryHttpService::Jobs},
+      {"models.jobs.stop", &ModelLibraryHttpService::StopJob},
+      {"models.jobs.resume", &ModelLibraryHttpService::ResumeJob},
+      {"models.jobs.hide", &ModelLibraryHttpService::HideJob},
+      {"models.jobs.delete", &ModelLibraryHttpService::DeleteJob},
+  };
+  const auto* action = actions.Find(request);
+  if (action == nullptr) {
+    return actions.HasPath(request)
+               ? std::optional(support_.build_json_response(
+                     405, json{{"status", "method_not_allowed"}}, {}))
+               : std::nullopt;
+  }
+  try {
+    return (this->**action)(db_path, request.http());
+  } catch (const std::exception& error) {
+    return support_.build_json_response(500,
+                                        json{{"status", "internal_error"},
+                                             {"message", error.what()},
+                                             {"path", request.http().path}},
+                                        {});
+  }
+}
+
+HttpResponse ModelLibraryHttpService::List(const std::string& db_path,
+                                           const HttpRequest&) const {
+  return support_.build_json_response(
+      200, support_.model_library_service().BuildPayload(db_path), {});
+}
+
+HttpResponse ModelLibraryHttpService::Update(const std::string& db_path,
+                                             const HttpRequest& request) const {
+  json body;
+  try {
+    body = ParseJsonBody(request);
+  } catch (const std::exception& error) {
+    return support_.build_json_response(422, json{{"message", error.what()}}, {});
+  }
+  return BuildResultResponse(support_.model_library_service().UpdateMetadata(db_path, body));
+}
+
+HttpResponse ModelLibraryHttpService::Delete(const std::string& db_path,
+                                             const HttpRequest& request) const {
+  return BuildResultResponse(
+      support_.model_library_service().DeleteEntryByPath(db_path, EntryPath(request)));
+}
+
+HttpResponse ModelLibraryHttpService::HuggingFaceStatus(const std::string&,
+                                                        const HttpRequest&) const {
+  try {
     return support_.build_json_response(
-        405, json{{"status", "method_not_allowed"}}, {});
+        200, support_.model_library_service().BuildHuggingFaceAuthPayload(), {});
+  } catch (const std::exception&) {
+    return support_.build_json_response(
+        500,
+        json{{"status", "internal_error"},
+             {"message", "Hugging Face authentication is unavailable"}},
+        {});
   }
+}
 
-  if (request.path == "/api/v1/model-library/huggingface-auth") {
-    try {
-      if (request.method == "GET") {
-        return support_.build_json_response(
-            200, support_.model_library_service().BuildHuggingFaceAuthPayload(), {});
-      }
-      if (request.method == "POST") {
-        return BuildResultResponse(
-            support_.model_library_service().SetHuggingFaceAuth(ParseJsonBody(request)));
-      }
-      return support_.build_json_response(
-          405, json{{"status", "method_not_allowed"}}, {});
-    } catch (const std::exception&) {
-      return support_.build_json_response(
-          500,
-          json{{"status", "internal_error"},
-               {"message", "Hugging Face authentication is unavailable"}},
-          {});
-    }
+HttpResponse ModelLibraryHttpService::SaveHuggingFaceToken(const std::string&,
+                                                           const HttpRequest& request) const {
+  try {
+    return BuildResultResponse(
+        support_.model_library_service().SetHuggingFaceAuth(ParseJsonBody(request)));
+  } catch (const std::exception&) {
+    return support_.build_json_response(
+        500,
+        json{{"status", "internal_error"},
+             {"message", "Hugging Face authentication is unavailable"}},
+        {});
   }
+}
 
-  if (request.path == "/api/v1/model-library/download") {
-    if (request.method != "POST") {
-      return support_.build_json_response(
-          405, json{{"status", "method_not_allowed"}}, {});
-    }
-    try {
-      return BuildResultResponse(
-          support_.model_library_service().EnqueueDownload(db_path, ParseJsonBody(request)));
-    } catch (const std::exception& error) {
-      return support_.build_json_response(
-          500,
-          json{{"status", "internal_error"},
-               {"message", error.what()},
-               {"path", request.path}},
-          {});
-    }
-  }
+HttpResponse ModelLibraryHttpService::Download(const std::string& db_path,
+                                               const HttpRequest& request) const {
+  return BuildResultResponse(
+      support_.model_library_service().EnqueueDownload(db_path, ParseJsonBody(request)));
+}
 
-  if (request.path == "/api/v1/model-library/quantize") {
-    if (request.method != "POST") {
-      return support_.build_json_response(
-          405, json{{"status", "method_not_allowed"}}, {});
-    }
-    try {
-      return BuildResultResponse(
-          support_.model_library_service().EnqueueQuantization(db_path, ParseJsonBody(request)));
-    } catch (const std::exception& error) {
-      return support_.build_json_response(
-          500,
-          json{{"status", "internal_error"},
-               {"message", error.what()},
-               {"path", request.path}},
-          {});
-    }
-  }
+HttpResponse ModelLibraryHttpService::Quantize(const std::string& db_path,
+                                               const HttpRequest& request) const {
+  return BuildResultResponse(
+      support_.model_library_service().EnqueueQuantization(db_path, ParseJsonBody(request)));
+}
 
-  if (request.path == "/api/v1/model-library/jobs/stop") {
-    if (request.method != "POST") {
-      return support_.build_json_response(
-          405, json{{"status", "method_not_allowed"}}, {});
-    }
-    try {
-      return BuildResultResponse(
-          support_.model_library_service().StopDownloadJob(db_path, JobId(request)));
-    } catch (const std::exception& error) {
-      return support_.build_json_response(
-          500,
-          json{{"status", "internal_error"},
-               {"message", error.what()},
-               {"path", request.path}},
-          {});
-    }
-  }
+HttpResponse ModelLibraryHttpService::Jobs(const std::string& db_path,
+                                           const HttpRequest&) const {
+  return support_.build_json_response(
+      200, support_.model_library_service().BuildJobsPayload(db_path), {});
+}
 
-  if (request.path == "/api/v1/model-library/jobs/resume") {
-    if (request.method != "POST") {
-      return support_.build_json_response(
-          405, json{{"status", "method_not_allowed"}}, {});
-    }
-    try {
-      return BuildResultResponse(
-          support_.model_library_service().ResumeDownloadJob(db_path, JobId(request)));
-    } catch (const std::exception& error) {
-      return support_.build_json_response(
-          500,
-          json{{"status", "internal_error"},
-               {"message", error.what()},
-               {"path", request.path}},
-          {});
-    }
-  }
+HttpResponse ModelLibraryHttpService::StopJob(const std::string& db_path,
+                                              const HttpRequest& request) const {
+  return BuildResultResponse(
+      support_.model_library_service().StopDownloadJob(db_path, JobId(request)));
+}
 
-  if (request.path == "/api/v1/model-library/jobs/hide") {
-    if (request.method != "POST") {
-      return support_.build_json_response(
-          405, json{{"status", "method_not_allowed"}}, {});
-    }
-    try {
-      return BuildResultResponse(
-          support_.model_library_service().HideDownloadJob(db_path, JobId(request)));
-    } catch (const std::exception& error) {
-      return support_.build_json_response(
-          500,
-          json{{"status", "internal_error"},
-               {"message", error.what()},
-               {"path", request.path}},
-          {});
-    }
-  }
+HttpResponse ModelLibraryHttpService::ResumeJob(const std::string& db_path,
+                                                const HttpRequest& request) const {
+  return BuildResultResponse(
+      support_.model_library_service().ResumeDownloadJob(db_path, JobId(request)));
+}
 
-  if (request.path == "/api/v1/model-library/jobs") {
-    if (request.method == "GET") {
-      try {
-        return support_.build_json_response(
-            200, support_.model_library_service().BuildJobsPayload(db_path), {});
-      } catch (const std::exception& error) {
-        return support_.build_json_response(
-            500,
-            json{{"status", "internal_error"},
-                 {"message", error.what()},
-                 {"path", request.path}},
-            {});
-      }
-    }
-    if (request.method != "DELETE") {
-      return support_.build_json_response(
-          405, json{{"status", "method_not_allowed"}}, {});
-    }
-    try {
-      return BuildResultResponse(
-          support_.model_library_service().DeleteDownloadJob(db_path, JobId(request)));
-    } catch (const std::exception& error) {
-      return support_.build_json_response(
-          500,
-          json{{"status", "internal_error"},
-               {"message", error.what()},
-               {"path", request.path}},
-          {});
-    }
-  }
+HttpResponse ModelLibraryHttpService::HideJob(const std::string& db_path,
+                                              const HttpRequest& request) const {
+  return BuildResultResponse(
+      support_.model_library_service().HideDownloadJob(db_path, JobId(request)));
+}
 
-  return std::nullopt;
+HttpResponse ModelLibraryHttpService::DeleteJob(const std::string& db_path,
+                                                const HttpRequest& request) const {
+  return BuildResultResponse(
+      support_.model_library_service().DeleteDownloadJob(db_path, JobId(request)));
 }

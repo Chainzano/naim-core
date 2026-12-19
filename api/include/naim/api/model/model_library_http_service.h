@@ -5,6 +5,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/api/http/routed_request.h"
 #include "naim/api/model/model_library_http_support.h"
 #include "naim/control/model/model_library_service.h"
 #include "naim/http/controller_http_transport.h"
@@ -16,9 +17,25 @@ class ModelLibraryHttpService {
 
   std::optional<HttpResponse> HandleRequest(
       const std::string& db_path,
-      const HttpRequest& request) const;
+      const naim::controller::RoutedRequest& request) const;
 
  private:
+  using Action = HttpResponse (ModelLibraryHttpService::*)(const std::string& db_path,
+                                                           const HttpRequest& request) const;
+
+  HttpResponse List(const std::string& db_path, const HttpRequest& request) const;
+  HttpResponse Update(const std::string& db_path, const HttpRequest& request) const;
+  HttpResponse Delete(const std::string& db_path, const HttpRequest& request) const;
+  HttpResponse HuggingFaceStatus(const std::string& db_path, const HttpRequest& request) const;
+  HttpResponse SaveHuggingFaceToken(const std::string& db_path, const HttpRequest& request) const;
+  HttpResponse Download(const std::string& db_path, const HttpRequest& request) const;
+  HttpResponse Quantize(const std::string& db_path, const HttpRequest& request) const;
+  HttpResponse Jobs(const std::string& db_path, const HttpRequest& request) const;
+  HttpResponse StopJob(const std::string& db_path, const HttpRequest& request) const;
+  HttpResponse ResumeJob(const std::string& db_path, const HttpRequest& request) const;
+  HttpResponse HideJob(const std::string& db_path, const HttpRequest& request) const;
+  HttpResponse DeleteJob(const std::string& db_path, const HttpRequest& request) const;
+
   HttpResponse BuildResultResponse(const naim::controller::ServiceResult& result) const;
   static nlohmann::json ParseJsonBody(const HttpRequest& request);
   // The entry path of a delete: the "path" body field, else the query.

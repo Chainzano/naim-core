@@ -83,7 +83,7 @@ int training_controller_http_tests() {
   packet.path = "/api/v1/training/controller-links/exchange";
   const auto sealed = remote.Seal(local_id, {{"action", "ping"}});
   packet.body = sealed.dump();
-  const auto response = exchange.TryHandle(path, "", packet);
+  const auto response = exchange.TryHandle(path, "", RoutedRequest(packet));
   check(response->status_code == 200, "approved encrypted HTTP ping failed");
   check(Json::parse(response->body).size() == 6,
         "API metadata changed the signed controller envelope");
@@ -92,10 +92,10 @@ int training_controller_http_tests() {
   check(opened.at("payload").at("ready") == true &&
             opened.at("payload").at("identity") == local_identity,
         "HTTP response lost its authenticated identity or nonce binding");
-  check(exchange.TryHandle(path, "", packet)->status_code == 403,
+  check(exchange.TryHandle(path, "", RoutedRequest(packet))->status_code == 403,
         "HTTP exchange accepted a replay");
   packet.body = remote.Seal(local_id, {{"action", "capabilities"}}).dump();
-  const auto capabilities = exchange.TryHandle(path, "", packet);
+  const auto capabilities = exchange.TryHandle(path, "", RoutedRequest(packet));
   check(capabilities->status_code == 200,
         "approved capabilities request failed");
   const auto capability_request = Json::parse(packet.body);
@@ -108,7 +108,7 @@ int training_controller_http_tests() {
       remote.Seal(local_id, {{"action", "checks.status"},
                              {"source_request_id", "missing-private-check"}});
   packet.body = refused_request.dump();
-  const auto refusal = exchange.TryHandle(path, "", packet);
+  const auto refusal = exchange.TryHandle(path, "", RoutedRequest(packet));
   check(refusal->status_code == 200 &&
             remote.Open(Json::parse(refusal->body), refused_request.at("nonce"))
                 .at("payload")
@@ -123,7 +123,7 @@ int training_controller_http_tests() {
   check(TrainingControllerLinkHttpService().TryHandle(path, request)->status_code == 200,
         "administrator could not revoke peer");
   packet.body = remote.Seal(local_id, {{"action", "ping"}}).dump();
-  check(exchange.TryHandle(path, "", packet)->status_code == 403,
+  check(exchange.TryHandle(path, "", RoutedRequest(packet))->status_code == 403,
         "revoked peer retained HTTP exchange access");
   std::filesystem::remove_all(root);
   return 0;

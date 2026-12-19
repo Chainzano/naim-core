@@ -56,7 +56,8 @@ Json Capabilities(const std::string &database, const Json &peer) {
 
 std::optional<HttpResponse> TrainingControllerExchangeRouteHandler::TryHandle(
     const std::string &database, const std::string &artifacts,
-    const HttpRequest &request) const {
+    const RoutedRequest &routed) const {
+  const HttpRequest &request = routed.http();
   if (request.path != std::string(Root) + "/exchange")
     return std::nullopt;
   if (request.method != "POST")
