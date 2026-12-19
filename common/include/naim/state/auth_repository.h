@@ -117,6 +117,7 @@ public:
   LoadInstallationGrantById(const std::string &id) const;
   std::vector<InstallationGrantRecord>
   LoadInstallationGrants(bool include_terminal) const;
+  // Call it in a transaction, and do not commit that when the result is false.
   bool CompleteInstallationGrantExchange(
       const std::string &id, const std::string &exchange_id,
       const std::string &response_envelope_json,

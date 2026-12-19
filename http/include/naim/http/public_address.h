@@ -27,6 +27,8 @@ class PublicAddress final {
   std::string SessionCookieHeader(const std::string& token, const HttpRequest& request) const;
   std::string ClearSessionCookieHeader(const HttpRequest& request) const;
   bool IsSecureTransport(const HttpRequest& request) const;
+  // The address of the client. Behind a trusted proxy, this is the last entry of
+  // X-Forwarded-For: the one that the proxy itself added.
   std::string RemoteAddress(const HttpRequest& request) const;
 
  private:

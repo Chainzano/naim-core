@@ -33,7 +33,6 @@ ControlNodeSettings ControlNodeSettingsLoader::Load() const {
   control.models = ModelTools();
   control.compose = shared.Compose();
   control.mail.smtp_file = env.Text("NAIM_NOTIFICATION_SMTP_FILE");
-  control.telemetry = Telemetry();
   control.retention = Retention();
   control.skills = Skills();
   control.training.storage_automation_preview =
@@ -127,8 +126,10 @@ RetentionSettings ControlNodeSettingsLoader::Retention() const {
     }
   };
   const RetentionSettings defaults;
-  return {.proxy_assignments =
-              rows("NAIM_PROXY_ASSIGNMENT_RETENTION_CAPACITY", defaults.proxy_assignments),
+  const auto proxy_assignments =
+      rows("NAIM_PROXY_ASSIGNMENT_RETENTION_CAPACITY", defaults.proxy_assignments);
+  return {.proxy_assignments = std::in_range<int>(proxy_assignments) ? proxy_assignments
+                                                                     : defaults.proxy_assignments,
           .events = rows("NAIM_EVENT_LOG_RETENTION_CAPACITY", defaults.events)};
 }
 

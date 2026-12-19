@@ -112,11 +112,12 @@ inline bool LastSocketErrorWasInterrupted() {
   return WSAGetLastError() == WSAEINTR;
 }
 
-// accept can succeed later: there are too many open sockets now, or the client
-// left before the accept.
-inline bool LastAcceptErrorWasTemporary() {
+// After each other error, for example too many open sockets or a client that
+// left before the accept, a later accept can succeed.
+inline bool LastAcceptErrorWasPermanent() {
   const int error = WSAGetLastError();
-  return error == WSAEMFILE || error == WSAECONNABORTED || error == WSAECONNRESET;
+  return error == WSAEBADF || error == WSAEINVAL || error == WSAENOTSOCK ||
+         error == WSAEFAULT || error == WSAEOPNOTSUPP || error == WSANOTINITIALISED;
 }
 
 inline std::string LastSocketErrorMessage() {
@@ -222,10 +223,10 @@ inline bool LastSocketErrorWasInterrupted() {
   return errno == EINTR;
 }
 
-// accept can succeed later: there are too many open files now, or the client
-// left before the accept.
-inline bool LastAcceptErrorWasTemporary() {
-  return errno == EMFILE || errno == ENFILE || errno == ECONNABORTED;
+// After each other error, for example too many open files or a client that left
+// before the accept, a later accept can succeed.
+inline bool LastAcceptErrorWasPermanent() {
+  return errno == EBADF || errno == EINVAL || errno == ENOTSOCK || errno == EFAULT;
 }
 
 inline std::string LastSocketErrorMessage() {

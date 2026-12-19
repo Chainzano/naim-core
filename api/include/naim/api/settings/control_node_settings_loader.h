@@ -14,14 +14,16 @@ class ControlNodeSettingsLoader final {
  public:
   explicit ControlNodeSettingsLoader(const Environment& environment);
 
-  // Throws std::invalid_argument for a wrong number.
+  // All settings without control.telemetry.
   ControlNodeSettings Load() const;
+  // Throws std::invalid_argument for a wrong number. So only a program that uses
+  // the telemetry reads these variables.
+  TelemetrySettings Telemetry() const;
   PublicLinks Links() const;
 
  private:
   SignInSettings SignIn() const;
   ModelToolSettings ModelTools() const;
-  TelemetrySettings Telemetry() const;
   RetentionSettings Retention() const;
   SkillSettings Skills() const;
   // Replaces the value of `setting` when the variable has one.

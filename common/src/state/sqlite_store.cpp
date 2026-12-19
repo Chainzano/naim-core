@@ -2032,6 +2032,10 @@ void ControllerStore::SaveRetention(const RetentionSettings &settings) {
   RetentionRepository(AsSqlite(db_)).Save(settings);
 }
 
+void ControllerStore::SaveMissingRetention(const RetentionSettings &settings) {
+  RetentionRepository(AsSqlite(db_)).SaveMissing(settings);
+}
+
 bool ControllerStore::DeleteControllerSetting(const std::string &setting_key) {
   return ControllerSettingsRepository(AsSqlite(db_)).DeleteSetting(setting_key);
 }

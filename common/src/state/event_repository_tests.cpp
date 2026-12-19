@@ -22,6 +22,15 @@ int event_repository_tests() {
                        ("naim-event-retention-tests-" + std::to_string(suffix) + ".sqlite");
   naim::ControllerStore store(db_path.string());
   store.Initialize();
+  // A local command saves its own values only when the database has none.
+  store.SaveMissingRetention({.proxy_assignments = 1, .events = 1});
+  store.SaveMissingRetention({.proxy_assignments = 500, .events = 5000});
+  Expect(store.LoadControllerSetting("retention.proxy_assignments") == "100" &&
+             store.LoadControllerSetting("retention.events") == "1000",
+         "a command replaces the saved retention");
+  store.SaveRetention({.events = 2000});
+  Expect(store.LoadControllerSetting("retention.events") == "2000",
+         "the control node does not save its retention");
   store.SaveRetention({.events = 1000});
   for (int index = 0; index < 1088; ++index) {
     naim::EventRecord event;

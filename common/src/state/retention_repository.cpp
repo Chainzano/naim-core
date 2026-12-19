@@ -27,6 +27,11 @@ void RetentionRepository::Save(const RetentionSettings& settings) {
   Write(kEvents, std::max(RetentionSettings::kMinimumEvents, settings.events));
 }
 
+void RetentionRepository::SaveMissing(const RetentionSettings& settings) {
+  Save({.proxy_assignments = Read(kProxyAssignments, settings.proxy_assignments),
+        .events = Read(kEvents, settings.events)});
+}
+
 std::int64_t RetentionRepository::Read(const std::string& key, std::int64_t fallback) const {
   const auto text = ControllerSettingsRepository(db_).LoadSetting(key);
   std::int64_t value = fallback;

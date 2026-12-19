@@ -204,11 +204,8 @@ void AccessKeys::Audit(const std::string& event, const naim::ServiceAccountRecor
                        const AuditActor& actor, json detail) {
   detail["id"] = account.id;
   detail["name"] = account.name;
-  if (!actor.key_id.empty()) {
-    detail["actor_key_id"] = actor.key_id;
-  }
-  store_.InsertAuthAuditEvent(
-      {0, event, "success", actor.user_id, "", actor.origin, detail.dump(), ""});
+  store_.InsertAuthAuditEvent({0, event, "success", actor.user_id, "", actor.origin,
+                               actor.Detail(std::move(detail)), ""});
 }
 
 }  // namespace naim::controller
