@@ -2,6 +2,7 @@
 #include "naim/runtime/gpu_telemetry_policy.h"
 
 #include "naim/control/browsing/plane_browsing_service.h"
+#include "naim/control/infra/alarm_levels.h"
 #include "naim/control/infra/controller_runtime_support_service.h"
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/control/interaction/interaction_runtime_support_service.h"
@@ -703,6 +704,7 @@ nlohmann::json DashboardService::BuildPayload(
        view.desired_generation.has_value() ? json(*view.desired_generation)
                                            : json(nullptr)},
   };
+  payload["alarm_levels"] = AlarmLevels::ToJson();
   payload["self_services"] = BuildSelfServicesPayload(store, stale_after_seconds);
   store.DeleteStaleHostPeerLinks(
       ControllerTimeSupport::SqlTimestampAfterSeconds(-kPeerLinkFreshSeconds));

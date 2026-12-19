@@ -632,10 +632,10 @@ void TestTemplates() {
       {"/model/materialization/source_paths", {"/models/example"}}};
   for (const auto& mode :
        PlaneSchema::Document().at("properties").at("plane_mode").at("enum")) {
-    const auto plane_template = PlaneTemplate::Of(mode.get<std::string>());
-    Expect(plane_template.has_value(), "no template for " + mode.dump());
-    const auto& missing = plane_template->at("missing");
-    auto plane = plane_template->at("desired_state_v2");
+    const auto plane_template =
+        PlaneTemplate::Build(mode.get<std::string>(), PlaneTemplate::Selection{}, json::array());
+    const auto& missing = plane_template.at("missing");
+    auto plane = plane_template.at("desired_state_v2");
     Expect(plane.at("plane_mode") == mode, "the template has another plane mode");
     for (const auto& field : missing) {
       Expect(!ServerRefusal(plane).empty() && !SchemaRefusal(plane).empty(),
@@ -647,7 +647,87 @@ void TestTemplates() {
     const auto refusal = ServerRefusal(plane) + SchemaRefusal(plane);
     Expect(refusal.empty(), "the template " + mode.dump() + " is not valid: " + refusal);
   }
-  Expect(!PlaneTemplate::Of("other").has_value(), "an unknown plane mode has a template");
+}
+
+json LibraryItems() {
+  const auto item = [](const std::string& id, const std::string& name, const std::string& path) {
+    return json{{"id", id}, {"name", name}, {"path", path}, {"node_name", "storage-a"}};
+  };
+  auto gguf = item("model-1", "Example-Q8_0.gguf", "/lib/Example-Q8_0-00001-of-00002.gguf");
+  gguf["paths"] = {"/lib/Example-Q8_0-00001-of-00002.gguf",
+                   "/lib/Example-Q8_0-00002-of-00002.gguf"};
+  auto directory = item("model-2", "My Example", "/lib/example");
+  directory["format"] = "model-directory";
+  directory["quantization"] = "fp8-scales";
+  return json::array({gguf, directory, item("model-3", "ggml-large.bin", "/lib/ggml-large.bin"),
+                      item("model-4", "Qwen3-TTS", "/lib/qwen3-tts")});
+}
+
+// A template with a name, a node and a model is complete and valid.
+void TestTemplatesWithModels() {
+  const auto build = [](const PlaneTemplate::Selection& selection) {
+    const auto result = PlaneTemplate::Build("llm", selection, LibraryItems());
+    auto plane = result.at("desired_state_v2");
+    // Only a voice service needs one more value: the GPU that it shares.
+    const bool voice = selection.voice_listener_model || selection.voice_maker_model;
+    Expect(result.at("missing") == (voice ? json{"/worker/gpu_device"} : json::array()),
+           "wrong missing fields: " + result.at("missing").dump());
+    if (voice) {
+      plane["worker"]["gpu_device"] = "0";
+    }
+    const auto refusal = ServerRefusal(plane) + SchemaRefusal(plane);
+    Expect(refusal.empty(), "the template with a model is not valid: " + refusal);
+    return plane;
+  };
+  auto plane = build({.plane_name = "my-plane",
+                      .node = "node-b",
+                      .model = "model-1",
+                      .additional_model = "/lib/example",
+                      .voice_listener_model = "model-3",
+                      .voice_maker_model = "model-4"});
+  Expect(plane.at("plane_name") == "my-plane" &&
+             plane.at("placement").at("execution_node") == "node-b" &&
+             plane.at("network").at("server_name") == "my-plane.local" &&
+             plane.at("model").at("served_model_name") == "my-plane",
+         "wrong names: " + plane.dump());
+  const auto files = plane.at("model").at("materialization");
+  Expect(files.at("source_paths").size() == 2 && files.at("source_format") == "gguf" &&
+             files.at("quantization") == "Q8_0" && files.at("source_node_name") == "storage-a" &&
+             files.at("writeback").at("target_node_name") == "storage-a" &&
+             plane.at("runtime").at("engine") == "llama.cpp",
+         "wrong files: " + files.dump());
+  Expect(plane.at("models").at(0).at("model").at("served_model_name") == "my-example" &&
+             plane.at("features").at("voice_listener").at("model").at("mount_path") ==
+                 "/models/whisper/ggml-large.bin" &&
+             plane.at("features").at("voice_maker").at("model").at("source").at("node") ==
+                 "storage-a" &&
+             plane.at("resources").at("voice_module").at("gpu_enabled") == true,
+         "wrong other models: " + plane.dump());
+
+  plane = build({.model = "model-2"});
+  Expect(plane.at("runtime").at("engine") == "vllm" &&
+             plane.at("model").at("materialization").at("desired_output_format") ==
+                 "model-directory" &&
+             plane.at("model").at("materialization").at("quantization") == "VLLM_FP8_SCALES",
+         "a model directory does not use vLLM: " + plane.dump());
+}
+
+void TestRefusedTemplates() {
+  const auto refused = [](const std::string& mode, const PlaneTemplate::Selection& selection) {
+    try {
+      (void)PlaneTemplate::Build(mode, selection, LibraryItems());
+    } catch (const std::out_of_range&) {
+      return 404;
+    } catch (const std::invalid_argument&) {
+      return 400;
+    }
+    return 200;
+  };
+  Expect(refused("other", {}) == 404, "an unknown plane mode has a template");
+  Expect(refused("llm", {.model = "model-9"}) == 404, "an unknown model has a template");
+  Expect(refused("llm", {.plane_name = "Not A Name"}) == 400, "a wrong name is accepted");
+  Expect(refused("llm", {.voice_maker_model = "model-1"}) == 400, "a wrong voice is accepted");
+  Expect(refused("compute", {.model = "model-1"}) == 400, "a compute plane has a model");
 }
 
 }  // namespace
@@ -655,6 +735,8 @@ void TestTemplates() {
 int plane_schema_tests() {
   TestPlanesOfTheRepository();
   TestTemplates();
+  TestTemplatesWithModels();
+  TestRefusedTemplates();
   TestAllFieldsAreCompared();
   TestDefaults();
   TestLengths();

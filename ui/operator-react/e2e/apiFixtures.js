@@ -31,6 +31,7 @@ export async function installApiFixtures(page) {
     }
     if (path.endsWith("/dashboard")) {
       return json({
+        alarm_levels: { temperature_c: 85, memory_fraction: 0.9 },
         plane: { total: 0 },
         runtime: { ready_nodes: 0 },
         rollout: { total_actions: 0 },

@@ -4,7 +4,6 @@ import {
   normalizeModelLibraryJobKind,
   canAutomaticallySelectModel,
   countModelsUsedByRunningPlanes,
-  defaultModelDownloadTarget,
   detectModelSourceFormat,
   eligibleModelStorageNodes,
   modelDownloadTransportLabel,
@@ -88,24 +87,7 @@ describe("model library uploader helpers", () => {
     expect(shouldShowGgufConversionOptions("safetensors", "safetensors")).toBe(false);
   });
 
-  it("selects the only connected storage-capable node as the default target", () => {
-    expect(
-      defaultModelDownloadTarget({
-        roots: ["/models"],
-        nodes: [
-          {
-            node_name: "local-hostd",
-            role_eligible: true,
-            registration_state: "registered",
-            session_state: "connected",
-            storage_root: "/srv/naim",
-          },
-        ],
-      }),
-    ).toEqual({ targetNodeName: "local-hostd", targetRoot: "" });
-  });
-
-  it("falls back to a manual root when storage node selection is ambiguous", () => {
+  it("lists each connected node that can store models", () => {
     const nodes = [
       {
         node_name: "node-a",
@@ -123,10 +105,6 @@ describe("model library uploader helpers", () => {
       },
     ];
     expect(eligibleModelStorageNodes(nodes)).toHaveLength(2);
-    expect(defaultModelDownloadTarget({ roots: ["/models"], nodes })).toEqual({
-      targetNodeName: "",
-      targetRoot: "/models",
-    });
   });
 
   it("calculates progress for acquiring model download jobs", () => {

@@ -1,10 +1,22 @@
 import { planeSchema, planeTemplates } from "../src/planeEditor/planeContract.testdata.js";
 
 // The answers of the plane editor routes, from the files of the controller.
-export function planeEditorPayload(path) {
+// `query` selects a model as in planes.template.
+export function planeEditorPayload(path, query = new URLSearchParams()) {
   if (path === "/api/v1/plane-editor/schema") return planeSchema;
   const mode = path.match(/^\/api\/v1\/plane-editor\/templates\/(.+)$/)?.[1];
-  return planeTemplates[mode];
+  if (!planeTemplates[mode]) return undefined;
+  const template = structuredClone(planeTemplates[mode]);
+  const model = (modelPath) => ({
+    source: { type: "library", ref: modelPath, path: modelPath },
+    materialization: { mode: "prepare_on_worker", local_path: modelPath },
+    served_model_name: "fixture-model",
+  });
+  if (query.has("model")) template.desired_state_v2.model = model(query.get("model"));
+  if (query.has("additional_model")) {
+    template.desired_state_v2.models = [{ name: "model-1", model: model(query.get("additional_model")) }];
+  }
+  return template;
 }
 
 // A field of the plane form by its path in the desired state.

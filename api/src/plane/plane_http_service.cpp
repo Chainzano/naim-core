@@ -381,8 +381,13 @@ HttpResponse PlaneHttpService::CreatePlane(
         support_.build_controller_action_payload(
             support_.upsert_plane_state_action(
                 db_path, parsed_request.desired_state_payload.dump(2),
-                artifacts_root, std::nullopt, parsed_request.source_label)),
+                artifacts_root, std::nullopt, parsed_request.source_label,
+                parsed_request.expected_generation)),
         {});
+  } catch (const naim::PlaneGenerationConflict &conflict) {
+    return support_.build_json_response(
+        PlaneGenerationConflictReply::kStatus,
+        PlaneGenerationConflictReply::Payload(conflict), {});
   } catch (const std::invalid_argument &error) {
     return support_.build_json_response(400,
                                         json{{"status", "bad_request"},
@@ -519,18 +524,36 @@ HttpResponse PlaneHttpService::ReadPlaneSchema(
       200, json{{"schema", naim::controller::PlaneSchema::Document()}}, {});
 }
 
+void PlaneHttpService::SetModelLibrary(ModelLibraryItemsFn model_library_items) {
+  model_library_items_ = std::move(model_library_items);
+}
+
 HttpResponse PlaneHttpService::ReadPlaneTemplate(
-    const std::string &, const std::string &, const RoutedRequest &routed) const {
-  const std::string &mode = routed.Argument("mode");
-  const auto plane_template = naim::controller::PlaneTemplate::Of(mode);
-  if (!plane_template.has_value()) {
+    const std::string &db_path, const std::string &, const RoutedRequest &routed) const {
+  const auto refused = [&](int status, const std::string &code, const std::string &message) {
     return support_.build_json_response(
-        404,
-        json{{"status", "not_found"},
-             {"message", "no template for plane mode '" + mode + "'; use llm or compute"}},
-        {});
+        status, json{{"status", code}, {"message", message}}, {});
+  };
+  const auto &request = routed.http();
+  const naim::controller::PlaneTemplate::Selection selection{
+      .plane_name = support_.find_query_string(request, "plane_name"),
+      .node = support_.find_query_string(request, "node"),
+      .model = support_.find_query_string(request, "model"),
+      .additional_model = support_.find_query_string(request, "additional_model"),
+      .voice_listener_model = support_.find_query_string(request, "voice_listener_model"),
+      .voice_maker_model = support_.find_query_string(request, "voice_maker_model")};
+  try {
+    const json library = selection.HasModel() ? model_library_items_(db_path) : json::array();
+    return support_.build_json_response(
+        200,
+        naim::controller::PlaneTemplate::Build(routed.Argument("mode"), selection, library), {});
+  } catch (const std::out_of_range &error) {
+    return refused(404, "not_found", error.what());
+  } catch (const std::invalid_argument &error) {
+    return refused(400, "bad_request", error.what());
+  } catch (const std::exception &error) {
+    return refused(500, "internal_error", error.what());
   }
-  return support_.build_json_response(200, *plane_template, {});
 }
 
 // The answer is 200 also for a plane that the controller does not accept: the
@@ -577,16 +600,12 @@ HttpResponse PlaneHttpService::ValidatePlane(
   } catch (const std::exception &error) {
     return answer(500, json{{"status", "internal_error"}, {"message", error.what()}});
   }
-  json errors = json::array();
-  try {
-    support_.check_plane_state(
-        db_path, parsed.desired_state_payload.dump(),
-        support_.resolve_artifacts_root(std::nullopt, default_artifacts_root),
-        plane_name, parsed.source_label);
-  } catch (const std::exception &error) {
-    errors.push_back(error.what());
-  }
-  return answer(200, json{{"status", "ok"}, {"valid", errors.empty()}, {"errors", errors}});
+  json payload = support_.validate_plane_state(
+      db_path, parsed.desired_state_payload.dump(),
+      support_.resolve_artifacts_root(std::nullopt, default_artifacts_root),
+      plane_name, parsed.source_label);
+  payload["status"] = "ok";
+  return answer(200, payload);
 }
 
 HttpResponse PlaneHttpService::AddOfficeAllowRule(
@@ -1113,7 +1132,8 @@ HttpResponse PlaneHttpService::ApplyDesiredState(
     json payload = support_.build_controller_action_payload(
         support_.upsert_plane_state_action(
             db_path, parsed_request.desired_state_payload.dump(2),
-            artifacts_root, plane_name, parsed_request.source_label));
+            artifacts_root, plane_name, parsed_request.source_label,
+            parsed_request.expected_generation));
     payload["restart_required"] =
         naim::controller::PlaneMutationService::RestartRequired(db_path, plane_name);
     return payload;

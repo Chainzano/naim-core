@@ -32,32 +32,39 @@ class BundleCliService : public IBundleCliService {
   void ShowDemoPlan() const override;
   int RenderDemoCompose(const std::optional<std::string>& node_name) const override;
   int InitDb(const std::string& db_path) const override;
-  int ValidateBundle(const std::string& bundle_dir) const override;
+  int ValidateBundle(std::ostream& out, const std::string& bundle_dir) const override;
   int PreviewBundle(
+      std::ostream& out,
       const std::string& bundle_dir,
       const std::optional<std::string>& node_name) const override;
   int PlanBundle(
+      std::ostream& out,
       const std::string& db_path,
       const std::string& bundle_dir) const override;
   int PlanHostOps(
+      std::ostream& out,
       const std::string& db_path,
       const std::string& bundle_dir,
       const std::string& artifacts_root,
       const std::optional<std::string>& node_name) const override;
   int SeedDemo(const std::string& db_path) const override;
   int ImportBundle(
+      std::ostream& out,
       const std::string& db_path,
       const std::string& bundle_dir) const override;
   int ApplyBundle(
+      std::ostream& out,
       const std::string& db_path,
       const std::string& bundle_dir,
       const std::string& artifacts_root) const override;
   int ApplyDesiredState(
+      std::ostream& out,
       const std::string& db_path,
       const naim::DesiredState& desired_state,
       const std::string& artifacts_root,
       const std::string& source_label,
-      bool materialize_artifacts = true) const;
+      bool materialize_artifacts = true,
+      std::optional<int> expected_generation = std::nullopt) const;
   // Does the checks of ApplyDesiredState and saves nothing. Throws the reason
   // of a refusal.
   void CheckDesiredState(

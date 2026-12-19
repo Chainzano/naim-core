@@ -280,10 +280,10 @@ async function mockApi(page, overrides = {}) {
       const handled = overrides.handle(route, path, json);
       if (handled !== undefined) return handled;
     }
-    const planeEditor = planeEditorPayload(path);
+    const planeEditor = planeEditorPayload(path, new URL(route.request().url()).searchParams);
     if (planeEditor) return json(planeEditor);
     if (path === "/api/v1/plane-editor/validation") {
-      return json({ status: "ok", valid: true, errors: [] });
+      return json({ status: "ok", valid: true, errors: [], warnings: [] });
     }
     if (path === "/api/v1/planes") {
       return json({ items: overrides.planes || [] });
@@ -943,11 +943,21 @@ test("Add model checks a repository and queues the selected quantization", async
           return route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ status: "huggingface_unavailable", message: "Hugging Face answered 503" }) });
         }
         const found = body.source_repo === "fixture/Fixture-8B-GGUF";
-        const variant = (quantization, size_bytes) => ({ name: `Fixture-8B-${quantization}.gguf`, quantization, files: [`Fixture-8B-${quantization}.gguf`], size_bytes });
+        const variant = (quantization, size_bytes) => {
+          const file = `Fixture-8B-${quantization}.gguf`;
+          return {
+            name: file, quantization, files: [file], size_bytes,
+            download: {
+              source_urls: [`https://hub.example/${file}`], format: "gguf",
+              model_id: `name-of-${quantization}`, target_subdir: `folder/${quantization}`,
+            },
+          };
+        };
         return json({
           status: "ok", ...body, found, gated: found ? "manual" : false, private: false, sha: "",
           files: found ? [{ path: "README.md", size_bytes: 10 }, { path: "Fixture-8B-Q4_K_M.gguf", size_bytes: 4_900_000_000 }, { path: "Fixture-8B-Q8_0.gguf", size_bytes: 8_500_000_000 }] : [],
           variants: found ? [variant("Q4_K_M", 4_900_000_000), variant("Q8_0", 8_500_000_000)] : [],
+          ...(found ? { download: { source_repo: body.source_repo, format: "model-directory", model_id: "whole", target_subdir: "folder" } } : {}),
         });
       }
       if (path === "/api/v1/model-library/download" && route.request().method() === "POST") {
@@ -971,11 +981,24 @@ test("Add model checks a repository and queues the selected quantization", async
   await capturePrism(page, "add-model-not-found");
   await repository.fill("https://huggingface.co/fixture/Fixture-8B-GGUF");
   await expect(page.getByText(/Gated repository/)).toBeVisible();
+  await expect(page.getByLabel("Model id")).toHaveValue("whole");
   await capturePrism(page, "add-model");
   await page.getByRole("radio", { name: /Q4_K_M/ }).check();
-  await expect(page.getByLabel("Model id")).toHaveValue("Fixture-8B-GGUF-Q4_K_M");
-  await expect(page.getByLabel("Folder in the Model Library")).toHaveValue("fixture/Fixture-8B-GGUF/Q4_K_M");
-  await expect(page.getByLabel("Storage node")).toHaveValue("store01");
+  await expect(page.getByLabel("Model id")).toHaveValue("name-of-Q4_K_M");
+  await expect(page.getByLabel("Folder in the Model Library")).toHaveValue("folder/Q4_K_M");
+  // The server selects the node, until the operator selects one.
+  const target = page.getByLabel("Storage node");
+  await expect(target.locator("option:checked")).toHaveText("Automatic (NAIM selects the node)");
+  await capturePrism(page, "add-model-target");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expectNoHorizontalOverflow(page);
+  await capturePrism(page, "add-model-target");
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await target.selectOption({ label: "Manual target root" });
+  await expect(queue).toBeDisabled();
+  await page.getByLabel("Target root").fill("/models");
+  await expect(queue).toBeEnabled();
+  await target.selectOption({ index: 0 });
   await expect(page.getByLabel("Download method")).toHaveValue("xet");
   await page.getByLabel("Download method").selectOption("http");
   await expect(page.getByText(/continues a stopped download from the partial file/)).toBeVisible();
@@ -984,12 +1007,13 @@ test("Add model checks a repository and queues the selected quantization", async
   await expect(page).toHaveURL(/\/models\?tab=downloads$/);
   expect(queued).toMatchObject({
     transport: "http",
-    model_id: "Fixture-8B-GGUF-Q4_K_M",
-    target_node_name: "store01",
-    target_subdir: "fixture/Fixture-8B-GGUF/Q4_K_M",
+    model_id: "name-of-Q4_K_M",
+    target_subdir: "folder/Q4_K_M",
     format: "gguf",
-    source_urls: ["https://huggingface.co/fixture/Fixture-8B-GGUF/resolve/main/Fixture-8B-Q4_K_M.gguf"],
+    source_urls: ["https://hub.example/Fixture-8B-Q4_K_M.gguf"],
   });
+  expect(queued).not.toHaveProperty("target_node_name");
+  expect(queued).not.toHaveProperty("target_root");
   expect(inspections.at(-1)).toEqual({ source_repo: "fixture/Fixture-8B-GGUF", source_revision: "main" });
   expect(hubRequests).toEqual([]);
 });
@@ -1283,7 +1307,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await priority.fill("101");
     await page.route("**/api/v1/plane-editor/validation", (route) => route.fulfill({
       contentType: "application/json",
-      body: JSON.stringify({ status: "ok", valid: false, errors: ["desired-state v2 office.roles[1].priority must be from 0 to 100"] }),
+      body: JSON.stringify({ status: "ok", valid: false, errors: ["desired-state v2 office.roles[1].priority must be from 0 to 100"], warnings: [] }),
     }));
     await page.getByRole("button", { name: "Create plane" }).click();
     await page.getByRole("button", { name: "Agent office / Roles / 2 / Priority", exact: true }).first().click();
@@ -1351,6 +1375,7 @@ for (const viewport of viewports) {
     const added = page.locator(".plane-model-entry").nth(1);
     await expect(added.getByLabel("Model name", { exact: true })).toHaveValue("model-1");
     await added.locator(".model-library-picker-row").first().click();
+    await expect(added.getByLabel("Served model name", { exact: true })).toHaveValue("fixture-model");
     await added.getByLabel("Served model name", { exact: true }).fill("sampleapp-reviewer");
     await page.getByLabel("Profile analysis").selectOption("model-1");
     await expectNoHorizontalOverflow(page);
@@ -1436,7 +1461,7 @@ test("an error opens a closed field of another step", async ({ page }) => {
   await openNewPlaneEditor(page, { width: 1440, height: 900 });
   await page.route("**/api/v1/plane-editor/validation", (route) => route.fulfill({
     contentType: "application/json",
-    body: JSON.stringify({ status: "ok", valid: false, errors: ["desired-state v2 runtime.llama_ctx_size is too large"] }),
+    body: JSON.stringify({ status: "ok", valid: false, errors: ["desired-state v2 runtime.llama_ctx_size is too large"], warnings: [] }),
   }));
   await planeField(page, "plane_name").fill("demo");
   await page.getByRole("button", { name: "Create plane" }).click();
@@ -1597,7 +1622,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024
         if (path !== "/api/v1/planes/keep-fields-demo") return undefined;
         const method = route.request().method();
         if (method !== "GET") writes.push({ method, body: route.request().postDataJSON() });
-        return json({ name: "keep-fields-demo", plane_name: "keep-fields-demo", state: "stopped", desired_state_v2: keepFieldsState });
+        return json({ name: "keep-fields-demo", plane_name: "keep-fields-demo", state: "stopped", desired_generation: 3, desired_state_v2: keepFieldsState });
       },
     });
     await page.goto("/planes/keep-fields-demo/edit?step=advanced");
@@ -1624,7 +1649,9 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024
 
     await page.getByRole("button", { name: "Save staged changes" }).click();
     await expect.poll(() => writes.length).toBe(1);
-    expect(writes[0]).toEqual({ method: "PATCH", body: { patch: { runtime: { max_num_seqs: 8 } } } });
+    expect(writes[0]).toEqual({
+      method: "PATCH", body: { patch: { runtime: { max_num_seqs: 8 } }, expected_generation: 3 },
+    });
   });
 }
 
@@ -1644,7 +1671,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024
         if (method !== "GET" && path.includes("/plane")) requests.push(`${method} ${path}`);
         if (path === "/api/v1/plane-editor/validation") {
           expect(route.request().postDataJSON()).toEqual({ plane_name: name, patch: { runtime: { max_num_seqs: 8 } } });
-          return json({ status: "ok", valid: !reason, errors: reason ? [reason] : [] });
+          return json({ status: "ok", valid: !reason, errors: reason ? [reason] : [], warnings: [] });
         }
         if (path === `/api/v1/planes/${name}/restart`) {
           Object.assign(plane, { state: "stopped", staged_update: true });
@@ -1702,6 +1729,69 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024
     await expect(page.getByRole("button", { name: "Start plane" })).toBeEnabled();
     await expectNoHorizontalOverflow(page);
     await capturePrism(page, "plane-restart-refused");
+  });
+}
+
+for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+  test(`a plane save asks before it removes data and shows a conflict at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    const name = "keep-fields-demo";
+    const writes = [];
+    const loss = "Skills are turned off. The stored data goes away at the next start of the plane.";
+    const advice = "Knowledge is on, but no record is selected.";
+    let conflict = true;
+    await mockApi(page, {
+      planes: [{ name, state: "running", plane_mode: "llm", generation: 3, applied_generation: 3 }],
+      handle: (route, path, json) => {
+        if (path === "/api/v1/plane-editor/validation") {
+          return json({
+            status: "ok", valid: true, errors: [],
+            warnings: [
+              { code: "skills_turned_off", message: loss, removes_data: true },
+              { code: "no_knowledge_selected", message: advice, removes_data: false },
+            ],
+          });
+        }
+        if (path !== `/api/v1/planes/${name}`) return undefined;
+        if (route.request().method() === "PATCH") {
+          writes.push(route.request().postDataJSON());
+          return conflict
+            ? route.fulfill({
+                status: 409, contentType: "application/json",
+                body: JSON.stringify({ status: "error", error: { code: "generation_conflict", message: "generation 4" } }),
+              })
+            : json({ status: "ok", restart_required: true });
+        }
+        return json({ plane_name: name, desired_generation: 3, desired_state_v2: keepFieldsState, planes: [{ name, state: "running" }] });
+      },
+    });
+    await page.goto(`/planes/${name}/edit?step=features`);
+    await page.getByRole("switch", { name: "Skills", exact: true }).uncheck();
+    const save = page.getByRole("button", { name: "Save changes" });
+    await save.click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toContainText(loss);
+    await capturePrism(page, "plane-edit-remove-data");
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    expect(writes).toEqual([]);
+    await expect(page.getByText(advice)).toBeVisible();
+    await capturePrism(page, "plane-edit-warnings");
+
+    await save.click();
+    await dialog.getByRole("button", { name: "Save and remove data" }).click();
+    await expect(page.locator(".error-banner")).toContainText("Nothing of your change is saved");
+    expect(writes.at(-1).expected_generation).toBe(3);
+    await expectNoHorizontalOverflow(page);
+    await capturePrism(page, "plane-edit-conflict");
+
+    conflict = false;
+    await save.click();
+    await dialog.getByRole("button", { name: "Save and remove data" }).click();
+    await expect(dialog).toContainText("requires a restart to take effect");
+    await dialog.getByRole("button", { name: "Restart later" }).click();
+    await expect(page).toHaveURL(new RegExp(`/planes/${name}$`));
+    await expect(page.getByText(`The plane is saved. ${advice}`)).toBeVisible();
+    await capturePrism(page, "plane-edit-saved-advice");
   });
 }
 

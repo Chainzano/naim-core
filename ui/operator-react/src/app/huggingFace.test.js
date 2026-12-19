@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { deriveModelTarget, huggingFaceFileUrl, inspectHuggingFaceRepo, parseHuggingFaceRepo } from "./huggingFace.js";
+import { inspectHuggingFaceRepo, parseHuggingFaceRepo } from "./huggingFace.js";
 
 describe("Hugging Face helpers", () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -21,11 +21,5 @@ describe("Hugging Face helpers", () => {
     expect(parseHuggingFaceRepo("Qwen/Qwen3-8B-GGUF")).toEqual({ repo: "Qwen/Qwen3-8B-GGUF", revision: "" });
     expect(parseHuggingFaceRepo("https://huggingface.co/Qwen/Qwen3-8B/tree/v2")).toEqual({ repo: "Qwen/Qwen3-8B", revision: "v2" });
     expect(parseHuggingFaceRepo("not a repo")).toEqual({ repo: "", revision: "" });
-  });
-
-  it("derives the model id, folder and file address", () => {
-    expect(deriveModelTarget("Qwen/Qwen3-8B")).toEqual({ modelId: "Qwen3-8B", subdir: "Qwen/Qwen3-8B" });
-    expect(deriveModelTarget("Qwen/Qwen3-8B-GGUF", "Q4_K_M")).toEqual({ modelId: "Qwen3-8B-GGUF-Q4_K_M", subdir: "Qwen/Qwen3-8B-GGUF/Q4_K_M" });
-    expect(huggingFaceFileUrl("Qwen/Q", "", "dir/a b.gguf")).toBe("https://huggingface.co/Qwen/Q/resolve/main/dir/a%20b.gguf");
   });
 });

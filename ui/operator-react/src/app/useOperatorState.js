@@ -3,7 +3,7 @@ import { startTransition, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { DELEGATION_DISABLED_REPROBE_MS, DELEGATION_TASKS_PATH, delegationPollMs } from "../delegation.js";
 import { areKnowledgeGraphsEqual, normalizeKnowledgeResults, summarizeKnowledgeGraph } from "../knowledgeVault.js";
-import { MODEL_LIBRARY_GGUF_QUANTIZATIONS, countModelsUsedByRunningPlanes, defaultModelDownloadTarget, detectModelSourceFormat, eligibleModelStorageNodes, formatModelLibraryDisplayName, normalizeModelDownloadSourceUrls, normalizeModelLibraryItemQuantization, normalizeModelLibraryJobKind } from "../modelLibrary.js";
+import { MODEL_LIBRARY_GGUF_QUANTIZATIONS, countModelsUsedByRunningPlanes, detectModelSourceFormat, eligibleModelStorageNodes, formatModelLibraryDisplayName, normalizeModelDownloadSourceUrls, normalizeModelLibraryItemQuantization, normalizeModelLibraryJobKind } from "../modelLibrary.js";
 import { formatPlaneDashboardSkillsSummary } from "../planeSkills.js";
 import { buildHostNodeOptions, chooseDefaultPlaneNode } from "../planeEditor/formHelpers.js";
 import { buildMergePatch, toRequestJson } from "../planeEditor/formPatch.js";
@@ -243,7 +243,8 @@ export function useOperatorState() {
     sourceUrls: "",
     format: "unknown",
     formatLocked: false,
-    targetSelectionTouched: false,
+    // The operator writes a folder instead of a storage node.
+    manualTargetRoot: false,
     transport: "xet",
   });
   const [quantizationSearch, setQuantizationSearch] = useState("");
@@ -1180,10 +1181,7 @@ export function useOperatorState() {
     return act(async () => {
       const sourceUrls = normalizeModelDownloadSourceUrls(modelDownloadForm.sourceUrls);
       const sourceRepo = modelDownloadForm.sourceRepo.trim();
-      if (
-        (!modelDownloadForm.targetRoot.trim() && !modelDownloadForm.targetNodeName.trim()) ||
-        (sourceUrls.length === 0 && !sourceRepo)
-      ) {
+      if (sourceUrls.length === 0 && !sourceRepo) {
         return;
       }
       setModelLibraryBusy("download");
@@ -1537,7 +1535,7 @@ export function useOperatorState() {
         state: storedState,
         storedState,
         text: storedState ? "" : JSON.stringify(payload.desired_state || {}, null, 2),
-        originalSkillsEnabled: Boolean(storedState?.skills?.enabled),
+        generation: payload.desired_generation,
       });
     } catch (error) {
       setActionError({ planeName, text: error.message || String(error) });
@@ -1576,22 +1574,25 @@ export function useOperatorState() {
         }),
       });
       if (!check.valid) {
-        setPlaneDialog((current) => ({ ...current, busy: false, serverErrors: check.errors }));
+        setPlaneDialog((current) => ({
+          ...current,
+          busy: false,
+          serverErrors: check.errors,
+          warnings: check.warnings,
+        }));
         return;
       }
-      if (
-        planeDialog.mode === "edit" &&
-        planeDialog.originalSkillsEnabled &&
-        !Boolean(desiredState?.skills?.enabled)
-      ) {
+      const losses = check.warnings.filter((warning) => warning.removes_data);
+      const advice = check.warnings.filter((warning) => !warning.removes_data);
+      if (losses.length > 0) {
         const confirmed = await confirm({
-          title: "Disable Skills",
-          message: "Disable Skills for this plane? The dedicated skills service and its stored data will be removed on rollout.",
-          confirmLabel: "Disable Skills",
+          title: "Remove stored data",
+          message: `${losses.map(({ message }) => message).join(" ")} Save the change?`,
+          confirmLabel: "Save and remove data",
           danger: true,
         });
         if (!confirmed) {
-          setPlaneDialog((current) => ({ ...current, busy: false }));
+          setPlaneDialog((current) => ({ ...current, busy: false, warnings: check.warnings }));
           return;
         }
       }
@@ -1605,38 +1606,36 @@ export function useOperatorState() {
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify(requestBody),
+        body: JSON.stringify({
+          ...requestBody,
+          ...(planeDialog.mode === "edit" ? { expected_generation: planeDialog.generation } : {}),
+        }),
       });
-      const restartRequired = Boolean(saved.restart_required);
       await refreshSkillsFactory();
-      const skillsEnabledNow = Boolean(desiredState?.skills?.enabled);
-      const skillsJustEnabled =
-        planeDialog.mode === "edit" &&
-        !planeDialog.originalSkillsEnabled &&
-        skillsEnabledNow;
-      const shouldAutoRestartForSkills = restartRequired && skillsJustEnabled;
-      const shouldOfferRestart = restartRequired && !shouldAutoRestartForSkills;
-      let restartAccepted = shouldAutoRestartForSkills;
-      if (shouldOfferRestart) {
-        restartAccepted = await confirm({
-          title: "Restart plane",
-          message: "This plane is currently running. The updated desired state is staged in the controller and requires a restart to take effect. Restart the plane now?",
-          confirmLabel: "Restart now",
-          cancelLabel: "Restart later",
-        });
-      }
+      const restartAccepted = Boolean(saved.restart_required) && await confirm({
+        title: "Restart plane",
+        message: "This plane is currently running. The updated desired state is staged in the controller and requires a restart to take effect. Restart the plane now?",
+        confirmLabel: "Restart now",
+        cancelLabel: "Restart later",
+      });
       setPlaneDialog(EMPTY_PLANE_DIALOG);
       navigate(planePagePath(desiredState.plane_name));
       if (restartAccepted) {
         await executePlaneAction("restart", desiredState.plane_name);
-        return;
+      } else {
+        await refreshAll(desiredState.plane_name);
       }
-      await refreshAll(desiredState.plane_name);
+      // A new page removes the notice of the page before.
+      if (advice.length > 0) {
+        showSuccess(`The plane is saved. ${advice.map(({ message }) => message).join(" ")}`);
+      }
     } catch (error) {
       setPlaneDialog((current) => ({
         ...current,
         busy: false,
-        error: error.message || String(error),
+        error: error.payload?.error?.code === "generation_conflict"
+          ? "Another change of this plane was saved after you opened the editor. Nothing of your change is saved. Open the editor again to see the present plane."
+          : error.message || String(error),
       }));
     }
   }
@@ -3109,29 +3108,6 @@ export function useOperatorState() {
     setChatLanguage((current) => (options.some((option) => option.value === current) ? current : allowed));
   }, [desiredState, interactionStatus]);
   useEffect(() => {
-    if (
-      modelDownloadForm.targetRoot ||
-      modelDownloadForm.targetNodeName ||
-      modelDownloadForm.targetSelectionTouched
-    ) {
-      return;
-    }
-    const nextDefault = defaultModelDownloadTarget(modelLibrary);
-    if (!nextDefault) {
-      return;
-    }
-    setModelDownloadForm((current) => ({
-      ...current,
-      targetRoot: nextDefault.targetRoot,
-      targetNodeName: nextDefault.targetNodeName,
-    }));
-  }, [
-    modelDownloadForm.targetNodeName,
-    modelDownloadForm.targetRoot,
-    modelDownloadForm.targetSelectionTouched,
-    modelLibrary,
-  ]);
-  useEffect(() => {
     const detectedSourceFormat = modelDownloadForm.sourceRepo.trim()
       ? "model-directory"
       : detectModelSourceFormat(modelDownloadForm.sourceUrls);
@@ -3240,6 +3216,7 @@ export function useOperatorState() {
     closeQuantizationDialog,
     createFactoryGroup,
     currentModelJobPage,
+    alarmLevels: dashboard?.alarm_levels,
     dashboard,
     dashboardBrowsingSummary,
     dashboardHostItems,

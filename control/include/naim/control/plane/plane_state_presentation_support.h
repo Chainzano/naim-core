@@ -12,7 +12,7 @@ class PlaneStatePresentationSupport {
   virtual ~PlaneStatePresentationSupport() = default;
 
   virtual std::string FormatTimestamp(const std::string& value) const = 0;
-  virtual void PrintStateSummary(const naim::DesiredState& state) const = 0;
+  virtual void PrintStateSummary(std::ostream& out, const naim::DesiredState& state) const = 0;
 };
 
 class ControllerPlaneStatePresentationSupport final
@@ -22,7 +22,7 @@ class ControllerPlaneStatePresentationSupport final
       const ControllerPrintService& controller_print_service);
 
   std::string FormatTimestamp(const std::string& value) const override;
-  void PrintStateSummary(const naim::DesiredState& state) const override;
+  void PrintStateSummary(std::ostream& out, const naim::DesiredState& state) const override;
 
  private:
   const ControllerPrintService& controller_print_service_;

@@ -21,16 +21,17 @@ class ISchedulerService {
       const std::optional<std::string>& worker_name,
       const std::optional<std::string>& category,
       int limit) const = 0;
-  virtual int ApplyRebalanceProposal(const std::string& worker_name) const = 0;
-  virtual int ReconcileRebalanceProposals() const = 0;
-  virtual int SchedulerTick() const = 0;
+  virtual int ApplyRebalanceProposal(std::ostream& out, const std::string& worker_name) const = 0;
+  virtual int ReconcileRebalanceProposals(std::ostream& out) const = 0;
+  virtual int SchedulerTick(std::ostream& out) const = 0;
   virtual int SetRolloutActionStatus(
+      std::ostream& out,
       int action_id,
       const std::string& requested_status,
       const std::optional<std::string>& message) const = 0;
-  virtual int EnqueueRolloutEviction(int action_id) const = 0;
-  virtual int ReconcileRolloutActions() const = 0;
-  virtual int ApplyReadyRolloutAction(int action_id) const = 0;
+  virtual int EnqueueRolloutEviction(std::ostream& out, int action_id) const = 0;
+  virtual int ReconcileRolloutActions(std::ostream& out) const = 0;
+  virtual int ApplyReadyRolloutAction(std::ostream& out, int action_id) const = 0;
 };
 
 }  // namespace naim::controller

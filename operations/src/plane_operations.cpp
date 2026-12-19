@@ -11,7 +11,14 @@ std::vector<OperationField> PlaneOperations::DesiredStateFields() {
                                    "the body is the desired state; MCP needs the field."),
           OperationField::Optional("desired_state", "object",
                                    "The plane in the old format. Not with desired_state_v2."),
-          QueryFields::ArtifactsRoot()};
+          ExpectedGeneration(), QueryFields::ArtifactsRoot()};
+}
+
+OperationField PlaneOperations::ExpectedGeneration() {
+  return OperationField::Optional(
+      "expected_generation", "integer",
+      "desired_generation from planes.get, or 0 if the plane does not exist. If the plane has "
+      "another generation, nothing is saved and the answer is 409 generation_conflict.");
 }
 
 std::vector<Operation> PlaneOperations::List() {
@@ -48,7 +55,8 @@ std::vector<Operation> PlaneOperations::List() {
                    .type = "object",
                    .help = "JSON merge patch for desired_state_v2 from planes.get. Send only "
                            "changed fields; null removes a field. Example: "
-                           "{\"runtime\":{\"engine\":\"vllm\"}}."}},
+                           "{\"runtime\":{\"engine\":\"vllm\"}}."},
+                  ExpectedGeneration()},
        .query = {QueryFields::ArtifactsRoot()},
        .scopes = {"planes:write"}},
       {.name = "planes.create",
@@ -89,7 +97,9 @@ std::vector<Operation> PlaneOperations::List() {
        .method = "POST",
        .path = "/api/v1/plane-editor/validation",
        .description = "Check a plane before planes.create or planes.update. Saves nothing. Send "
-                      "plane_name with patch for a change, or desired_state_v2 for a new plane.",
+                      "plane_name with patch for a change, or desired_state_v2 for a new plane. "
+                      "The warnings do not refuse a save. removes_data in a warning: the change "
+                      "removes stored data.",
        .apply = true,
        .body = true,
        .fields = {{.name = "plane_name",
@@ -118,7 +128,18 @@ std::vector<Operation> PlaneOperations::List() {
        .path = "/api/v1/plane-editor/templates/{mode}",
        .description = "Read the desired state for a new plane. The mode is llm or compute. The "
                       "answer names the fields that still need a value. The names with new-plane "
-                      "and the node local-hostd are examples.",
+                      "and the node local-hostd are examples. A model is an id or a path of "
+                      "the model library.",
+       .query = {OperationField::Optional("plane_name", "string", "The name of the new plane."),
+                 OperationField::Optional("node", "string", "The execution node of the plane."),
+                 OperationField::Optional("model", "string", "The model of an llm plane."),
+                 OperationField::Optional("additional_model", "string",
+                                          "One more model, for the list models."),
+                 OperationField::Optional("voice_listener_model", "string",
+                                          "A speech recognition model. It turns on the voice "
+                                          "listener."),
+                 OperationField::Optional("voice_maker_model", "string",
+                                          "A text-to-speech model. It turns on the voice maker.")},
        .scopes = {"controller:read"}},
       {.name = "planes.delete",
        .module = "planes",

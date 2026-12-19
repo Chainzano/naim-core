@@ -160,7 +160,7 @@
 {"method":"GET","path":"/api/v1/node-availability","operations":["nodes.availability.list"],"query":["node"]},
 {"method":"POST","path":"/api/v1/node-availability","operations":["nodes.availability.set"],"query":["node","availability","message"]},
 {"method":"GET","path":"/api/v1/plane-editor/schema","operations":["planes.schema"]},
-{"method":"GET","path":"/api/v1/plane-editor/templates/{mode}","operations":["planes.template"]},
+{"method":"GET","path":"/api/v1/plane-editor/templates/{mode}","operations":["planes.template"],"query":["plane_name","node","model","additional_model","voice_listener_model","voice_maker_model"]},
 {"method":"POST","path":"/api/v1/plane-editor/validation","operations":["planes.validate"]},
 {"method":"GET","path":"/api/v1/planes","operations":["planes.list"]},
 {"method":"POST","path":"/api/v1/planes","operations":["planes.create"]},

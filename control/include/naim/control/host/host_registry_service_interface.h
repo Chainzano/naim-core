@@ -12,9 +12,11 @@ class IHostRegistryService {
   virtual int ShowHosts(const std::optional<std::string>& node_name) const = 0;
   virtual int ProvisionHost(const std::string& node_name) const = 0;
   virtual int RevokeHost(
+      std::ostream& out,
       const std::string& node_name,
       const std::optional<std::string>& status_message) const = 0;
   virtual int RotateHostKey(
+      std::ostream& out,
       const std::string& node_name,
       const std::string& public_key_base64,
       const std::optional<std::string>& status_message) const = 0;

@@ -113,7 +113,7 @@ export function changePlane(dialog, change) {
     next = renamePlane(next, state.plane_name);
   }
   const clean = (plane) => withoutEmptyValues(plane, storedState, schema, schema);
-  const result = { ...dialog, serverErrors: [], error: "" };
+  const result = { ...dialog, serverErrors: [], warnings: [], error: "" };
   const oldMode = state.plane_mode || "llm";
   if ((next.plane_mode || "llm") !== oldMode) {
     return {

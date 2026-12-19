@@ -783,8 +783,14 @@ public:
   void Initialize();
   std::unique_ptr<StoreTransaction> BeginTransaction();
   void ReplaceDesiredState(const DesiredState &state, int generation);
+  // With an expected generation, the check and the save are one transaction.
+  // Throws PlaneGenerationConflict.
   void ReplaceDesiredState(const DesiredState &state, int generation,
-                           int rebalance_iteration);
+                           int rebalance_iteration,
+                           std::optional<int> expected_generation = std::nullopt);
+  // A plane that does not exist has the generation 0.
+  // Throws PlaneGenerationConflict.
+  void RequireGeneration(const std::string &plane_name, int expected) const;
   void ReplaceDesiredState(const DesiredState &state);
   std::optional<DesiredState> LoadDesiredState() const;
   std::optional<DesiredState>

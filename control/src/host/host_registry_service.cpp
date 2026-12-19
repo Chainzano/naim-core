@@ -265,6 +265,7 @@ int HostRegistryService::ProvisionHost(const std::string& node_name) const {
 }
 
 int HostRegistryService::RevokeHost(
+    std::ostream& out,
     const std::string& node_name,
     const std::optional<std::string>& status_message) const {
   naim::ControllerStore store(db_path_);
@@ -292,12 +293,13 @@ int HostRegistryService::RevokeHost(
       node_name,
       "warning");
 
-  std::cout << "host revoked: " << node_name
+  out << "host revoked: " << node_name
             << " previous_registration_state=" << previous_state << "\n";
   return 0;
 }
 
 int HostRegistryService::RotateHostKey(
+    std::ostream& out,
     const std::string& node_name,
     const std::string& public_key_base64,
     const std::optional<std::string>& status_message) const {
@@ -334,7 +336,7 @@ int HostRegistryService::RotateHostKey(
       node_name,
       "info");
 
-  std::cout << "host key rotated: " << node_name
+  out << "host key rotated: " << node_name
             << " fingerprint=" << naim::ComputeKeyFingerprintHex(host->public_key_base64)
             << "\n";
   return 0;

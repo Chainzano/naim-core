@@ -1,8 +1,8 @@
-import { deriveServedModelName, deriveServerName, deriveVllmTunedConfigFolder, inferModelFormat, inferModelQuantization, whisperModelMountPath } from "./formHelpers.js";
+import { deriveServedModelName, deriveServerName, deriveVllmTunedConfigFolder } from "./formHelpers.js";
 
 // The plane editor edits the desired state itself. This file has the steps
 // that the schema of the controller cannot give: names that follow the plane
-// name, and the values of a Model Library item.
+// name, and where the values of a template go.
 
 export function isDesiredStateV2(value) {
   return Boolean(value) && typeof value === "object" && Number(value.version || 0) === 2;
@@ -72,76 +72,47 @@ export function planeFromTemplate(state, template) {
   return next;
 }
 
-function libraryRef(item, fallback) {
-  return item?.model_id || item?.name || item?.path || fallback;
-}
-
-// Returns the state with a Model Library item as the plane model.
-export function applyLibraryModel(state, item) {
-  const sourceFormat = inferModelFormat(item);
-  const quantization = inferModelQuantization(item);
-  // A model directory (safetensors, FP8) is served by vLLM as it is;
-  // only GGUF and other files go through llama.cpp.
-  const modelDirectory = sourceFormat === "model-directory";
+// Returns the state with the plane model of `template`. The engine stays, if
+// the model does not need another engine than the template of a new plane.
+export function withPlaneModel(state, template, newPlane) {
+  const { engine } = template.runtime;
   return {
     ...state,
-    runtime: { ...state.runtime, ...(modelDirectory ? { engine: "vllm" } : {}) },
+    runtime: { ...state.runtime, ...(engine === newPlane.runtime.engine ? {} : { engine }) },
     model: {
       ...state.model,
-      source: {
-        ...state.model?.source,
-        type: "library",
-        ref: libraryRef(item, ""),
-        path: item?.path || "",
-        url: undefined,
-        urls: undefined,
-      },
+      source: { ...state.model?.source, url: undefined, urls: undefined, ...template.model.source },
       materialization: {
         ...state.model?.materialization,
-        mode: "prepare_on_worker",
-        local_path: item?.path || undefined,
-        source_node_name: item?.node_name || undefined,
-        source_paths: Array.isArray(item?.paths) ? item.paths : [],
-        source_format: sourceFormat || undefined,
-        source_quantization: quantization,
-        desired_output_format: modelDirectory ? "model-directory" : "gguf",
-        quantization,
-        keep_source: false,
-        writeback: { enabled: true, if_missing: true, target_node_name: item?.node_name || undefined },
+        source_format: undefined,
+        source_node_name: undefined,
+        ...template.model.materialization,
       },
     },
   };
 }
 
-// The voice services run on the CPU when the plane has no resources for them.
-const VOICE_SERVICES = {
-  voice_listener: { resources: ["voice_module", "voice_listener"], name: "whisper", mountPath: whisperModelMountPath },
-  voice_maker: { resources: ["voice_maker"], name: "qwen3-tts", mountPath: () => "/models/qwen3-tts" },
+const VOICE_RESOURCES = {
+  voice_listener: ["voice_module", "voice_listener"],
+  voice_maker: ["voice_maker"],
 };
 
-// Returns the state with a Model Library item as the model of a voice service.
-export function applyVoiceModel(state, feature, item) {
-  const { resources: names, name, mountPath } = VOICE_SERVICES[feature];
-  const features = { ...state.features };
-  features[feature] = {
-    ...features[feature],
-    model: {
-      ...features[feature]?.model,
-      name: libraryRef(item, name),
-      source: {
-        type: "library",
-        path: item?.path || "",
-        node: item?.node_name || undefined,
-        paths: Array.isArray(item?.paths) && item.paths.length > 0 ? item.paths : undefined,
-      },
-      mount_path: mountPath(item),
-    },
-  };
+// Returns the state with the model of a voice service of `template`, and with
+// the resources of the service if the plane has none.
+export function withVoiceModel(state, feature, template) {
+  const names = VOICE_RESOURCES[feature];
+  const own = state.features?.[feature];
   const hasResources = names.some((key) => state.resources?.[key]);
   return {
     ...state,
-    features,
-    resources: { ...state.resources, ...(hasResources ? {} : { [names[0]]: { gpu_enabled: true } }) },
+    features: {
+      ...state.features,
+      [feature]: { ...own, model: { ...own?.model, ...template.features[feature].model } },
+    },
+    resources: {
+      ...state.resources,
+      ...(hasResources ? {} : { [names[0]]: template.resources[names[0]] }),
+    },
   };
 }
 
@@ -150,28 +121,4 @@ export function addApplication(state) {
   const { app, ...rest } = state;
   const apps = state.apps || (app && app.enabled !== false ? [{ ...app, primary: true }] : []);
   return { ...rest, apps: [...apps, { name: `app-${apps.length + 1}`, enabled: true }] };
-}
-
-// Advice that is not an error for the server.
-export function planeHints(state) {
-  const hints = [];
-  const runtime = state.runtime || {};
-  if (runtime.engine === "vllm" && String(runtime.quantization || "").includes("fp8") && !runtime.vllm_tuned_config_folder) {
-    hints.push("A vLLM FP8 MoE plane should use a tuned config folder that was made on the target GPU.");
-  }
-  if (state.knowledge?.enabled && !state.knowledge.selected_knowledge_ids?.length) {
-    hints.push("Knowledge is on, but no record is selected.");
-  }
-  if (state.apps && !state.apps.some((app) => app?.primary && app.enabled !== false)) {
-    hints.push("The plane has more applications, but no primary application that runs.");
-  }
-  for (const app of state.apps || (state.app ? [state.app] : [])) {
-    if (app && app.enabled !== false && !app.start) {
-      hints.push(`Application ${app.name || "app"} has no start command. The container uses the command of its image.`);
-    }
-  }
-  if (state.plane_mode === "compute" && (!state.worker?.image || !state.worker?.start)) {
-    hints.push("A compute plane usually needs a worker image and a worker start command.");
-  }
-  return hints;
 }

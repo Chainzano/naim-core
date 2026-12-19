@@ -78,7 +78,7 @@ int ReadModelCliService::ShowHostAssignments(
       store.LoadHostAssignments(node_name),
   };
   std::cout << "db: " << view.db_path << "\n";
-  controller_print_service_.PrintHostAssignments(view.assignments);
+  controller_print_service_.PrintHostAssignments(std::cout, view.assignments);
   return 0;
 }
 
@@ -107,6 +107,7 @@ int ReadModelCliService::ShowHostObservations(
   }
   std::cout << "stale_after_seconds: " << view.stale_after_seconds << "\n";
   controller_print_service_.PrintHostObservations(
+      std::cout,
       view.observations, view.stale_after_seconds);
   return 0;
 }
@@ -119,6 +120,7 @@ int ReadModelCliService::ShowNodeAvailability(
 
   std::cout << "db: " << db_path << "\n";
   controller_print_service_.PrintNodeAvailabilityOverrides(
+      std::cout,
       store.LoadNodeAvailabilityOverrides(node_name));
   return 0;
 }
@@ -140,6 +142,7 @@ int ReadModelCliService::ShowHostHealth(
   std::cout << "db: " << view.db_path << "\n";
   std::cout << "stale_after_seconds: " << view.stale_after_seconds << "\n";
   controller_print_service_.PrintHostHealth(
+      std::cout,
       view.desired_state,
       view.observations,
       view.availability_overrides,
@@ -195,7 +198,7 @@ int ReadModelCliService::ShowEvents(
   if (view.category.has_value()) {
     std::cout << "category: " << *view.category << "\n";
   }
-  controller_print_service_.PrintEvents(view.events);
+  controller_print_service_.PrintEvents(std::cout, view.events);
   return 0;
 }
 
@@ -211,16 +214,17 @@ int ReadModelCliService::ShowState(const std::string& db_path) const {
   if (view.desired_generation.has_value()) {
     std::cout << "desired generation: " << *view.desired_generation << "\n";
   }
-  controller_print_service_.PrintStateSummary(*view.desired_state);
-  controller_print_service_.PrintDiskRuntimeStates(view.disk_runtime_states);
+  controller_print_service_.PrintStateSummary(std::cout, *view.desired_state);
+  controller_print_service_.PrintDiskRuntimeStates(std::cout, view.disk_runtime_states);
   controller_print_service_.PrintDetailedDiskState(
+      std::cout,
       *view.desired_state,
       view.disk_runtime_states,
       view.observations,
       std::nullopt);
   std::cout << naim::RenderSchedulingPolicyReport(view.scheduling_report);
-  controller_print_service_.PrintSchedulerDecisionSummary(*view.desired_state);
-  controller_print_service_.PrintRolloutGateSummary(view.scheduling_report);
+  controller_print_service_.PrintSchedulerDecisionSummary(std::cout, *view.desired_state);
+  controller_print_service_.PrintRolloutGateSummary(std::cout, view.scheduling_report);
   scheduler_view_service_.PrintRebalanceControllerGateSummary(
       std::cout,
       view.controller_gate_summary);
@@ -246,12 +250,14 @@ int ReadModelCliService::ShowState(const std::string& db_path) const {
         view.rollout_lifecycle);
   }
   std::cout << "\n";
-  controller_print_service_.PrintNodeAvailabilityOverrides(view.availability_overrides);
+  controller_print_service_.PrintNodeAvailabilityOverrides(std::cout, view.availability_overrides);
   std::cout << "\n";
   controller_print_service_.PrintHostObservations(
+      std::cout,
       view.observations, view.stale_after_seconds);
   std::cout << "\n";
   controller_print_service_.PrintHostHealth(
+      std::cout,
       view.desired_state,
       view.observations,
       view.availability_overrides,
@@ -299,6 +305,7 @@ int ReadModelCliService::ShowDiskState(
     std::cout << "node_filter: " << *view.node_name << "\n";
   }
   controller_print_service_.PrintDetailedDiskState(
+      std::cout,
       *view.desired_state,
       view.runtime_states,
       view.observations,

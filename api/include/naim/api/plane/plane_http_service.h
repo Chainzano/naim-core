@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <string>
 
@@ -15,9 +16,15 @@
 
 class PlaneHttpService {
  public:
+  // The items of models.list.
+  using ModelLibraryItemsFn = std::function<nlohmann::json(const std::string& db_path)>;
+
   PlaneHttpService(
       PlaneHttpSupport support,
       naim::controller::PlaneSkillCatalogService plane_skill_catalog_service);
+
+  // A template with a model reads the model library.
+  void SetModelLibrary(ModelLibraryItemsFn model_library_items);
 
   std::optional<HttpResponse> HandleRequest(
       const std::string& db_path,
@@ -154,4 +161,5 @@ class PlaneHttpService {
   PlaneHttpSupport support_;
   naim::controller::PlaneSkillCatalogService plane_skill_catalog_service_;
   PlaneDesiredStateRequestParser request_parser_;
+  ModelLibraryItemsFn model_library_items_;
 };
