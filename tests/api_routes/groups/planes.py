@@ -8,6 +8,7 @@ from route_step import Step, matrix
 VALIDATION = "/api/v1/plane-editor/validation"
 TOKEN = "/api/v1/planes/{}/service-tokens/sampleapp"
 CONVERSATIONS = "/api/v1/planes/{}/service-conversations/id-plane-key"
+RENDERING = "/api/v1/planes/{}/rendering/{}"
 ADMIN_CALLERS = ("", "viewer", "writer-key", "admin")
 PLANE_CALLERS = ("", "viewer", "plane-key", "admin")
 PLANE = {
@@ -71,7 +72,8 @@ def steps():
     result += matrix(VALIDATION, ("", "viewer", "reader-key", "writer-key", "admin"))
     for path in ("", "/start", "/stop", "/restart", "/dashboard", "/unknown", "/nested/start"):
         result += matrix("/api/v1/planes/ghost" + path)
-    for path in (TOKEN.format("ghost"), CONVERSATIONS.format("ghost")):
+    for path in (TOKEN.format("ghost"), CONVERSATIONS.format("ghost"),
+                 RENDERING.format("ghost", "compose"), RENDERING.format("ghost", "inference")):
         result += matrix(path, ADMIN_CALLERS)
     result += feature_steps("ghost")
     result += create_plane()
@@ -110,6 +112,13 @@ def steps():
     ]
     result += feature_steps("demo")
     result += [
+        Step("render Compose", "admin", "GET", RENDERING.format("demo", "compose")),
+        Step("render Compose of a node", "admin", "GET",
+             RENDERING.format("demo", "compose?node=" + NODE)),
+        Step("render Compose of an unknown node", "admin", "GET",
+             RENDERING.format("demo", "compose?node=ghost")),
+        Step("render the inference configuration", "admin", "GET",
+             RENDERING.format("demo", "inference")),
         Step("issue a service token", "admin", "POST", TOKEN.format("demo"), {}),
         Step("revoke a service token", "admin", "DELETE", TOKEN.format("demo")),
         Step("revoke it again", "admin", "DELETE", TOKEN.format("demo")),

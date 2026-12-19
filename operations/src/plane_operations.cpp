@@ -129,6 +129,18 @@ std::vector<Operation> PlaneOperations::List() {
        .description = "Delete the token that the plane sends to a service.",
        .apply = true,
        .mcp_exclusion = McpExclusion::kCredentials},
+      {.name = "planes.render.compose",
+       .module = "planes",
+       .method = "GET",
+       .path = "/api/v1/planes/{id}/rendering/compose",
+       .description = "Read the Compose files of a plane. They can contain credentials.",
+       .mcp_exclusion = McpExclusion::kCredentials},
+      {.name = "planes.render.inference",
+       .module = "planes",
+       .method = "GET",
+       .path = "/api/v1/planes/{id}/rendering/inference",
+       .description = "Read the configuration of the inference runtime of a plane.",
+       .mcp_exclusion = McpExclusion::kCredentials},
   };
 }
 

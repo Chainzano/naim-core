@@ -1,9 +1,11 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -286,6 +288,45 @@ int bundle_cli_service_tests() {
     Expect(
       drained_assignments.empty(),
       "explicit lifecycle start should still respect node availability overrides");
+  }
+
+  {
+    // A plan compares the bundle with the plane of the same name. A plane that
+    // was saved later does not change the plan. For planes of one second, the
+    // store takes the first name as the latest plane.
+    const fs::path bundle = temp_root / "bundle";
+    fs::create_directories(bundle);
+    auto content = serialized_v2;
+    content["infer"]["replicas"] = 1;
+    std::ofstream(bundle / "desired-state.v2.json") << content.dump();
+    const auto plans = [&]() {
+      return bundle_cli_service.ExecutePlanBundleAction(db_path.string(), bundle.string()).output +
+             bundle_cli_service
+                 .ExecutePlanHostOpsAction(db_path.string(), bundle.string(),
+                                           artifacts_root.string(), std::nullopt)
+                 .output;
+    };
+    const auto saved = [&]() {
+      return std::tuple(store.LoadDesiredGeneration(stored_state->plane_name),
+                        store.LoadHostAssignments(std::nullopt, std::nullopt, std::nullopt).size(),
+                        store.LoadEvents().size());
+    };
+    const auto saved_before = saved();
+    const auto before = plans();
+    Expect(saved() == saved_before, "a plan must not change the stored data");
+    auto other = *stored_state;
+    other.plane_name = "a-later-plane";
+    other.plane_mode = naim::PlaneMode::Compute;
+    other.inference.runtime_engine = "custom";
+    other.disks.clear();
+    other.instances.clear();
+    store.ReplaceDesiredState(other, 1, 0);
+    const auto latest = store.LoadDesiredState();
+    Expect(latest.has_value() && latest->plane_name == "a-later-plane",
+           "the other plane must be the latest one");
+    Expect(before.contains("bundle-plan:") && before.contains("host-op-plan:") &&
+               plans() == before,
+           "another plane must not change the plan of a bundle");
   }
 
   std::cout << "bundle_cli_service_tests passed\n";

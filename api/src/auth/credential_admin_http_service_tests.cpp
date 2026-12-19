@@ -170,7 +170,10 @@ void TestOnlyAnAdministratorSession() {
                         {{"origin", "https://other.example"}})
                    .status == 403,
            name + " refuses another origin");
-    Expect(fixture.Call("PATCH", path, fixture.admin_session, body).status == 405,
+    Expect(fixture.Call("PATCH", path, fixture.admin_session, body).status == 405 &&
+               fixture.Call("PATCH", path, fixture.admin_session, body,
+                            {{"origin", "https://other.example"}})
+                       .status == 405,
            name + " refuses another method");
   }
   Expect(fixture.Call("POST", kToken, fixture.admin_session, body,

@@ -9,12 +9,14 @@
 #include <nlohmann/json.hpp>
 
 #include "naim/control/host/host_registry_service.h"
+#include "naim/control/host/managed_release_rollout.h"
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/control/knowledge/knowledge_vault_service_repository.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/state/sqlite_store.h"
 
 namespace fs = std::filesystem;
+using naim::controller::ManagedReleaseRollout;
 using nlohmann::json;
 
 namespace {
@@ -447,6 +449,31 @@ void TestResetOnboardingRejectsActiveAssignments() {
   Expect(threw, "reset should reject active host assignments");
 }
 
+// A manifest without a required field queues nothing.
+void TestManagedReleaseRolloutChecksTheManifest() {
+  const std::string db_path = MakeTempDbPath("managed-release-rollout-manifest");
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  SeedHost(store, "connected-a", "/srv/connected-a");
+  const json images{{"hostd", "hostd@sha256:1"}};
+  for (const json& manifest :
+       {json(nullptr), json::array(), json{{"images", images}},
+        json{{"tag", 1}, {"images", images}}, json{{"tag", "r1"}},
+        json{{"tag", "r1"}, {"images", json::object()}},
+        json{{"tag", "r1"}, {"images", {{"hostd", 1}}}},
+        json{{"tag", "r1"}, {"images", images}, {"gpu_backend", 1}}}) {
+    bool refused = false;
+    try {
+      (void)ManagedReleaseRollout(db_path).Start(manifest, "test", std::nullopt);
+    } catch (const std::invalid_argument&) {
+      refused = true;
+    }
+    Expect(refused, "the rollout must refuse the manifest " + manifest.dump());
+  }
+  Expect(store.LoadHostAssignments(std::nullopt, std::nullopt, std::nullopt).empty(),
+         "a refused manifest must not queue an update");
+}
+
 void TestStartManagedReleaseRollout() {
   const std::string db_path = MakeTempDbPath("start-managed-release-rollout");
   const fs::path manifest_path =
@@ -500,9 +527,10 @@ void TestStartManagedReleaseRollout() {
           5,
       });
 
-  const naim::controller::HostRegistryService service(db_path, TestEventSink());
   const json payload =
-      service.StartManagedReleaseRolloutPayload(manifest_path.string(), std::nullopt);
+      ManagedReleaseRollout(db_path).Start(
+          ManagedReleaseRollout::LoadManifest(manifest_path.string()), manifest_path.string(),
+          std::nullopt);
 
   Expect(payload.at("release_tag").get<std::string>() == "abc123", "release tag mismatch");
   Expect(payload.at("targeted_count").get<int>() == 2, "expected two connected hosts");
@@ -665,9 +693,10 @@ void TestManagedReleaseRolloutPerBackend() {
   // An older ROCm hostd reports no backend field, only its telemetry source.
   seed("old-rocm-e", "", "ROCm AMDSMI");
 
-  const naim::controller::HostRegistryService service(db_path, TestEventSink());
   const json payload =
-      service.StartManagedReleaseRolloutPayload(manifest_path.string(), std::nullopt);
+      ManagedReleaseRollout(db_path).Start(
+          ManagedReleaseRollout::LoadManifest(manifest_path.string()), manifest_path.string(),
+          std::nullopt);
   const auto image_of = [&](const std::string& node_name) {
     const auto assignments =
         store.LoadHostAssignments(node_name, naim::HostAssignmentStatus::Pending);
@@ -704,6 +733,7 @@ int host_registry_service_tests() {
   TestResetOnboardingIssuesNewKeyAndClearsIdentity();
   TestResetOnboardingRejectsConnectedHost();
   TestResetOnboardingRejectsActiveAssignments();
+  TestManagedReleaseRolloutChecksTheManifest();
   TestStartManagedReleaseRollout();
   TestManagedReleaseRolloutPerBackend();
   std::cout << "host registry service tests passed\n";

@@ -67,6 +67,9 @@ LoginLinkHttpService::RestrictLinkSession(const std::string &db_path,
       {"planes.service-tokens.issue", true},
       {"keys.conversations.read", true},
       {"training.operators.grant", true},
+      {"nodes.release.rollout", true},
+      {"planes.render.compose", true},
+      {"planes.render.inference", true},
       {"training.links.list", false},
       {"training.links.identity", false},
       {"training.links.revoke", false},
@@ -88,7 +91,8 @@ LoginLinkHttpService::RestrictLinkSession(const std::string &db_path,
   return Respond(403, {{"status", "login_link_session_restricted"},
                        {"message", "A login link session cannot manage users, sign-in "
                                    "methods, keys, tokens, training operators, "
-                                   "controller links or service conversations."}});
+                                   "controller links, service conversations or "
+                                   "releases, or read the files of a plane."}});
 }
 
 std::optional<HttpResponse>

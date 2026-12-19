@@ -83,6 +83,14 @@ class BundleCliService : public IBundleCliService {
   ControllerActionResult ExecutePreviewBundleAction(
       const std::string& bundle_dir,
       const std::optional<std::string>& node_name) const override;
+  ControllerActionResult ExecutePlanBundleAction(
+      const std::string& db_path,
+      const std::string& bundle_dir) const override;
+  ControllerActionResult ExecutePlanHostOpsAction(
+      const std::string& db_path,
+      const std::string& bundle_dir,
+      const std::string& artifacts_root,
+      const std::optional<std::string>& node_name) const override;
   ControllerActionResult ExecuteImportBundleAction(
       const std::string& db_path,
       const std::string& bundle_dir) const override;

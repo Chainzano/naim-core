@@ -52,6 +52,14 @@ class IBundleCliService {
   virtual ControllerActionResult ExecutePreviewBundleAction(
       const std::string& bundle_dir,
       const std::optional<std::string>& node_name) const = 0;
+  virtual ControllerActionResult ExecutePlanBundleAction(
+      const std::string& db_path,
+      const std::string& bundle_dir) const = 0;
+  virtual ControllerActionResult ExecutePlanHostOpsAction(
+      const std::string& db_path,
+      const std::string& bundle_dir,
+      const std::string& artifacts_root,
+      const std::optional<std::string>& node_name) const = 0;
   virtual ControllerActionResult ExecuteImportBundleAction(
       const std::string& db_path,
       const std::string& bundle_dir) const = 0;

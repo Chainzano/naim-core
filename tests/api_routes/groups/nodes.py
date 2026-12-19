@@ -10,9 +10,10 @@ AGENT_CALLERS = ("", "admin", "node")
 
 def steps():
     result = []
-    for path in ("hosts", "peer-links", "hosts/ghost/revoke", "hosts/ghost/rotate-key",
-                 "hosts/ghost/reset-onboarding", "hosts/ghost/storage-role",
-                 "hosts/ghost/pool", "hosts/ghost", "hosts/ghost/unknown"):
+    for path in ("hosts", "peer-links", "release-rollouts", "hosts/ghost/revoke",
+                 "hosts/ghost/rotate-key", "hosts/ghost/reset-onboarding",
+                 "hosts/ghost/storage-role", "hosts/ghost/pool", "hosts/ghost",
+                 "hosts/ghost/unknown"):
         result += matrix("/api/v1/hostd/" + path, OPERATOR_CALLERS)
     for path in (
             "register", "session/open", "session/heartbeat", "assignments/next",
@@ -54,6 +55,9 @@ def steps():
         Step("assignment applied", "node", "POST", "/api/v1/hostd/assignments/1/applied", {}),
         Step("node event", "node", "POST", "/api/v1/hostd/events",
              {"category": "node", "event_type": "started", "message": "started"}),
+        Step("release without a manifest", "admin", "POST", "/api/v1/hostd/release-rollouts", {}),
+        Step("release without the node image", "admin", "POST",
+             "/api/v1/hostd/release-rollouts", {"manifest": {"tag": "r1", "images": {}}}),
         Step("pool", "admin", "POST", hosts + "/pool", {"pool": "blue"}),
         Step("storage role", "admin", "POST", hosts + "/storage-role", {"enabled": True}),
         Step("rotate key", "admin", "POST", hosts + "/rotate-key",
@@ -61,5 +65,8 @@ def steps():
         Step("reset onboarding", "admin", "POST", hosts + "/reset-onboarding", {}),
         Step("revoke", "admin", "POST", hosts + "/revoke", {}),
         Step("revoked agent", "node", "POST", "/api/v1/hostd/session/heartbeat", {}),
+        Step("release without a connected node", "admin", "POST",
+             "/api/v1/hostd/release-rollouts",
+             {"manifest": {"tag": "r1", "images": {"hostd": "registry.example/hostd:r1"}}}),
     ]
     return result
