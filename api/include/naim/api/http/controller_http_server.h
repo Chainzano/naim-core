@@ -4,12 +4,14 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stop_token>
 #include <string>
 
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
+#include "naim/api/http/client_connections.h"
 #include "naim/api/http/routed_request.h"
 #include "naim/core/platform_compat.h"
 #include "naim/http/controller_http_transport.h"
@@ -60,20 +62,25 @@ class ControllerHttpServer {
 
   explicit ControllerHttpServer(Deps deps);
 
-  int Serve(const Config& config);
+  // Blocks until `stop` asks for a stop. Then it closes the connections without a
+  // request, gives the open requests 3 seconds and closes their connections too.
+  // It returns when no request uses the services in Deps. This can take longer if
+  // a request waits for another computer.
+  int Serve(const Config& config, std::stop_token stop);
 
   // true: the model work of the request stops when the client disconnects.
   static bool StopsWithClient(const RoutedRequest& request);
 
  private:
+  static constexpr std::size_t kMaxConcurrentConnections = 256;
+
   enum class Stream { kTelemetry, kEvents, kLive, kInteraction };
 
   struct SharedState {
     std::atomic<bool> stop_requested{false};
-    std::atomic<std::size_t> active_connections{0};
+    ClientConnections connections{kMaxConcurrentConnections};
   };
 
-  static void InstallSignalHandlers(std::atomic<bool>* stop_requested);
   static std::string BuildSseEventName(const naim::EventRecord& event);
   static void StreamEventsSse(
       SocketHandle client_fd,

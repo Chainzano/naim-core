@@ -3,8 +3,7 @@
 #include <filesystem>
 #include <optional>
 
-#include "naim/install/config/generated_config_loader.h"
-#include "naim/install/config/install_layout.h"
+#include "naim/install/config/install_result.h"
 #include "naim/install/config/launcher_options.h"
 #include "naim/install/install/launcher_install_service.h"
 #include "naim/install/platform/process_runner.h"
@@ -15,8 +14,6 @@ namespace naim::launcher {
 class LauncherRunService {
  public:
   LauncherRunService(
-      const InstallLayoutResolver& install_layout_resolver,
-      const GeneratedConfigLoader& config_loader,
       const ProcessRunner& process_runner,
       const LauncherInstallService& install_service);
 
@@ -24,21 +21,27 @@ class LauncherRunService {
       SignalManager& signal_manager,
       const std::filesystem::path& self_path,
       const std::filesystem::path& controller_binary,
-      const LauncherCommandLine& command_line) const;
+      ControllerRunOptions options) const;
 
   int RunConnectorServer(
     SignalManager& signal_manager,
-    const std::filesystem::path& hostd_binary,
+    const std::filesystem::path& connector_binary,
     const std::filesystem::path& self_path,
-    const LauncherCommandLine& command_line) const;
+    const ConnectorRunOptions& options) const;
 
   int RunHostd(
       SignalManager& signal_manager,
       const std::filesystem::path& hostd_binary,
       const std::filesystem::path& self_path,
-      const LauncherCommandLine& command_line) const;
+      HostdRunOptions options) const;
 
  private:
+  // The program installs a service and ends, in place of the work in the
+  // terminal.
+  bool InstallsService(const RunMode& mode) const;
+  static void Show(const InstallResult& result);
+  // Moves the key from the options to a file that only the owner can read.
+  static void WriteOnboardingKey(HostdRunOptions& options);
   int RunHostdLoop(
       SignalManager& signal_manager,
       const std::filesystem::path& hostd_binary,
@@ -68,14 +71,11 @@ class LauncherRunService {
   void EnsureSharedFileAccess(
       const std::filesystem::path& path,
       unsigned int group_id) const;
-  std::string DefaultNodeName() const;
   std::string DefaultInternalListenHost() const;
   std::string Trim(const std::string& value) const;
   std::string ReadTextFile(const std::filesystem::path& path) const;
   std::string ComputePublicKeyFingerprint(const std::filesystem::path& public_key_path) const;
 
-  const InstallLayoutResolver& install_layout_resolver_;
-  const GeneratedConfigLoader& config_loader_;
   const ProcessRunner& process_runner_;
   const LauncherInstallService& install_service_;
 };

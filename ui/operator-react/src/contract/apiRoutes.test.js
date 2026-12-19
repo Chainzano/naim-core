@@ -1,19 +1,13 @@
-import { readFileSync } from "node:fs";
 import { parseSync } from "vite";
 import { describe, expect, it } from "vitest";
 import { ANY, ApiRequests } from "./apiRequests.js";
 import { ApiRoutes } from "./apiRoutes.js";
+import { naimContracts } from "../../naimContracts.js";
 
-const repositoryFile = (path) =>
-  readFileSync(new URL(`../../../../${path}`, import.meta.url), "utf8");
 // The vault service of the controller sends only these parts to the vault. The
 // other forwarding routes send each path to a program of the plane.
-const vault = repositoryFile("api/src/knowledge/knowledge_vault_http_service.cpp");
-const vaultParts = [...vault.matchAll(/suffix\.rfind\("\/([a-z-]+)", 0\) == 0/g)]
-  .map(([, part]) => part);
-const planeVaultParts = [...vault.match(/data_routes\{([^}]*)\}/)[1].matchAll(/"([a-z-]+)"/g)]
-  .map(([, part]) => part);
-const table = new ApiRoutes(JSON.parse(repositoryFile("operations/routes.json")), {
+const { controller_parts: vaultParts, plane_parts: planeVaultParts } = naimContracts.knowledge_vault;
+const table = new ApiRoutes(naimContracts.routes, {
   "/api/v1/knowledge-vault/{path*}": vaultParts,
   "/api/v1/planes/{id}/knowledge-vault/{path*}": [...planeVaultParts, "status"],
 });

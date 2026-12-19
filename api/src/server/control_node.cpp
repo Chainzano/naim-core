@@ -11,7 +11,7 @@ namespace naim::controller {
 
 ControlNode::ControlNode(ControlNodeOptions options) : options_(std::move(options)) {}
 
-int ControlNode::Serve() const {
+int ControlNode::Serve(std::stop_token stop) const {
   const ControllerComponentFactory factory;
   AuthSupportService auth_support;
   const auto bundle_cli_service = factory.CreateBundleCliService();
@@ -70,14 +70,14 @@ int ControlNode::Serve() const {
       hostd_http_service, bundle_http_service, model_library_http_service,
       training_service, knowledge_vault_http_service, plane_http_service,
       skills_factory_http_service, read_model_service, read_model_http_service,
-      scheduler_http_service, *assignment_orchestration_service);
+      scheduler_http_service, *assignment_orchestration_service, std::move(stop));
 }
 
-int ControlNode::ServeSkillsFactory() const {
+int ControlNode::ServeSkillsFactory(std::stop_token stop) const {
   auto skills_factory = ControllerComponentFactory().CreateSkillsFactoryHttpService(std::nullopt);
   return serve_support::ServeSkillsFactoryHttp(options_.db_path, options_.artifacts_root,
                                                options_.listen_host, options_.listen_port,
-                                               skills_factory);
+                                               skills_factory, std::move(stop));
 }
 
 }  // namespace naim::controller

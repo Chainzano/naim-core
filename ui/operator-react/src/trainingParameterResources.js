@@ -1,11 +1,11 @@
 import { cudaTrainingNodes } from "./trainingNodeResources.js";
 
-export function withResources(schema, nodes, resources, values = {}, observations = []) {
+export function withResources(schema, nodes, resources, values = {}) {
   if (!schema || typeof schema !== "object") return schema;
-  const result = Array.isArray(schema) ? schema.map(value => withResources(value, nodes, resources, values, observations))
-    : Object.fromEntries(Object.entries(schema).map(([key, value]) => [key, withResources(value, nodes, resources, values, observations)]));
+  const result = Array.isArray(schema) ? schema.map(value => withResources(value, nodes, resources, values))
+    : Object.fromEntries(Object.entries(schema).map(([key, value]) => [key, withResources(value, nodes, resources, values)]));
   let options = {
-    "naim:cuda-node": cudaTrainingNodes(nodes, observations).map(node => ({ const: node.value || node.node_name, title: node.label || node.node_name || node.value })),
+    "naim:cuda-node": cudaTrainingNodes(nodes, resources.gpu_nodes).map(node => ({ const: node.value || node.node_name, title: node.label || node.node_name || node.value })),
     "naim:node": nodes.map(node => ({ const: node.value || node.node_name, title: node.label || node.node_name || node.value })),
     "naim:storage": (resources.storage_nodes || []).map(node => ({ const: node.node_name, title: node.node_name })),
     "naim:artifact": (resources.artifacts || []).map(item => ({ const: item.id, title: `${item.name} · ${item.storage_node || item.node_name}` })),

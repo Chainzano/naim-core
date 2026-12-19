@@ -1,11 +1,12 @@
-#include "naim/cli/stop_signal.h"
+#include "naim/core/stop_signal.h"
 
-#include <chrono>
 #include <csignal>
 #include <cstdlib>
 
-namespace naim::cli {
+namespace naim {
 namespace {
+
+constexpr std::chrono::milliseconds kStep{100};
 
 volatile std::sig_atomic_t requested = 0;
 
@@ -13,7 +14,7 @@ void Request(int) { requested = 1; }
 
 }  // namespace
 
-StopSignal::StopSignal() {
+StopSignal::StopSignal(std::optional<std::chrono::milliseconds> limit) : limit_(limit) {
   requested = 0;
   std::signal(SIGINT, Request);
   std::signal(SIGTERM, Request);
@@ -26,21 +27,23 @@ StopSignal::~StopSignal() {
 }
 
 void StopSignal::Watch(std::stop_token end) {
-  using namespace std::chrono_literals;
   while (requested == 0) {
     if (end.stop_requested()) {
       return;
     }
-    std::this_thread::sleep_for(100ms);
+    std::this_thread::sleep_for(kStep);
   }
   stop_.request_stop();
-  for (int step = 0; step < 50; ++step) {
+  if (!limit_) {
+    return;
+  }
+  for (auto waited = std::chrono::milliseconds::zero(); waited < *limit_; waited += kStep) {
     if (end.stop_requested()) {
       return;
     }
-    std::this_thread::sleep_for(100ms);
+    std::this_thread::sleep_for(kStep);
   }
   std::_Exit(0);
 }
 
-}  // namespace naim::cli
+}  // namespace naim

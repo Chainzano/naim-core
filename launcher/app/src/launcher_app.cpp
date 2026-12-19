@@ -1,14 +1,7 @@
-#include "naim/install/app/launcher_app.h"
+#include "naim/launcher/launcher_app.h"
 
-#include "naim/install/app/launcher_composition_root.h"
-#include "naim/install/cli/launcher_command_line.h"
-
-#include <iostream>
-
-namespace {
-
-using LauncherCommandLine = naim::launcher::LauncherCommandLine;
-}  // namespace
+#include "naim/launcher/launcher_command_line.h"
+#include "naim/launcher/launcher_composition_root.h"
 
 namespace naim::launcher {
 

@@ -15,3 +15,12 @@ test("offers compatible storage mixtures and excludes unrelated model families",
   expect(data.oneOf.map(item => item.const)).toEqual(["mix", "leaf"]);
   expect(data.oneOf[0].title).toContain("store01");
 });
+
+test("offers only the nodes with reported GPUs for CUDA work", () => {
+  const nodes = [{ value:"buildhost", label:"buildhost (compute)" }, { node_name:"store01" }];
+  const schema = { format:"naim:cuda-node" };
+  expect(withResources(schema, nodes, { gpu_nodes:["buildhost", "removed"] }).oneOf).toEqual([{ const:"buildhost", title:"buildhost (compute)" }]);
+  for (const resources of [{ gpu_nodes:[] }, {}]) {
+    expect(withResources(schema, nodes, resources).oneOf).toEqual([{ const:"", title:"No node reports CUDA GPUs" }]);
+  }
+});

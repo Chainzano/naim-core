@@ -49,7 +49,8 @@ int ServeControllerHttp(
     ReadModelService &read_model_service,
     ReadModelHttpService &read_model_http_service,
     SchedulerHttpService &scheduler_http_service,
-    IAssignmentOrchestrationService &assignment_orchestration_service) {
+    IAssignmentOrchestrationService &assignment_orchestration_service,
+    std::stop_token stop) {
   // Move MCP keys into the access key table before the first request, so
   // the REST API accepts them too.
   { McpKeys access_keys(db_path); }
@@ -236,7 +237,7 @@ int ServeControllerHttp(
       true,
       listener_policy.AdditionalListenHosts(listen_host, internal_listen_host),
       start_training_worker,
-  });
+  }, std::move(stop));
 }
 
 int ServeSkillsFactoryHttp(
@@ -244,7 +245,8 @@ int ServeSkillsFactoryHttp(
     const std::string& artifacts_root,
     const std::string& listen_host,
     int listen_port,
-    SkillsFactoryHttpService& skills_factory_http_service) {
+    SkillsFactoryHttpService& skills_factory_http_service,
+    std::stop_token stop) {
   ControllerHttpServer server({
       [&](const HttpRequest& request) {
         const ControllerRequestContext::Scope scoped_request(request);
@@ -274,7 +276,7 @@ int ServeSkillsFactoryHttp(
       artifacts_root,
       listen_host,
       listen_port,
-  });
+  }, std::move(stop));
 }
 
 }  // namespace naim::controller::serve_support

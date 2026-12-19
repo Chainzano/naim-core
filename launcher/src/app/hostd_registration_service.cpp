@@ -3,7 +3,6 @@
 #include <cctype>
 #include <filesystem>
 #include <fstream>
-#include <iostream>
 #include <sstream>
 #include <stdexcept>
 
@@ -44,7 +43,6 @@ void HostdRegistrationService::Connect(const HostdRegistrationOptions& options) 
       nlohmann::json{{"source", options.source}}.dump(),
       "",
   });
-  std::cout << "registered hostd node=" << options.node_name << "\n";
 }
 
 std::string HostdRegistrationService::ReadPublicKeyBase64Argument(const std::string& value) const {

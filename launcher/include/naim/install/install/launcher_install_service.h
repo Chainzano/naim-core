@@ -4,15 +4,17 @@
 #include <string>
 #include <vector>
 
-#include "naim/install/cli/launcher_command_line.h"
-#include "naim/install/config/generated_config_loader.h"
 #include "naim/install/config/install_layout.h"
-#include "naim/install/config/launcher_options.h"
+#include "naim/install/config/install_options.h"
+#include "naim/install/config/install_result.h"
 #include "naim/install/config/installed_program.h"
+#include "naim/install/config/service_state.h"
 #include "naim/install/platform/process_runner.h"
 
 namespace naim::launcher {
 
+// Writes the configuration and the systemd units of a node and controls its
+// services. It does not write to the terminal, but systemctl does this.
 class LauncherInstallService {
  public:
   LauncherInstallService(
@@ -20,15 +22,26 @@ class LauncherInstallService {
       const ProcessRunner& process_runner,
       InstalledProgram program = InstalledProgram::kNaimNode);
 
-  InstallLayout ParseLayout(const LauncherCommandLine& command_line) const;
-  void InstallController(const std::filesystem::path& self_path, const LauncherCommandLine& command_line) const;
-  void InstallHostd(const std::filesystem::path& self_path, const LauncherCommandLine& command_line) const;
-  void InstallConnector(const std::filesystem::path& self_path, const LauncherCommandLine& command_line) const;
+  // Each installation replaces the configuration file. NodeInstallService checks
+  // the roles first. Throws InstallOptionsError before it changes a file.
+  InstallResult InstallController(ControllerInstallOptions options) const;
+  InstallResult InstallHostd(HostdInstallOptions options) const;
+  InstallResult InstallConnector(const ConnectorInstallOptions& options) const;
 
-  void ServiceCommand(
+  // The services of a role have the names "controller", "hostd", "connector" and
+  // "controller-hostd".
+  std::vector<ServiceState> ServiceStates(
+      const std::string& role, const ServiceOptions& options) const;
+  // The state that systemd gives a service, for example "active" or "failed".
+  // Empty without systemctl.
+  std::string ActiveState(const std::string& unit) const;
+  // "systemctl status" in the terminal. Throws if a service does not work.
+  void ShowServices(const std::string& role) const;
+  // `action`: start, stop, restart, verify or uninstall.
+  void ControlServices(
       const std::string& action,
       const std::string& role,
-      const LauncherCommandLine& command_line) const;
+      const ServiceOptions& options) const;
 
  private:
   std::string RenderConfigToml(
@@ -40,10 +53,15 @@ class LauncherInstallService {
     const std::filesystem::path& hostd_private_key,
     const std::filesystem::path& hostd_public_key,
     const std::string& controller_fingerprint) const;
-  // The value of the flag for a service file. Throws for a character that the
-  // file cannot have.
-  static std::string AddressList(const LauncherCommandLine& command_line,
-                                 const std::string& flag);
+  // Throws for a character that a service file cannot have.
+  static void CheckAddresses(const std::string& list, const std::string& name);
+  static void MakeFolders(const InstallLayout& layout);
+  std::string StatusCommand(const InstallLayout& layout, const std::string& service) const;
+  // Copies the key to a file that only the owner can read.
+  void StoreOnboardingKey(const InstallLayout& layout, ControlNodeConnection& connection) const;
+  void VerifyServices(const std::string& role, const ServiceOptions& options) const;
+  void UninstallServices(
+      const std::vector<std::string>& units, const ServiceOptions& options) const;
   std::string RenderControllerUnit(
       const ControllerInstallOptions& options,
       const std::filesystem::path& config_path) const;
@@ -64,6 +82,7 @@ class LauncherInstallService {
     const ConnectorInstallOptions& options,
     const std::filesystem::path& config_path) const;
   std::vector<std::string> ParseRoleTargets(const std::string& role) const;
+  static std::string SystemctlCommand();
   void MaybeRunSystemctl(
       const std::vector<std::string>& units,
       const std::vector<std::string>& actions,

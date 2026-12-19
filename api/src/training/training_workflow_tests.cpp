@@ -9,6 +9,7 @@
 #include "naim/control/training/training_recovery.h"
 #include "naim/control/training/training_service.h"
 #include "naim/control/training/training_workflow_catalog.h"
+#include "naim/control/training/training_workflow_templates.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
 #include <algorithm>
@@ -1888,6 +1889,19 @@ int training_workflow_tests() {
         [](const json &field) { return field.at("key") == "max_minutes"; });
     Check(timer == (block.at("type") == "train"),
           "a completion action has a time limit, or training lost its limit");
+  }
+  const auto templates = naim::controller::TrainingWorkflowTemplates::Of(catalog.at("blocks"));
+  Check(templates.size() == 2, "the ready workflow graphs are missing");
+  for (const auto &item : templates) {
+    const auto &graph = item.at("graph");
+    Check(graph.at("nodes")[3].at("settings").at("learning_rate") == 0.0002 &&
+              !graph.at("nodes")[2].at("settings").contains("max_minutes"),
+          "a ready workflow graph does not have the default settings");
+    // Only the inputs and the nodes that the operator selects are missing.
+    const auto validation = naim::controller::ValidateTrainingWorkflow(graph);
+    for (const auto &error : validation.at("errors"))
+      Check(!error.value("block_id", std::string{}).empty(),
+            "a ready workflow graph has a wrong structure: " + error.dump());
   }
   const auto completion_estimate = naim::controller::TrainingWorkflowEstimate(
       {{"nodes", json::array({{{"id", "check"}, {"type", "evaluate"},

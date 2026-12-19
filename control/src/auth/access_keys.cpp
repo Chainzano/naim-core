@@ -16,19 +16,19 @@ AccessKeys::AccessKeys(naim::ControllerStore& store) : store_(store) {}
 
 AccessKeys::NewKey AccessKeys::Make(const Request& request) {
   if (!ServiceAccountName::IsValid(request.name)) {
-    throw std::runtime_error(
+    throw std::invalid_argument(
         "access key name contains unsupported characters or the prefix key- of the MCP keys");
   }
   auto scopes = nlohmann::json::array();
   std::istringstream input(request.scopes);
   for (std::string scope; std::getline(input, scope, ',');) {
     if (!ServiceAccountScopes().contains(scope)) {
-      throw std::runtime_error("unsupported access key scope: " + scope);
+      throw std::invalid_argument("unsupported access key scope: " + scope);
     }
     scopes.push_back(scope);
   }
   if (scopes.empty()) {
-    throw std::runtime_error("at least one access key scope is required");
+    throw std::invalid_argument("at least one access key scope is required");
   }
   NewKey key;
   key.secret = NewAccessKeySecret();

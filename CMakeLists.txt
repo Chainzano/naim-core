@@ -551,7 +551,8 @@ configure_file(control/templates/mcp_common_skill.h.in
 #   |   └─ naim-skills-runtime      ─> naim-skillsd (exe)
 #   ├─ naim-hostd-core
 #   |   ├─ naim-hostd (exe)
-#   |   └─ naim-launcher-core ──── naim-node (exe)
+#   |   └─ naim-launcher-core
+#   |       └─ naim-launcher-app ── naim-node (exe)
 #   ├─ naim-infer-runtime (llama) ─── naim-inferctl (exe)
 #   ├─ naim-plane-link (exe, no llama: plane link relay)
 #   └─ naim-worker-runtime (llama) └─ naim-workerd (exe)

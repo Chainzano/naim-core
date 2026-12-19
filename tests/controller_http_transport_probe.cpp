@@ -3,6 +3,7 @@
 #include "naim/control/interaction/interaction_dispatch_registry.h"
 #include "naim/control/skills/plane_skills_target_resolver.h"
 #include "naim/control/voice/plane_voice_service.h"
+#include "naim/core/stop_signal.h"
 #include "naim/host/app/hostd_runtime_http_proxy.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/scoped_interaction_client_cancellation.h"
@@ -99,7 +100,9 @@ int DispatchServer(int port) {
   config.db_path = ":memory:";
   config.listen_host = "127.0.0.1";
   config.listen_port = port;
-  return server.Serve(config);
+  // The contract tests can leave a request open.
+  const naim::StopSignal stop(std::chrono::seconds(8));
+  return server.Serve(config, stop.Token());
 }
 } // namespace
 

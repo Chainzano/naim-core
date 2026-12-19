@@ -4,6 +4,7 @@
 
 #include "naim/api/server/control_node.h"
 #include "naim/api/server/controller_component_factory.h"
+#include "naim/core/stop_signal.h"
 
 namespace naim::controller {
 
@@ -42,12 +43,14 @@ int ControllerCompositionRoot::Serve(
 #if defined(NAIM_LLAMA_CPP_RUNTIME_OUTPUT_DIR)
   options.conversion_tools.quantize_dir = NAIM_LLAMA_CPP_RUNTIME_OUTPUT_DIR;
 #endif
-  return ControlNode(std::move(options)).Serve();
+  const StopSignal stop(ControlNode::kStopLimit);
+  return ControlNode(std::move(options)).Serve(stop.Token());
 }
 
 int ControllerCompositionRoot::ServeSkillsFactory(
     const std::string& listen_host,
     int listen_port) {
+  const StopSignal stop(ControlNode::kStopLimit);
   return ControlNode({.db_path = db_path_,
                       .artifacts_root = artifacts_root_,
                       .listen_host = listen_host,
@@ -55,7 +58,7 @@ int ControllerCompositionRoot::ServeSkillsFactory(
                       .internal_listen_host = std::nullopt,
                       .skills_factory_upstream = std::nullopt,
                       .conversion_tools = {}})
-      .ServeSkillsFactory();
+      .ServeSkillsFactory(stop.Token());
 }
 
 ControllerCli ControllerCompositionRoot::BuildCli(const ControllerCommandLine& cli) {

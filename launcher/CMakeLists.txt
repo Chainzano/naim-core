@@ -1,9 +1,11 @@
 # Launcher module.
 #
-#   naim-launcher-core   all launcher logic except the entry point.
-#   naim-node            thin executable (main.cpp). Hostd logic is reused
-#                        from naim-hostd-core (previously those sources were
-#                        recompiled into the launcher target).
+#   naim-launcher-core   installation and services of a node, and the run of
+#                        the old programs (Naim::Install). It reads no command
+#                        line.
+#   naim-launcher-app    command line of naim-node (app/). It is not part of
+#                        the installed package.
+#   naim-node            thin executable (main.cpp) over the app library.
 
 file(GLOB_RECURSE NAIM_LAUNCHER_CORE_SOURCES CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
@@ -20,13 +22,16 @@ target_link_libraries(
 naim_enable_strict_warnings(naim-launcher-core)
 naim_package_library(naim-launcher-core Install)
 
+file(GLOB_RECURSE NAIM_LAUNCHER_APP_SOURCES CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/app/src/*.cpp")
+list(FILTER NAIM_LAUNCHER_APP_SOURCES EXCLUDE REGEX "_tests\\.cpp$")
+add_library(naim-launcher-app ${NAIM_LAUNCHER_APP_SOURCES})
+target_include_directories(naim-launcher-app PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/app/include")
+target_link_libraries(naim-launcher-app PUBLIC naim-launcher-core)
+naim_enable_strict_warnings(naim-launcher-app)
+
 add_executable(naim-node main.cpp)
-target_link_libraries(
-  naim-node
-  PRIVATE
-    naim-launcher-core
-    naim-hostd-core
-)
+target_link_libraries(naim-node PRIVATE naim-launcher-app)
 if(UNIX AND NOT APPLE)
   target_link_libraries(naim-node PRIVATE Threads::Threads)
 endif()

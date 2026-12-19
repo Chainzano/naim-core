@@ -2,6 +2,7 @@
 
 #include "naim/client/client.h"
 #include "naim/client/client_request_error.h"
+#include "naim/client/plane_editor.h"
 #include "naim/client/sha256.h"
 
 int main() {
@@ -10,6 +11,12 @@ int main() {
   // It needs OpenSSL.
   if (!naim::client::Sha256::Of("").starts_with("e3b0c442")) {
     std::cerr << "installed Naim::Client has a wrong hash\n";
+    return 1;
+  }
+  const auto patch = naim::client::PlaneEditor::Patch(
+      {.plane = "p", .generation = 1, .desired_state = {{"a", 1}}}, {{"a", 2}});
+  if (patch != nlohmann::json{{"a", 2}}) {
+    std::cerr << "installed Naim::Client makes a wrong patch\n";
     return 1;
   }
   try {

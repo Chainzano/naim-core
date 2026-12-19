@@ -1,10 +1,13 @@
-#include "naim/install/app/launcher_composition_root.h"
+#include "naim/launcher/launcher_composition_root.h"
 
-#include <cstdlib>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
+#include <vector>
 
-#include "naim/core/platform_compat.h"
+#include "naim/install/install/install_result_text.h"
+#include "naim/launcher/launcher_install_options_reader.h"
+#include "naim/launcher/launcher_run_options_reader.h"
 
 namespace naim::launcher {
 
@@ -17,8 +20,6 @@ LauncherCompositionRoot::LauncherCompositionRoot()
       install_service_(
           std::make_unique<LauncherInstallService>(*install_layout_resolver_, *process_runner_)),
       run_service_(std::make_unique<LauncherRunService>(
-          *install_layout_resolver_,
-          *config_loader_,
           *process_runner_,
           *install_service_)),
       doctor_service_(std::make_unique<LauncherDoctorService>(*process_runner_)),
@@ -69,6 +70,7 @@ int LauncherCompositionRoot::Run(
           .execution_mode = command_line.FindFlagValue("--execution-mode").value_or("mixed"),
           .source = "naim-node connect-hostd",
       });
+      std::cout << "registered hostd node=" << *node_name << "\n";
       return 0;
     }
 
@@ -77,17 +79,22 @@ int LauncherCompositionRoot::Run(
         throw std::runtime_error("install requires role");
       }
       const LauncherCommandLine install_command_line(command_line.Tail(2));
-      if (args[1] == "controller") {
-        install_service_->InstallController(self_path, install_command_line);
+      const LauncherInstallOptionsReader options(*install_layout_resolver_);
+      const auto show = [](const InstallResult& result) {
+        std::cout << InstallResultText::Of(result, InstalledProgram::kNaimNode);
         return 0;
+      };
+      if (args[1] == "controller") {
+        return show(install_service_->InstallController(
+            options.Controller(self_path, install_command_line)));
       }
       if (args[1] == "hostd") {
-        install_service_->InstallHostd(self_path, install_command_line);
-        return 0;
+        return show(
+            install_service_->InstallHostd(options.Hostd(self_path, install_command_line)));
       }
       if (args[1] == "connector") {
-        install_service_->InstallConnector(self_path, install_command_line);
-        return 0;
+        return show(install_service_->InstallConnector(
+            options.Connector(self_path, install_command_line)));
       }
       throw std::runtime_error("unknown install role '" + args[1] + "'");
     }
@@ -96,10 +103,9 @@ int LauncherCompositionRoot::Run(
       if (args.size() < 3) {
         throw std::runtime_error("service requires action and role");
       }
-      install_service_->ServiceCommand(
-          args[1],
-          args[2],
-          LauncherCommandLine(command_line.Tail(3)));
+      RunServiceCommand(args[1], args[2],
+                        LauncherInstallOptionsReader(*install_layout_resolver_)
+                            .Service(LauncherCommandLine(command_line.Tail(3))));
       return 0;
     }
 
@@ -107,6 +113,7 @@ int LauncherCompositionRoot::Run(
       if (args.size() < 2) {
         throw std::runtime_error("run requires role");
       }
+      const LauncherRunOptionsReader options(*install_layout_resolver_, *config_loader_);
       if (args[1] == "controller") {
         const std::filesystem::path controller_binary =
             path_resolver_->ResolveSiblingBinary(self_path, "naim-controller");
@@ -114,7 +121,7 @@ int LauncherCompositionRoot::Run(
             *signal_manager_,
             self_path,
             controller_binary,
-            command_line);
+            options.Controller(command_line));
       }
       if (args[1] == "hostd") {
         const std::filesystem::path hostd_binary =
@@ -123,7 +130,7 @@ int LauncherCompositionRoot::Run(
             *signal_manager_,
             hostd_binary,
             self_path,
-            command_line);
+            options.Hostd(command_line));
       }
       if (args[1] == "connector") {
         const std::filesystem::path server_connector_binary =
@@ -132,7 +139,7 @@ int LauncherCompositionRoot::Run(
           *signal_manager_,
           server_connector_binary,
           self_path,
-          command_line);
+          options.Connector(command_line));
       }
       throw std::runtime_error("unknown run role '" + args[1] + "'");
     }
@@ -145,24 +152,20 @@ int LauncherCompositionRoot::Run(
   return 1;
 }
 
-bool LauncherCompositionRoot::RunningInManagedServiceMode() const {
-  const char* value = std::getenv("NAIM_SERVICE_MODE");
-  return value != nullptr && std::string(value) == "1";
-}
-
-bool LauncherCompositionRoot::SystemdAvailable() const {
-#if defined(_WIN32)
-  return false;
-#else
-  if (!process_runner_->CommandExists("systemctl")) {
-    return false;
+void LauncherCompositionRoot::RunServiceCommand(
+    const std::string& action, const std::string& role, const ServiceOptions& options) const {
+  if (action != "status") {
+    install_service_->ControlServices(action, role, options);
+    if (action == "verify") {
+      std::cout << "verified units for role=" << role << "\n";
+    }
+    return;
   }
-  if (naim::platform::HasElevatedPrivileges()) {
-    return process_runner_->RunShellCommand("systemctl is-system-running >/dev/null 2>&1") == 0;
+  std::cout << InstallResultText::Of(install_service_->ServiceStates(role, options));
+  if (!options.skip_systemctl) {
+    std::cout.flush();
+    install_service_->ShowServices(role);
   }
-  return process_runner_->RunShellCommand("systemctl --user is-system-running >/dev/null 2>&1") ==
-         0;
-#endif
 }
 
 }  // namespace naim::launcher

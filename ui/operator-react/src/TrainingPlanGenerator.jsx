@@ -5,7 +5,7 @@ import ExecutorParameters from "./ExecutorParameters.jsx";
 import { parameterDefaults } from "./trainingParameterState.js";
 
 
-export default function TrainingPlanGenerator({ fetchJson, path, nodes, resources, observations = [], Help, onCreated }) {
+export default function TrainingPlanGenerator({ fetchJson, path, nodes, resources, Help, onCreated }) {
   const instanceId = React.useId().replaceAll(":", "");
   const fieldId = key => `${instanceId}-${key}`;
   const [plans, setPlans] = useState([]); const [selected, setSelected] = useState("");
@@ -36,7 +36,7 @@ export default function TrainingPlanGenerator({ fetchJson, path, nodes, resource
     return [...groups.values()];
   }, [plans]);
   useEffect(() => { if (plan && !budgetEdited) setHours(plan.budget_hint_hours ?? 2); }, [plan, budgetEdited]);
-  const schema = useMemo(() => withResources(plan?.parameters, nodes, resources, values, observations), [plan, nodes, resources, values, observations]);
+  const schema = useMemo(() => withResources(plan?.parameters, nodes, resources, values), [plan, nodes, resources, values]);
   async function generate(event) {
     event.preventDefault(); setBusy(true); setError("");
     try {
