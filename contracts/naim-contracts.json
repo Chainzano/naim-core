@@ -8312,6 +8312,20 @@
    "path": "/api/v1/planes/{id}/office-workorder"
   },
   {
+   "method": "POST",
+   "operations": [
+    "office.goals.add"
+   ],
+   "path": "/api/v1/planes/{id}/office/goals"
+  },
+  {
+   "method": "POST",
+   "operations": [
+    "office.goals.cancel"
+   ],
+   "path": "/api/v1/planes/{id}/office/goals/{goal_id}/cancel"
+  },
+  {
    "method": "GET",
    "operations": [
     "office.stream"
