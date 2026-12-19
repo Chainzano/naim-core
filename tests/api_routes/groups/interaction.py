@@ -34,4 +34,10 @@ def plane_steps(plane):
 
 
 def steps():
-    return plane_steps("ghost") + create_plane() + plane_steps("demo")
+    # The end of a forwarded path does not select the chat stream.
+    forwarded = [
+        Step("forwarded path with the text of a stream", caller, "POST",
+             "/api/v1/planes/demo/" + prefix + "/interaction/chat/completions/stream", CHAT)
+        for prefix in ("apps/a", "office", "webgateway", "knowledge-vault")
+        for caller in ("", "admin")]
+    return plane_steps("ghost") + create_plane() + plane_steps("demo") + forwarded

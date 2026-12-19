@@ -152,7 +152,7 @@ int mcp_access_tests() {
     request.headers["authorization"] =
         "Bearer " + (token.empty() ? secret : token);
     request.body = body.dump();
-    return *HandleMcpRequest(database, auth, request, callback);
+    return *HandleMcpRequest(database, auth, RoutedRequest(request), callback);
   };
   auto response = call({{"tool", "naim_read"},
                         {"operation", "models.list"},
@@ -198,14 +198,14 @@ int mcp_access_tests() {
   management.headers["authorization"] = "Bearer " + secret;
   management.headers["content-type"] = "application/json";
   management.body = "{}";
-  check(HandleMcpRequest(database, auth, management, callback)->status_code ==
+  check(HandleMcpRequest(database, auth, RoutedRequest(management), callback)->status_code ==
             401,
         "MCP key issued another key");
   management.headers.erase("authorization");
   management.headers["cookie"] =
       "naim.sid=" + auth.CreateControllerSession(store, owner.id, "web");
   management.headers["origin"] = "https://untrusted.invalid";
-  check(HandleMcpRequest(database, auth, management, callback)->status_code ==
+  check(HandleMcpRequest(database, auth, RoutedRequest(management), callback)->status_code ==
             403,
         "key management ignored Origin");
   const auto redacted = McpCompactResult(
@@ -395,7 +395,7 @@ int mcp_access_tests() {
         "Bearer " +
         (bearer.empty() ? write_key.at("secret").get<std::string>() : bearer);
     request.body = body.dump();
-    return *HandleMcpRequest(database, auth, request,
+    return *HandleMcpRequest(database, auth, RoutedRequest(request),
         [&](const HttpRequest &domain) {
           const auto routed =
               TrainingHttpRouteHandler(training).TryHandle(

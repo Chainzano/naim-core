@@ -6,6 +6,14 @@ namespace naim::controller {
 
 RouteAccess::Check RouteAccess::Of(const RoutedRequest& request) {
   static const RouteActions<Check> checks{
+      {"system.nodes", Check::kNodeOperator},
+      {"nodes.create", Check::kNodeOperator},
+      {"nodes.peer-links", Check::kNodeOperator},
+      {"nodes.revoke", Check::kNodeOperator},
+      {"nodes.rotate-key", Check::kNodeOperator},
+      {"nodes.reset-onboarding", Check::kNodeOperator},
+      {"nodes.storage-role", Check::kNodeOperator},
+      {"nodes.pool", Check::kNodeOperator},
       {"planes.skills.list", Check::kPlane},
       {"planes.skills.package", Check::kPlane},
       {"planes.skills.read", Check::kPlane},
@@ -44,7 +52,7 @@ RouteAccess::Check RouteAccess::Of(const RoutedRequest& request) {
   };
   const auto* check = checks.FindPath(request);
   if (check == nullptr) {
-    return Check::kController;
+    return request.http().path.starts_with("/api/v1/") ? Check::kController : Check::kNone;
   }
   // /api/v1/knowledge-vault without a rest is not a path of the service.
   if (const auto rest = request.arguments().find("path");

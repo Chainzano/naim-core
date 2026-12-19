@@ -1,11 +1,11 @@
 #include "naim/api/skills/plane_skill_call_http_service.h"
 
-#include <string_view>
 #include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
+#include "naim/api/http/route_actions.h"
 #include "naim/control/interaction/interaction_service.h"
 #include "naim/security/crypto_utils.h"
 
@@ -14,10 +14,6 @@ namespace naim::controller {
 namespace {
 
 using nlohmann::json;
-
-constexpr std::string_view kSkillCalls = "skill-calls/";
-constexpr std::string_view kPackages = "/packages/";
-constexpr std::string_view kCtx = "/ctx";
 
 HttpResponse JsonReply(int status, const json& body) {
   HttpResponse response;
@@ -105,34 +101,22 @@ PlaneSkillCallHttpService::PlaneSkillCallHttpService(PrepareFn prepare)
     : prepare_(std::move(prepare)) {}
 
 std::optional<HttpResponse> PlaneSkillCallHttpService::Handle(
-    const std::string& plane_name, const std::string& route, const HttpRequest& request,
-    const std::string& owner_kind, std::optional<int> owner_user_id) const {
-  std::string call_id;
-  std::string sha256;
-  enum class Kind { kPackage, kCtx, kRun } kind;
-  if (route == "skill-runs") {
-    kind = Kind::kRun;
-  } else if (route.starts_with(kSkillCalls)) {
-    const auto rest = route.substr(kSkillCalls.size());
-    const auto slash = rest.find('/');
-    if (slash == std::string::npos) return std::nullopt;
-    call_id = rest.substr(0, slash);
-    const auto tail = rest.substr(slash);
-    if (tail == kCtx) {
-      kind = Kind::kCtx;
-    } else if (tail.starts_with(kPackages) && tail.size() > kPackages.size() &&
-               tail.find('/', kPackages.size()) == std::string::npos) {
-      kind = Kind::kPackage;
-      sha256 = tail.substr(kPackages.size());
-    } else {
-      return std::nullopt;
-    }
-  } else {
+    const RoutedRequest& routed, const std::string& owner_kind,
+    std::optional<int> owner_user_id) const {
+  static const RouteActions<Kind> routes{
+      {"chat.skills.package", Kind::kPackage},
+      {"chat.skills.context", Kind::kCtx},
+      {"chat.skills.run", Kind::kRun},
+  };
+  const auto* route = routes.FindPath(routed);
+  if (route == nullptr) {
     return std::nullopt;
   }
-  const auto method = kind == Kind::kPackage ? "GET" : "POST";
-  if (request.method != method) {
-    return ErrorReply(405, "method_not_allowed", std::string("this route accepts ") + method);
+  const Kind kind = *route;
+  const auto& request = routed.http();
+  if (routes.Find(routed) == nullptr) {
+    const std::string method = kind == Kind::kPackage ? "GET" : "POST";
+    return ErrorReply(405, "method_not_allowed", "this route accepts " + method);
   }
   json body = json::object();
   if (kind != Kind::kPackage) {
@@ -173,7 +157,7 @@ std::optional<HttpResponse> PlaneSkillCallHttpService::Handle(
     if (resume) context.payload["messages"] = body.at("messages");
   }
   std::optional<InteractionValidationError> error;
-  const auto tools = prepare_(plane_name, context, &error);
+  const auto tools = prepare_(routed.Argument("id"), context, &error);
   if (error) {
     return JsonReply(400, json{{"error", error->code}, {"message", error->message},
                                {"details", error->details}});
@@ -184,9 +168,10 @@ std::optional<HttpResponse> PlaneSkillCallHttpService::Handle(
   try {
     switch (kind) {
       case Kind::kPackage:
-        return Reply(LoadSkillCallPackage(*tools, call_id, sha256));
+        return Reply(LoadSkillCallPackage(*tools, routed.Argument("call_id"),
+                                          routed.Argument("sha256")));
       case Kind::kCtx:
-        return Reply(ServeSkillCallCtx(*tools, call_id, body));
+        return Reply(ServeSkillCallCtx(*tools, routed.Argument("call_id"), body));
       case Kind::kRun:
         return RunSkill(tools, body);
     }

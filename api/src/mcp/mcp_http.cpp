@@ -1,5 +1,6 @@
 #include "naim/api/mcp/mcp_http.h"
 #include "naim/api/auth/auth_request_credentials.h"
+#include "naim/api/http/route_actions.h"
 #include "naim/api/mcp/mcp_operations.h"
 #include "naim/control/auth/mcp_keys.h"
 #include "naim/control/infra/controller_composition_support.h"
@@ -22,6 +23,22 @@ namespace naim::controller {
 namespace {
 using Json = nlohmann::json;
 using Statement = naim::SqliteStatement;
+
+enum class Action {
+  kAuthorize,
+  kInvoke,
+  kCatalog,
+  kSkill,
+  kList,
+  kIssue,
+  kRead,
+  kUpdate,
+  kImpact,
+  kAudit,
+  kRotate,
+  kRevoke,
+};
+
 HttpResponse Reply(int status, const Json &body) {
   return naim::controller::HttpMessageSupport::BuildJsonResponse(
       status, body,
@@ -162,18 +179,37 @@ Json Discover(const Json &key, const Json &input, bool description) {
 
 std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
                                              AuthSupportService &auth,
-                                             const HttpRequest &request,
+                                             const RoutedRequest &routed,
                                              const McpDispatch &dispatch) {
-  const std::string root = "/api/v1/mcp";
-  if (request.path != root && !request.path.starts_with(root + "/"))
+  static const RouteActions<Action> actions{
+      {"mcp-transport.authorize", Action::kAuthorize},
+      {"mcp-transport.invoke", Action::kInvoke},
+      {"keys.mcp.catalog", Action::kCatalog},
+      {"keys.mcp.skill", Action::kSkill},
+      {"keys.mcp.list", Action::kList},
+      {"keys.mcp.create", Action::kIssue},
+      {"keys.mcp.read", Action::kRead},
+      {"keys.mcp.update", Action::kUpdate},
+      {"keys.mcp.impact", Action::kImpact},
+      {"keys.mcp.audit", Action::kAudit},
+      {"keys.mcp.rotate", Action::kRotate},
+      {"keys.mcp.revoke", Action::kRevoke},
+  };
+  const auto *path = actions.FindPath(routed);
+  if (path == nullptr)
     return std::nullopt;
+  const auto &request = routed.http();
+  // nullptr: a wrong method for the path.
+  const auto *action = actions.Find(routed);
+  const auto is = [action](Action kind) {
+    return action != nullptr && *action == kind;
+  };
   ControllerStore store(database);
   store.Initialize();
   McpKeys keys(database);
   try {
-    const std::string suffix = request.path.substr(root.size());
-    if (suffix == "/authorize" || suffix == "/invoke") {
-      if (request.method != "POST")
+    if (*path == Action::kAuthorize || *path == Action::kInvoke) {
+      if (action == nullptr)
         return Reply(405, {{"code", "method_not_allowed"}});
       const auto authorization = request.headers.find("authorization");
       if (authorization == request.headers.end() ||
@@ -185,7 +221,7 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
       } catch (const McpKeyAuthenticationError &) {
         return Reply(401, {{"code", "mcp_key_invalid"}});
       }
-      if (suffix == "/authorize")
+      if (*path == Action::kAuthorize)
         return Reply(200, {{"principal",
                             {{"key_id", key.at("id")},
                              {"owner_user_id", key.at("owner_user_id")},
@@ -599,11 +635,11 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
       return Reply(403, {{"code", "same_origin_json_required"}});
     const int owner = session->first.id;
     const bool admin = session->first.role == "admin";
-    if (suffix == "/catalog" && request.method == "GET")
+    if (is(Action::kCatalog))
       return Reply(200, {{"modules", McpKeys::Modules()},
                          {"owner_role", session->first.role},
                          {"owner_user_id", owner}});
-    if (suffix == "/skill.zip" && request.method == "GET") {
+    if (is(Action::kSkill)) {
       const char *configured = std::getenv("NAIM_MCP_SKILL_ARCHIVE");
       std::ifstream file(
           configured && *configured ? configured : "/runtime/mcp/naim-mcp.zip",
@@ -620,26 +656,22 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
            {"Content-Disposition", "attachment; filename=naim-mcp.zip"},
            {"X-Content-Type-Options", "nosniff"}}};
     }
-    if (suffix == "/keys") {
-      if (request.method == "GET")
+    if (*path == Action::kList || *path == Action::kIssue) {
+      if (is(Action::kList))
         return Reply(
             200,
             {{"keys", keys.List(owner, admin && request.query_params.contains(
                                                     "all"))}});
-      if (request.method == "POST")
+      if (is(Action::kIssue))
         return Reply(201, keys.Issue(owner, Body(request)));
       return Reply(405, {{"code", "method_not_allowed"}});
     }
-    if (suffix.starts_with("/keys/")) {
-      const auto tail = suffix.substr(6);
-      const auto split = tail.find('/');
-      const auto id = tail.substr(0, split);
-      const auto action =
-          split == std::string::npos ? "" : tail.substr(split + 1);
+    if (*path != Action::kCatalog && *path != Action::kSkill) {
+      const auto &id = routed.Argument("id");
       const auto key = keys.Read(id);
       if (key.at("owner_user_id") != owner && !admin)
         return Reply(404, {{"code", "key_not_found"}});
-      if (action == "impact" && request.method == "GET") {
+      if (is(Action::kImpact)) {
         Json active = Json::array();
         for (const auto &record : store.LoadModelTrainingRuns(true)) {
           const auto run = Json::parse(record.payload_json);
@@ -651,20 +683,19 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
         }
         return Reply(200, {{"active_runs", active}});
       }
-      if (action == "audit" && request.method == "GET")
+      if (is(Action::kAudit))
         return Reply(200, {{"items", keys.AuditList(id)}});
-      if (action.empty() && request.method == "GET")
+      if (is(Action::kRead))
         return Reply(200, {{"key", key}});
       // An administrator may revoke another user's key, but cannot obtain its
       // secret or broaden it.
-      if (key.at("owner_user_id") != owner && action != "revoke")
+      if (key.at("owner_user_id") != owner && *path != Action::kRevoke)
         return Reply(403, {{"code", "key_owner_required"}});
-      if (action == "rotate" && request.method == "POST")
+      if (is(Action::kRotate))
         return Reply(200, keys.Rotate(id));
-      if ((action.empty() && request.method == "PATCH") ||
-          (action == "revoke" && request.method == "POST")) {
+      if (is(Action::kUpdate) || is(Action::kRevoke)) {
         auto input = Body(request);
-        if (action == "revoke") {
+        if (*action == Action::kRevoke) {
           input = {{"revision", key.at("revision")},
                    {"revoked", true},
                    {"enabled", false}};

@@ -1836,18 +1836,15 @@ InteractionStreamRequestResolver::InteractionStreamRequestResolver(
 
 InteractionStreamResolutionResult InteractionStreamRequestResolver::Resolve(
     const std::string& db_path,
-    const std::string& request_method,
-    const std::string& request_path,
+    const std::string& plane_name,
     const std::string& request_body,
     const std::string& request_id) const {
   const InteractionContractResponder responder;
-  const InteractionRequestContractSupport request_contract_support;
   const auto build_standalone_error =
       [&](int status_code,
           const std::string& code,
           const std::string& message,
           bool retryable,
-          const std::optional<std::string>& plane_name = std::nullopt,
           const std::optional<std::string>& reason = std::nullopt,
           const std::optional<std::string>& served_model_name = std::nullopt,
           const std::optional<std::string>& active_model_id = std::nullopt,
@@ -1869,24 +1866,6 @@ InteractionStreamResolutionResult InteractionStreamRequestResolver::Resolve(
             std::nullopt,
         };
       };
-  if (request_method != "POST") {
-    return build_standalone_error(
-        405,
-        "method_not_allowed",
-        "interaction stream endpoint accepts POST only",
-        false);
-  }
-  const auto plane_name =
-      request_contract_support.ParseInteractionStreamPlaneName(
-          request_method, request_path);
-  if (!plane_name.has_value()) {
-    return build_standalone_error(
-        404,
-        "plane_not_found",
-        "plane not found for interaction stream path",
-        false);
-  }
-
   PlaneInteractionResolution resolution;
   InteractionRequestContext request_context;
   try {
@@ -1906,7 +1885,7 @@ InteractionStreamResolutionResult InteractionStreamRequestResolver::Resolve(
               std::nullopt,
           };
         };
-    resolution = resolve_plane_interaction_(db_path, *plane_name);
+    resolution = resolve_plane_interaction_(db_path, plane_name);
     // A multi-model plane serves the request with the model of the requested
     // profile, or with the model that the request names.
     if (const auto member_plane = naim::ResolveModelMemberPlane(
@@ -1959,20 +1938,20 @@ InteractionStreamResolutionResult InteractionStreamRequestResolver::Resolve(
     }
   } catch (const nlohmann::json::exception& error) {
     return build_standalone_error(
-        400, "malformed_request", error.what(), false, plane_name);
+        400, "malformed_request", error.what(), false);
   } catch (const ControllerTransportError &error) {
     return build_standalone_error(503, "plane_transport_unavailable",
-                                  error.what(), true, plane_name);
+                                  error.what(), true);
   } catch (const std::exception &error) {
     return build_standalone_error(
-        404, "plane_not_found", error.what(), false, plane_name);
+        404, "plane_not_found", error.what(), false);
   }
 
   const auto policy = InteractionCompletionPolicySupport{}.ResolvePolicy(
       resolution.desired_state, request_context.payload);
   return InteractionStreamResolutionResult{
       std::nullopt,
-      InteractionStreamSetup{*plane_name, std::move(resolution),
+      InteractionStreamSetup{plane_name, std::move(resolution),
                              std::move(request_context), policy},
   };
 }

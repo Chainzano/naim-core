@@ -54,6 +54,22 @@ inline bool IsSessionOnlyPath(std::string_view path) {
   return false;
 }
 
+// The changes that a training operator can make without the administrator role.
+inline bool IsTrainingOperatorPath(std::string_view path) {
+  if (!path.starts_with("/api/v1/training/")) {
+    return false;
+  }
+  for (const std::string_view prefix :
+       {"/api/v1/training/executors", "/api/v1/training/peers",
+        "/api/v1/training/controller-links", "/api/v1/training/runtime",
+        "/api/v1/training/credentials"}) {
+    if (path.starts_with(prefix)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 inline std::optional<std::string>
 RequiredControllerServiceScope(std::string_view method, std::string_view path) {
   if (IsSessionOnlyPath(path)) {

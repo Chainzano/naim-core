@@ -1,6 +1,5 @@
 #include "naim/api/interaction/interaction_http_service.h"
 #include "naim/control/interaction/interaction_completion_policy_support.h"
-#include "naim/control/interaction/interaction_dispatch_policy.h"
 #include "naim/control/interaction/interaction_knowledge_context.h"
 #include "naim/control/interaction/interaction_public_response.h"
 #include "naim/control/interaction/interaction_request_payload_support.h"
@@ -520,7 +519,7 @@ void InteractionHttpService::StreamPlaneInteractionSse(
             return ResolveRequestContext(resolution, request_context);
           })
       .Prepare(
-      db_path, request, request_id, auth_support);
+      db_path, naim::controller::RoutedRequest(request), request_id, auth_support);
   if (setup_result.error_response.has_value()) {
     support_.SendHttpResponse(client_fd, *setup_result.error_response);
     support_.ShutdownAndCloseSocket(client_fd);

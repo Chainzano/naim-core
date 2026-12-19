@@ -454,12 +454,14 @@ void TestRoutes() {
         Expect(plane == "tools-plane", "the route names the plane");
         return PlaneTools::Prepare(world.resolution, context, world.backends, error);
       });
+  const std::string interaction = "/api/v1/planes/tools-plane/interaction/";
   const auto post = [&](const std::string& route, const json& body,
                         const std::string& method = "POST") {
     HttpRequest request;
     request.method = method;
     request.body = body.is_null() ? "" : body.dump();
-    const auto response = service.Handle("tools-plane", route, request, "user", std::nullopt);
+    request.path = interaction + route;
+    const auto response = service.Handle(RoutedRequest(request), "user", std::nullopt);
     Expect(response.has_value(), "the route is a skill call route");
     return std::make_pair(response->status_code, json::parse(response->body, nullptr, false));
   };
@@ -484,11 +486,9 @@ void TestRoutes() {
   const auto arguments = Arguments(call);
   HttpRequest package;
   package.method = "GET";
-  const auto blob = service.Handle(
-      "tools-plane",
-      "skill-calls/" + arguments.at("skillCallId").get<std::string>() + "/packages/" +
-          arguments.at("packageSha256").get<std::string>(),
-      package, "user", std::nullopt);
+  package.path = interaction + "skill-calls/" + arguments.at("skillCallId").get<std::string>() +
+                 "/packages/" + arguments.at("packageSha256").get<std::string>();
+  const auto blob = service.Handle(RoutedRequest(package), "user", std::nullopt);
   Expect(blob && blob->status_code == 200 &&
              arguments.at("packageSha256") == naim::ComputeSha256Hex(blob->body),
          "the package route answers through the HTTP service");
@@ -511,7 +511,8 @@ void TestRoutes() {
                      .first == 404,
          "the routes refuse wrong requests");
   HttpRequest other;
-  Expect(!service.Handle("tools-plane", "chat/completions", other, "user", std::nullopt),
+  other.path = interaction + "chat/completions";
+  Expect(!service.Handle(RoutedRequest(other), "user", std::nullopt),
          "other routes are not skill call routes");
   std::cout << "ok: skill-exec-routes" << '\n';
 }

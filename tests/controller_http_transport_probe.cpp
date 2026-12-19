@@ -1,5 +1,5 @@
 #include "naim/api/http/controller_http_server.h"
-#include "naim/control/interaction/interaction_dispatch_policy.h"
+#include "naim/api/http/route_actions.h"
 #include "naim/control/interaction/interaction_dispatch_registry.h"
 #include "naim/control/skills/plane_skills_target_resolver.h"
 #include "naim/control/voice/plane_voice_service.h"
@@ -38,9 +38,6 @@ int DispatchServer(int port) {
   if (!state->queue)
     throw std::runtime_error("Configure the isolated dispatch fixture");
   ControllerHttpServer::Deps deps;
-  deps.parse_interaction_stream_plane_name = [](const auto &, const auto &) {
-    return std::optional<std::string>{};
-  };
   deps.handle_request = [state](const HttpRequest &request) {
     auto &starts = state->starts;
     auto &completed = state->completed;
@@ -50,6 +47,7 @@ int DispatchServer(int port) {
     auto &released = state->released;
     const auto &queue = state->queue;
     Json result;
+    static const RouteActions<bool> completion{{"chat.complete", true}};
     if (request.path == "/status") {
       result = {{"starts", starts.load()},
                 {"completed", completed.load()},
@@ -62,10 +60,9 @@ int DispatchServer(int port) {
       }
       changed.notify_all();
       result = {{"released", true}};
-    } else if (const auto plane =
-                   InteractionDispatchJsonPlane(request.method, request.path)) {
+    } else if (const RoutedRequest routed(request); completion.Find(routed) != nullptr) {
       try {
-        const auto selected = InteractionDispatchRegistry::Instance().Find(*plane);
+        const auto selected = InteractionDispatchRegistry::Instance().Find(routed.Argument("id"));
         const auto permit =
             selected ? selected->Acquire(
                            InteractionRequestClass::Background,

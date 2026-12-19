@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 
+#include "naim/api/http/routed_request.h"
 #include "naim/control/interaction/interaction_types.h"
 #include "naim/control/skills/plane_tools_service.h"
 #include "naim/http/controller_http_transport.h"
@@ -32,13 +33,13 @@ class PlaneSkillCallHttpService final {
 
   explicit PlaneSkillCallHttpService(PrepareFn prepare);
 
-  // `route` is the path after "/interaction/". Returns nullopt when the
-  // route is not a skill call route.
-  std::optional<HttpResponse> Handle(const std::string& plane_name, const std::string& route,
-                                     const HttpRequest& request, const std::string& owner_kind,
+  // Returns nullopt when the path is not a skill call route.
+  std::optional<HttpResponse> Handle(const RoutedRequest& request, const std::string& owner_kind,
                                      std::optional<int> owner_user_id) const;
 
  private:
+  enum class Kind { kPackage, kCtx, kRun };
+
   PrepareFn prepare_;
 };
 

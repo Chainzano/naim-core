@@ -85,7 +85,7 @@ int route_lists_tests() {
     lists += CheckFile(file, text, &names);
   }
   // A smaller number is right only when a group was removed.
-  if (lists < 57 || names < 373) {
+  if (lists < 66 || names < 428) {
     throw std::runtime_error("the route lists were not found: " + std::to_string(lists) + ", " +
                              std::to_string(names));
   }
