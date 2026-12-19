@@ -133,7 +133,9 @@ std::vector<Operation> ModelOperations::List() {
                    .help = "Model path from models.list."},
                   {.name = "quantization",
                    .type = "string",
-                   .help = "GGUF type such as Q8_0 or Q4_K_M, or vllm_fp8_scales."},
+                   .help = "GGUF type such as Q8_0 or Q4_K_M, or vllm_fp8_scales. Default: "
+                           "Q8_0.",
+                   .required = false},
                   {.name = "target_node_name",
                    .type = "string",
                    .help = "Worker node for the job.",

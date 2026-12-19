@@ -264,24 +264,6 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
         body.erase("owner_user_id");
         native.body = body.dump();
       }
-      Json deleting_model;
-      if (name == "models.delete") {
-        HttpRequest list;
-        list.path = "/api/v1/model-library";
-        list.mcp_identity = native.mcp_identity;
-        const auto response = dispatch(list);
-        if (response.status_code != 200)
-          return response;
-        const auto models = Json::parse(response.body).at("items");
-        const auto id = args.at("body").at("model_id");
-        const auto model =
-            std::find_if(models.begin(), models.end(),
-                         [&](const Json &item) { return item.at("id") == id; });
-        if (model == models.end())
-          throw std::out_of_range("Model not found.");
-        deleting_model = *model;
-        native.body = Json{{"path", model->at("path")}}.dump();
-      }
       const std::string request_id =
           manage ? input.at("request_id").get<std::string>() : std::string{};
       if (manage && (request_id.empty() || request_id.size() > 128))
@@ -358,31 +340,12 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
         }
       } pending{keys, key.at("id").get<std::string>(), request_id, manage};
       auto response = [&]() {
-        TrainingArtifactCleanup cleanup(store);
         if (name == "models.deletion.status") {
+          TrainingArtifactCleanup cleanup(store);
           const auto &body = args.at("body");
           return Reply(
               200, cleanup.ReadOwned(body.at("plan_id"), body.at("run_id"),
                                      key.at("owner_user_id"), key.at("id")));
-        }
-        if (name == "models.delete" &&
-            deleting_model.contains("source_run_id") &&
-            !deleting_model.value("sha256", std::string{}).empty()) {
-          const auto run =
-              store.LoadModelTrainingRun(deleting_model.at("source_run_id"));
-          if (!run)
-            throw std::out_of_range("The source training run is unavailable.");
-          const auto plan = cleanup.Plan(Json::parse(run->payload_json), "",
-                                         key.at("owner_user_id"), key.at("id"),
-                                         true, "", deleting_model.at("sha256"));
-          if (plan.at("plan").at("targets").empty())
-            return Reply(409,
-                         {{"code", "model_has_protected_or_unreleased_copies"},
-                          {"preview", plan}});
-          auto result = cleanup.Enqueue(plan.at("plan").at("id"),
-                                        key.at("owner_user_id"), key.at("id"));
-          result["run_id"] = run->id;
-          return Reply(202, result);
         }
         return dispatch(native);
       }();

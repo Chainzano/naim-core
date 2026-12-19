@@ -89,6 +89,10 @@ void TestInputSchema() {
   Expect(fields.at("revision").at("minimum") == 0, "a model can have revision 0");
   Expect(fields.at("metadata").at("additionalProperties") == false,
          "the metadata must refuse unknown fields");
+  const auto quantize = OperationInputSchema::Of(*OperationRegistry::Find("models.quantize"));
+  Expect(quantize.at("properties").at("body").at("required") ==
+             nlohmann::json::array({"source_path"}),
+         "the server has a default quantization");
 }
 
 }  // namespace

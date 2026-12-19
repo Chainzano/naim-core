@@ -10,6 +10,7 @@
 #include "naim/control/auth/auth_support_service.h"
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/infra/service_outcome_code.h"
+#include "naim/control/model/model_entry_deletion.h"
 #include "naim/control/training/training_artifact_cleanup.h"
 #include "naim/http/http_message_support.h"
 
@@ -24,15 +25,6 @@ HttpResponse ModelLibraryHttpService::BuildResultResponse(
     const naim::controller::ServiceResult& result) const {
   return support_.build_json_response(
       naim::controller::ServiceOutcomeCode::Of(result.outcome), result.payload, {});
-}
-
-std::string ModelLibraryHttpService::EntryPath(const HttpRequest& request) {
-  const json body = HttpMessageSupport::ParseJsonBody(request);
-  if (body.contains("path") && body.at("path").is_string()) {
-    return body.at("path").get<std::string>();
-  }
-  return HttpMessageSupport::FindQueryString(request, "path")
-      .value_or(std::string{});
 }
 
 std::optional<std::string> ModelLibraryHttpService::JobId(const HttpRequest& request) {
@@ -106,8 +98,32 @@ HttpResponse ModelLibraryHttpService::Update(const std::string& db_path,
 
 HttpResponse ModelLibraryHttpService::Delete(const std::string& db_path,
                                              const HttpRequest& request) const {
+  const json body = HttpMessageSupport::ParseJsonBody(request);
+  std::string model_id;
+  if (HttpMessageSupport::FindQueryString(request, "model_id")) {
+    return support_.build_json_response(
+        400, json{{"status", "bad_request"}, {"message", "model_id must be in the body"}}, {});
+  }
+  if (body.contains("model_id")) {
+    // An empty id must not become a deletion by path: that one has no checks
+    // for a saved training model.
+    if (body.at("model_id").is_string()) {
+      model_id = body.at("model_id").get<std::string>();
+    }
+    if (model_id.empty() || (body.contains("path") && !body.at("path").is_string())) {
+      return support_.build_json_response(
+          400,
+          json{{"status", "bad_request"},
+               {"message", "model_id must be a string with text, and path must be a string"}},
+          {});
+    }
+  }
+  const auto path = body.contains("path") && body.at("path").is_string()
+                        ? body.at("path").get<std::string>()
+                        : HttpMessageSupport::FindQueryString(request, "path").value_or("");
   return BuildResultResponse(
-      support_.model_library_service().DeleteEntryByPath(db_path, EntryPath(request)));
+      naim::controller::ModelEntryDeletion(support_.model_library_service(), db_path)
+          .Delete(naim::controller::AuthRequestCredentials::From(request), model_id, path));
 }
 
 HttpResponse ModelLibraryHttpService::DeletionStatus(const std::string& db_path,
