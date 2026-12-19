@@ -1,3 +1,4 @@
+#include "naim/control/plane/plane_state_lock.h"
 #include "naim/control/skills/skills_factory_service.h"
 
 #include <algorithm>
@@ -468,31 +469,45 @@ json SkillsFactoryService::UpdateSkill(const std::string& db_path, const std::st
 
 json SkillsFactoryService::DeleteSkill(const std::string& db_path, const std::string& skill_id,
                                        const std::string& fallback_artifacts_root) const {
-  std::lock_guard write_lock(SkillsFactoryWriteMutex());
   naim::ControllerStore store(db_path);
   store.Initialize();
-  RequireSkill(store, skill_id);
-  for (const auto& version : store.LoadAllSkillVersions()) {
-    if (version.skill_id != skill_id && version.extends &&
-        version.extends->skill_id == skill_id) {
-      throw Conflict("skill '" + version.skill_id + "' extends skill '" + skill_id +
-                     "'; delete or change it first");
+  const auto require_not_extended = [&] {
+    RequireSkill(store, skill_id);
+    for (const auto& version : store.LoadAllSkillVersions()) {
+      if (version.skill_id != skill_id && version.extends &&
+          version.extends->skill_id == skill_id) {
+        throw Conflict("skill '" + version.skill_id + "' extends skill '" + skill_id +
+                       "'; delete or change it first");
+      }
     }
-  }
-  for (const auto& desired_state : store.LoadDesiredStates()) {
-    if (!desired_state.skills.has_value()) continue;
-    const auto& ids = desired_state.skills->factory_skill_ids;
+  };
+  require_not_extended();
+  // A save of a plane takes the lock of the plane and then SkillsFactoryWriteMutex.
+  // Do not hold the mutex here: the opposite order can stop both threads.
+  for (const auto& listed : store.LoadDesiredStates()) {
+    const PlaneStateLock lock(db_path, listed.plane_name);
+    auto next_state = store.LoadDesiredState(listed.plane_name);
+    if (!next_state.has_value() || !next_state->skills.has_value()) continue;
+    auto& ids = next_state->skills->factory_skill_ids;
     if (std::find(ids.begin(), ids.end(), skill_id) == ids.end()) continue;
-    auto next_state = desired_state;
-    next_state.skills->factory_skill_ids = RemoveSkillId(ids, skill_id);
+    ids = RemoveSkillId(ids, skill_id);
     const std::string artifacts_root =
-        resolve_artifacts_root_(db_path, desired_state.plane_name, fallback_artifacts_root);
+        resolve_artifacts_root_(db_path, listed.plane_name, fallback_artifacts_root);
     const auto result = plane_mutation_service_.ExecuteUpsertPlaneStateAction(
-        db_path, naim::SerializeDesiredStateJson(next_state), artifacts_root,
-        desired_state.plane_name, "skills-factory:detach");
+        db_path, naim::SerializeDesiredStateJson(*next_state), artifacts_root,
+        listed.plane_name, "skills-factory:detach");
     if (result.exit_code != 0) {
       throw std::runtime_error(result.output.empty() ? "failed to persist plane desired state"
                                                      : result.output);
+    }
+  }
+  std::lock_guard write_lock(SkillsFactoryWriteMutex());
+  require_not_extended();
+  for (const auto& state : store.LoadDesiredStates()) {
+    if (state.skills.has_value() &&
+        std::ranges::contains(state.skills->factory_skill_ids, skill_id)) {
+      throw Conflict("plane '" + state.plane_name + "' attached skill '" + skill_id +
+                     "' during the delete; delete it again");
     }
   }
   // The broker keeps a grant until its expiry: revoke the grants there

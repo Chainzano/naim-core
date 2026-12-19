@@ -4,6 +4,8 @@ namespace naim::operations {
 
 // The reasons why MCP does not offer an operation.
 struct McpExclusion final {
+  static constexpr const char* kConfirmation =
+      "The operation removes a confirmation step. It is not a tool of its own for MCP clients.";
   static constexpr const char* kCredentials =
       "The operation manages users, sessions or secrets. Only a person does this.";
   static constexpr const char* kForwarded =

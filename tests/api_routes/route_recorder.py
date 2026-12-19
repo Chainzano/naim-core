@@ -16,7 +16,7 @@ class RouteRecorder:
     )
 
     # Fields with a decision of the controller: the record has the value.
-    _DECISIONS = ("restart_required", "valid")
+    _DECISIONS = ("changed", "restart_required", "valid")
 
     def __init__(self, controller):
         self.controller = controller

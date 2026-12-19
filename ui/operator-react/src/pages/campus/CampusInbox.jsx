@@ -3,7 +3,7 @@ import { Link } from "react-router";
 import { fetchJson, planePath } from "../../app/api.js";
 import { planePagePath } from "../../app/routes.js";
 import { campusPagePath, inboxGroups } from "../../campus.js";
-import { allowListWithRule, buildRule, groupInbox, inboxPath, ruleMatches, ruleOptions } from "../../campusActions.js";
+import { buildRule, groupInbox, inboxPath, ruleMatches, ruleOptions } from "../../campusActions.js";
 
 const PLANES_PER_GROUP = 6;
 const ITEMS_PER_GROUP = 4;
@@ -200,13 +200,10 @@ export function CampusInbox({ planes, district = "", total, onSelect, onClose })
       // The rule goes into the policy of each plane first: the controller
       // signs a group of high-risk permits only under a rule of the policy.
       for (const name of new Set(items.map((item) => item.plane))) {
-        const plane = await fetchJson(planePath(name));
-        const allow = allowListWithRule(plane?.desired_state_v2?.office, rule);
-        if (allow) {
-          await fetchJson(planePath(name), {
-            method: "PATCH",
-            body: JSON.stringify({ patch: { office: { policies: { dangerous: { allow } } } } }),
-          });
+        try {
+          await fetchJson(`${planePath(name)}/office-policy/allow`, { method: "POST", body: JSON.stringify(rule) });
+        } catch (failure) {
+          throw new Error(`Nothing is signed. ${name} did not accept the rule: ${failure.message}`, { cause: failure });
         }
       }
       const result = await fetchJson(`${inboxPath()}/approvals`, {

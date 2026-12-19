@@ -357,6 +357,9 @@ void TestInboxActions() {
              !CampusInboxService::RuleMatches(rule, inbox.at(3)),
          "the rule match is wrong");
   Expect(CampusInboxService::PolicyHasRule(office_a, rule) &&
+             CampusInboxService::PolicyHasRule(
+                 office_a, {{"tool", "file_delete"},
+                            {"arguments", {{"path", json::array({"/etc", "/tmp/x"})}}}}) &&
              !CampusInboxService::PolicyHasRule(json::object(), rule),
          "the policy rule check is wrong");
 

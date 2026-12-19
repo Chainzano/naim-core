@@ -702,7 +702,7 @@ export function PlaneBuildingSection({ planeName, office, officeFailed, llmPlane
         </svg>
       </div>
       {blueprint && showOffice ? (
-        <WorkOrderPanel planeName={planeName} officeRoles={officeRoles} workOrder={workOrder} diff={diff} onClose={() => setBlueprint(false)} />
+        <WorkOrderPanel planeName={planeName} workOrder={workOrder} diff={diff} onClose={() => setBlueprint(false)} />
       ) : null}
       {showOffice ? (
         <p className="pb-legend">

@@ -180,6 +180,8 @@
 {"method":"POST","path":"/api/v1/planes/{id}/interaction/skill-runs","operations":["chat.skills.run"]},
 {"method":"GET","path":"/api/v1/planes/{id}/interaction/status","operations":["chat.status"]},
 {"method":"*","path":"/api/v1/planes/{id}/knowledge-vault/{path*}","operations":["knowledge.plane.forward"]},
+{"method":"POST","path":"/api/v1/planes/{id}/office-policy/allow","operations":["office.policy.allow.add"]},
+{"method":"PUT","path":"/api/v1/planes/{id}/office-workorder","operations":["office.workorder.update"]},
 {"method":"GET","path":"/api/v1/planes/{id}/office/stream","operations":["office.stream"]},
 {"method":"*","path":"/api/v1/planes/{id}/office/{path*}","operations":["office.forward"]},
 {"method":"POST","path":"/api/v1/planes/{id}/reflection","exempt":"runtime-callback.reflection"},

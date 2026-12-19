@@ -7,6 +7,7 @@
 
 #include "naim/api/http/routed_request.h"
 #include "naim/api/plane/plane_http_support.h"
+#include "naim/control/office/plane_office_settings_service.h"
 #include "naim/control/plane/plane_desired_state_request_parser.h"
 #include "naim/control/skills/plane_skill_catalog_service.h"
 #include "naim/http/controller_http_transport.h"
@@ -89,6 +90,20 @@ class PlaneHttpService {
       const std::string& db_path,
       const std::string& default_artifacts_root,
       const naim::controller::RoutedRequest& request) const;
+  HttpResponse AddOfficeAllowRule(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const naim::controller::RoutedRequest& request) const;
+  HttpResponse UpdateOfficeWorkOrder(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const naim::controller::RoutedRequest& request) const;
+  using OfficeChange = decltype(&naim::controller::PlaneOfficeSettingsService::AddAllowRule);
+  HttpResponse ChangeOffice(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const naim::controller::RoutedRequest& request,
+      OfficeChange change) const;
   HttpResponse HandleSkills(
       const std::string& db_path,
       const std::string& default_artifacts_root,

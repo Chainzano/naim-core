@@ -163,6 +163,7 @@
 .campus-order-desk .primary-button { border-color: var(--lamp-amber); background: var(--lamp-amber); color: #1a1200; }
 .campus-order-message { grid-column: 1 / -1; margin: 0; font-size: .85rem; }
 .campus-order-message.is-error { color: #ffb4ab; }
+.campus-inbox .campus-order-message.is-error { color: #b3261e; }
 
 /* Campus city (variant A): avenues of the site and the street of a district.
    The colors of the city are local; the plate and lamp colors are shared. */

@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  allowListWithRule,
   buildRule,
   groupInbox,
   inboxPath,
@@ -8,9 +7,8 @@ import {
   ruleOptions,
   waveSizes,
   workOrderBase,
-  workOrderChanged,
+  workOrderChanges,
   workOrderDiff,
-  workOrderPatch,
   workOrderProblems,
 } from "./campusActions.js";
 
@@ -58,11 +56,6 @@ describe("campus rules", () => {
     expect(ruleMatches(buildRule("file_delete", { force: ["true"] }), items[1])).toBe(true);
     expect(ruleMatches(rule, { ...items[0], approval_kind: "role" })).toBe(false);
   });
-  it("adds a rule to the policy only once", () => {
-    const rule = buildRule("file_delete", { path: ["/tmp/a"] });
-    expect(allowListWithRule({}, rule)).toEqual([rule]);
-    expect(allowListWithRule({ policies: { dangerous: { allow: [{ tool: "file_delete", arguments: { path: ["/tmp/a"] } }] } } }, rule)).toBeNull();
-  });
 });
 
 describe("rollout waves", () => {
@@ -87,23 +80,19 @@ describe("work order", () => {
   it("starts from the desired state and the approved roles of the office", () => {
     const base = workOrderBase(desired, officeRoles);
     expect(base).toEqual({ agents: { researcher: 0, operator: 2 }, maxAgents: 6, maxActiveWorkers: 4 });
-    expect(workOrderChanged(base, base)).toBe(false);
+    expect(workOrderChanges(base, base)).toEqual({});
   });
   it("finds the limits that the validator refuses", () => {
     expect(workOrderProblems({ agents: { a: 4, b: 3 }, maxAgents: 6, maxActiveWorkers: 7 })).toHaveLength(2);
     expect(workOrderProblems({ agents: { a: 4 }, maxAgents: 6, maxActiveWorkers: 4 })).toEqual([]);
   });
-  it("sends the whole role list with the new fixed agents", () => {
-    const order = { agents: { researcher: 3, operator: 0 }, maxAgents: 8, maxActiveWorkers: 4 };
-    expect(workOrderPatch(desired, officeRoles, order)).toEqual({
-      office: {
-        roles: [
-          { name: "operator", prompt: "Run actions.", tools: ["file_delete"] },
-          { name: "researcher", prompt: "Find facts.", tools: ["search"], agents: 3 },
-        ],
-        limits: { max_agents: 8, max_active_workers: 4 },
-      },
-    });
+  it("sends only the changed fields", () => {
+    const base = workOrderBase(desired, officeRoles);
+    expect(workOrderChanges(base, { ...base, agents: { researcher: 3, operator: 0 } }))
+      .toEqual({ agents: { researcher: 3, operator: 0 } });
+    expect(workOrderChanges(base, { ...base, agents: { researcher: 1, operator: 2 }, maxAgents: 8 }))
+      .toEqual({ agents: { researcher: 1 }, max_agents: 8 });
+    expect(workOrderChanges(base, { ...base, maxActiveWorkers: 2 })).toEqual({ max_active_workers: 2 });
   });
   it("shows new agents and agents that leave", () => {
     const agents = [{ role: "operator" }, { role: "operator" }, { role: "operator" }];

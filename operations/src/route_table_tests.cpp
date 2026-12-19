@@ -99,6 +99,13 @@ void TestForwardedPrefix() {
               {{"id", "a"}, {"path", "/x%2Fy%20z/"}});
   ExpectRoute("GET", "/api/v1/planes/a/office/stream", "/api/v1/planes/{id}/office/stream",
               {{"id", "a"}});
+  // The changes of the desired office are not below the prefix of the office.
+  ExpectRoute("POST", "/api/v1/planes/a/office-policy/allow",
+              "/api/v1/planes/{id}/office-policy/allow", {{"id", "a"}});
+  ExpectRoute("PUT", "/api/v1/planes/a/office-workorder", "/api/v1/planes/{id}/office-workorder",
+              {{"id", "a"}});
+  ExpectRoute("POST", "/api/v1/planes/a/office/policy/allow", office,
+              {{"id", "a"}, {"path", "/policy/allow"}});
   // The exact path does not have the method, so the office gets the request.
   ExpectRoute("POST", "/api/v1/planes/a/office/stream", office,
               {{"id", "a"}, {"path", "/stream"}});

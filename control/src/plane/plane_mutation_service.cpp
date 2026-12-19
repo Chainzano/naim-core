@@ -4,6 +4,7 @@
 #include <set>
 #include <vector>
 
+#include "naim/control/plane/plane_state_lock.h"
 #include "naim/control/skills/plane_skills_target_resolver.h"
 #include "naim/state/desired_state_v2_model_members.h"
 #include "naim/state/desired_state_v2_renderer.h"
@@ -70,11 +71,13 @@ ControllerActionResult PlaneMutationService::ExecuteUpsertPlaneStateAction(
     const std::string& artifacts_root,
     const std::optional<std::string>& expected_plane_name,
     const std::string& source_label) const {
+  const auto update = ReadPlaneState(desired_state_json, expected_plane_name, source_label);
+  // Wait before the action starts: an action captures std::cout of the process.
+  const PlaneStateLock lock(db_path, update.state.plane_name);
   return RunControllerActionResult(
       "upsert-plane-state",
       [&]() {
-        const auto [desired_state, desired_state_v2] =
-            ReadPlaneState(desired_state_json, expected_plane_name, source_label);
+        const auto& [desired_state, desired_state_v2] = update;
         const int result = deps_.apply_desired_state(
             db_path,
             desired_state,

@@ -2,10 +2,12 @@
 #include <filesystem>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -64,11 +66,20 @@ naim::DesiredState BuildDesiredState(const std::string& plane_name,
   return naim::DesiredStateV2Renderer::Render(value);
 }
 
+// A plane was saved by a caller that held the mutex of the skills factory.
+bool factory_was_locked = false;
+
 naim::controller::PlaneMutationService MakeMutationService() {
   naim::controller::PlaneMutationService::Deps deps;
   deps.apply_desired_state = [](const std::string& db_path,
                                 const naim::DesiredState& desired_state, const std::string&,
                                 const std::string&) {
+    // The controller writes the built-in skills in this step. A caller that holds
+    // the mutex of the factory can stop a save that waits for it with its plane lock.
+    std::thread([] {
+      const std::unique_lock lock(naim::controller::SkillsFactoryWriteMutex(), std::try_to_lock);
+      factory_was_locked = factory_was_locked || !lock.owns_lock();
+    }).join();
     naim::ControllerStore store(db_path);
     store.Initialize();
     store.ReplaceDesiredState(desired_state);
@@ -658,6 +669,7 @@ void TestPlaneDetachAndGroups() {
   Expect(store.LoadSkillsFactorySkill("skill-alpha")->group_path.empty(),
          "group delete clears the skill group");
   service.DeleteSkill(fixture.db_path, "skill-alpha", fixture.root.string());
+  Expect(!factory_was_locked, "the delete of a skill saves a plane with the factory locked");
   const auto state = store.LoadDesiredState("factory-plane");
   Expect(state && state->skills && state->skills->factory_skill_ids.empty(),
          "deletion detaches the skill from planes");

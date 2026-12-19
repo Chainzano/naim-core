@@ -59,17 +59,14 @@ async function installBulk(page, testInfo, calls, options = {}) {
     }
     return json(campus);
   });
-  await page.route(/\/api\/v1\/planes\/[^/]+$/, (route) => {
+  await page.route(/\/api\/v1\/planes\/[^/]+\/office-policy\/allow$/, (route) => {
     const request = route.request();
-    const name = decodeURIComponent(new URL(request.url()).pathname.split("/").pop());
-    if (request.method() === "PATCH") {
-      calls.push([`PATCH ${name}`, request.postDataJSON()]);
-      return route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
-    }
-    return route.fulfill({
-      status: 200, contentType: "application/json",
-      body: JSON.stringify({ name, desired_state_v2: { office: { policies: { dangerous: { allow: name.endsWith("-1") ? [{ tool: "file_delete", arguments: { path: ["/srv/exports"] } }] : [] } } } } }),
-    });
+    const name = decodeURIComponent(new URL(request.url()).pathname.split("/").at(-3));
+    calls.push([`${request.method()} rule ${name}`, request.postDataJSON()]);
+    const json = (payload, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(payload) });
+    return options.refuseRule
+      ? json({ status: "bad_request", message: "office policies.dangerous.allow entry must name a tool with effect dangerous" }, 400)
+      : json({ status: "ok", changed: true, restart_required: true });
   });
 }
 
@@ -110,11 +107,11 @@ test("the inbox groups permits and questions and signs them in groups", async ({
   await form.getByRole("button", { name: `Save the rule and sign ${covered.length}` }).click();
   await expect(inbox.getByRole("status")).toContainText("the offices use it after the next restart");
   const rule = { tool: "file_delete", arguments: { path: ["/srv/exports", "/var/cache/models"] } };
-  const patches = calls.filter(([path]) => path.startsWith("PATCH "));
+  const saved = calls.filter(([path]) => path.startsWith("POST rule "));
   const planes = [...new Set(covered.map((item) => item.plane))];
-  // The rule is new on each plane: each plane gets one PATCH.
-  expect(patches.map(([path]) => path.slice("PATCH ".length)).sort()).toEqual([...planes].sort());
-  expect(patches[0][1]).toEqual({ patch: { office: { policies: { dangerous: { allow: expect.arrayContaining([rule]) } } } } });
+  // Each plane gets the rule one time.
+  expect(saved.map(([path]) => path.slice("POST rule ".length)).sort()).toEqual([...planes].sort());
+  for (const [, body] of saved) expect(body).toEqual(rule);
   expect(calls.at(-1)).toEqual(["/api/v1/campus/inbox/approvals", { decision: "approve", items: covered.map(({ plane, id }) => ({ plane, id })), rule }]);
 
   // One answer for a group of questions.
@@ -138,6 +135,20 @@ test("a refused group signature shows the refused items", async ({ page }, testI
   await restart.getByRole("button", { name: /^Sign \d+$/ }).click();
   await expect(page.locator(".campus-inbox").getByRole("alert").last()).toContainText("rule_not_in_policy");
   await shot(page, testInfo, "bulk-refused", ".campus-inbox");
+});
+
+test("a refused rule shows its reason and signs nothing", async ({ page }, testInfo) => {
+  const calls = [];
+  await installBulk(page, testInfo, calls, { refuseRule: true });
+  await page.goto("/campus/districts/DemoApp%20AI?panel=inbox");
+  const remove = page.getByRole("region", { name: /^file_delete: / });
+  await remove.getByRole("button", { name: "Sign with a rule…" }).click();
+  await remove.getByRole("button", { name: /^Save the rule and sign/ }).click();
+  const alert = page.locator(".campus-inbox").getByRole("alert").last();
+  await expect(alert).toHaveText(/^Nothing is signed\. demoapp-ai-\S+ did not accept the rule: .* must name a tool with effect dangerous$/);
+  expect(await seriousViolations(page)).toEqual([]);
+  expect(calls.map(([path]) => path.split(" ")[0])).toEqual(["POST"]);
+  await shot(page, testInfo, "bulk-rule-refused", ".campus-inbox");
 });
 
 test("the order desk sends a goal to a district in waves and controls the rollout", async ({ page }, testInfo) => {

@@ -70,7 +70,7 @@ void TestMcpOperations() {
   // the module that permits it. Then change this number.
   Expect(std::ranges::count_if(OperationRegistry::All(), [](const auto& operation) {
            return operation.mcp_exclusion.empty();
-         }) == 82,
+         }) == 83,
          "the number of MCP operations is not the reviewed number");
 }
 
