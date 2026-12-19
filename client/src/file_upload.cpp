@@ -8,6 +8,7 @@
 #include <thread>
 #include <utility>
 
+#include "naim/client/client_request_error.h"
 #include "naim/client/client_transport_error.h"
 #include "naim/client/upload_error.h"
 
@@ -66,10 +67,10 @@ void FileUpload::OpenFile() {
     file_.open(request_.file, std::ios::binary);
   }
   if (!file_.is_open()) {
-    throw UploadError("Cannot read the file.");
+    throw ClientRequestError("Cannot read the file.");
   }
   if (file_size_ == 0) {
-    throw UploadError("The file is empty.");
+    throw ClientRequestError("The file is empty.");
   }
 }
 

@@ -114,7 +114,7 @@ class Controller final {
   std::string Refused(const fs::path& file, Progress& progress, const std::string& id = {}) const {
     try {
       Upload(file, progress, id);
-    } catch (const UploadError& error) {
+    } catch (const std::exception& error) {
       return error.what();
     }
     throw std::runtime_error("file_upload_tests: a wrong upload is complete");
