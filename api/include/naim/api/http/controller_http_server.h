@@ -11,6 +11,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/api/http/routed_request.h"
 #include "naim/core/platform_compat.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
@@ -27,8 +28,6 @@ class ControllerHttpServer {
       SocketHandle,
       const std::string&,
       const HttpRequest&)>;
-  using ParseInteractionStreamPlaneNameFn = std::function<
-      std::optional<std::string>(const std::string&, const std::string&)>;
   using BuildEventPayloadItemFn = std::function<nlohmann::json(
       const naim::EventRecord&)>;
 
@@ -41,7 +40,6 @@ class ControllerHttpServer {
   struct Deps {
     RequestHandlerFn handle_request;
     StreamInteractionSseFn stream_plane_interaction_sse;
-    ParseInteractionStreamPlaneNameFn parse_interaction_stream_plane_name;
     BuildEventPayloadItemFn build_event_payload_item;
     PullConnectorSocket pull_connector_socket;
     AuthorizeStreamFn authorize_stream;
@@ -67,7 +65,12 @@ class ControllerHttpServer {
 
   int Serve(const Config& config);
 
+  // true: the model work of the request stops when the client disconnects.
+  static bool StopsWithClient(const RoutedRequest& request);
+
  private:
+  enum class Stream { kTelemetry, kEvents, kLive, kInteraction };
+
   struct SharedState {
     std::atomic<bool> stop_requested{false};
     std::atomic<std::size_t> active_connections{0};

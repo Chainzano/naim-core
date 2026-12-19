@@ -1,6 +1,7 @@
+#include "naim/api/http/controller_http_server.h"
 #include "naim/api/interaction/managed_operations_http_service.h"
 #include "naim/control/interaction/interaction_dispatch_identity.h"
-#include "naim/control/interaction/interaction_dispatch_policy.h"
+#include "naim/control/interaction/interaction_dispatch_queue.h"
 #include <atomic>
 #include <future>
 #include <iostream>
@@ -167,18 +168,22 @@ void IdentityAndPolicy() {
     Expect(!ManagedOperationsHttpService::IsInvocation(RoutedRequest(managed)),
            "Managed cancellation admitted an invalid or unrelated route");
   }
-  Expect(InteractionDispatchJsonPlane(
-             "POST", "/api/v1/planes/synthetic/interaction/chat/completions") ==
-             "synthetic",
+  HttpRequest chat;
+  chat.method = "POST";
+  chat.headers["x-naim-managed-inference"] = "required";
+  chat.path = "/api/v1/planes/synthetic/interaction/chat/completions";
+  Expect(ControllerHttpServer::StopsWithClient(RoutedRequest(chat)),
          "The JSON model route lost its cancellation scope");
-  for (const auto *path :
-       {"/api/v1/planes/synthetic/interaction/chat/completions/prepare",
-        "/api/v1/planes/synthetic/interaction/chat/completions/stream",
-        "/api/v1/planes/synthetic/other/interaction/chat/completions"})
-    Expect(!InteractionDispatchJsonPlane("POST", path),
+  for (const auto* path : {"/api/v1/planes/synthetic/interaction/chat/completions/prepare",
+                           "/api/v1/planes/synthetic/interaction/chat/completions/stream",
+                           "/api/v1/planes/synthetic/apps/a/interaction/chat/completions"}) {
+    chat.path = path;
+    Expect(!ControllerHttpServer::StopsWithClient(RoutedRequest(chat)),
            "Cancellation changed an unrelated route");
-  Expect(!InteractionDispatchJsonPlane(
-             "GET", "/api/v1/planes/synthetic/interaction/chat/completions"),
+  }
+  chat.method = "GET";
+  chat.path = "/api/v1/planes/synthetic/interaction/chat/completions";
+  Expect(!ControllerHttpServer::StopsWithClient(RoutedRequest(chat)),
          "A read-only route selected model dispatch");
   InteractionRequestContext user;
   user.owner_kind = "user";

@@ -252,8 +252,7 @@ class InteractionStreamRequestResolver {
 
   InteractionStreamResolutionResult Resolve(
       const std::string& db_path,
-      const std::string& request_method,
-      const std::string& request_path,
+      const std::string& plane_name,
       const std::string& request_body,
       const std::string& request_id) const;
 

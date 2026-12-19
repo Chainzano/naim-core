@@ -11,9 +11,9 @@
 #include <thread>
 #include <utility>
 
+#include "naim/api/http/route_actions.h"
 #include "naim/api/interaction/managed_operations_http_service.h"
 #include "naim/api/office/plane_office_stream_request.h"
-#include "naim/control/interaction/interaction_dispatch_policy.h"
 #include "naim/control/interaction/interaction_dispatch_registry.h"
 #include "naim/control/office/plane_office_stream.h"
 #include "naim/control/telemetry/telemetry_live_store.h"
@@ -155,6 +155,15 @@ TelemetryStreamRequest ParseTelemetryStreamRequest(const HttpRequest& request) {
 }  // namespace
 
 ControllerHttpServer::ControllerHttpServer(Deps deps) : deps_(std::move(deps)) {}
+
+bool ControllerHttpServer::StopsWithClient(const RoutedRequest& request) {
+  static const RouteActions<bool> completion{{"chat.complete", true}};
+  if (completion.Find(request) != nullptr) {
+    return InteractionDispatchRegistry::Instance().Find(request.Argument("id")) != nullptr ||
+           request.http().headers.contains("x-naim-managed-inference");
+  }
+  return ManagedOperationsHttpService::IsInvocation(request);
+}
 
 void ControllerHttpServer::InstallSignalHandlers(
     std::atomic<bool>* stop_requested) {
@@ -739,10 +748,15 @@ int ControllerHttpServer::Serve(const Config& config) {
       HttpRequest request = ControllerHttpServerSupport::ParseHttpRequest(request_data);
       request.remote_address = remote_address;
       request.listener_host = listener_host;
-      if (request.method == "GET" &&
-          (request.path == "/api/v1/telemetry/stream" ||
-           request.path == "/api/v1/events/stream" ||
-           request.path == "/api/v1/live/stream")) {
+      static const RouteActions<Stream> streams{
+          {"system.telemetry.stream", Stream::kTelemetry},
+          {"events.stream", Stream::kEvents},
+          {"system.live.stream", Stream::kLive},
+          {"chat.stream", Stream::kInteraction}};
+      const RoutedRequest routed(request);
+      const auto* stream = streams.Find(routed);
+      const auto opens = [stream](Stream kind) { return stream != nullptr && *stream == kind; };
+      if (opens(Stream::kTelemetry) || opens(Stream::kEvents) || opens(Stream::kLive)) {
         if (!deps.authorize_stream) {
           SendJsonErrorAndClose(client_fd, 404, "not found");
           return;
@@ -753,36 +767,32 @@ int ControllerHttpServer::Serve(const Config& config) {
           return;
         }
       }
-      if (request.method == "GET" && request.path == "/api/v1/telemetry/stream") {
+      if (opens(Stream::kTelemetry)) {
         StreamTelemetrySse(client_fd, request, state);
         return;
       }
-      if (request.method == "GET" && request.path == "/api/v1/events/stream") {
+      if (opens(Stream::kEvents)) {
         StreamEventsSse(
             client_fd, db_path, request, deps.build_event_payload_item, state);
         return;
       }
-      if (request.method == "GET" && request.path == "/api/v1/live/stream") {
+      if (opens(Stream::kLive)) {
         StreamLiveSse(
             client_fd, db_path, request, deps.build_event_payload_item, state);
         return;
       }
       if (deps.stream_plane_office_sse &&
-          PlaneOfficeStreamRequest::PlaneName(request).has_value()) {
+          PlaneOfficeStreamRequest::PlaneName(routed).has_value()) {
         deps.stream_plane_office_sse(client_fd, db_path, request);
         return;
       }
-      if (deps.parse_interaction_stream_plane_name(request.method, request.path)
-              .has_value()) {
+      if (deps.stream_plane_interaction_sse && opens(Stream::kInteraction)) {
         deps.stream_plane_interaction_sse(client_fd, db_path, request);
         return;
       }
       try {
         std::optional<ScopedInteractionClientCancellation> cancellation;
-        if (const auto plane = InteractionDispatchJsonPlane(request.method, request.path);
-            (plane && (InteractionDispatchRegistry::Instance().Find(*plane) ||
-                       request.headers.contains("x-naim-managed-inference"))) ||
-            ManagedOperationsHttpService::IsInvocation(RoutedRequest(request)))
+        if (StopsWithClient(routed))
           cancellation.emplace(client_fd);
         const HttpResponse response = deps.handle_request(request);
         if (response.status_code >= 500)

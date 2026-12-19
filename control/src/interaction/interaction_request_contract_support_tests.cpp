@@ -170,17 +170,12 @@ void TestBuildsDefaultBrowsingSummary() {
   std::cout << "ok: interaction-request-contract-default-browsing-summary" << '\n';
 }
 
-void TestParsesStreamPlaneNameAndHeaders() {
+void TestBuildsResponseHeaders() {
   const naim::controller::InteractionRequestContractSupport support;
-  const auto plane_name = support.ParseInteractionStreamPlaneName(
-      "POST",
-      "/api/v1/planes/demo-plane/interaction/chat/completions/stream");
-  Expect(plane_name.has_value() && *plane_name == "demo-plane",
-         "support should parse stream plane name");
   const auto headers = support.BuildInteractionResponseHeaders("req-1");
   Expect(headers.at("X-Naim-Request-Id") == "req-1",
          "support should build request id response header");
-  std::cout << "ok: interaction-request-contract-parses-stream-path" << '\n';
+  std::cout << "ok: interaction-request-contract-response-headers" << '\n';
 }
 
 void TestBuildsContractMetadataPreferringRuntimeIdentity() {
@@ -379,7 +374,7 @@ int interaction_request_contract_support_tests() {
   TestValidatesOpenAiToolFields();
   TestValidatesToolResultMessages();
   TestBuildsDefaultBrowsingSummary();
-  TestParsesStreamPlaneNameAndHeaders();
+  TestBuildsResponseHeaders();
   TestBuildsContractMetadataPreferringRuntimeIdentity();
   TestBuildsHostdProxyTransportMetadata();
   return 0;

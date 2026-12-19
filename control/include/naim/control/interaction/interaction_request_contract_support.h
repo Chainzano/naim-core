@@ -32,10 +32,6 @@ class InteractionRequestContractSupport final {
   nlohmann::json RequestBrowsingSummary(
       const InteractionRequestContext& request_context) const;
 
-  std::optional<std::string> ParseInteractionStreamPlaneName(
-      const std::string& request_method,
-      const std::string& request_path) const;
-
   std::map<std::string, std::string> BuildInteractionResponseHeaders(
       const std::string& request_id) const;
 

@@ -93,28 +93,6 @@ nlohmann::json InteractionRequestContractSupport::RequestBrowsingSummary(
   return DefaultBrowsingSummary();
 }
 
-std::optional<std::string> InteractionRequestContractSupport::ParseInteractionStreamPlaneName(
-    const std::string& request_method,
-    const std::string& request_path) const {
-  if (request_method != "POST") {
-    return std::nullopt;
-  }
-  constexpr std::string_view kPrefix = "/api/v1/planes/";
-  constexpr std::string_view kSuffix = "/interaction/chat/completions/stream";
-  if (request_path.rfind(std::string(kPrefix), 0) != 0) {
-    return std::nullopt;
-  }
-  if (request_path.size() <= kPrefix.size() + kSuffix.size()) {
-    return std::nullopt;
-  }
-  if (!request_path.ends_with(kSuffix)) {
-    return std::nullopt;
-  }
-  return request_path.substr(
-      kPrefix.size(),
-      request_path.size() - kPrefix.size() - kSuffix.size());
-}
-
 std::map<std::string, std::string>
 InteractionRequestContractSupport::BuildInteractionResponseHeaders(
     const std::string& request_id) const {

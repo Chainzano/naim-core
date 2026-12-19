@@ -11,7 +11,6 @@
 #include "naim/api/interaction/interaction_http_executor_factory.h"
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/interaction/interaction_conversation_service.h"
-#include "naim/control/interaction/interaction_request_contract_support.h"
 #include "naim/control/interaction/interaction_request_identity_support.h"
 #include "naim/control/interaction/interaction_sse_frame_builder.h"
 #include "naim/controller/app/controller_knowledge_maintenance_service.h"
@@ -202,10 +201,6 @@ int ServeControllerHttp(
             request,
             auth_support);
       },
-      [](const std::string& method, const std::string& path) {
-        return InteractionRequestContractSupport{}.ParseInteractionStreamPlaneName(
-            method, path);
-      },
       [&](const naim::EventRecord& event) {
         return read_model_service.BuildEventPayloadItem(event);
       },
@@ -278,12 +273,7 @@ int ServeSkillsFactoryHttp(
         }
         return naim::controller::HttpMessageSupport::BuildJsonResponse(404, json{{"status", "not_found"}}, {});
       },
-      [](SocketHandle client_fd, const std::string&, const HttpRequest&) {
-        ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
-      },
-      [](const std::string&, const std::string&) -> std::optional<std::string> {
-        return std::nullopt;
-      },
+      {},      // no chat streams
       [](const naim::EventRecord&) { return json::object(); },
       [](){},  // connector service pull is not required
       {},      // no operator event streams

@@ -1,30 +1,17 @@
 #include "naim/api/office/plane_office_stream_request.h"
 
 #include <algorithm>
-#include <string_view>
+
+#include "naim/api/http/route_actions.h"
 
 namespace naim::controller {
 
-namespace {
-
-constexpr std::string_view kPlanesPrefix = "/api/v1/planes/";
-constexpr std::string_view kStreamSuffix = "/office/stream";
-
-}  // namespace
-
-std::optional<std::string> PlaneOfficeStreamRequest::PlaneName(const HttpRequest& request) {
-  const std::string_view path = request.path;
-  if (request.method != "GET" || !path.starts_with(kPlanesPrefix) ||
-      !path.ends_with(kStreamSuffix) ||
-      path.size() <= kPlanesPrefix.size() + kStreamSuffix.size()) {
+std::optional<std::string> PlaneOfficeStreamRequest::PlaneName(const RoutedRequest& request) {
+  static const RouteActions<bool> stream{{"office.stream", true}};
+  if (stream.Find(request) == nullptr || !IsIdentifier(request.Argument("id"))) {
     return std::nullopt;
   }
-  const auto plane = path.substr(kPlanesPrefix.size(),
-                                 path.size() - kPlanesPrefix.size() - kStreamSuffix.size());
-  if (!IsIdentifier(std::string(plane))) {
-    return std::nullopt;
-  }
-  return std::string(plane);
+  return request.Argument("id");
 }
 
 std::optional<std::int64_t> PlaneOfficeStreamRequest::StartAfter(const HttpRequest& request) {

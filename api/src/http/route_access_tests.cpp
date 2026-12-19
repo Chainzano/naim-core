@@ -44,8 +44,17 @@ void TestUnknownPathNeedsAController() {
   }
 }
 
+void TestNodeRoutes() {
+  Expect("GET", "/api/v1/hostd/hosts", Check::kNodeOperator);
+  Expect("POST", "/api/v1/hostd/hosts/node/pool", Check::kNodeOperator);
+  Expect("POST", "/api/v1/hostd/hosts/node/unknown", Check::kController);
+  Expect("POST", "/api/v1/hostd/unknown", Check::kController);
+  Expect("GET", "/index.html", Check::kNone);
+}
+
 void TestWrongMethodKeepsTheCheck() {
   Expect("PUT", "/api/v1/planes/p/skills", Check::kPlane);
+  Expect("PUT", "/api/v1/hostd/hosts", Check::kNodeOperator);
   Expect("GET", "/api/v1/planes/p/reflection", Check::kPlaneReflection);
   Expect("PUT", "/api/v1/planes/p/interaction/status", Check::kHandler);
   Expect("DELETE", "/api/v1/planes/p/start", Check::kController);
@@ -56,6 +65,7 @@ void TestWrongMethodKeepsTheCheck() {
 int route_access_tests() {
   TestForwardedPathKeepsTheCheck();
   TestUnknownPathNeedsAController();
+  TestNodeRoutes();
   TestWrongMethodKeepsTheCheck();
   std::cout << "route_access_tests passed\n";
   return 0;

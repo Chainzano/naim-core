@@ -91,6 +91,7 @@ class PlaneVaultAccessSuite {
       OtherWritesNeedAnAdministrator(caller);
     }
     OtherRoutesKeepTheirRights();
+    AppNameDoesNotChangeTheRights();
     PurgeNeedsTheDeleteScope();
     OtherFormsWithoutAPlaneAreNotOpen();
     AccessIsCheckedFirst();
@@ -254,6 +255,25 @@ class PlaneVaultAccessSuite {
       Expect(vault_name.status_code == 404 && other_name.status_code == 404,
              caller + " must have the same rights for each skill: " + vault_name.body);
     }
+  }
+
+  // The plane does not run, so each caller with the rights gets the same answer.
+  void AppNameDoesNotChangeTheRights() {
+    for (const std::string caller : {"admin", "viewer", "key", "ssh", "secured"}) {
+      for (const std::string method : {"GET", "POST", "DELETE"}) {
+        for (const std::string app : {"other/stop", "knowledge-vault/stop"}) {
+          const auto response =
+              Send(caller, method, "/api/v1/planes/alpha/apps/" + app, "{}");
+          Expect(response.status_code == 409 &&
+                     response.body.find("app_plane_not_ready") != std::string::npos,
+                 caller + " must have the same rights for each app: " + method + " " + app + " " +
+                     std::to_string(response.status_code) + " " + response.body);
+        }
+      }
+    }
+    ExpectNoControl("a request to an app");
+    Expect(Send("", "GET", "/api/v1/planes/alpha/apps/knowledge-vault/stop", "").status_code == 401,
+           "an app needs a login");
   }
 
   void ExpectAdministratorNeeded(const std::string& caller, const std::string& method,

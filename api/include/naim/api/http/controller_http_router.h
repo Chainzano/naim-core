@@ -11,6 +11,7 @@
 
 #include "naim/api/http/controller_http_route_handler.h"
 #include "naim/api/interaction/interaction_http_service.h"
+#include "naim/api/interaction/plane_interaction_http_service.h"
 #include "naim/control/auth/auth_support_service.h"
 #include "naim/control/infra/controller_action.h"
 #include "naim/control/infra/controller_health_service.h"
@@ -75,9 +76,6 @@ class ControllerHttpRouter {
                                 const std::string& plane_name,
                                 const std::string& office_suffix) const;
 
-  HttpResponse HandlePlaneInteractionRequest(
-      const HttpRequest& request) const;
-
   // 403 when the request has an active access key without the route scope;
   // otherwise 401.
   HttpResponse MissingCredentialResponse(naim::ControllerStore& store,
@@ -88,7 +86,7 @@ class ControllerHttpRouter {
   std::optional<std::filesystem::path> ui_root_;
   bool webgateway_routes_enabled_ = false;
   AuthSupportService& auth_support_;
-  InteractionHttpService& interaction_service_;
+  PlaneInteractionHttpService plane_interaction_service_;
   ControllerHealthService& health_service_;
   std::vector<std::unique_ptr<IControllerHttpRouteHandler>> pre_auth_handlers_;
   std::vector<std::unique_ptr<IControllerHttpRouteHandler>> post_auth_handlers_;

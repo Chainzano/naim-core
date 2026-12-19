@@ -76,7 +76,8 @@ void TestPrepareBuildsSetupForAuthenticatedRequest() {
         auth_support.CreateControllerSession(store, user.id, "web");
   }
 
-  const auto result = service.Prepare(db_path, request, "req-1", auth_support);
+  const auto result = service.Prepare(
+      db_path, naim::controller::RoutedRequest(request), "req-1", auth_support);
   Expect(!result.error_response.has_value(),
          "an authenticated request to a ready plane should not return an error");
   Expect(result.setup.has_value(),
@@ -117,7 +118,8 @@ void TestPrepareRejectsRequestWithoutCredential() {
       "/api/v1/planes/protected-plane/interaction/chat/completions/stream";
   request.body = R"({"messages":[{"role":"user","content":"hello"}]})";
 
-  const auto result = service.Prepare(db_path, request, "req-2", auth_support);
+  const auto result = service.Prepare(
+      db_path, naim::controller::RoutedRequest(request), "req-2", auth_support);
   Expect(result.error_response.has_value(),
          "a plane request without a credential should return an error");
   Expect(result.error_response->status_code == 401,
@@ -177,7 +179,8 @@ void TestPrepareUsesExternalOwnerForSecuredConnectionSession() {
   request.headers["x-naim-session-token"] = "secured-token-test";
   request.body = R"({"messages":[{"role":"user","content":"hello"}]})";
 
-  const auto result = service.Prepare(db_path, request, "req-3", auth_support);
+  const auto result = service.Prepare(
+      db_path, naim::controller::RoutedRequest(request), "req-3", auth_support);
   Expect(!result.error_response.has_value(),
          "secured connection session should authorize protected plane request");
   Expect(result.setup.has_value(),
@@ -232,8 +235,7 @@ void TestTransportFailureIsRetryableAndMissingPlaneRemainsNotFound() {
           return std::optional<naim::controller::InteractionValidationError>{};
         });
     const auto result = resolver.Resolve(
-        "unused.db", "POST",
-        "/api/v1/planes/demo/interaction/chat/completions/stream",
+        "unused.db", "demo",
         R"({"messages":[{"role":"user","content":"check"}]})",
         "transport-check");
     Expect(result.error_response.has_value(),

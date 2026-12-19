@@ -21,13 +21,14 @@ InteractionStreamHttpRequestPreparationService::
 
 InteractionStreamHttpRequestPreparationResult
 InteractionStreamHttpRequestPreparationService::Prepare(
-    const std::string &db_path, const HttpRequest &request,
+    const std::string &db_path, const RoutedRequest &routed,
     const std::string &request_id, AuthSupportService &auth_support) const {
+  const HttpRequest &request = routed.http();
   const InteractionStreamHttpErrorResponseBuilder error_response_builder;
   const InteractionCompletionPolicySupport completion_policy_support;
   const InteractionRequestContractSupport request_contract_support;
   const auto initial = stream_request_resolver_.Resolve(
-      db_path, request.method, request.path, request.body, request_id);
+      db_path, routed.Argument("id"), request.body, request_id);
   if (initial.error_response.has_value()) {
     return InteractionStreamHttpRequestPreparationResult{
         naim::controller::HttpMessageSupport::BuildJsonResponse(

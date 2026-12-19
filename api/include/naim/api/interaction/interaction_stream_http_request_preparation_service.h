@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 
+#include "naim/api/http/routed_request.h"
 #include "naim/control/interaction/interaction_service.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
@@ -30,7 +31,7 @@ class InteractionStreamHttpRequestPreparationService final {
 
   InteractionStreamHttpRequestPreparationResult Prepare(
       const std::string& db_path,
-      const HttpRequest& request,
+      const RoutedRequest& routed,
       const std::string& request_id,
       AuthSupportService& auth_support) const;
 
