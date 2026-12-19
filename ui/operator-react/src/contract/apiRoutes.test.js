@@ -131,13 +131,20 @@ describe("the request reader", () => {
   });
 
   it("does not take the calls of one file for all calls of a function that goes on", () => {
-    const text = (use) => `function run(action) { fetchJson("/api/v1/planes/" + action); }
+    const text = (use, start = "") =>
+      `${start} function run(action) { fetchJson("/api/v1/planes/" + action); }
       run("stop"); ${use}`;
     const paths = (use) => [...new Set(requestsOf(text(use)).map(({ path }) => path))];
     expect(paths("")).toEqual(["/api/v1/planes/stop"]);
-    for (const use of ["x = { run };", "x = { act: run };", "<A onAct={run} />;"]) {
+    for (const use of ["useCallback(f, [run]);", "x.run; x = { run: 1 };"]) {
+      expect(paths(use), use).toEqual(["/api/v1/planes/stop"]);
+    }
+    for (const use of ["x = { run };", "x = { act: run };", "<A onAct={run} />;",
+      "<A onAct={ready ? run : null} />;", "x = [run];", "useEffect(run);", "export { run };"]) {
       expect(paths(use), use).toEqual(["/api/v1/planes/stop", `/api/v1/planes/${ANY}`]);
     }
+    expect(requestsOf(text("", "export")).map(({ path }) => path))
+      .toContain(`/api/v1/planes/${ANY}`);
   });
 
   it("keeps the method of a call with its path", () => {

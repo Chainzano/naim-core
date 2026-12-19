@@ -59,6 +59,15 @@ int PlaneService::StopPlane(const std::string& plane_name) const {
 }
 
 int PlaneService::RestartPlane(const std::string& plane_name) const {
+  {
+    naim::ControllerStore store(db_path_);
+    store.Initialize();
+    const auto plane = store.LoadPlane(plane_name);
+    if (plane.has_value() && plane->state == "running" &&
+        plane->applied_generation >= plane->generation) {
+      std::cout << "no saved change: the nodes can keep the containers of " << plane_name << "\n";
+    }
+  }
   if (const int result = StopPlane(plane_name); result != 0) {
     return result;
   }
@@ -71,6 +80,8 @@ int PlaneService::RestartPlane(const std::string& plane_name) const {
     if (!plane.has_value() || plane->state != "stopped") {
       throw;
     }
+    // The models start before the plane: stop the models that did start.
+    (void)StopPlane(plane_name);
     throw PlaneStartRefused(error.what());
   }
 }

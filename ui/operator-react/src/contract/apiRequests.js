@@ -186,9 +186,33 @@ export class ApiRequests {
 
   // Other code gets the function from this file and can call it.
   goesOn(name, file) {
-    return this.identifiers.some(({ node, file: place }) => place === file && node.name === name &&
-      ["Property", "JSXExpressionContainer", "ExportSpecifier"]
-        .includes(this.parents.get(node).type));
+    return this.identifiers.some(({ node, file: place }) =>
+      place === file && node.name === name && !this.callOf(node) && this.leaves(node));
+  }
+
+  // A use that is not a declaration, a dependency of a hook or the name of a field.
+  leaves(node) {
+    const parent = this.parents.get(node);
+    const above = this.parents.get(parent);
+    switch (parent.type) {
+      case "VariableDeclarator":
+        return parent.id !== node || this.parents.get(above).type === "ExportNamedDeclaration";
+      case "FunctionDeclaration":
+        return parent.id === node && above.type.startsWith("Export");
+      case "FunctionExpression":
+      case "ArrowFunctionExpression":
+        return parent.body === node;
+      case "ArrayExpression":
+        return above.type !== "CallExpression";
+      case "Property":
+        return parent.value === node || parent.shorthand;
+      case "MemberExpression":
+        return parent.object === node || parent.computed;
+      case "ImportSpecifier":
+        return false;
+      default:
+        return true;
+    }
   }
 
   // The texts that the uses of a function give as one of its arguments. A use

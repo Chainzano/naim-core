@@ -417,8 +417,7 @@ int BundleCliService::ApplyBundle(
   controller_print_service_.PrintRolloutGateSummary(scheduling_report);
   std::cout << naim::RenderNodeExecutionPlans(host_plans);
 
-  plane_realization_service_.MaterializeComposeArtifacts(desired_state, host_plans);
-  plane_realization_service_.MaterializeInferRuntimeArtifact(desired_state, artifacts_root);
+  plane_realization_service_.MaterializeArtifacts(desired_state, host_plans, artifacts_root);
   store.ReplaceDesiredState(desired_state, desired_generation, 0);
   DetachRemovedFactorySkillBindings(store, current_state, desired_state);
   store.UpdatePlaneArtifactsRoot(desired_state.plane_name, artifacts_root);
@@ -470,8 +469,9 @@ void BundleCliService::CheckDesiredState(
   naim::ControllerStore store(db_path);
   store.Initialize();
   const auto admitted = AdmitDesiredState(store, desired_state);
-  (void)naim::BuildNodeExecutionPlans(
+  const auto host_plans = naim::BuildNodeExecutionPlans(
       store.LoadDesiredState(admitted.plane_name), admitted, artifacts_root);
+  (void)PlaneRealizationService::RenderArtifacts(admitted, host_plans, artifacts_root);
 }
 
 int BundleCliService::ApplyDesiredState(
@@ -504,10 +504,8 @@ int BundleCliService::ApplyDesiredState(
   std::cout << naim::RenderNodeExecutionPlans(host_plans);
 
   if (materialize_artifacts) {
-    plane_realization_service_.MaterializeComposeArtifacts(
-        effective_desired_state, host_plans);
-    plane_realization_service_.MaterializeInferRuntimeArtifact(
-        effective_desired_state, artifacts_root);
+    plane_realization_service_.MaterializeArtifacts(
+        effective_desired_state, host_plans, artifacts_root);
   }
   store.ReplaceDesiredState(effective_desired_state, desired_generation, 0);
   DetachRemovedFactorySkillBindings(store, current_state, effective_desired_state);

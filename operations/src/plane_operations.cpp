@@ -65,8 +65,8 @@ std::vector<Operation> PlaneOperations::List() {
        .module = "planes",
        .method = "POST",
        .path = "/api/v1/planes/{id}/restart",
-       .description = "Stop a plane and start it. A saved change of a running plane applies "
-                      "after a restart.",
+       .description = "Stop a plane and start it, so that its saved change applies. A node that "
+                      "has the saved state already can keep its containers.",
        .apply = true,
        .scopes = {"planes:write"}},
       // It saves nothing, but it needs the right of planes.update: the answer

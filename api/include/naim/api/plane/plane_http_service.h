@@ -70,6 +70,9 @@ class PlaneHttpService {
       const std::string& db_path,
       const std::string& default_artifacts_root,
       const naim::controller::RoutedRequest& request) const;
+  // The answer for a plane that the controller does not have.
+  std::optional<HttpResponse> UnknownPlane(const std::string& db_path,
+                                           const std::string& plane_name) const;
   HttpResponse StartPlane(
       const std::string& db_path,
       const std::string& default_artifacts_root,

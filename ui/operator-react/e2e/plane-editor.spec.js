@@ -1519,10 +1519,12 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024
     const plane = { name, state: "running", plane_mode: "llm", generation: 3, applied_generation: 3, staged_update: false };
     const requests = [];
     let reason = "no node has enough free GPU memory for worker-0";
+    let dashboards = 0;
     await mockApi(page, {
       planes: [plane],
       handle: (route, path, json) => {
         const method = route.request().method();
+        if (path === `/api/v1/planes/${name}/dashboard`) dashboards += 1;
         if (method !== "GET" && path.includes("/plane")) requests.push(`${method} ${path}`);
         if (path === "/api/v1/plane-editor/validation") {
           expect(route.request().postDataJSON()).toEqual({ plane_name: name, patch: { runtime: { max_num_seqs: 8 } } });
@@ -1544,9 +1546,14 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024
           Object.assign(plane, { generation: 4, staged_update: true });
           return json({ status: "ok", action: "upsert-plane-state", exit_code: 0, output: "", restart_required: true });
         }
-        return json({ ...plane, plane_name: name, desired_state_v2: keepFieldsState, planes: [plane] });
+        return json({ plane_name: name, desired_state_v2: keepFieldsState, planes: [plane] });
       },
     });
+    // Each connection gives one event, which makes the page read the state again.
+    await page.route("**/api/v1/live/stream*", (route) => route.fulfill({
+      contentType: "text/event-stream",
+      body: "retry: 1000\nevent: events.host-observation.reported\ndata: {}\n\n",
+    }));
     await page.goto(`/planes/${name}/edit?step=advanced`);
     await page.locator("summary", { hasText: "Runtime tuning" }).click();
     await page.getByRole("spinbutton", { name: /^Max num seqs/ }).fill("8");
@@ -1566,6 +1573,9 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024
     await dialog.getByRole("button", { name: "Restart now" }).click();
 
     // The restart is one request. The plane stopped, and it cannot start.
+    await expect(page.locator(".error-banner").first()).toContainText("The plane is stopped. It cannot start");
+    const before = dashboards;
+    await expect.poll(() => dashboards).toBeGreaterThan(before + 1);
     await expect(page.locator(".error-banner").first()).toContainText("The plane is stopped. It cannot start");
     expect(requests.slice(1)).toEqual([
       "POST /api/v1/plane-editor/validation",

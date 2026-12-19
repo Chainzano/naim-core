@@ -195,8 +195,7 @@ int SchedulerService::ApplyRebalanceProposal(const std::string& worker_name) con
   const auto host_plans =
       naim::BuildNodeExecutionPlans(desired_state, updated_state, artifacts_root_);
 
-  plane_realization_service_.MaterializeComposeArtifacts(updated_state, host_plans);
-  plane_realization_service_.MaterializeInferRuntimeArtifact(updated_state, artifacts_root_);
+  plane_realization_service_.MaterializeArtifacts(updated_state, host_plans, artifacts_root_);
   store.ReplaceDesiredState(
       updated_state,
       next_generation,

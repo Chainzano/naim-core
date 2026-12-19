@@ -133,25 +133,32 @@ int bundle_cli_service_tests() {
            "a check does not save the common Skills");
     Expect(store.LoadHostAssignments(std::nullopt, std::nullopt, std::nullopt).empty(),
            "a check gives no work to a node");
+    const auto reason_of = [](const auto& action) {
+      try {
+        action();
+      } catch (const std::exception& error) {
+        return std::string(error.what());
+      }
+      return std::string();
+    };
     auto without_gpu = BuildRenderedState(16);
     for (auto& node : without_gpu.nodes) {
       node.gpu_memory_mb.clear();
     }
-    std::string reason;
-    try {
-      bundle_cli_service.CheckDesiredState(db_path.string(), without_gpu, artifacts_root.string());
-    } catch (const std::exception& error) {
-      reason = error.what();
+    auto without_disk = BuildRenderedState(16);
+    without_disk.disks.clear();
+    for (const auto& refused : {without_gpu, without_disk}) {
+      const auto reason = reason_of([&]() {
+        bundle_cli_service.CheckDesiredState(db_path.string(), refused, artifacts_root.string());
+      });
+      const auto save_reason = reason_of([&]() {
+        (void)bundle_cli_service.ApplyDesiredState(
+            db_path.string(), refused, artifacts_root.string(), "test-refused");
+      });
+      Expect(!reason.empty() && reason == save_reason,
+             "a check gives the reason of the save: '" + reason + "', '" + save_reason + "'");
     }
-    std::string save_reason;
-    try {
-      (void)bundle_cli_service.ApplyDesiredState(
-          db_path.string(), without_gpu, artifacts_root.string(), "test-without-gpu");
-    } catch (const std::exception& error) {
-      save_reason = error.what();
-    }
-    Expect(!reason.empty() && reason == save_reason,
-           "a check gives the reason of the save: '" + reason + "', '" + save_reason + "'");
+    Expect(store.LoadPlanes().empty(), "a refused save does not store the plane");
   }
   Expect(
     bundle_cli_service.ApplyDesiredState(
