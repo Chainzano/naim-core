@@ -16,7 +16,9 @@ HttpResponse VaultReflectionKnowledgeTransport::Send(const std::string& db_path,
   request.query = KnowledgeRuntimeQuery(query);
   request.content_type = "application/json";
   if (!body.is_null()) request.body = body.dump();
-  return KnowledgeVaultService().ProxyOwnerRequest(db_path, request, path, kTimeoutMs, {});
+  return KnowledgeVaultService()
+      .ProxyOwnerRequest(db_path, request, path, kTimeoutMs, {})
+      .runtime.AsAnswer();
 }
 
 }  // namespace naim::controller

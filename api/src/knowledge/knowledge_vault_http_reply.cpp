@@ -8,6 +8,15 @@ HttpResponse KnowledgeVaultHttpReply::Of(const ServiceResult& result) {
   return Payload(ServiceOutcomeCode::Of(result.outcome), result.payload);
 }
 
+HttpResponse KnowledgeVaultHttpReply::Of(const KnowledgeVaultResult& result) {
+  const auto* local = result.runtime.local();
+  auto response = local == nullptr ? result.runtime.AsAnswer() : Of(*local);
+  if (!result.transport.empty()) {
+    response.headers["x-naim-knowledge-transport"] = result.transport;
+  }
+  return response;
+}
+
 HttpResponse KnowledgeVaultHttpReply::Payload(int status_code, const nlohmann::json& payload) {
   HttpResponse response;
   response.status_code = status_code;

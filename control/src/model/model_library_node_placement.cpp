@@ -6,6 +6,8 @@
 
 #include "naim/control/infra/controller_time_support.h"
 
+namespace naim::controller {
+
 namespace {
 
 using nlohmann::json;
@@ -166,3 +168,5 @@ bool ModelLibraryNodePlacement::PathBelongsToRoot(
   }
   return path_text.rfind(root_text + "/", 0) == 0;
 }
+
+}  // namespace naim::controller

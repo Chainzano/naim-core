@@ -23,6 +23,8 @@ FOLDERS = ("api/src", "api/include", "controller/src", "controller/include",
 PATH_USES = {
     "api/src/auth/auth_request_credentials.cpp": {
         "credentials.path = request.path": "copies the path for the access check"},
+    "api/src/delegation/controller_api_client.cpp": {
+        "http.path = request.path": "makes a request"},
     "api/src/http/controller_http_router.cpp": {
         "IsSessionOnlyPath(request.path)": "access check",
         "RequiredControllerServiceScope(request.method, request.path)": "access check",

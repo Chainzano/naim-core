@@ -7,9 +7,11 @@
 #include "naim/api/http/routed_request.h"
 #include "naim/http/controller_http_types.h"
 
-// Administration of controller users under /api/v1/auth/users. Only an
-// administrator with a browser session can use it. Access keys and MCP
-// requests cannot change users.
+namespace naim::controller {
+
+// Administration of controller users under /api/v1/auth/users. An administrator
+// changes them in a browser session. An administrator can read them also in a
+// session of naim-cli. Access keys and MCP requests cannot use these routes.
 class UserAdminHttpService {
 public:
   explicit UserAdminHttpService(const AuthHttpSupport &support);
@@ -20,5 +22,10 @@ public:
 private:
   enum class Resource { kUsers, kUser, kSessions, kPasskeys, kRecovery };
 
+  static bool AcceptsSession(Resource resource, const HttpRequest &request,
+                             const naim::AuthSessionRecord &session);
+
   const AuthHttpSupport &support_;
 };
+
+}  // namespace naim::controller

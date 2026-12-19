@@ -5,6 +5,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/control/infra/runtime_result.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
 #include "naim/state/models.h"
@@ -28,7 +29,7 @@ class PlaneBrowsingService final {
       const std::optional<std::string>& plane_state) const;
 
   // timeout_ms > 0 bounds the request below the WebGateway response limit.
-  std::optional<HttpResponse> ProxyPlaneBrowsingRequest(
+  std::optional<RuntimeResult> ProxyPlaneBrowsingRequest(
       const std::string& db_path,
       const DesiredState& desired_state,
       const std::string& method,
@@ -38,7 +39,7 @@ class PlaneBrowsingService final {
       std::string* error_message,
       int timeout_ms = 0) const;
 
-  std::optional<HttpResponse> ProxyPlaneBrowsingRequest(
+  std::optional<RuntimeResult> ProxyPlaneBrowsingRequest(
       const DesiredState& desired_state,
       const std::string& method,
       const std::string& path_suffix,

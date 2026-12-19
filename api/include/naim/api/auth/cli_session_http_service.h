@@ -6,12 +6,14 @@
 
 #include "naim/api/auth/auth_http_support.h"
 #include "naim/api/http/routed_request.h"
+#include "naim/control/infra/service_result.h"
 #include "naim/http/controller_http_types.h"
 #include "naim/state/sqlite_store.h"
 
-// Sessions of naim-cli. A user signs a message of the controller with one of
-// the own SSH keys and gets a session with the rights of the user. The session
-// cannot change credentials: see Restrict.
+namespace naim::controller {
+
+// The sign-in of naim-cli (CliSessions). The session has the rights of the user,
+// but it cannot change credentials: see Restrict.
 class CliSessionHttpService final {
  public:
   explicit CliSessionHttpService(const AuthHttpSupport& support);
@@ -31,10 +33,11 @@ class CliSessionHttpService final {
 
   HttpResponse Challenge(naim::ControllerStore& store, const HttpRequest& request) const;
   HttpResponse Verify(naim::ControllerStore& store, const HttpRequest& request) const;
+  HttpResponse Answer(const naim::controller::ServiceResult& result) const;
   HttpResponse Respond(int status, const nlohmann::json& payload) const;
   HttpResponse Refuse(int status, const std::string& code, const std::string& message) const;
-  void Audit(naim::ControllerStore& store, const HttpRequest& request, int user_id,
-             const std::string& outcome, const std::string& fingerprint) const;
 
   const AuthHttpSupport& support_;
 };
+
+}  // namespace naim::controller

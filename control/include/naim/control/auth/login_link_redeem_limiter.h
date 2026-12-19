@@ -14,8 +14,6 @@ inline constexpr int kLoginLinkMaxFailedAttempts = 10;
 inline constexpr int kLoginLinkFailureWindowSeconds = 15 * 60;
 inline constexpr std::size_t kLoginLinkMaxTrackedAddresses = 4096;
 
-}  // namespace naim::controller
-
 // Counts the failed login link attempts of each address in a fixed window.
 // The auth support service owns one limiter for the controller process.
 class LoginLinkRedeemLimiter final {
@@ -42,3 +40,5 @@ class LoginLinkRedeemLimiter final {
   std::mutex mutex_;
   std::map<std::string, Entry> entries_;
 };
+
+}  // namespace naim::controller

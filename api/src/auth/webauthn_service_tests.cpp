@@ -20,6 +20,10 @@
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 
+using naim::controller::AuthHttpService;
+using naim::controller::AuthHttpSupport;
+using naim::controller::PendingWebAuthnFlow;
+
 namespace {
 
 using ByteVector = std::vector<unsigned char>;

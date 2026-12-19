@@ -2,33 +2,16 @@
 
 #include <algorithm>
 #include <chrono>
-#include <thread>
 
-#include "naim/control/infra/controller_local_node.h"
-#include "naim/security/crypto_utils.h"
+#include "naim/control/host/runtime_proxy_queue.h"
+#include "naim/control/plane/plane_instance_target.h"
 #include "naim/security/operator_service_token_reader.h"
-#include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
 
 namespace {
 
 using nlohmann::json;
-
-std::string NormalizeControllerTargetHost(const PublishedPort& port) {
-  if (port.host_ip.empty() || port.host_ip == "0.0.0.0") {
-    return "127.0.0.1";
-  }
-  return port.host_ip;
-}
-
-bool IsControllerLocalNode(const std::string& node_name) {
-  return IsControllerLocalNodeName(node_name);
-}
-
-bool IsLoopbackTargetHost(const std::string& host) {
-  return host == "127.0.0.1" || host == "localhost" || host == "::1";
-}
 
 const InstanceSpec* FindVoiceInstance(const DesiredState& desired_state) {
   const auto it = std::find_if(
@@ -92,65 +75,7 @@ std::string NormalizeVoiceMakerPathSuffix(const std::string& path_suffix) {
   return "/" + path_suffix;
 }
 
-json BuildHeaderArray(
-    const std::vector<std::pair<std::string, std::string>>& headers) {
-  json result = json::array();
-  for (const auto& [key, value] : headers) {
-    result.push_back(json::array({key, value}));
-  }
-  return result;
-}
-
-std::string EncodeBodyBase64(const std::string& body) {
-  if (body.empty()) {
-    return "";
-  }
-  return naim::EncodeBytesBase64(
-      std::vector<unsigned char>(body.begin(), body.end()));
-}
-
-HttpResponse BuildProxyErrorResponse(
-    int status_code,
-    const std::string& code,
-    const std::string& message) {
-  HttpResponse response;
-  response.status_code = status_code;
-  response.content_type = "application/json";
-  response.headers["Content-Type"] = response.content_type;
-  response.body =
-      json{{"status", "error"}, {"code", code}, {"message", message}}.dump();
-  return response;
-}
-
-HttpResponse ParseProxyResponsePayload(const json& progress) {
-  if (!progress.is_object() || !progress.contains("response") ||
-      !progress.at("response").is_object()) {
-    return BuildProxyErrorResponse(
-        502,
-        "voice_runtime_proxy_response_missing",
-        "hostd voice runtime proxy did not return an upstream response");
-  }
-  const auto& response_payload = progress.at("response");
-  HttpResponse response;
-  response.status_code = response_payload.value("status_code", 502);
-  response.content_type =
-      response_payload.value("content_type", std::string("application/json"));
-  response.body = response_payload.value("body", std::string{});
-  if (response_payload.contains("headers") &&
-      response_payload.at("headers").is_object()) {
-    for (const auto& [key, value] : response_payload.at("headers").items()) {
-      if (value.is_string()) {
-        response.headers[key] = value.get<std::string>();
-      }
-    }
-  }
-  if (!response.content_type.empty()) {
-    response.headers["Content-Type"] = response.content_type;
-  }
-  return response;
-}
-
-HttpResponse SendPlaneVoiceRequest(
+RuntimeResult SendPlaneVoiceRequest(
     const std::string& db_path,
     const std::string& plane_name,
     const ControllerEndpointTarget& target,
@@ -166,98 +91,23 @@ HttpResponse SendPlaneVoiceRequest(
       private_headers.emplace_back("Authorization", "Bearer " +
           naim::security::OperatorServiceTokenReader{}.VoiceForPlane(plane_name));
     }
-    return SendControllerHttpRequest(target, method, path, body, private_headers);
+    return RuntimeResult::Answer(
+        SendControllerHttpRequest(target, method, path, body, private_headers));
   }
-  if (db_path.empty() || target.node_name.empty()) {
-    return BuildProxyErrorResponse(
-        502,
-        "voice_runtime_proxy_route_missing",
-        "voice runtime target requires hostd proxy routing but has no node binding");
-  }
-  if (!IsLoopbackTargetHost(target.host)) {
-    return BuildProxyErrorResponse(
-        502,
-        "voice_runtime_proxy_target_rejected",
-        "hostd voice runtime proxy only accepts node-local loopback targets");
-  }
-
-  ControllerStore store(db_path);
-  store.Initialize();
-  const std::string request_id =
-      feature_name + "-" + plane_name + "-" +
-      std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-  const std::string proxy_plane_name =
-      "runtime-http-proxy:" + feature_name + ":" + plane_name + ":" + request_id;
-
-  HostAssignment assignment;
-  assignment.node_name = target.node_name;
-  assignment.plane_name = proxy_plane_name;
-  assignment.desired_generation = 0;
-  assignment.max_attempts = 1;
-  assignment.assignment_type = "runtime-http-proxy";
-  assignment.desired_state_json =
-      json{
-          {"plane_name", plane_name},
-          {"target_host", target.host},
-          {"target_port", target.port},
-          {"method", method},
-          {"path", path},
-          {"body_base64", EncodeBodyBase64(body)},
-          {"headers", BuildHeaderArray(headers)},
-          {"request_id", request_id},
-          {"policy", policy_name},
-      }
-          .dump();
-  assignment.artifacts_root = "";
-  assignment.status = HostAssignmentStatus::Pending;
-  assignment.status_message = "proxy voice runtime HTTP request";
-  store.EnqueueHostAssignments(
-      {assignment}, "superseded voice runtime proxy request");
-
-  const auto assignments = store.LoadHostAssignments(
-      target.node_name,
-      std::nullopt,
-      proxy_plane_name);
-  if (assignments.empty()) {
-    return BuildProxyErrorResponse(
-        500,
-        "voice_runtime_proxy_queue_failed",
-        "failed to queue hostd voice runtime proxy assignment");
-  }
-  const int assignment_id = assignments.back().id;
-  const auto started_at = std::chrono::steady_clock::now();
-  while (std::chrono::duration_cast<std::chrono::milliseconds>(
-             std::chrono::steady_clock::now() - started_at)
-             .count() < 120000) {
-    const auto current = store.LoadHostAssignment(assignment_id);
-    if (!current.has_value()) {
-      return BuildProxyErrorResponse(
-          500,
-          "voice_runtime_proxy_assignment_missing",
-          "hostd voice runtime proxy assignment disappeared");
-    }
-    if (current->status == HostAssignmentStatus::Applied) {
-      const auto progress = json::parse(current->progress_json, nullptr, false);
-      const auto response = ParseProxyResponsePayload(progress);
-      store.CompactCompletedProxyAssignmentPayload(assignment_id);
-      return response;
-    }
-    if (current->status == HostAssignmentStatus::Failed) {
-      store.CompactCompletedProxyAssignmentPayload(assignment_id);
-      return BuildProxyErrorResponse(
-          502,
-          "voice_runtime_proxy_failed",
-          current->status_message.empty()
-              ? "hostd voice runtime proxy request failed"
-              : current->status_message);
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-  }
-  store.AbandonProxyAssignment(assignment_id, "superseded after voice runtime proxy timeout");
-  return BuildProxyErrorResponse(
-      504,
-      "voice_runtime_proxy_timeout",
-      "timed out waiting for hostd voice runtime proxy response");
+  RuntimeProxyRequest request;
+  request.target = target;
+  request.method = method;
+  request.path = path;
+  request.body = body;
+  request.headers = headers;
+  request.policy = policy_name;
+  request.plane_name = plane_name;
+  request.queue_name = feature_name + ":" + plane_name;
+  request.request_id = RuntimeProxyRequest::MakeId(feature_name + "-" + plane_name);
+  request.subject = "voice runtime";
+  request.binary_body = true;
+  request.timeout = std::chrono::seconds(120);
+  return RuntimeProxyQueue(db_path).Send(request);
 }
 
 bool ProbeVoiceTargetOk(
@@ -268,7 +118,7 @@ bool ProbeVoiceTargetOk(
     const auto response =
         SendPlaneVoiceRequest(
             db_path, plane_name, target, "voice-listener", "voice-listener",
-            "GET", "/health", "", {});
+            "GET", "/health", "", {}).AsAnswer();
     return response.status_code >= 200 && response.status_code < 300;
   } catch (...) {
     return false;
@@ -285,26 +135,7 @@ bool PlaneVoiceService::IsEnabled(const DesiredState& desired_state) const {
 std::optional<ControllerEndpointTarget> PlaneVoiceService::ResolveTarget(
     const DesiredState& desired_state) const {
   const auto* voice = FindVoiceInstance(desired_state);
-  if (voice == nullptr) {
-    return std::nullopt;
-  }
-  const auto published = std::find_if(
-      voice->published_ports.begin(),
-      voice->published_ports.end(),
-      [](const PublishedPort& port) { return port.host_port > 0; });
-  if (published == voice->published_ports.end()) {
-    return std::nullopt;
-  }
-  ControllerEndpointTarget target;
-  target.host = NormalizeControllerTargetHost(*published);
-  target.port = published->host_port;
-  target.raw = "http://" + target.host + ":" + std::to_string(target.port);
-  target.node_name = voice->node_name;
-  if (!IsControllerLocalNode(target.node_name) && IsLoopbackTargetHost(target.host)) {
-    target.route_via_hostd_proxy = true;
-    target.route_mode = "hostd-runtime-proxy";
-  }
-  return target;
+  return voice == nullptr ? std::nullopt : PlaneInstanceTarget::Of(*voice);
 }
 
 nlohmann::json PlaneVoiceService::BuildStatusPayload(
@@ -378,7 +209,7 @@ nlohmann::json PlaneVoiceService::BuildStatusPayload(
           "GET",
           "/health",
           "",
-          {});
+          {}).AsAnswer();
       if (!response.body.empty()) {
         const auto runtime_status = nlohmann::json::parse(response.body, nullptr, false);
         if (runtime_status.is_object()) {
@@ -391,7 +222,7 @@ nlohmann::json PlaneVoiceService::BuildStatusPayload(
   return payload;
 }
 
-std::optional<HttpResponse> PlaneVoiceService::ProxyPlaneVoiceRequest(
+std::optional<RuntimeResult> PlaneVoiceService::ProxyPlaneVoiceRequest(
     const std::string& db_path,
     const DesiredState& desired_state,
     const std::string& method,
@@ -450,26 +281,7 @@ bool PlaneVoiceMakerService::IsEnabled(const DesiredState& desired_state) const 
 std::optional<ControllerEndpointTarget> PlaneVoiceMakerService::ResolveTarget(
     const DesiredState& desired_state) const {
   const auto* voice = FindVoiceMakerInstance(desired_state);
-  if (voice == nullptr) {
-    return std::nullopt;
-  }
-  const auto published = std::find_if(
-      voice->published_ports.begin(),
-      voice->published_ports.end(),
-      [](const PublishedPort& port) { return port.host_port > 0; });
-  if (published == voice->published_ports.end()) {
-    return std::nullopt;
-  }
-  ControllerEndpointTarget target;
-  target.host = NormalizeControllerTargetHost(*published);
-  target.port = published->host_port;
-  target.raw = "http://" + target.host + ":" + std::to_string(target.port);
-  target.node_name = voice->node_name;
-  if (!IsControllerLocalNode(target.node_name) && IsLoopbackTargetHost(target.host)) {
-    target.route_via_hostd_proxy = true;
-    target.route_mode = "hostd-runtime-proxy";
-  }
-  return target;
+  return voice == nullptr ? std::nullopt : PlaneInstanceTarget::Of(*voice);
 }
 
 nlohmann::json PlaneVoiceMakerService::BuildStatusPayload(
@@ -494,7 +306,7 @@ nlohmann::json PlaneVoiceMakerService::BuildStatusPayload(
           "GET",
           "/health",
           "",
-          {});
+          {}).AsAnswer();
       ready = response.status_code >= 200 && response.status_code < 300;
     } catch (...) {
       ready = false;
@@ -557,7 +369,7 @@ nlohmann::json PlaneVoiceMakerService::BuildStatusPayload(
           "GET",
           "/v1/status",
           "",
-          {});
+          {}).AsAnswer();
       if (!response.body.empty()) {
         const auto runtime_status = nlohmann::json::parse(response.body, nullptr, false);
         if (runtime_status.is_object()) {
@@ -570,7 +382,7 @@ nlohmann::json PlaneVoiceMakerService::BuildStatusPayload(
   return payload;
 }
 
-std::optional<HttpResponse> PlaneVoiceMakerService::ProxyPlaneVoiceMakerRequest(
+std::optional<RuntimeResult> PlaneVoiceMakerService::ProxyPlaneVoiceMakerRequest(
     const std::string& db_path,
     const DesiredState& desired_state,
     const std::string& method,

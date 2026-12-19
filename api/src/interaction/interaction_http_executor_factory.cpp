@@ -16,7 +16,7 @@ using nlohmann::json;
 namespace naim::controller {
 
 InteractionHttpExecutorFactory::InteractionHttpExecutorFactory(
-    const ::InteractionHttpSupport &support, InteractionRequestClass request_class,
+    const InteractionHttpSupport &support, InteractionRequestClass request_class,
     int timeout_ms)
     : support_(support), request_class_(request_class),
       deadline_(std::chrono::steady_clock::now() +
@@ -24,7 +24,7 @@ InteractionHttpExecutorFactory::InteractionHttpExecutorFactory(
       timeout_ms_(std::clamp(timeout_ms, 1, 180000)) {}
 
 InteractionHttpExecutorFactory::InteractionHttpExecutorFactory(
-    const ::InteractionHttpSupport &support, int timeout_ms,
+    const InteractionHttpSupport &support, int timeout_ms,
     std::chrono::steady_clock::time_point job_deadline)
     : InteractionHttpExecutorFactory(support, InteractionRequestClass::Background, timeout_ms) {
   job_deadline_ = job_deadline;

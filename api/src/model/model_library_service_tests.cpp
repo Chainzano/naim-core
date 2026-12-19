@@ -21,6 +21,11 @@
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store.h"
 
+using naim::controller::ModelLibraryHttpService;
+using naim::controller::ModelLibraryHttpSupport;
+using naim::controller::ModelLibraryService;
+using naim::controller::ModelLibrarySupport;
+
 namespace fs = std::filesystem;
 
 namespace {

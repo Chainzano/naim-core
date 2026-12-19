@@ -18,7 +18,8 @@ std::vector<Operation> BundleOperations::List() {
        .module = "planes",
        .method = "POST",
        .path = "/api/v1/bundles/preview",
-       .description = "Show what a plane bundle changes.",
+       .description = "Show the state and the Compose files of a plane bundle. They can "
+                      "contain credentials.",
        .query = {QueryFields::Bundle(),
                  QueryFields::Node()},
        .mcp_exclusion = McpExclusion::kCredentials},

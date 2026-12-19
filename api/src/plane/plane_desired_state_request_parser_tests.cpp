@@ -11,6 +11,10 @@
 #include "naim/control/plane/plane_desired_state_request_parser.h"
 #include "naim/http/controller_request_context.h"
 #include "naim/http/http_message_support.h"
+#include "naim/state/desired_state_v2_validator.h"
+
+using naim::controller::HandlePlaneDesiredStateUpdate;
+using naim::controller::PlaneDesiredStateRequestParser;
 
 namespace {
 

@@ -2,6 +2,7 @@
 
 #include <csignal>
 
+namespace naim::connector_server {
 
 std::atomic<bool>* SignalHandler::stop_requested_ = nullptr;
 
@@ -16,3 +17,5 @@ void SignalHandler::HandleSignal(int) {
     stop_requested_->store(true);
   }
 }
+
+}  // namespace naim::connector_server

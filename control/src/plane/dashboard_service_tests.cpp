@@ -24,6 +24,8 @@
 #include "naim/http/controller_http_transport.h"
 #include "naim/state/sqlite_store.h"
 
+using naim::controller::SchedulerViewService;
+
 namespace fs = std::filesystem;
 using nlohmann::json;
 

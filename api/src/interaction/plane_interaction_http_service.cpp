@@ -16,6 +16,7 @@
 #include "naim/api/auth/auth_request_credentials.h"
 #include "naim/api/http/route_access.h"
 #include "naim/api/http/route_actions.h"
+#include "naim/api/knowledge/knowledge_vault_http_reply.h"
 #include "naim/api/skills/plane_skill_call_http_service.h"
 #include "naim/control/interaction/interaction_conversation_service.h"
 #include "naim/control/interaction/interaction_dispatch_identity.h"
@@ -374,8 +375,8 @@ HttpResponse PlaneInteractionHttpService::HandleMemory(
                            {"scope_ids", json::array({principal->owner_kind})},
                            {"start_after", "blocks:" + (cursor.empty() ? id_prefix : cursor)},
                            {"limit", limit}}.dump();
-      auto response = KnowledgeVaultService{}.ProxyOwnerRequest(
-          db_path_, upstream, "/v1/search", 10000, {principal->owner_kind});
+      auto response = KnowledgeVaultHttpReply::Of(KnowledgeVaultService{}.ProxyOwnerRequest(
+          db_path_, upstream, "/v1/search", 10000, {principal->owner_kind}));
       if (response.status_code != 200) return response;
       const auto result = json::parse(response.body, nullptr, false);
       if (!result.is_object() || !result.value("results", json::array()).is_array()) {
@@ -471,8 +472,8 @@ HttpResponse PlaneInteractionHttpService::HandleMemory(
       upstream_path = "/v1/blocks/" + block_id;
       if (deleting) upstream.body = json{{"reason", "subject_memory_deleted"}}.dump();
     }
-    auto response = KnowledgeVaultService{}.ProxyOwnerRequest(
-        db_path_, upstream, upstream_path, 10000, {principal->owner_kind});
+    auto response = KnowledgeVaultHttpReply::Of(KnowledgeVaultService{}.ProxyOwnerRequest(
+        db_path_, upstream, upstream_path, 10000, {principal->owner_kind}));
     if (searching && response.status_code == 200) {
       auto result = json::parse(response.body, nullptr, false);
       if (!result.is_object() || !result.contains("results") ||

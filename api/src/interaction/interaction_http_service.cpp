@@ -26,12 +26,9 @@
 #include "naim/control/skills/plane_tools_service.h"
 #include "naim/control/skills/skill_authoring_service.h"
 
+namespace naim::controller {
+
 using nlohmann::json;
-using naim::controller::InteractionConversationService;
-using naim::controller::InteractionRequestContext;
-using naim::controller::InteractionRequestPayloadSupport;
-using naim::controller::PlaneInteractionResolution;
-using naim::controller::ResolvedInteractionPolicy;
 
 namespace {
 
@@ -139,8 +136,6 @@ InteractionHttpService::ResolveRequestBrowsing(
       resolution, request_context);
 }
 
-namespace naim::controller {
-
 KnowledgeContextRequest BuildKnowledgeContextRequest(const PlaneInteractionResolution& resolution,
                                                      const InteractionRequestContext& context) {
   const auto& state = resolution.desired_state;
@@ -177,8 +172,6 @@ KnowledgeContextRequest BuildKnowledgeContextRequest(const PlaneInteractionResol
   return result;
 }
 
-}  // namespace naim::controller
-
 std::optional<naim::controller::InteractionValidationError>
 InteractionHttpService::ResolveRequestKnowledge(
     const naim::controller::PlaneInteractionResolution& resolution,
@@ -213,13 +206,14 @@ InteractionHttpService::ResolveRequestKnowledge(
     }
   };
   const auto knowledge_started_at = std::chrono::steady_clock::now();
-  const HttpResponse response =
+  const auto result =
       naim::controller::KnowledgeVaultService().ProxyRetrievalRequest(
           resolution.db_path,
           proxy_request,
           "/v1/context",
           kInteractionKnowledgeContextTimeoutMs, retrieval_trace,
           context_request.protected_scopes);
+  const HttpResponse response = result.runtime.AsAnswer();
   const auto knowledge_latency_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
       std::chrono::steady_clock::now() - knowledge_started_at).count();
   const auto parsed = nlohmann::json::parse(response.body, nullptr, false);
@@ -227,9 +221,7 @@ InteractionHttpService::ResolveRequestKnowledge(
       {"status", response.status_code >= 200 && response.status_code < 300 ? "ready" : "degraded"},
       {"status_code", response.status_code},
       {"latency_ms", knowledge_latency_ms},
-      {"transport", response.headers.contains("x-naim-knowledge-transport")
-                          ? response.headers.at("x-naim-knowledge-transport")
-                          : std::string("controller-route")},
+      {"transport", result.transport.empty() ? "controller-route" : result.transport},
   };
   if (response.status_code < 200 || response.status_code >= 300 || parsed.is_discarded()) {
     finish_activity({}, "failed");
@@ -717,3 +709,5 @@ void InteractionHttpService::StreamPreparedInteractionSse(
 
   support_.ShutdownAndCloseSocket(client_fd);
 }
+
+}  // namespace naim::controller

@@ -3,6 +3,8 @@
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/http/http_message_support.h"
 
+namespace naim::controller {
+
 ReadModelHttpSupport::ReadModelHttpSupport(
     const naim::controller::ReadModelService& read_model_service,
     const SchedulerViewService& scheduler_view_service,
@@ -65,3 +67,5 @@ RebalancePlanViewData ReadModelHttpSupport::load_rebalance_plan_view_data(
       view_stale_after_seconds,
       plane_name);
 }
+
+}  // namespace naim::controller

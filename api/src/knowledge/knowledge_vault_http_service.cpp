@@ -258,8 +258,8 @@ std::optional<HttpResponse> KnowledgeVaultHttpService::HandleRequest(
     }
     const std::string suffix = ServicePath(routed);
     if (KnowledgeVaultParts::IsOpenForController(suffix)) {
-      return service_.ProxyServiceRequest(db_path, KnowledgeVaultRequestReader::From(request),
-                                          "/v1" + suffix);
+      return KnowledgeVaultHttpReply::Of(service_.ProxyServiceRequest(
+          db_path, KnowledgeVaultRequestReader::From(request), "/v1" + suffix));
     }
     return RouteNotFound();
   } catch (const InvalidJsonBody& error) {

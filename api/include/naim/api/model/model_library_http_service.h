@@ -12,6 +12,8 @@
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
 
+namespace naim::controller {
+
 class ModelLibraryHttpService {
  public:
   explicit ModelLibraryHttpService(
@@ -52,3 +54,5 @@ class ModelLibraryHttpService {
   ModelLibraryHttpSupport support_;
   naim::controller::HuggingFaceHub hub_;
 };
+
+}  // namespace naim::controller

@@ -6,6 +6,8 @@ from route_step import Step, matrix, nested
 PUBLIC_KEY = ("ssh-ed25519 "
               "AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f test")
 
+CONSOLE_CALLERS = ("admin-console", "viewer-console", "writer-key")
+
 
 def steps():
     result = []
@@ -57,6 +59,12 @@ def steps():
         Step("add storage user", "admin", "POST", "/api/v1/user-storage",
              {"name": "device", "public_key": PUBLIC_KEY}),
         Step("list storage users", "admin", "GET", "/api/v1/user-storage"),
+    ]
+    # naim-cli reads what gives access, with the rights of its user.
+    for path in ("users", "users/3", "users/3/passkeys", "users/3/sessions", "invites",
+                 "login-links", "service-accounts"):
+        result += matrix("/api/v1/auth/" + path, CONSOLE_CALLERS)
+    result += [
         Step("log out", "viewer-spare", "POST", "/api/v1/auth/logout", {}),
         Step("after log out", "viewer-spare", "GET", "/api/v1/auth/me"),
         Step("log out wrong method", "viewer", "GET", "/api/v1/auth/logout"),

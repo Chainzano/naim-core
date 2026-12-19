@@ -1,11 +1,12 @@
 #pragma once
 
+#include "naim/api/delegation/controller_api_client.h"
 #include "naim/api/http/routed_request.h"
-#include "naim/control/delegation/task_delegation.h"
+#include "naim/control/delegation/delegated_tasks.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
-#include <functional>
 #include <optional>
+#include <string>
 
 namespace naim::controller {
 
@@ -13,12 +14,11 @@ namespace naim::controller {
 // approvals are administrator-owned; no peer can supply an executor address.
 class TaskDelegationHttp final {
 public:
-  using LocalRequest = std::function<HttpResponse(const HttpRequest &)>;
+  using LocalRequest = ControllerApiClient::Handler;
   explicit TaskDelegationHttp(std::string database);
   void SetLocalRequest(LocalRequest request);
   std::optional<HttpResponse> Handle(const RoutedRequest &routed);
-  TaskDelegation &tasks() { return tasks_; }
-  void Shutdown() { tasks_.Shutdown(); }
+  void Shutdown() { delegated_.tasks().Shutdown(); }
 
 private:
   // The user who sends a request, and the owner name of the tasks.
@@ -42,30 +42,9 @@ private:
   HttpResponse ListExecutors(const RoutedRequest &routed, const Caller &caller);
   HttpResponse SetExecutors(const RoutedRequest &routed, const Caller &caller);
 
-  // The stored profiles that are valid. A profile that is not valid is logged
-  // and left out, so it does not stop the other executors. `left_out` gets the
-  // index and the error of each.
-  nlohmann::json Profiles(nlohmann::json *left_out = nullptr) const;
-  nlohmann::json Capabilities(const std::string &operation) const;
-  nlohmann::json Profile(const nlohmann::json &capability) const;
-  void Prepare(const nlohmann::json &task, const nlohmann::json &capability,
-               const TaskDelegation::Cancelled &cancelled);
-  nlohmann::json Execute(const nlohmann::json &task,
-                         const nlohmann::json &capability,
-                         const TaskDelegation::Emit &emit,
-                         const TaskDelegation::Cancelled &cancelled);
-  nlohmann::json RunTraining(const nlohmann::json &task,
-                             const nlohmann::json &profile,
-                             const nlohmann::json &body,
-                             const TaskDelegation::Emit &emit,
-                             const TaskDelegation::Cancelled &cancelled);
-  nlohmann::json Local(const nlohmann::json &profile, const std::string &method,
-                       const std::string &path, const nlohmann::json &body);
-  static nlohmann::json CheckedProfile(const nlohmann::json &profile);
-
   std::string database_;
-  LocalRequest local_request_;
-  TaskDelegation tasks_;
+  ControllerApiClient controller_;
+  DelegatedTasks delegated_;
 };
 
 } // namespace naim::controller

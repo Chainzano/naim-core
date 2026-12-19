@@ -24,6 +24,9 @@
 #include "naim/security/host_session_protocol.h"
 #include "naim/state/sqlite_store.h"
 
+using naim::controller::HostdHttpService;
+using naim::controller::HostdHttpSupport;
+
 namespace fs = std::filesystem;
 using nlohmann::json;
 

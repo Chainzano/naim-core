@@ -3,27 +3,25 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
-#include <limits>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
-#include <thread>
 
+#include "naim/control/host/runtime_proxy_queue.h"
+#include "naim/control/host/runtime_proxy_stream.h"
 #include "naim/control/infra/controller_composition_support.h"
+#include "naim/control/infra/service_outcome_code.h"
 #include "naim/control/interaction/interaction_payload_builder.h"
 #include "naim/control/interaction/interaction_runtime_request_codec.h"
 #include "naim/control/skills/plane_skills_service.h"
 #include "naim/http/http_message_support.h"
-#include "naim/security/crypto_utils.h"
+
+namespace naim::controller {
 
 using nlohmann::json;
 
 namespace {
 constexpr auto kHostdRuntimeProxyWait = std::chrono::seconds(95);
-
-bool IsLoopbackHost(const std::string& host) {
-  return host == "127.0.0.1" || host == "localhost" || host == "::1";
-}
 
 std::string TrimAscii(std::string value) {
   const auto begin = std::find_if(
@@ -45,136 +43,6 @@ std::string LowercaseAscii(std::string value) {
     return static_cast<char>(std::tolower(ch));
   });
   return value;
-}
-
-bool HeaderValueContainsChunkedTransfer(const std::string& value) {
-  return LowercaseAscii(value).find("chunked") != std::string::npos;
-}
-
-std::map<std::string, std::string>::iterator FindHeaderCaseInsensitive(
-    std::map<std::string, std::string>& headers,
-    const std::string& key) {
-  const std::string lowered_key = LowercaseAscii(key);
-  return std::find_if(
-      headers.begin(),
-      headers.end(),
-      [&](const auto& item) {
-        return LowercaseAscii(item.first) == lowered_key;
-      });
-}
-
-void EraseHeaderCaseInsensitive(
-    std::map<std::string, std::string>& headers,
-    const std::string& key) {
-  const auto it = FindHeaderCaseInsensitive(headers, key);
-  if (it != headers.end()) {
-    headers.erase(it);
-  }
-}
-
-std::string DecodeCompleteChunkedBody(const std::string& encoded) {
-  std::string decoded;
-  std::size_t offset = 0;
-  while (true) {
-    const std::size_t line_end = encoded.find("\r\n", offset);
-    if (line_end == std::string::npos) {
-      throw std::runtime_error("incomplete HTTP chunk size");
-    }
-    std::string chunk_size_text = encoded.substr(offset, line_end - offset);
-    const std::size_t extensions = chunk_size_text.find(';');
-    if (extensions != std::string::npos) {
-      chunk_size_text = chunk_size_text.substr(0, extensions);
-    }
-    chunk_size_text = TrimAscii(chunk_size_text);
-    if (chunk_size_text.empty()) {
-      throw std::runtime_error("empty HTTP chunk size");
-    }
-
-    std::size_t parsed = 0;
-    std::size_t chunk_size = 0;
-    try {
-      const unsigned long long value = std::stoull(chunk_size_text, &parsed, 16);
-      if (parsed != chunk_size_text.size() ||
-          value > std::numeric_limits<std::size_t>::max()) {
-        throw std::runtime_error("invalid");
-      }
-      chunk_size = static_cast<std::size_t>(value);
-    } catch (const std::exception&) {
-      throw std::runtime_error(
-          "invalid HTTP chunk size '" + chunk_size_text + "'");
-    }
-
-    const std::size_t chunk_begin = line_end + 2;
-    if (chunk_size == 0) {
-      if (encoded.size() < chunk_begin + 2) {
-        throw std::runtime_error("incomplete final HTTP chunk");
-      }
-      return decoded;
-    }
-    if (encoded.size() < chunk_begin + chunk_size + 2) {
-      throw std::runtime_error("incomplete HTTP chunk body");
-    }
-    if (encoded.compare(chunk_begin + chunk_size, 2, "\r\n") != 0) {
-      throw std::runtime_error("invalid HTTP chunk terminator");
-    }
-    decoded.append(encoded, chunk_begin, chunk_size);
-    offset = chunk_begin + chunk_size + 2;
-  }
-}
-
-json BuildHeaderArray(
-    const std::vector<std::pair<std::string, std::string>>& headers) {
-  json result = json::array();
-  for (const auto& [key, value] : headers) {
-    result.push_back(json::array({key, value}));
-  }
-  return result;
-}
-
-HttpResponse BuildProxyErrorResponse(
-    int status_code,
-    const std::string& code,
-    const std::string& message) {
-  return naim::controller::HttpMessageSupport::BuildJsonResponse(
-      status_code,
-      json{{"status", "error"}, {"code", code}, {"message", message}},
-      {});
-}
-
-HttpResponse ParseProxyResponsePayload(const json& progress) {
-  if (!progress.is_object() || !progress.contains("response") ||
-      !progress.at("response").is_object()) {
-    return BuildProxyErrorResponse(
-        502,
-        "runtime_proxy_response_missing",
-        "hostd runtime proxy did not return an upstream response");
-  }
-  const auto& response_payload = progress.at("response");
-  HttpResponse response;
-  response.status_code = response_payload.value("status_code", 502);
-  response.content_type =
-      response_payload.value("content_type", std::string("application/json"));
-  response.body = response_payload.value("body", std::string{});
-  if (response_payload.contains("headers") &&
-      response_payload.at("headers").is_object()) {
-    for (const auto& [key, value] : response_payload.at("headers").items()) {
-      if (value.is_string()) {
-        response.headers[key] = value.get<std::string>();
-      }
-    }
-  }
-  if (!response.content_type.empty()) {
-    response.headers["Content-Type"] = response.content_type;
-  }
-  const auto transfer_encoding =
-      FindHeaderCaseInsensitive(response.headers, "transfer-encoding");
-  if (transfer_encoding != response.headers.end() &&
-      HeaderValueContainsChunkedTransfer(transfer_encoding->second)) {
-    response.body = DecodeCompleteChunkedBody(response.body);
-    EraseHeaderCaseInsensitive(response.headers, "transfer-encoding");
-    EraseHeaderCaseInsensitive(response.headers, "content-length");
-  }
-  return response;
 }
 
 }  // namespace
@@ -331,114 +199,46 @@ HttpResponse InteractionHttpSupport::SendRuntimeHttpRequest(
   };
   if (target.route_via_hostd_proxy) {
     return annotate_response(SendHostdRuntimeProxyRequest(
-        resolution.db_path,
-        target.node_name,
-        resolution.desired_state.plane_name,
-        target,
-        method,
-        path,
-        body,
-        request_id,
-        effective_headers,
-        "runtime"));
+        resolution, HostdRuntimeRequest(
+                        resolution, target, method, path, body, request_id, effective_headers)));
   }
   return annotate_response(
       SendControllerHttpRequest(target, method, path, body, effective_headers));
 }
 
-HttpResponse InteractionHttpSupport::SendHostdRuntimeProxyRequest(
-    const std::string& db_path,
-    const std::string& node_name,
-    const std::string& plane_name,
+naim::controller::RuntimeProxyRequest InteractionHttpSupport::HostdRuntimeRequest(
+    const naim::controller::PlaneInteractionResolution& resolution,
     const naim::controller::ControllerEndpointTarget& target,
     const std::string& method,
     const std::string& path,
     const std::string& body,
     const std::string& request_id,
-    const std::vector<std::pair<std::string, std::string>>& headers,
-    const std::string& policy) const {
-  if (db_path.empty() || node_name.empty()) {
-    return BuildProxyErrorResponse(
-        502,
-        "runtime_proxy_route_missing",
-        "runtime target requires hostd proxy routing but has no node binding");
-  }
-  if (!IsLoopbackHost(target.host)) {
-    return BuildProxyErrorResponse(
-        502,
-        "runtime_proxy_target_rejected",
-        "hostd runtime proxy only accepts node-local loopback targets");
-  }
+    const std::vector<std::pair<std::string, std::string>>& headers) {
+  naim::controller::RuntimeProxyRequest request;
+  request.target = target;
+  request.method = method;
+  request.path = path;
+  request.body = body;
+  request.headers = headers;
+  request.policy = "runtime";
+  request.queue_name = resolution.desired_state.plane_name;
+  request.request_id = request_id;
+  request.subject = "runtime";
+  request.superseded_message = "superseded runtime HTTP proxy request";
+  request.decode_chunks = true;
+  request.timeout = kHostdRuntimeProxyWait;
+  return request;
+}
 
-  naim::ControllerStore store(db_path);
-  store.Initialize();
-  const std::string proxy_plane_name =
-      "runtime-http-proxy:" + plane_name + ":" + request_id;
-  naim::HostAssignment assignment;
-  assignment.node_name = node_name;
-  assignment.plane_name = proxy_plane_name;
-  assignment.desired_generation = 0;
-  assignment.max_attempts = 1;
-  assignment.assignment_type = "runtime-http-proxy";
-  assignment.desired_state_json =
-      json{
-          {"target_host", target.host},
-          {"target_port", target.port},
-          {"method", method},
-          {"path", path},
-          {"body", body},
-          {"headers", BuildHeaderArray(headers)},
-          {"request_id", request_id},
-          {"policy", policy},
-      }
-          .dump();
-  assignment.artifacts_root = "";
-  assignment.status = naim::HostAssignmentStatus::Pending;
-  assignment.status_message = "proxy runtime HTTP request";
-  store.EnqueueHostAssignments({assignment}, "superseded runtime HTTP proxy request");
-
-  const auto assignments = store.LoadHostAssignments(
-      node_name,
-      std::nullopt,
-      proxy_plane_name);
-  if (assignments.empty()) {
-    return BuildProxyErrorResponse(
-        500,
-        "runtime_proxy_queue_failed",
-        "failed to queue hostd runtime proxy assignment");
+HttpResponse InteractionHttpSupport::SendHostdRuntimeProxyRequest(
+    const naim::controller::PlaneInteractionResolution& resolution,
+    const naim::controller::RuntimeProxyRequest& request) const {
+  const auto result = naim::controller::RuntimeProxyQueue(resolution.db_path).Send(request);
+  if (const auto* local = result.local()) {
+    return BuildJsonResponse(
+        naim::controller::ServiceOutcomeCode::Of(local->outcome), local->payload, {});
   }
-  const int assignment_id = assignments.back().id;
-  const auto started_at = std::chrono::steady_clock::now();
-  while (std::chrono::steady_clock::now() - started_at < kHostdRuntimeProxyWait) {
-    const auto current = store.LoadHostAssignment(assignment_id);
-    if (!current.has_value()) {
-      return BuildProxyErrorResponse(
-          500,
-          "runtime_proxy_assignment_missing",
-          "hostd runtime proxy assignment disappeared");
-    }
-    if (current->status == naim::HostAssignmentStatus::Applied) {
-      const auto progress = json::parse(current->progress_json, nullptr, false);
-      const auto response = ParseProxyResponsePayload(progress);
-      store.CompactCompletedProxyAssignmentPayload(assignment_id);
-      return response;
-    }
-    if (current->status == naim::HostAssignmentStatus::Failed) {
-      store.CompactCompletedProxyAssignmentPayload(assignment_id);
-      return BuildProxyErrorResponse(
-          502,
-          "runtime_proxy_failed",
-          current->status_message.empty()
-              ? "hostd runtime proxy request failed"
-              : current->status_message);
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-  }
-  store.AbandonProxyAssignment(assignment_id, "superseded after runtime proxy timeout");
-  return BuildProxyErrorResponse(
-      504,
-      "runtime_proxy_timeout",
-      "timed out waiting for hostd runtime proxy response");
+  return result.AsAnswer();
 }
 
 naim::controller::InteractionStreamingUpstreamConnection
@@ -454,111 +254,13 @@ InteractionHttpSupport::OpenRuntimeStream(
   if (!target.route_via_hostd_proxy)
     return ::OpenInteractionStreamRequest(target, request_id, body,
                                           "/v1/chat/completions", headers);
-  if (resolution.db_path.empty() || target.node_name.empty() ||
-      !IsLoopbackHost(target.host))
-    throw std::runtime_error("invalid hostd streaming route");
-
-  auto store = std::make_shared<naim::ControllerStore>(resolution.db_path);
-  store->Initialize();
-  naim::HostAssignment assignment;
-  assignment.node_name = target.node_name;
-  assignment.plane_name =
-      "runtime-http-proxy:" + resolution.desired_state.plane_name + ":" +
-      request_id;
-  assignment.max_attempts = 1;
-  assignment.assignment_type = "runtime-http-proxy";
-  assignment.status = naim::HostAssignmentStatus::Pending;
-  assignment.desired_state_json = json{
-      {"target_host", target.host},
-      {"target_port", target.port},
-      {"method", "POST"},
-      {"path", "/v1/chat/completions"},
-      {"body", body},
-      {"headers", BuildHeaderArray(headers)},
-      {"request_id", request_id},
-      {"policy", "runtime"},
-      {"stream", true}}.dump();
-  store->EnqueueHostAssignments({assignment}, "superseded runtime stream");
-  const auto assignments = store->LoadHostAssignments(
-      target.node_name, std::nullopt, assignment.plane_name);
-  if (assignments.empty())
-    throw std::runtime_error("failed to queue runtime stream");
-  const auto id = assignments.back().id;
-  struct Cursor {
-    std::uint64_t sequence = 0;
-    std::size_t bytes = 0;
-    bool closed = false;
-    std::string last_progress;
-    std::chrono::steady_clock::time_point deadline =
-        std::chrono::steady_clock::now() + kHostdRuntimeProxyWait;
-  };
-  auto cursor = std::make_shared<Cursor>();
-  auto close = [store, cursor, id] {
-    if (cursor->closed) return;
-    cursor->closed = true;
-    // Allow hostd to commit its terminal state after the final SSE frame.
-    auto current = store->LoadHostAssignment(id);
-    const auto settle =
-        std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
-    while (current && current->status == naim::HostAssignmentStatus::Claimed &&
-           std::chrono::steady_clock::now() < settle) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(10));
-      current = store->LoadHostAssignment(id);
-    }
-    if (current && (current->status == naim::HostAssignmentStatus::Claimed ||
-                    current->status == naim::HostAssignmentStatus::Pending))
-      store->UpdateHostAssignmentStatus(id, naim::HostAssignmentStatus::Failed,
-                                        "runtime stream closed");
-    store->CompactCompletedProxyAssignmentPayload(id);
-  };
-  auto read = [store, cursor, id]() -> std::string {
-    while (!cursor->closed &&
-           std::chrono::steady_clock::now() < cursor->deadline) {
-      const auto current = store->LoadHostAssignment(id);
-      if (!current || current->status == naim::HostAssignmentStatus::Failed)
-        throw std::runtime_error("hostd runtime stream failed");
-      if (current->progress_json == cursor->last_progress &&
-          current->status != naim::HostAssignmentStatus::Applied) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        continue;
-      }
-      cursor->last_progress = current->progress_json;
-      auto progress = json::parse(current->progress_json, nullptr, false);
-      if (progress.is_object() && progress.contains("stream")) {
-        const auto& stream = progress.at("stream");
-        if (stream.at("version") != 1 || !stream.at("chunks").is_array() ||
-            stream.at("chunks").size() > 128)
-          throw std::runtime_error("invalid hostd stream envelope");
-        std::string result;
-        for (const auto& chunk : stream.at("chunks")) {
-          const auto sequence = chunk.at("seq").get<std::uint64_t>();
-          if (sequence <= cursor->sequence) continue;
-          if (sequence != cursor->sequence + 1)
-            throw std::runtime_error("hostd stream sequence gap");
-          const auto encoded = chunk.at("bytes").get<std::string>();
-          if (encoded.size() > 11000)
-            throw std::runtime_error("hostd stream chunk exceeds limit");
-          const auto bytes = naim::DecodeBytesBase64(encoded);
-          cursor->bytes += bytes.size();
-          if (cursor->bytes > 4 * 1024 * 1024)
-            throw std::runtime_error("hostd stream exceeds limit");
-          result.append(bytes.begin(), bytes.end());
-          cursor->sequence = sequence;
-        }
-        if (!result.empty()) return result;
-        if (stream.value("complete", false)) {
-          if (stream.at("last_sequence") != cursor->sequence)
-            throw std::runtime_error("incomplete hostd runtime stream");
-          return {};
-        }
-      }
-      if (current->status == naim::HostAssignmentStatus::Applied)
-        throw std::runtime_error(
-            "hostd runtime did not return a complete stream");
-      std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    throw std::runtime_error("timed out waiting for hostd runtime stream");
-  };
+  auto request = HostdRuntimeRequest(
+      resolution, target, "POST", "/v1/chat/completions", body, request_id, headers);
+  request.superseded_message = "superseded runtime stream";
+  const auto stream =
+      std::make_shared<naim::controller::RuntimeProxyStream>(resolution.db_path, request);
+  auto read = [stream] { return stream->Read(); };
+  auto close = [stream] { stream->Close(); };
   try {
     std::string wire;
     std::size_t end = std::string::npos;
@@ -588,8 +290,7 @@ InteractionHttpSupport::OpenRuntimeStream(
                              "text/event-stream") == std::string::npos)
       throw naim::controller::InteractionUpstreamHttpError(
           status ? status : 502, "{}");
-    return {HeaderValueContainsChunkedTransfer(
-                response_headers["transfer-encoding"]),
+    return {LowercaseAscii(response_headers["transfer-encoding"]).contains("chunked"),
             std::move(response_headers), wire.substr(end + 4), read, close};
   } catch (...) {
     close();
@@ -619,3 +320,5 @@ bool InteractionHttpSupport::SendAll(
     const std::string& payload) const {
   return naim::controller::ControllerNetworkManager::SendAll(fd, payload);
 }
+
+}  // namespace naim::controller

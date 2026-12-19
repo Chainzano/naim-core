@@ -2,6 +2,8 @@
 
 #include <string>
 
+namespace naim::controller {
+
 // flow_kind is bootstrap, login, register (a new user) or recover (a new
 // passkey for an existing user).
 struct PendingWebAuthnFlow {
@@ -31,3 +33,5 @@ struct PendingSshChallenge {
   std::string message;
   std::string expires_at;
 };
+
+}  // namespace naim::controller

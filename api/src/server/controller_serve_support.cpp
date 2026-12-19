@@ -209,7 +209,7 @@ int ServeControllerHttp(
   ControllerKnowledgeMaintenanceService knowledge_maintenance(
       db_path,
       [db_path]() {
-        const auto response = KnowledgeVaultService{}.RecalculationUsageIndexs(db_path);
+        const auto response = KnowledgeVaultService{}.RecalculationUsageIndexs(db_path).AsAnswer();
         if (response.status_code >= 400) {
           throw std::runtime_error(
               "usage-index recalculation returned HTTP " +
@@ -217,7 +217,7 @@ int ServeControllerHttp(
         }
       },
       [db_path]() {
-        const auto response = KnowledgeVaultService{}.CleanUnusageData(db_path);
+        const auto response = KnowledgeVaultService{}.CleanUnusageData(db_path).AsAnswer();
         if (response.status_code >= 400) {
           throw std::runtime_error(
               "unused-data cleanup returned HTTP " +

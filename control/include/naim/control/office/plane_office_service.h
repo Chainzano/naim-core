@@ -4,8 +4,8 @@
 #include <optional>
 #include <string>
 
+#include "naim/control/infra/runtime_result.h"
 #include "naim/control/office/plane_office_request.h"
-#include "naim/control/office/plane_office_result.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/state/sqlite_store.h"
 
@@ -17,9 +17,9 @@ namespace naim::controller {
 // controller adds it, or hostd adds it on the node of the office.
 class PlaneOfficeService final {
  public:
-  PlaneOfficeResult Proxy(const std::string& db_path,
-                          const std::string& plane_name,
-                          const PlaneOfficeRequest& request) const;
+  RuntimeResult Proxy(const std::string& db_path,
+                      const std::string& plane_name,
+                      const PlaneOfficeRequest& request) const;
 
   // True for POST /approvals/<id>: the decision of an office approval.
   static bool IsApprovalDecision(const std::string& method, const std::string& path_suffix);
@@ -43,6 +43,10 @@ class PlaneOfficeService final {
   // The error code of a failed answer. The office answers
   // {"error": "<code>"}; the proxy answers {"error": {"code": "<code>"}}.
   static std::string ErrorCode(const HttpResponse& response);
+
+ private:
+  static RuntimeResult Refusal(ServiceOutcome outcome, const std::string& code,
+                               const std::string& message);
 };
 
 }  // namespace naim::controller

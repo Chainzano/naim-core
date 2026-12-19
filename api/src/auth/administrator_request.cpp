@@ -1,5 +1,7 @@
 #include "naim/api/auth/administrator_request.h"
 
+namespace naim::controller {
+
 AdministratorRequest::AdministratorRequest(const AuthHttpSupport& support,
                                            naim::ControllerStore& store,
                                            const HttpRequest& request,
@@ -29,3 +31,5 @@ HttpResponse AdministratorRequest::Refuse(const AuthHttpSupport& support, int st
   return support.build_json_response(status, {{"status", code}, {"message", message}},
                                      {{"Cache-Control", "no-store"}});
 }
+
+}  // namespace naim::controller

@@ -39,6 +39,9 @@ namespace {
 using nlohmann::json;
 using naim::controller::ControllerHttpServerSupport;
 using naim::controller::ControllerTimeSupport;
+using naim::controller::InteractionHttpService;
+using naim::controller::InteractionHttpSupport;
+using naim::controller::PlaneHttpService;
 
 constexpr const char* kNotFound = "knowledge vault route not found";
 constexpr const char* kAdministratorNeeded =

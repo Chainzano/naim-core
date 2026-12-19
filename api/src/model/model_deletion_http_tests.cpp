@@ -27,6 +27,10 @@
 namespace {
 
 namespace fs = std::filesystem;
+using naim::controller::ModelLibraryHttpService;
+using naim::controller::ModelLibraryHttpSupport;
+using naim::controller::ModelLibraryService;
+using naim::controller::ModelLibrarySupport;
 using naim::controller::RoutedRequest;
 using nlohmann::json;
 

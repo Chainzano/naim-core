@@ -5,6 +5,8 @@
 
 #include "naim/api/http/route_actions.h"
 
+namespace naim::controller {
+
 using nlohmann::json;
 
 SchedulerHttpService::SchedulerHttpService(
@@ -216,3 +218,5 @@ HttpResponse SchedulerHttpService::ApplyReadyAction(
       Scheduler(db_path, default_artifacts_root, request)
           .ExecuteApplyReadyRolloutAction(*action_id));
 }
+
+}  // namespace naim::controller

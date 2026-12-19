@@ -19,6 +19,8 @@
 
 #include "naim/core/platform_compat.h"
 
+namespace naim::controller {
+
 namespace {
 
 constexpr std::string_view kFormatGguf = "gguf";
@@ -816,3 +818,5 @@ void ModelConversionService::RunCommand(
   }
 #endif
 }
+
+}  // namespace naim::controller

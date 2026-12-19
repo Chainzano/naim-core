@@ -97,8 +97,8 @@ void ProxyErrors() {
   const auto refused = [&](const naim::controller::PlaneOfficeRequest& request,
                            ServiceOutcome outcome, const std::string& code) {
     const auto result = PlaneOfficeService().Proxy(db_path, "alpha", request);
-    return result.refusal() != nullptr && result.refusal()->outcome == outcome &&
-           result.refusal()->payload.at("error").at("code") == code;
+    return result.local() != nullptr && result.local()->outcome == outcome &&
+           result.local()->payload.at("error").at("code") == code;
   };
   Expect(refused({.method = "DELETE", .path_suffix = "/goals/1"}, ServiceOutcome::MethodNotAllowed,
                  "method_not_allowed"),

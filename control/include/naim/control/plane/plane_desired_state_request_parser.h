@@ -5,6 +5,8 @@
 
 #include <nlohmann/json.hpp>
 
+namespace naim::controller {
+
 class PlaneDesiredStateRequestParser {
  public:
   struct ParsedUpsertRequest {
@@ -14,6 +16,10 @@ class PlaneDesiredStateRequestParser {
   };
 
   ParsedUpsertRequest ParseUpsertRequestBody(const nlohmann::json& body) const;
+
+  // Also checks a desired_state_v2, so that a wrong state stops before a change
+  // starts. Throws std::runtime_error for it.
+  ParsedUpsertRequest ParseCheckedUpsertRequestBody(const nlohmann::json& body) const;
 
   // Applies body.patch, a JSON merge patch (RFC 7386), to the current
   // desired_state_v2 and returns an upsert body, which keeps
@@ -28,3 +34,5 @@ class PlaneDesiredStateRequestParser {
   bool IsDesiredStateV2(const nlohmann::json& value) const;
   nlohmann::json StripEnvelopeFields(const nlohmann::json& body) const;
 };
+
+}  // namespace naim::controller

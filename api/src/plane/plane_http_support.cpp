@@ -3,6 +3,8 @@
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/http/http_message_support.h"
 
+namespace naim::controller {
+
 PlaneHttpSupport::PlaneHttpSupport(
     const naim::controller::ControllerRequestSupport& request_support,
     const naim::controller::PlaneMutationService& plane_mutation_service,
@@ -136,3 +138,5 @@ std::optional<HttpResponse> PlaneHttpSupport::handle_plane_knowledge_vault_reque
   }
   return plane_knowledge_vault_request_(db_path, request, plane_name);
 }
+
+}  // namespace naim::controller

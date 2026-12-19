@@ -12,7 +12,7 @@
 #include "naim/control/infra/service_result.h"
 #include "naim/control/knowledge/knowledge_vault_candidates_query.h"
 #include "naim/control/knowledge/knowledge_vault_request.h"
-#include "naim/http/controller_http_transport.h"
+#include "naim/control/knowledge/knowledge_vault_result.h"
 #include "naim/knowledge/knowledge_types.h"
 #include "naim/state/models.h"
 #include "naim/state/sqlite_store.h"
@@ -59,12 +59,12 @@ class KnowledgeVaultService final {
   ServiceResult ListCandidates(const std::string& db_path,
                                const KnowledgeVaultCandidatesQuery& query) const;
   ServiceResult ElectService(const std::string& db_path, const nlohmann::json& body) const;
-  HttpResponse ProxyServiceRequest(
+  KnowledgeVaultResult ProxyServiceRequest(
       const std::string& db_path,
       const KnowledgeVaultRequest& request,
       const std::string& upstream_path,
       int timeout_ms = 120000) const;
-  HttpResponse ProxyServiceRequest(
+  KnowledgeVaultResult ProxyServiceRequest(
       const std::string& db_path, const KnowledgeVaultRequest& request,
       const std::string& upstream_path, int timeout_ms,
       const naim::knowledge::ClientSyncAccessContext& access) const;
@@ -72,12 +72,12 @@ class KnowledgeVaultService final {
   // A request of a controller path that checked the owner of these
   // protected scopes: the runtime shows their private blocks to it. Only
   // this typed parameter sets naim::knowledge::kProtectedScopesHeader.
-  HttpResponse ProxyOwnerRequest(
+  KnowledgeVaultResult ProxyOwnerRequest(
       const std::string& db_path, const KnowledgeVaultRequest& request,
       const std::string& upstream_path, int timeout_ms,
       const std::vector<std::string>& protected_scopes) const;
 
-  HttpResponse ProxyRetrievalRequest(
+  KnowledgeVaultResult ProxyRetrievalRequest(
       const std::string& db_path, const KnowledgeVaultRequest& request,
       const std::string& upstream_path, int timeout_ms,
       const naim::knowledge::KnowledgeRetrievalTrace& trace,
@@ -91,35 +91,32 @@ class KnowledgeVaultService final {
       const naim::knowledge::KnowledgeRetrievalTrace* trace,
       const std::vector<std::string>* protected_scopes);
 
-  HttpResponse RecalculationUsageIndexs(
+  RuntimeResult RecalculationUsageIndexs(
     const std::string& db_path) const;
 
-  HttpResponse CleanUnusageData(
+  RuntimeResult CleanUnusageData(
     const std::string& db_path) const;
 
  private:
-  HttpResponse ProxyServiceRequestWithAccess(
+  KnowledgeVaultResult ProxyServiceRequestWithAccess(
       const std::string& db_path, const KnowledgeVaultRequest& request,
       const std::string& upstream_path, int timeout_ms,
       const naim::knowledge::ClientSyncAccessContext* access,
       const naim::knowledge::KnowledgeRetrievalTrace* trace = nullptr,
       const std::vector<std::string>* protected_scopes = nullptr) const;
-  HttpResponse MaintainDefaultVault(const std::string& db_path, const std::string& path) const;
-  // An answer that the service gives without an answer of the runtime.
-  static HttpResponse LocalAnswer(int status_code, const nlohmann::json& payload);
-  static HttpResponse ParseHostdProxyResponsePayload(const nlohmann::json& progress);
+  RuntimeResult MaintainDefaultVault(const std::string& db_path, const std::string& path) const;
   static std::string DefaultKnowledgeImage();
   std::string SelectStorageNode(const std::string& db_path, const nlohmann::json& request) const;
   std::string LoadStorageRoot(
       const std::string& db_path,
       const std::string& node_name) const;
-  HttpResponse SendDirectRuntime(
+  RuntimeResult SendDirectRuntime(
       const KnowledgeVaultServiceRecord& record,
       const std::string& method,
       const std::string& upstream_path,
       const std::string& body,
       const std::map<std::string, std::string>& headers, int timeout_ms = 120000) const;
-  HttpResponse SendHostdRuntimeProxy(
+  RuntimeResult SendHostdRuntimeProxy(
       const std::string& db_path,
       const KnowledgeVaultServiceRecord& record,
       const std::string& method,

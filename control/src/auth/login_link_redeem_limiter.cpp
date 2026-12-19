@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+namespace naim::controller {
+
 LoginLinkRedeemLimiter::LoginLinkRedeemLimiter(int max_failures,
                                                std::chrono::seconds window,
                                                std::size_t max_addresses)
@@ -37,3 +39,5 @@ void LoginLinkRedeemLimiter::Prune(Clock::time_point now) {
     return now - item.second.window_start >= window_;
   });
 }
+
+}  // namespace naim::controller
