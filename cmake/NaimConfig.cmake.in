@@ -22,12 +22,22 @@
 #   Execution    Naim::Execution (LocalHands only in a standalone execution build)
 #
 # Without COMPONENTS all installed targets are available.
+#
+# The package also gives
+#   naim_enable_strict_warnings(<target>)     the warnings of the NAIM code
+#   NAIM_SHARE_DIR                            contracts, files of the image of
+#                                             naim-cli, test support
+#   runtime-library-paths.cmake               next to this file. Include it to
+#                                             search private libraries next to the
+#                                             program
 
 @PACKAGE_INIT@
 
 include(CMakeFindDependencyMacro)
 
 set(NAIM_RUNTIME_BACKEND "@NAIM_RUNTIME_BACKEND@")
+set_and_check(NAIM_SHARE_DIR "@PACKAGE_NAIM_PACKAGE_SHARE_DIR@")
+include("${CMAKE_CURRENT_LIST_DIR}/NaimWarnings.cmake")
 
 find_dependency(Threads)
 find_dependency(nlohmann_json CONFIG)

@@ -20,6 +20,9 @@
     "boost-interprocess",
     "json-schema-validator",
     "curl",
-    "cli11"
+    {
+      "$comment": "Only naim-cli uses it. It gets its packages from the package image of this library.",
+      "name": "cli11"
+    }
   ]
 }

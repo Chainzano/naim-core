@@ -98,14 +98,7 @@ include(cmake/runtime-library-paths.cmake)
 
 find_package(Threads REQUIRED)
 
-function(naim_enable_strict_warnings target_name)
-  if(MSVC)
-    target_compile_options(${target_name} PRIVATE /W4)
-  else()
-    target_compile_options(${target_name} PRIVATE -Wall -Wextra -Wpedantic)
-  endif()
-endfunction()
-
+include(cmake/NaimWarnings.cmake)
 include(cmake/NaimCEF.cmake)
 include(cmake/NaimPackage.cmake)
 

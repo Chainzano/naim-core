@@ -80,6 +80,10 @@ target_link_libraries(app PRIVATE Naim::Api Naim::Host)
 | Infer, Worker | `Naim::Runtime::Infer`, `Naim::Runtime::Worker` (build tree only: llama.cpp) | `naim-infer-runtime`, `naim-worker-runtime` |
 | Execution | `Naim::Execution` (`Naim::Execution::LocalHands` only in a standalone build of `runtime/execution`) | `naim_execution_runtime` |
 
+The package also has files for the programs outside this tree, in the folder `NAIM_SHARE_DIR`: the contracts, the files of the image of `naim-cli`, and the support of its tests. `naim_enable_strict_warnings` gives a target the warnings of this code.
+
+The image `naim/libnaim-dev` has the installed package, the third-party packages with their toolchain file, the shared scripts and `library.json`. `scripts/release/pack-library.sh <build> <folder>` makes these files, and `scripts/release/library-package.sh` sends the image to the registry. The library release makes `<sha>-amd64`, `<sha>-arm64`, their index `<sha>`, and `<sha>-vulkan-amd64`. A manual start of the gate with `publish_package` makes `pr-<sha>`. The registry keeps two releases, so a repository that uses an image keeps it with the tag `retained-<name>` (`library-package.sh retain`). The libraries are static: use the compiler of `library.json`. The test `naim-package-consumer` uses the same files.
+
 ## Dependencies (simplified)
 
 ```
