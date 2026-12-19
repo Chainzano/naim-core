@@ -9,11 +9,12 @@
 namespace naim::operations {
 
 // The JSON Schema of the arguments of an operation: the path arguments, "body"
-// and "query".
+// and "query". An operation that forwards all methods also has "method".
 class OperationInputSchema final {
  public:
   static nlohmann::json Of(const Operation& operation);
-  // The names of the arguments in a path, in their order.
+  // The names of the arguments in a path, in their order. The rest of a path
+  // has a "*" at its end.
   static std::vector<std::string> PathArguments(const std::string& path);
 
  private:
