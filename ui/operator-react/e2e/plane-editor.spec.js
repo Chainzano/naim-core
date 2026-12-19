@@ -867,6 +867,35 @@ test("large model catalog keeps every action inside its row", async ({ page }) =
   await capturePrism(page,"catalog-40-models");
 });
 
+test("model catalog starts with one page on a slow computer", async ({ page }) => {
+  // A slow observe() makes React stop and continue in a later task. Then the
+  // browser reports the end of the list before the next render.
+  await page.addInitScript(() => {
+    window.IntersectionObserver = class extends window.IntersectionObserver {
+      observe(target) {
+        super.observe(target);
+        const start = performance.now();
+        while (performance.now() - start < 20);
+      }
+    };
+    window.MessageChannel = class {
+      constructor() {
+        this.port1 = {};
+        this.port2 = { postMessage: () => setTimeout(() => this.port1.onmessage?.({}), 60) };
+      }
+    };
+  });
+  const items = Array.from({ length: 40 }, (_, index) => ({ ...modelLibraryStressItems[0], path: `/models/${index}`, name: `model ${index}` }));
+  await mockApi(page, { modelLibrary: { items, roots: [], nodes: hostdHosts, jobs: [] } });
+  await page.goto("/models");
+  const rows = page.locator(".models-catalog-panel .list-card");
+  await expect(rows.first()).toBeVisible();
+  await expect(page.getByText("Loaded 24 of 40")).toBeVisible();
+  await expect(rows).toHaveCount(24);
+  await page.getByRole("button", { name: "Load more", exact: true }).click();
+  await expect(page.getByText("Loaded 40 of 40")).toBeVisible();
+});
+
 const alphaPlane = { name: "alpha", state: "stopped", plane_mode: "llm", generation: 2, applied_generation: 2 };
 const alphaDetail = {
   name: "alpha",
