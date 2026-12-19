@@ -203,6 +203,7 @@ std::vector<Operation> ModelOperations::List() {
        .description = "Save the Hugging Face token.",
        .apply = true,
        .body = true,
+       .fields = {OperationField::Required("token", "string", "A Hugging Face access token.")},
        .scopes = {"model-library:write"},
        .mcp_exclusion = McpExclusion::kCredentials},
   };

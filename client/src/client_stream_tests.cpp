@@ -131,7 +131,8 @@ void TestEvents() {
   };
   const auto response = server.Connect().Stream({.operation = "chat.stream",
                                                  .arguments = {{"id", "plane"}},
-                                                 .body = {{"messages", nlohmann::json::array()}}},
+                                                 .body = nlohmann::json{
+                                                     {"messages", nlohmann::json::array()}}},
                                                 events);
   Expect(response.status == 200 && response.body.empty(), "a stream gives another answer");
   Expect(events.all == std::vector<std::string>{"1", "[DONE]"}, "the events are not complete");

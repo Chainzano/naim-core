@@ -5,6 +5,15 @@
 
 namespace naim::operations {
 
+std::vector<OperationField> PlaneOperations::DesiredStateFields() {
+  return {OperationField::Optional("desired_state_v2", "object",
+                                   "The plane in the format of planes.schema. Without this field, "
+                                   "the body is the desired state."),
+          OperationField::Optional("desired_state", "object",
+                                   "The plane in the old format. Not with desired_state_v2."),
+          QueryFields::ArtifactsRoot()};
+}
+
 std::vector<Operation> PlaneOperations::List() {
   return {
       {.name = "planes.list",
@@ -49,6 +58,7 @@ std::vector<Operation> PlaneOperations::List() {
        .description = "Create a plane from a desired state.",
        .apply = true,
        .body = true,
+       .fields = DesiredStateFields(),
        .scopes = {"planes:write"}},
       {.name = "planes.start",
        .module = "planes",
@@ -126,6 +136,7 @@ std::vector<Operation> PlaneOperations::List() {
        .description = "Replace the desired state of a plane.",
        .apply = true,
        .body = true,
+       .fields = DesiredStateFields(),
        .scopes = {"planes:write"},
        .mcp_exclusion = McpExclusion::kNoSchema},
       {.name = "planes.state",

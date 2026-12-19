@@ -19,6 +19,17 @@ std::vector<Operation> DelegationOperations::List() {
        .description = "Delegate a task to a plane or to another controller.",
        .apply = true,
        .body = true,
+       .fields = {OperationField::Required("id", "string",
+                                           "An id that the caller selects. The same id and "
+                                           "input give the same task."),
+                  OperationField::Required("operation", "string", "The operation of an executor."),
+                  OperationField::Required("input", "object", "The input of the operation."),
+                  OperationField::Required("requirements", "object",
+                                           "The limits for the executor: backend, platform, "
+                                           "model, memory_bytes and runtime. Can be empty."),
+                  OperationField::Required("deadline_ms", "integer",
+                                           "The end of the task in Unix milliseconds, within "
+                                           "one day.")},
        .mcp_exclusion = McpExclusion::kNoModule},
       {.name = "delegation.tasks.read",
        .module = "delegation",
@@ -47,6 +58,11 @@ std::vector<Operation> DelegationOperations::List() {
        .description = "Confirm that the work of an interrupted task stopped.",
        .apply = true,
        .body = true,
+       .fields = {OperationField::Required("peer", "string",
+                                           "The controller that ran the task, or local."),
+                  OperationField::Required("execution_id", "string", "The execution of the task."),
+                  OperationField::Required("stopped", "boolean",
+                                           "true: the backend does not run the task any more.")},
        .mcp_exclusion = McpExclusion::kNoModule},
       {.name = "delegation.identity",
        .module = "delegation",
@@ -67,6 +83,13 @@ std::vector<Operation> DelegationOperations::List() {
        .description = "Approve a peer controller.",
        .apply = true,
        .body = true,
+       .fields = {OperationField::Required("identity", "object",
+                                           "The public identity of the controller: protocol, "
+                                           "public_key_base64 and fingerprint."),
+                  OperationField::Required("endpoint", "string", "The address of the controller."),
+                  OperationField::Required("policy", "object",
+                                           "send_operations, receive_operations, max_concurrent "
+                                           "and max_duration_ms.")},
        .mcp_exclusion = McpExclusion::kNoModule},
       {.name = "delegation.peers.revoke",
        .module = "delegation",

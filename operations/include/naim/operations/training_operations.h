@@ -13,6 +13,8 @@ class TrainingOperations final {
 
  private:
   static std::vector<OperationField> DraftFields(bool needs_name_and_budget);
+  static std::vector<OperationField> ExecutorFields();
+  static std::vector<OperationField> JobFields();
   static std::vector<OperationField> PlanIdFields();
 };
 

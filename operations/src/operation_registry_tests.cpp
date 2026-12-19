@@ -39,6 +39,12 @@ void TestEachOperationIsUnique() {
            operation.name + " has a required field in an optional body");
     Expect(!operation.path.contains("{path*}") || operation.query.empty(),
            operation.name + " has query fields, but another service defines them");
+    // The body of one operation is a list, and one handler ignores the body.
+    static const std::set<std::string> without_fields{"delegation.executors.set",
+                                                      "training.storage.plan"};
+    Expect(!operation.body || operation.method == "*" || operation.revision ||
+               operation.fields.empty() == without_fields.contains(operation.name),
+           operation.name + " must name the fields of its body");
     Expect(operation.method != "*" || (operation.body && !operation.body_required),
            operation.name + " forwards requests with and without a body");
   }
@@ -83,7 +89,7 @@ void TestMcpOperations() {
   // the module that permits it. Then change this number.
   Expect(std::ranges::count_if(OperationRegistry::All(), [](const auto& operation) {
            return operation.mcp_exclusion.empty();
-         }) == 84,
+         }) == 82,
          "the number of MCP operations is not the reviewed number");
 }
 

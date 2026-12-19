@@ -10,6 +10,10 @@ namespace naim::operations {
 class NodeOperations final {
  public:
   static std::vector<Operation> List();
+
+ private:
+  // The reason of a change.
+  static OperationField Message();
 };
 
 }  // namespace naim::operations
