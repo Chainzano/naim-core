@@ -21,6 +21,8 @@
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store.h"
 
+using naim::HttpRequest;
+using naim::HttpResponse;
 using naim::controller::ModelLibraryHttpService;
 using naim::controller::ModelLibraryHttpSupport;
 using naim::controller::ModelLibraryService;

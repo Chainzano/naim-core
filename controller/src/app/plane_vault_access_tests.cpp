@@ -38,6 +38,8 @@
 namespace {
 
 using nlohmann::json;
+using naim::HttpResponse;
+using naim::controller::AuthSupportService;
 using naim::controller::ControllerHttpServerSupport;
 using naim::controller::ControllerTimeSupport;
 using naim::controller::InteractionHttpService;

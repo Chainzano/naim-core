@@ -31,11 +31,13 @@
 namespace {
 
 using namespace std::chrono_literals;
+using naim::HttpRequest;
 using naim::client::Client;
 using naim::client::ClientCredentials;
 using naim::client::FileUpload;
 using naim::client::UploadError;
 using naim::client::UploadStatus;
+using naim::controller::AuthSupportService;
 using nlohmann::json;
 namespace fs = std::filesystem;
 

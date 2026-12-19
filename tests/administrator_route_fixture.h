@@ -40,11 +40,11 @@ class AdministratorRouteFixture final {
     std::filesystem::remove_all(folder_, ignored);
   }
 
-  HttpResponse Call(const std::string& method, const std::string& path, const std::string& session,
-                    const nlohmann::json& body = nullptr,
-                    std::map<std::string, std::string> headers = {},
-                    std::map<std::string, std::string> query = {}) {
-    HttpRequest request;
+  naim::HttpResponse Call(const std::string& method, const std::string& path,
+                          const std::string& session, const nlohmann::json& body = nullptr,
+                          std::map<std::string, std::string> headers = {},
+                          std::map<std::string, std::string> query = {}) {
+    naim::HttpRequest request;
     request.method = method;
     request.path = path;
     request.remote_address = "198.51.100.1";
@@ -74,7 +74,7 @@ class AdministratorRouteFixture final {
       ExpectRefused(Call(method, path, admin_session, body, {{"content-type", "text/plain"}}),
                     "same_origin_json_required", path + " needs JSON");
     }
-    HttpRequest mcp;
+    naim::HttpRequest mcp;
     mcp.method = method;
     mcp.path = path;
     mcp.headers["content-type"] = "application/json";
@@ -92,7 +92,7 @@ class AdministratorRouteFixture final {
     }
   }
 
-  static void ExpectRefused(const HttpResponse& response, const std::string& code,
+  static void ExpectRefused(const naim::HttpResponse& response, const std::string& code,
                             const std::string& message) {
     Expect(response.status_code == 403 &&
                nlohmann::json::parse(response.body).at("error").at("code") == code,
@@ -107,7 +107,7 @@ class AdministratorRouteFixture final {
  public:
   std::string db_path = (folder_ / "controller.sqlite").string();
   naim::ControllerStore store{(std::filesystem::create_directories(folder_), db_path)};
-  AuthSupportService auth;
+  naim::controller::AuthSupportService auth;
   Service service{auth, naim::test::kDefaultSettings};
   int admin = 0;
   std::string admin_session;

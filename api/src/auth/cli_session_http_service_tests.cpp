@@ -15,8 +15,11 @@
 #include "naim/control/auth/auth_support_service.h"
 #include "naim/security/crypto_utils.h"
 
+using naim::HttpRequest;
+using naim::HttpResponse;
 using naim::controller::AuthHttpService;
 using naim::controller::AuthHttpSupport;
+using naim::controller::AuthSupportService;
 
 namespace {
 

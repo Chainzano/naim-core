@@ -21,6 +21,8 @@
 #include <sqlite3.h>
 #include <stdexcept>
 
+using naim::HttpRequest;
+
 using nlohmann::json;
 namespace {
 void Check(bool value, const std::string &message) {

@@ -2,6 +2,8 @@
 
 #include <stdexcept>
 
+namespace naim {
+
 thread_local naim::platform::SocketHandle
     ScopedInteractionClientCancellation::current_client_ =
         naim::platform::kInvalidSocket;
@@ -86,3 +88,5 @@ void ScopedInteractionClientCancellation::WaitForRead(
       return;
   }
 }
+
+}  // namespace naim

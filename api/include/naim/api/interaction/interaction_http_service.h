@@ -20,9 +20,9 @@
 
 #include "naim/knowledge/knowledge_types.h"
 
-class AuthSupportService;
-
 namespace naim::controller {
+
+class AuthSupportService;
 
 // The Knowledge Vault context request of a chat request: the body with the
 // knowledge scope of the owner, the protected scopes that the controller

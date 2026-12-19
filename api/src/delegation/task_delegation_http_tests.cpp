@@ -10,6 +10,11 @@
 #include <filesystem>
 #include <thread>
 
+using naim::HttpRequest;
+using naim::HttpResponse;
+using naim::McpRequestIdentity;
+using naim::controller::AuthSupportService;
+
 int task_delegation_http_tests() {
   using namespace naim::controller;
   using Json = nlohmann::json;

@@ -20,6 +20,9 @@
 namespace {
 
 using namespace std::chrono_literals;
+using naim::HttpRequest;
+using naim::HttpResponse;
+using naim::ScopedInteractionClientCancellation;
 using naim::controller::ControllerHttpServer;
 using naim::test::LocalSocket;
 

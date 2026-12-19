@@ -21,6 +21,7 @@
 namespace {
 
 using naim::controller::AuditActor;
+using naim::controller::AuthSupportService;
 using naim::controller::CliSessions;
 using naim::controller::LoginLinkRedeemLimiter;
 using naim::controller::LoginLinks;

@@ -14,6 +14,10 @@
 #include <filesystem>
 #include <stdexcept>
 
+using naim::HttpRequest;
+using naim::HttpResponse;
+using naim::controller::AuthSupportService;
+
 int mcp_access_tests() {
   using namespace naim::controller;
   using Json = nlohmann::json;

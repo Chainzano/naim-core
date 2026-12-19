@@ -293,7 +293,7 @@ struct World {
     if (!authoring) return;
     backends.factory = [this](const std::string& db, const std::string& method,
                               const std::string& path, const json& body) {
-      HttpRequest request;
+      naim::HttpRequest request;
       request.method = method;
       request.path = path;
       if (!body.is_null()) request.body = body.dump();

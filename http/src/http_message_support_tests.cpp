@@ -8,6 +8,8 @@
 
 #include <nlohmann/json.hpp>
 
+using naim::HttpRequest;
+
 namespace {
 
 void Expect(bool condition, const std::string &message) {

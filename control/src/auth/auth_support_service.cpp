@@ -20,9 +20,7 @@
 #include "naim/security/crypto_utils.h"
 #include "naim/state/plane_runtime_token.h"
 
-using naim::controller::LoginLinkRedeemLimiter;
-using naim::controller::PendingSshChallenge;
-using naim::controller::PendingWebAuthnFlow;
+namespace naim::controller {
 
 using nlohmann::json;
 
@@ -90,7 +88,7 @@ std::string SqlTimestampAfterSeconds(int seconds) {
 // its plane and only for an interaction or office instance of that plane.
 std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
 PlaneRuntimeInteractionPrincipal(naim::ControllerStore &store,
-                                 const naim::controller::AuthCredentials &credentials,
+                                 const AuthCredentials &credentials,
                                  const std::string &plane_name) {
   const std::string route = "/api/v1/planes/" + plane_name + "/interaction/chat/completions";
   // The office also runs the reflection tools of the plane.
@@ -144,7 +142,7 @@ PlaneRuntimeInteractionPrincipal(naim::ControllerStore &store,
 }
 
 std::optional<std::string>
-FindControllerSessionToken(const naim::controller::AuthCredentials &credentials) {
+FindControllerSessionToken(const AuthCredentials &credentials) {
   if (credentials.session_header_token.has_value()) {
     return credentials.session_header_token;
   }
@@ -195,7 +193,7 @@ AccessKeyPrincipal(naim::ControllerStore &store,
   }
   if (!user.has_value() || user->disabled ||
       (account.owner_user_id > 0 &&
-       !naim::controller::OwnerRoleAllowsScope(user->role, required_scope))) {
+       !OwnerRoleAllowsScope(user->role, required_scope))) {
     return std::nullopt;
   }
   store.TouchServiceAccount(account.id, UtcNowSqlTimestamp());
@@ -216,7 +214,7 @@ AccessKeyPrincipal(naim::ControllerStore &store,
 std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
 AuthSupportService::AuthenticateControllerUserSession(
     naim::ControllerStore &store,
-    const naim::controller::AuthCredentials &credentials) const {
+    const AuthCredentials &credentials) const {
   if (credentials.mcp_identity) {
     const auto user = store.LoadUserById(credentials.mcp_identity->owner_user_id);
     if (!user || user->disabled) return std::nullopt;
@@ -244,7 +242,7 @@ AuthSupportService::AuthenticateControllerUserSession(
 }
 
 std::optional<naim::UserRecord> AuthSupportService::RequireControllerAdminUser(
-    naim::ControllerStore &store, const naim::controller::AuthCredentials &credentials) const {
+    naim::ControllerStore &store, const AuthCredentials &credentials) const {
   const auto session = AuthenticateControllerUserSession(store, credentials);
   if (!session.has_value() || session->first.role != "admin") {
     return std::nullopt;
@@ -253,17 +251,17 @@ std::optional<naim::UserRecord> AuthSupportService::RequireControllerAdminUser(
 }
 
 bool AuthSupportService::HasActiveAccessKey(naim::ControllerStore &store,
-                                            const naim::controller::AuthCredentials &credentials) const {
+                                            const AuthCredentials &credentials) const {
   const auto token = FindControllerSessionToken(credentials);
-  return token.has_value() && naim::controller::IsAccessKeyToken(*token) &&
+  return token.has_value() && IsAccessKeyToken(*token) &&
          store.LoadActiveServiceAccountByTokenHash(naim::ComputeSha256Hex(*token))
              .has_value();
 }
 
 void AuthSupportService::RevokeControllerSession(
-    naim::ControllerStore &store, const naim::controller::AuthCredentials &credentials) const {
+    naim::ControllerStore &store, const AuthCredentials &credentials) const {
   const auto token = FindControllerSessionToken(credentials);
-  if (token.has_value() && !naim::controller::IsAccessKeyToken(*token)) {
+  if (token.has_value() && !IsAccessKeyToken(*token)) {
     store.RevokeAuthSession(naim::ComputeSha256Hex(*token),
                             UtcNowSqlTimestamp());
   }
@@ -271,7 +269,7 @@ void AuthSupportService::RevokeControllerSession(
 
 json AuthSupportService::RunWebAuthnHelper(const std::string &action,
                                            const json &payload) const {
-  return naim::controller::auth::WebAuthnService().Run(action, payload);
+  return auth::WebAuthnService().Run(action, payload);
 }
 
 std::string AuthSupportService::CreateControllerSession(
@@ -491,10 +489,10 @@ void AuthSupportService::CleanupExpiredPendingAuthFlows() const {
 namespace {
 std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
 AuthenticateScopedServiceAccount(
-    naim::ControllerStore &store, const naim::controller::AuthCredentials &credentials,
+    naim::ControllerStore &store, const AuthCredentials &credentials,
     const std::string &required_scope, const std::string& plane_name) {
   const auto token = FindControllerSessionToken(credentials);
-  if (!token.has_value() || !naim::controller::IsAccessKeyToken(*token)) {
+  if (!token.has_value() || !IsAccessKeyToken(*token)) {
     return std::nullopt;
   }
   const auto account =
@@ -508,21 +506,21 @@ AuthenticateScopedServiceAccount(
 
 std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
 AuthSupportService::AuthenticateControllerServiceAccount(
-    naim::ControllerStore& store, const naim::controller::AuthCredentials& credentials,
+    naim::ControllerStore& store, const AuthCredentials& credentials,
     const std::string& required_scope) const {
   return AuthenticateScopedServiceAccount(store, credentials, required_scope, "");
 }
 
 std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
 AuthSupportService::AuthenticatePlaneServiceAccount(
-    naim::ControllerStore& store, const naim::controller::AuthCredentials& credentials,
+    naim::ControllerStore& store, const AuthCredentials& credentials,
     const std::string& plane_name, const std::string& required_scope) const {
   if (plane_name.empty()) return std::nullopt;
   return AuthenticateScopedServiceAccount(store, credentials, required_scope, plane_name);
 }
 
 bool AuthSupportService::AuthenticatePlaneOffice(
-    naim::ControllerStore &store, const naim::controller::AuthCredentials &credentials,
+    naim::ControllerStore &store, const AuthCredentials &credentials,
     const std::string &plane_name) const {
   const auto principal = PlaneRuntimeInteractionPrincipal(store, credentials, plane_name);
   return principal.has_value() &&
@@ -531,7 +529,7 @@ bool AuthSupportService::AuthenticatePlaneOffice(
 
 std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
 AuthSupportService::AuthenticatePlaneRequest(
-    naim::ControllerStore &store, const naim::controller::AuthCredentials &credentials,
+    naim::ControllerStore &store, const AuthCredentials &credentials,
     const std::string &plane_name) const {
   if (auto runtime = PlaneRuntimeInteractionPrincipal(store, credentials, plane_name);
       runtime.has_value()) {
@@ -546,7 +544,7 @@ AuthSupportService::AuthenticatePlaneRequest(
     return std::nullopt;
   }
   const std::string token_hash = naim::ComputeSha256Hex(*token);
-  if (naim::controller::IsAccessKeyToken(*token)) {
+  if (IsAccessKeyToken(*token)) {
     const auto account = store.LoadActiveServiceAccountByTokenHash(token_hash);
     if (!account.has_value() ||
         (!account->plane_name.empty() && account->plane_name != plane_name))
@@ -603,3 +601,5 @@ AuthSupportService::AuthenticatePlaneRequest(
   session.last_used_at = secured_session->last_used_at;
   return std::make_pair(user, session);
 }
+
+}  // namespace naim::controller

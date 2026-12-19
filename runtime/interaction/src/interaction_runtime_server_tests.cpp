@@ -33,6 +33,12 @@
 #include "naim/runtime/interaction/tool_disclosure_service.h"
 #include "naim/state/state_json.h"
 
+using naim::FindHttpHeaderValue;
+using naim::HttpRequest;
+using naim::HttpResponse;
+using naim::OpenInteractionStreamRequest;
+using naim::ParseControllerEndpointTarget;
+using naim::ScopedInteractionClientCancellation;
 using naim::controller::InteractionHttpService;
 using naim::controller::InteractionHttpSupport;
 

@@ -13,6 +13,9 @@
 namespace {
 using Json = nlohmann::json;
 using naim::HostAssignmentStatus;
+using naim::HttpRequest;
+using naim::HttpResponse;
+using naim::McpRequestIdentity;
 using naim::controller::TrainingArtifacts;
 using naim::controller::TrainingStorageLifecycle;
 

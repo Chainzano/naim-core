@@ -9,6 +9,9 @@
 #include "naim/state/sqlite_store.h"
 #include "test_folder.h"
 
+using naim::HttpRequest;
+using naim::controller::AuthSupportService;
+
 namespace {
 
 using nlohmann::json;

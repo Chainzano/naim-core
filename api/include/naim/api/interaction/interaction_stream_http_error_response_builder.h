@@ -12,7 +12,7 @@ namespace naim::controller {
 
 class InteractionStreamHttpErrorResponseBuilder final {
  public:
-  ::HttpResponse Build(
+  HttpResponse Build(
       int status_code,
       const std::string& request_id,
       const std::string& code,

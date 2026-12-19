@@ -19,6 +19,8 @@
 #include "naim/http/controller_network_manager.h"
 #include "naim/http/scoped_interaction_client_cancellation.h"
 
+namespace naim {
+
 namespace {
 
 using SocketHandle = naim::platform::SocketHandle;
@@ -486,3 +488,5 @@ OpenInteractionStreamRequest(
     throw;
   }
 }
+
+}  // namespace naim

@@ -17,6 +17,9 @@
 #include "naim/control/training/training_service.h"
 #include "naim/state/sqlite_store.h"
 
+using naim::HttpRequest;
+using naim::HttpResponse;
+
 namespace fs = std::filesystem;
 using nlohmann::json;
 

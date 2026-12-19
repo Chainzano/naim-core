@@ -41,6 +41,8 @@
 
 #include "plane_tools_test_support.h"
 
+using naim::HttpResponse;
+
 namespace {
 
 using namespace plane_tools_test;

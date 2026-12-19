@@ -23,6 +23,8 @@
 #include "naim/state/desired_state_v2_validator.h"
 #include "naim/state/sqlite_store.h"
 
+using naim::HttpResponse;
+
 namespace fs = std::filesystem;
 using nlohmann::json;
 

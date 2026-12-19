@@ -6,6 +6,7 @@
 
 namespace {
 
+using naim::HttpRequest;
 using naim::controller::RouteActions;
 using naim::controller::RoutedRequest;
 

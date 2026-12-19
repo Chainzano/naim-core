@@ -25,6 +25,7 @@
 #include "naim/state/sqlite_store.h"
 #include "plane_tools_test_support.h"
 
+using naim::HttpRequest;
 using naim::controller::InteractionHttpService;
 using naim::controller::InteractionHttpSupport;
 

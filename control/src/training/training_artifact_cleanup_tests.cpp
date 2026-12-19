@@ -13,6 +13,9 @@
 #include <filesystem>
 #include <stdexcept>
 
+using naim::HttpRequest;
+using naim::HttpResponse;
+using naim::controller::AuthSupportService;
 using naim::controller::ModelLibraryHttpService;
 using naim::controller::ModelLibraryHttpSupport;
 using naim::controller::ModelLibraryService;

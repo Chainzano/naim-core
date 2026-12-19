@@ -28,8 +28,12 @@
 #include "naim/state/desired_state_v2_validator.h"
 #include "naim/state/sqlite_store.h"
 
+using naim::HttpRequest;
+using naim::HttpResponse;
+using naim::McpRequestIdentity;
 using naim::controller::AuthHttpService;
 using naim::controller::AuthHttpSupport;
+using naim::controller::AuthSupportService;
 using naim::controller::InteractionHttpService;
 using naim::controller::InteractionHttpSupport;
 using naim::controller::PendingSshChallenge;

@@ -8,6 +8,8 @@
 #include <filesystem>
 #include <stdexcept>
 
+using naim::HttpRequest;
+
 int training_budget_http_service_tests() {
   using Json = nlohmann::json;
   const auto root =

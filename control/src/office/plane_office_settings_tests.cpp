@@ -17,6 +17,7 @@
 namespace {
 
 namespace fs = std::filesystem;
+using naim::HttpResponse;
 using naim::controller::PlaneMutationService;
 using naim::controller::PlaneOfficeSettingsService;
 using naim::controller::ServiceOutcome;

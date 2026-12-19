@@ -168,7 +168,7 @@ HttpResponse InteractionHttpSupport::SendControllerHttpRequest(
     const std::string& path,
     const std::string& body,
     const std::vector<std::pair<std::string, std::string>>& headers) const {
-  return ::SendControllerHttpRequest(target, method, path, body, headers);
+  return naim::SendControllerHttpRequest(target, method, path, body, headers);
 }
 
 HttpResponse InteractionHttpSupport::SendRuntimeHttpRequest(
@@ -254,8 +254,8 @@ InteractionHttpSupport::OpenRuntimeStream(
     headers.emplace_back("X-Naim-Interaction-Direct-Proxy-Token",
                          target.direct_proxy_token);
   if (!target.route_via_hostd_proxy)
-    return ::OpenInteractionStreamRequest(target, request_id, body,
-                                          "/v1/chat/completions", headers);
+    return naim::OpenInteractionStreamRequest(target, request_id, body,
+                                              "/v1/chat/completions", headers);
   auto request = HostdRuntimeRequest(
       resolution, target, "POST", "/v1/chat/completions", body, request_id, headers);
   request.superseded_message = "superseded runtime stream";

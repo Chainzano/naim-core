@@ -19,6 +19,12 @@
 #include <iterator>
 #include <nlohmann/json.hpp>
 
+using naim::HttpRequest;
+using naim::HttpResponse;
+using naim::ParseControllerEndpointTarget;
+using naim::ScopedInteractionClientCancellation;
+using naim::SendControllerHttpRequest;
+
 namespace {
 int DispatchServer(int port) {
   using namespace naim::controller;

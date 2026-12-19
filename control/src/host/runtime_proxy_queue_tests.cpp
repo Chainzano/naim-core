@@ -15,6 +15,7 @@
 #include "test_folder.h"
 
 using naim::HostAssignmentStatus;
+using naim::ScopedInteractionClientCancellation;
 using naim::controller::RuntimeProxyQueue;
 using naim::controller::RuntimeProxyRequest;
 using naim::controller::RuntimeProxyStream;

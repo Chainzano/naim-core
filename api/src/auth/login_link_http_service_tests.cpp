@@ -18,8 +18,10 @@
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 
+using naim::HttpRequest;
 using naim::controller::AuthHttpService;
 using naim::controller::AuthHttpSupport;
+using naim::controller::AuthSupportService;
 
 namespace fs = std::filesystem;
 

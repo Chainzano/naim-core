@@ -19,8 +19,10 @@
 namespace {
 
 namespace fs = std::filesystem;
+using naim::HttpRequest;
 using naim::controller::AuthHttpService;
 using naim::controller::AuthHttpSupport;
+using naim::controller::AuthSupportService;
 using naim::controller::PlaneServiceTokens;
 using nlohmann::json;
 

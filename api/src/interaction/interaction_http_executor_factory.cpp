@@ -165,7 +165,7 @@ InteractionSessionExecutor InteractionHttpExecutorFactory::MakeSessionExecutor()
       [&](const PlaneInteractionResolution &resolution,
           const ControllerEndpointTarget &target, const std::string &request_id,
           const std::string &body) {
-        const ::HttpResponse response =
+        const HttpResponse response =
             SendWithDispatch(resolution, target, "POST", "/v1/chat/completions",
                              body, request_id,
                              {{"Accept", "application/json"},
@@ -234,7 +234,7 @@ InteractionHttpExecutorFactory::MakeStreamSegmentExecutor() const {
       [&](const PlaneInteractionResolution &resolution,
           const ControllerEndpointTarget &target, const std::string &request_id,
           const std::string &body) {
-        const ::HttpResponse response =
+        const HttpResponse response =
             SendWithDispatch(resolution, target, "POST", "/v1/chat/completions",
                              body, request_id,
                              {{"Accept", "application/json"},
@@ -278,7 +278,7 @@ InteractionProxyExecutor InteractionHttpExecutorFactory::MakeProxyExecutor(
           const ControllerEndpointTarget &target, const std::string &method,
           const std::string &path, const std::string &body,
           const std::string &request_id) {
-        const ::HttpResponse response =
+        const HttpResponse response =
             SendWithDispatch(resolution, target, method, path, body, request_id,
                              {{"Accept", "application/json"},
                               {"X-Naim-Request-Id", request_id}});

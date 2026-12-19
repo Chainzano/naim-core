@@ -14,6 +14,7 @@
 namespace {
 
 using nlohmann::json;
+using naim::HttpResponse;
 using naim::controller::PlaneReflectionService;
 using plane_tools_test::Expect;
 using plane_tools_test::World;

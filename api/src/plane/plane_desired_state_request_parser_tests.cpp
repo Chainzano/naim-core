@@ -13,6 +13,8 @@
 #include "naim/http/http_message_support.h"
 #include "naim/state/desired_state_v2_validator.h"
 
+using naim::HttpRequest;
+using naim::HttpResponse;
 using naim::controller::HandlePlaneDesiredStateUpdate;
 using naim::controller::PlaneDesiredStateRequestParser;
 

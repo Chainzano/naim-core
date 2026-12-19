@@ -31,6 +31,7 @@
 #include <unistd.h>
 #include "naim/platform/posix_file_descriptor.h"
 
+using naim::ParseControllerEndpointTarget;
 using naim::controller::InteractionHttpService;
 using naim::controller::InteractionHttpSupport;
 #endif

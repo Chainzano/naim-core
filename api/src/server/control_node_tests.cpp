@@ -19,6 +19,9 @@
 namespace {
 
 using namespace std::chrono_literals;
+using naim::ParseControllerEndpointTarget;
+using naim::SendControllerHttpRequest;
+using naim::controller::AuthSupportService;
 using naim::controller::ControlNode;
 using naim::controller::ControlNodeOptions;
 

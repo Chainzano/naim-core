@@ -37,6 +37,9 @@
 #include "naim/state/desired_state_v2_validator.h"
 #include "naim/state/sqlite_store.h"
 
+using naim::HttpRequest;
+using naim::controller::AuthSupportService;
+
 namespace {
 
 namespace fs = std::filesystem;

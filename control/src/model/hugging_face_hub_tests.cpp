@@ -10,6 +10,7 @@
 
 namespace {
 
+using naim::HttpResponse;
 using naim::controller::HuggingFaceDownload;
 using naim::controller::HuggingFaceHub;
 using naim::controller::ServiceOutcome;

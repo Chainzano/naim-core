@@ -6,6 +6,8 @@
 
 #include "naim/http/mcp_request_identity.h"
 
+namespace naim {
+
 struct HttpRequest {
   std::string method = "GET";
   std::string path = "/";
@@ -16,3 +18,5 @@ struct HttpRequest {
   std::string listener_host;
   std::optional<McpRequestIdentity> mcp_identity;
 };
+
+}  // namespace naim

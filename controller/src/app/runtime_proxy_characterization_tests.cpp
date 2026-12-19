@@ -58,6 +58,9 @@ namespace fs = std::filesystem;
 namespace {
 
 using nlohmann::json;
+using naim::HttpRequest;
+using naim::HttpResponse;
+using naim::controller::AuthSupportService;
 using naim::controller::ControllerHttpServerSupport;
 using naim::controller::ControllerTimeSupport;
 using naim::controller::InteractionHttpService;

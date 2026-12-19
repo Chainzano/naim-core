@@ -4,6 +4,8 @@
 #include <stdexcept>
 #include <string>
 
+using naim::HttpRequest;
+
 namespace {
 
 using Check = naim::controller::RouteAccess::Check;

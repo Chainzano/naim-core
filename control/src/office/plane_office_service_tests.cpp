@@ -22,6 +22,8 @@
 
 namespace {
 
+using naim::HttpResponse;
+using naim::ScopedInteractionClientCancellation;
 using naim::controller::PlaneOfficeService;
 
 void Expect(bool condition, const std::string& message) {

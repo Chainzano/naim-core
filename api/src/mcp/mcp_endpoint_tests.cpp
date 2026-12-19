@@ -20,6 +20,8 @@
 
 namespace {
 
+using naim::HttpRequest;
+using naim::HttpResponse;
 using naim::controller::McpDispatch;
 using naim::controller::McpEndpoint;
 using naim::controller::RoutedRequest;

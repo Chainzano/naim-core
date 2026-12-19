@@ -10,6 +10,8 @@
 #include "naim/install/install/node_install_service.h"
 #include "naim/operations/operation_registry.h"
 
+using naim::ParseControllerEndpointTarget;
+
 int main() {
   const auto target =
       ParseControllerEndpointTarget("http://127.0.0.1:18080/api");
