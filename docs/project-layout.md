@@ -111,7 +111,7 @@ The image of `naim-cli` (`runtime/naim-cli/Dockerfile`) has the program and the 
 
 A release rollout (`ManagedReleaseRollout`) updates the connected nodes and the Knowledge Vaults. The manifest has one or more of the images `naim-cli`, `hostd` and `knowledge-runtime`, and for a GPU backend that is not the backend of the release, for example, `naim-cli-vulkan` or `hostd-vulkan`. Each node reports its program: a node with `naim-cli` takes the `cli_image` of its assignment, and a node with `naim-hostd` the `hostd_image`. The answer names each node and each vault that keeps its version, with the reason.
 
-The image of `naim-cli` has its own release, the workflow `NAIM CLI release`: it publishes `naim-cli:<sha>` for AMD64 and ARM64 and `naim-cli:<sha>-vulkan-amd64`, and it deploys nothing. The library release does not build this image.
+The image of `naim-cli` has its own release, the workflow `NAIM CLI release`: it publishes `naim-cli:<sha>` for AMD64 and ARM64 and `naim-cli:<sha>-vulkan-amd64`, and it deploys the control node of main and the node agents. The library release does not build this image.
 
 `naim-control` does not depend on `naim-api`. It has no HTTP server or router. It links `naim-http` because the services that are HTTP clients of runtimes and nodes (the knowledge, office, voice and browsing proxies, the campus and skill-runner transports) use the transport and return the answer of the runtime as `HttpResponse`.
 

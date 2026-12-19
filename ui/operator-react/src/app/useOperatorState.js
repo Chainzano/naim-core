@@ -1620,15 +1620,15 @@ export function useOperatorState() {
         cancelLabel: "Restart later",
       });
       setPlaneDialog(EMPTY_PLANE_DIALOG);
-      navigate(planePagePath(desiredState.plane_name));
+      const planePage = planePagePath(desiredState.plane_name);
+      navigate(planePage);
       if (restartAccepted) {
         await executePlaneAction("restart", desiredState.plane_name);
       } else {
         await refreshAll(desiredState.plane_name);
       }
-      // A new page removes the notice of the page before.
       if (advice.length > 0) {
-        showSuccess(`The plane is saved. ${advice.map(({ message }) => message).join(" ")}`);
+        showSuccess(`The plane is saved. ${advice.map(({ message }) => message).join(" ")}`, planePage);
       }
     } catch (error) {
       setPlaneDialog((current) => ({

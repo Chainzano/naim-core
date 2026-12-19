@@ -31,8 +31,14 @@ export function FeedbackProvider({ children }) {
     [],
   );
   const showError = useCallback((error) => setNotice({ kind: "error", text: errorMessage(error) }), []);
-  const showSuccess = useCallback((text) => setNotice({ kind: "success", text }), []);
+  // "page" is the path of the page that the notice is for.
+  const showSuccess = useCallback((text, page) => setNotice({ kind: "success", text, page }), []);
   const clearNotice = useCallback(() => setNotice(null), []);
+  // A page can open before or after the notice for it.
+  const openPage = useCallback(
+    (page) => setNotice((current) => (current?.page === page ? current : null)),
+    [],
+  );
   // Runs one user action. A failure shows in the notice banner and returns undefined.
   const act = useCallback(async (action, { success = "" } = {}) => {
     try {
@@ -54,10 +60,11 @@ export function FeedbackProvider({ children }) {
       showError,
       showSuccess,
       clearNotice,
+      openPage,
       confirm: (options) => ask("confirm", options),
       prompt: (options, defaultValue) => ask("prompt", options, defaultValue),
     }),
-    [notice, act, showError, showSuccess, clearNotice, ask],
+    [notice, act, showError, showSuccess, clearNotice, openPage, ask],
   );
 
   function finish(result) {

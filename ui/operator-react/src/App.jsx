@@ -211,12 +211,12 @@ function OperatorShell() {
     setTelemetryChart,
     telemetryChart,
   } = useOperator();
-  const { clearNotice } = useFeedback();
+  const { openPage } = useFeedback();
   const { pathname } = useLocation();
 
   useEffect(() => {
-    clearNotice();
-  }, [pathname, clearNotice]);
+    openPage(pathname);
+  }, [pathname, openPage]);
 
   // A login link signs in before the usual sign-in page.
   if (pathname === LOGIN_LINK_PATH) {
