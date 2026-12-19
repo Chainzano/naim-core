@@ -6,12 +6,11 @@
 #include <csignal>
 #include <cstdint>
 #include <iostream>
-#include <stdexcept>
 #include <syncstream>
-#include <thread>
 #include <utility>
 
 #include "naim/api/http/json_body_check.h"
+#include "naim/api/http/listen_sockets.h"
 #include "naim/api/http/operator_stream_request.h"
 #include "naim/api/http/route_actions.h"
 #include "naim/api/http/route_list.h"
@@ -34,7 +33,7 @@ constexpr std::size_t kMaxRequestHeaderBytes = 64 * 1024;
 constexpr std::size_t kMaxRequestBytes = 64 * 1024 * 1024;
 constexpr auto kRequestReadIdleTimeout = std::chrono::seconds(15);
 constexpr std::chrono::seconds kOpenRequestTime{3};
-constexpr std::chrono::milliseconds kAcceptRetryTime{100};
+constexpr std::chrono::milliseconds kAcceptTime{250};
 
 void SendJsonErrorAndClose(
     const ControllerHttpServer::SocketHandle client_fd,
@@ -497,26 +496,10 @@ int ControllerHttpServer::Serve(const Config& config, std::stop_token stop) {
   naim::ControllerStore store(config.db_path);
   store.Initialize();
 
-  struct ListenSockets {
-    std::vector<SocketHandle> handles;
-    ~ListenSockets() {
-      for (const auto fd : handles)
-        ControllerNetworkManager::CloseSocket(fd);
-    }
-  } sockets;
   std::vector<std::string> hosts{config.listen_host};
   hosts.insert(hosts.end(), config.additional_listen_hosts.begin(),
                config.additional_listen_hosts.end());
-  std::vector<naim::platform::PollFd> listeners;
-  for (const auto &host : hosts) {
-    const auto fd =
-        ControllerNetworkManager::CreateListenSocket(host, config.listen_port);
-    sockets.handles.push_back(fd);
-    naim::platform::PollFd item{};
-    item.fd = fd;
-    item.events = POLLIN;
-    listeners.push_back(item);
-  }
+  ListenSockets listeners(hosts, config.listen_port);
   std::cout << "naim-controller serve\n";
   for (const auto &host : hosts) {
     std::cout << "listen=" << host << ":" << config.listen_port << "\n";
@@ -526,7 +509,6 @@ int ControllerHttpServer::Serve(const Config& config, std::stop_token stop) {
   std::cout.flush();
   if (config.on_ready) config.on_ready();
 
-  bool accept_fails = false;
   while (!state->stop_requested.load()) {
     state->connections.Clean();
 
@@ -534,63 +516,15 @@ int ControllerHttpServer::Serve(const Config& config, std::stop_token stop) {
       deps_.pull_connector_socket();
     }
 
-    const int poll_result =
-        naim::platform::Poll(listeners.data(), listeners.size(), 250);
-    if (poll_result < 0) {
-      if (state->stop_requested.load() ||
-          naim::platform::LastSocketErrorWasInterrupted()) {
-        continue;
-      }
-
-      throw std::runtime_error("poll failed: " +
-                               ControllerNetworkManager::SocketErrorMessage());
-    }
-    const auto ready =
-        std::find_if(listeners.begin(), listeners.end(), [](const auto &item) {
-          return (item.revents & POLLIN) != 0;
-        });
-    if (ready == listeners.end())
-      continue;
-    const SocketHandle listen_fd = ready->fd;
-    const std::string listener_host =
-        hosts[std::distance(listeners.begin(), ready)];
-
-    sockaddr_in client_address{};
-    socklen_t client_address_size = sizeof(client_address);
-    const SocketHandle client_fd = accept(
-        listen_fd,
-        reinterpret_cast<sockaddr*>(&client_address),
-        &client_address_size);
-    if (!naim::platform::IsSocketValid(client_fd)) {
-      if (state->stop_requested.load() ||
-          naim::platform::LastSocketErrorWasInterrupted()) {
-        continue;
-      }
-      const bool permanent = naim::platform::LastAcceptErrorWasPermanent();
-      const std::string error = ControllerNetworkManager::SocketErrorMessage();
-      if (permanent) {
-        throw std::runtime_error("accept failed: " + error);
-      }
-      // One line for a series of failures.
-      if (!accept_fails) {
-        std::osyncstream(std::clog) << "controller_accept_failure error=" << error << '\n';
-      }
-      accept_fails = true;
-      std::this_thread::sleep_for(kAcceptRetryTime);
+    const auto client = listeners.Accept(kAcceptTime);
+    if (!client) {
       continue;
     }
-    accept_fails = false;
-    std::array<char, INET_ADDRSTRLEN> remote_address_buffer{};
-    const char* remote_address_text = inet_ntop(
-        AF_INET,
-        &client_address.sin_addr,
-        remote_address_buffer.data(),
-        remote_address_buffer.size());
-    const std::string remote_address =
-        remote_address_text == nullptr ? std::string{} : remote_address_text;
+    const SocketHandle client_fd = client->handle;
     const auto deps = deps_;
     const std::string db_path = config.db_path;
-    const auto answer = [client_fd, db_path, deps, state, remote_address, listener_host,
+    const auto answer = [client_fd, db_path, deps, state, remote_address = client->remote_address,
+                         listener_host = client->listen_host,
                          &live_telemetry = telemetry_](ClientConnections::Connection& connection) {
       std::string request_data;
       std::array<char, 8192> buffer{};

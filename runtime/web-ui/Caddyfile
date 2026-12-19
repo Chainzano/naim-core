@@ -1,10 +1,11 @@
 {
   auto_https off
   admin off
-  # A proxy in front of this server adds the address of its client at the end of
-  # X-Forwarded-For. So {client_ip} is the last address there that is not private.
+  # Only a proxy of this list can name another client address. It adds the address
+  # of its client at the end of X-Forwarded-For. So {client_ip} is the last address
+  # there that is not in the list. For all other clients it is their own address.
   servers {
-    trusted_proxies static private_ranges
+    trusted_proxies static {$NAIM_WEB_UI_TRUSTED_PROXIES:127.0.0.1/32}
     trusted_proxies_strict
   }
 }

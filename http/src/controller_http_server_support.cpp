@@ -137,9 +137,13 @@ HttpRequest ControllerHttpServerSupport::ParseHttpRequest(
         next == std::string::npos ? std::string::npos : next - offset);
     const std::size_t colon = line.find(':');
     if (colon != std::string::npos) {
-      request.headers.emplace(
+      const auto [header, is_new] = request.headers.emplace(
           LowercaseCopy(TrimCopy(line.substr(0, colon))),
           TrimCopy(line.substr(colon + 1)));
+      // Each proxy can add its own line. The order of the entries has a meaning.
+      if (!is_new && header->first == "x-forwarded-for") {
+        header->second += ", " + TrimCopy(line.substr(colon + 1));
+      }
     }
     if (next == std::string::npos) {
       break;

@@ -415,7 +415,9 @@ int ControllerApp::Run() {
     if (command == "serve" || command == "show-telemetry-health") {
       settings.control.telemetry = loader.Telemetry();
     }
-    if (std::filesystem::exists(db_path)) {
+    // These commands only read the files of a bundle.
+    const bool needs_database = command != "validate-bundle" && command != "preview-bundle";
+    if (needs_database && std::filesystem::exists(db_path)) {
       naim::ControllerStore store(db_path);
       store.Initialize();
       store.SaveMissingRetention(settings.control.retention);
