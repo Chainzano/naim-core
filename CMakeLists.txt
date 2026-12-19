@@ -556,7 +556,7 @@ configure_file(control/templates/mcp_common_skill.h.in
 #   └─ naim-worker-runtime (llama) └─ naim-workerd (exe)
 #
 # naim-operations (the operation registry) has no NAIM dependency; naim-api
-# links it.
+# and naim-client (the client of the HTTP API) link it.
 #
 # naim-tests compiles only *_tests.cpp sources and links the module libraries.
 
@@ -564,6 +564,7 @@ add_subdirectory(common)
 add_subdirectory(http)
 add_subdirectory(control)
 add_subdirectory(operations)
+add_subdirectory(client)
 add_subdirectory(api)
 add_subdirectory(controller)
 add_subdirectory(hostd)

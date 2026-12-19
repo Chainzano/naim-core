@@ -22,6 +22,7 @@ if(NAIM_ENABLE_TESTS)
     "${CMAKE_SOURCE_DIR}/http/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/control/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/operations/src/*_tests.cpp"
+    "${CMAKE_SOURCE_DIR}/client/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/api/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/controller/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/hostd/src/*_tests.cpp"
@@ -36,7 +37,8 @@ if(NAIM_ENABLE_TESTS)
     "${CMAKE_SOURCE_DIR}/runtime/worker/src/*_tests.cpp"
   )
   add_executable(naim-tests
-    main.cpp training_route_test_client.cpp ${NAIM_TEST_MODULE_SOURCES})
+    main.cpp client_test_tls_server.cpp training_route_test_client.cpp
+    ${NAIM_TEST_MODULE_SOURCES})
   # The test cannot use __FILE__: CCACHE_BASEDIR makes it a relative path.
   set(naim_training_routes_test
     "${CMAKE_SOURCE_DIR}/api/src/training/training_routes_characterization")
@@ -59,6 +61,8 @@ if(NAIM_ENABLE_TESTS)
     COMPILE_DEFINITIONS "NAIM_API_ROUTES_FILE=\"${CMAKE_SOURCE_DIR}/operations/routes.json\"")
   set_source_files_properties("${CMAKE_SOURCE_DIR}/control/src/plane/plane_schema_tests.cpp"
     PROPERTIES COMPILE_DEFINITIONS "NAIM_SOURCE_DIR=\"${CMAKE_SOURCE_DIR}\"")
+  set_source_files_properties("${CMAKE_SOURCE_DIR}/client/src/client_tests.cpp" PROPERTIES
+    COMPILE_DEFINITIONS "NAIM_API_ROUTES_FILE=\"${CMAKE_SOURCE_DIR}/operations/routes.json\"")
   target_include_directories(
     naim-tests
     PRIVATE
@@ -72,6 +76,7 @@ if(NAIM_ENABLE_TESTS)
       naim-http
       naim-controller-app
       naim-api
+      naim-client
       naim-operations
       naim-control
       naim-hostd-core
@@ -88,6 +93,7 @@ if(NAIM_ENABLE_TESTS)
       Threads::Threads
       nlohmann_json::nlohmann_json
       OpenSSL::Crypto
+      OpenSSL::SSL
       ${NAIM_EXTRA_DEPENDS_LIB}
   )
   # The plane link relay is not in naim-infer-runtime (it is the separate
