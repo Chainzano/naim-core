@@ -1017,6 +1017,51 @@ test("a failed action asks in an app dialog and reports the error in the banner"
   expect(dialogs).toBe(0);
 });
 
+for (const result of ["completed", "failed"]) {
+  test(`the models page follows the checked deletion of a training model until it is ${result}`, async ({ page }) => {
+    let body = null;
+    const reads = [];
+    await mockApi(page, {
+      handle: (route, path, json) => {
+        const method = route.request().method();
+        if (path === "/api/v1/model-library" && method === "DELETE") {
+          body = route.request().postDataJSON();
+          return route.fulfill({ status: 202, contentType: "application/json", body: JSON.stringify({
+            plan_id: "plan-1", run_id: "run-1", state: "queued",
+            message: "The checked deletion of the training model started." }) });
+        }
+        if (path === "/api/v1/model-library/deletion-status") {
+          reads.push(route.request().postDataJSON());
+          if (reads.length === 1) {
+            return route.fulfill({ status: 502, contentType: "text/plain", body: "restart" });
+          }
+          return json({ plan_id: "plan-1", state: reads.length === 2 ? "queued" : result });
+        }
+        if (path === "/api/v1/model-library" && method === "GET" && result === "completed" && reads.length > 2) {
+          return json({ items: [], roots: [], nodes: [], jobs: [] });
+        }
+        return undefined;
+      },
+    });
+    await page.goto("/models");
+    const card = page.locator(".models-catalog-panel .list-card").filter({ hasText: modelLibraryItem.name });
+    await card.getByRole("button", { name: "Delete", exact: true }).click();
+    await page.getByRole("dialog", { name: "Confirm action" }).getByRole("button", { name: "Confirm", exact: true }).click();
+    await expect(page.getByText("The checked deletion of the training model started.")).toBeVisible();
+    await expect(card.getByRole("button", { name: "Deleting", exact: true })).toBeDisabled();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    expect(body).toEqual({ path: modelLibraryItem.path });
+    if (result === "completed") {
+      await expect(card).toHaveCount(0, { timeout: 14000 });
+      await expect(page.getByRole("alert")).toHaveCount(0);
+    } else {
+      await expect(page.getByRole("alert").filter({ hasText: "did not complete: failed" })).toBeVisible({ timeout: 14000 });
+      await expect(card.getByRole("button", { name: "Delete", exact: true })).toBeEnabled();
+    }
+    expect(reads).toEqual(Array(3).fill({ plan_id: "plan-1", run_id: "run-1" }));
+  });
+}
+
 const deletionJob = {
   id: "job-deletion", job_kind: "deletion", model_id: modelLibraryItem.name, path: modelLibraryItem.path,
   node_name: "", status: "queued", phase: "queued", error_message: "", deleted_paths: [], remaining_paths: [],

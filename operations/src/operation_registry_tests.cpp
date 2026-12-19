@@ -93,6 +93,12 @@ void TestInputSchema() {
   Expect(quantize.at("properties").at("body").at("required") ==
              nlohmann::json::array({"source_path"}),
          "the server has a default quantization");
+  const auto route = OperationInputSchema::Of(*OperationRegistry::Find("knowledge.route"));
+  const auto& route_body = route.at("properties").at("body");
+  const auto route_required = route_body.value("required", nlohmann::json::array());
+  Expect(std::ranges::find(route_required, "query") == route_required.end() &&
+             route_body.at("properties").contains("term"),
+         "a knowledge route needs no search terms, and it can have the field term");
 }
 
 }  // namespace

@@ -244,7 +244,7 @@ class ModelLibraryService {
   // The reason if the files of an accepted deletion must stay now.
   std::string RefuseLocalDeletion(
       const std::string& db_path,
-      const naim::ControllerStore& store,
+      naim::ControllerStore& store,
       const ModelLibraryDownloadJob& job,
       const std::vector<std::string>& resolved_paths) const;
   // The files that a failed deletion left and that are not a complete model.

@@ -13,7 +13,7 @@ import { buildSkillsFactoryGroupTree, collectSkillsFactoryTreePaths, formatSkill
 import { hostObservationItemsFromPayload, mergeTelemetryIntoObservationPayload } from "../telemetryHostObservations.js";
 import { applyTelemetrySnapshotMetadata, createTelemetryStore, enrichTelemetryFrames, reduceTelemetryStore, selectTelemetryFrames, updateTelemetryBrowserLatency } from "../telemetryStore.js";
 import { buildTelemetryBrowserLatency, latestTelemetryFramesByNode, maxTelemetryReceiveDelayMs, parseTelemetryEventPayload, telemetryFramesFromSnapshot } from "../telemetryStreamClient.js";
-import { consumeEventStream, fetchJson, hostdHostsPath, interactionPath, knowledgeVaultPath, modelLibraryJobsPath, modelLibraryPath, onUnauthorized, planeKnowledgeVaultPath, planePath, queryPath, reportUnauthorized, skillsFactoryPath, skillsPath, trainingPath, userStoragePath } from "./api.js";
+import { consumeEventStream, delay, fetchJson, hostdHostsPath, interactionPath, knowledgeVaultPath, modelLibraryJobsPath, modelLibraryPath, onUnauthorized, planeKnowledgeVaultPath, planePath, queryPath, reportUnauthorized, skillsFactoryPath, skillsPath, trainingPath, userStoragePath } from "./api.js";
 import { AUTO_REFRESH_MS, EMPTY_PLANE_DIALOG, EVENT_LIMIT, FLEET_REFRESH_MS, MODEL_LIBRARY_ACTIVE_POLL_MS, MODEL_LIBRARY_BACKGROUND_POLL_MS, MODEL_LIBRARY_JOB_PAGE_SIZE, MODEL_LIBRARY_PAGE_SIZE, REFRESH_DEBOUNCE_MS, REFRESH_EVENT_NAMES } from "./constants.js";
 import { parseLineSeparatedValues, renderLineSeparatedValues } from "./format.js";
 import { isActiveModelDeletion, isModelLibraryBaseGguf, isModelLibraryVllmModelDirectory, modelLibraryQuantizationOptionsForItem } from "./modelLibraryView.js";
@@ -215,6 +215,8 @@ export function useOperatorState() {
   const [loading, setLoading] = useState(true);
   const [actionBusy, setActionBusy] = useState("");
   const [modelLibraryBusy, setModelLibraryBusy] = useState("");
+  // The paths of the saved training models that a checked deletion removes now.
+  const [trainedModelDeletions, setTrainedModelDeletions] = useState([]);
   const [huggingFaceAuth, setHuggingFaceAuth] = useState({
     connected: false,
     username: "",
@@ -1107,6 +1109,40 @@ export function useOperatorState() {
       setAccessBusy("");
     }
   }
+  // A saved training model has a checked deletion without a job. The Controller
+  // completes it when a client reads its status.
+  async function followTrainedModelDeletion(entry, { plan_id, run_id }) {
+    setTrainedModelDeletions((paths) => [...paths, entry.path]);
+    try {
+      let state = "queued";
+      let failedReads = 0;
+      while (["issuing", "queued"].includes(state)) {
+        await delay(3000);
+        try {
+          ({ state } = await fetchJson(modelLibraryPath("deletion-status"), {
+            method: "POST",
+            body: JSON.stringify({ plan_id, run_id }),
+          }));
+          failedReads = 0;
+        } catch (error) {
+          if (error.status === 401) {
+            return;
+          }
+          // No answer and a server error can be a restart of the Controller.
+          failedReads += 1;
+          if ((error.status >= 400 && error.status < 500) || failedReads === 10) {
+            throw error;
+          }
+        }
+      }
+      if (state !== "completed") {
+        showError(`The deletion of ${entry.name || entry.path} did not complete: ${state}. Delete it again to continue.`);
+      }
+      await refreshModelLibrary();
+    } finally {
+      setTrainedModelDeletions((paths) => paths.filter((path) => path !== entry.path));
+    }
+  }
   async function deleteModelLibraryEntry(entry) {
     return act(async () => {
       if (!entry?.path) {
@@ -1127,7 +1163,11 @@ export function useOperatorState() {
           },
           body: JSON.stringify({ path: entry.path }),
         });
-        openModelDeletions.current.add(result.job.id);
+        if (result.job) {
+          openModelDeletions.current.add(result.job.id);
+        } else {
+          followTrainedModelDeletion(entry, result).catch(showError);
+        }
         showSuccess(result.message);
         await refreshModelLibrary();
         await refreshAll(selectedPlane);
@@ -3286,6 +3326,7 @@ export function useOperatorState() {
     modelJobPageCount,
     modelLibrary,
     modelLibraryBusy,
+    trainedModelDeletions,
     modelLibraryListRef,
     modelLibraryLoadMoreRef,
     modelsNavClass,

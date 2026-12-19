@@ -272,8 +272,19 @@ void TestPlaneUsesFileInFolder() {
          "a folder with a file that a plane uses was accepted");
 }
 
+// A run saves the model after the deletion was accepted.
+void SaveTrainingModel(naim::ControllerStore& store, const std::string& path) {
+  const json result{{"sha256", std::string(64, 'a')},
+                    {"library_run_id", "run"},
+                    {"library_name", "saved"},
+                    {"model_path", path}};
+  store.UpsertModelTrainingRun(
+      {"run", json{{"id", "run"}, {"stages", json::array({{{"result", result}}})}}.dump()});
+}
+
 void TestSecondCheckBeforeTheDelete() {
-  for (const std::string change : {"plane", "training", "new file", "other folder"}) {
+  for (const std::string change :
+       {"plane", "training", "saved model", "new file", "other folder"}) {
     Library library;
     const auto folder = library.Folder("model");
     const auto id = library.AcceptedId(folder);
@@ -285,6 +296,8 @@ void TestSecondCheckBeforeTheDelete() {
       training.status = "running";
       training.base_model_path = folder;
       library.store->UpsertModelTrainingJob(training);
+    } else if (change == "saved model") {
+      SaveTrainingModel(*library.store, folder);
     } else if (change == "new file") {
       library.File("model/new.json");
     } else {
@@ -596,6 +609,9 @@ void TestSecondCheckForTheNode() {
   changed.desired_state_json = payload.dump();
   Expect(ModelLibraryService::BeginRemoteDelete(*library.store, changed).has_value(),
          "the node deletes a path that was not accepted");
+  SaveTrainingModel(*library.store, kNodeModel);
+  const auto saved = ModelLibraryService::BeginRemoteDelete(*library.store, *assignment);
+  Expect(saved && saved->contains("saved training model"), "the node deletes a saved model");
   library.AddPlane(kNodeModel);
   const auto refusal = ModelLibraryService::BeginRemoteDelete(*library.store, *assignment);
   Expect(refusal && refusal->contains("user-plane"), "the node deletes a model in use");
