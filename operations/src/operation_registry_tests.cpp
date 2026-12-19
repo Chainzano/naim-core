@@ -9,6 +9,7 @@
 
 namespace {
 
+using naim::operations::OperationField;
 using naim::operations::OperationInputSchema;
 using naim::operations::OperationRegistry;
 
@@ -30,6 +31,14 @@ void TestEachOperationIsUnique() {
     Expect(operation.method != "GET" || !operation.body, operation.name + " has a body with GET");
     Expect(operation.body || (operation.fields.empty() && !operation.revision),
            operation.name + " has body fields but no body");
+    Expect(operation.body || operation.body_required,
+           operation.name + " has an optional body but no body");
+    Expect(operation.body_required ||
+               (!operation.revision &&
+                std::ranges::none_of(operation.fields, &OperationField::required)),
+           operation.name + " has a required field in an optional body");
+    Expect(operation.method != "*" || (operation.body && !operation.body_required),
+           operation.name + " forwards requests with and without a body");
   }
   Expect(OperationRegistry::Find("planes.unknown") == nullptr, "found an unknown operation");
 }
@@ -99,6 +108,11 @@ void TestInputSchema() {
   Expect(std::ranges::find(route_required, "query") == route_required.end() &&
              route_body.at("properties").contains("term"),
          "a knowledge route needs no search terms, and it can have the field term");
+  const auto approve =
+      OperationInputSchema::Of(*OperationRegistry::Find("skills.version.approve"));
+  Expect(approve.at("required") == nlohmann::json::array({"id", "version"}) &&
+             approve.at("properties").at("body").at("properties").contains("plane"),
+         "an approval can name a plane, and it needs no body");
 }
 
 }  // namespace

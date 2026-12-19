@@ -43,7 +43,10 @@ def steps():
         Step("create version", "admin", "POST", factory + "/weekly/versions",
              {"kind": "instructions", "usage": "Write the report."}),
         Step("read version", "viewer", "GET", factory + "/weekly/versions/1"),
-        Step("approve version", "admin", "POST", factory + "/weekly/versions/1/approve", {}),
+        # The controller refuses it before the approval, so the draft stays.
+        Step("approve version without a plane name", "admin", "POST",
+             factory + "/weekly/versions/1/approve", {"plane": ""}),
+        Step("approve version", "admin", "POST", factory + "/weekly/versions/1/approve"),
         Step("revoke version", "admin", "POST", factory + "/weekly/versions/1/revoke",
              {"reason": "old"}),
         Step("rename skill", "admin", "PATCH", factory + "/weekly", {"name": "Monthly"}),
