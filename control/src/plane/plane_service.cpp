@@ -81,7 +81,12 @@ int PlaneService::RestartPlane(const std::string& plane_name) const {
       throw;
     }
     // The models start before the plane: stop the models that did start.
-    (void)StopPlane(plane_name);
+    try {
+      (void)StopPlane(plane_name);
+    } catch (const std::exception& stop_error) {
+      throw PlaneStartRefused(std::string(error.what()) +
+                              "; a model of the plane did not stop: " + stop_error.what());
+    }
     throw PlaneStartRefused(error.what());
   }
 }

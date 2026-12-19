@@ -140,7 +140,8 @@ describe("the request reader", () => {
       expect(paths(use), use).toEqual(["/api/v1/planes/stop"]);
     }
     for (const use of ["x = { run };", "x = { act: run };", "<A onAct={run} />;",
-      "<A onAct={ready ? run : null} />;", "x = [run];", "useEffect(run);", "export { run };"]) {
+      "<A onAct={ready ? run : null} />;", "x = [run];", "register([run]);",
+      "useEffect(run);", "export { run };"]) {
       expect(paths(use), use).toEqual(["/api/v1/planes/stop", `/api/v1/planes/${ANY}`]);
     }
     expect(requestsOf(text("", "export")).map(({ path }) => path))

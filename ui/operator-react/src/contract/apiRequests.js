@@ -203,7 +203,7 @@ export class ApiRequests {
       case "ArrowFunctionExpression":
         return parent.body === node;
       case "ArrayExpression":
-        return above.type !== "CallExpression";
+        return above.type !== "CallExpression" || above.arguments[0] === parent;
       case "Property":
         return parent.value === node || parent.shorthand;
       case "MemberExpression":

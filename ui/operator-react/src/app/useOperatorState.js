@@ -254,6 +254,8 @@ export function useOperatorState() {
     quantization: MODEL_LIBRARY_GGUF_QUANTIZATIONS[0],
   });
   const [apiError, setApiError] = useState("");
+  // The error of a user action. A refresh does not remove it.
+  const [actionError, setActionError] = useState("");
   const [apiHealthy, setApiHealthy] = useState(false);
   const [streamHealthy, setStreamHealthy] = useState(false);
   const [lastRefreshAt, setLastRefreshAt] = useState("");
@@ -272,7 +274,6 @@ export function useOperatorState() {
   const refreshTimerRef = useRef(null);
   const modelDeletePollRef = useRef(null);
   const refreshSequenceRef = useRef(0);
-  const refreshErrorRef = useRef("");
   const liveRefreshSequenceRef = useRef(0);
   const fullRefreshInFlightRef = useRef(false);
   const selectedPlaneRef = useRef(selectedPlane);
@@ -677,15 +678,7 @@ export function useOperatorState() {
       }));
     }
   }
-  function setRefreshError(error) {
-    refreshErrorRef.current = error.message || String(error);
-    setApiError(refreshErrorRef.current);
-  }
-  // A refresh that the user did not start keeps the error of a user action.
-  function clearRefreshError() {
-    setApiError((shown) => shown === refreshErrorRef.current ? "" : shown);
-  }
-  async function refreshAll(planeOverride, { background = false } = {}) {
+  async function refreshAll(planeOverride) {
     fullRefreshInFlightRef.current = true;
     const refreshId = ++refreshSequenceRef.current;
     const requestedPlane = planeOverride ?? selectedPlaneRef.current;
@@ -697,11 +690,7 @@ export function useOperatorState() {
     if (!dashboard && !planeDetail && planes.length === 0) {
       setLoading(true);
     }
-    if (background) {
-      clearRefreshError();
-    } else {
-      setApiError("");
-    }
+    setApiError("");
     try {
       const planeName = await loadPlanes(requestedPlane);
       const globalHostObservationsRequest = fetchJson(
@@ -878,7 +867,7 @@ export function useOperatorState() {
         return;
       }
       setApiHealthy(false);
-      setRefreshError(error);
+      setApiError(error.message || String(error));
     } finally {
       if (shouldCommitError()) {
         setLoading(false);
@@ -895,7 +884,7 @@ export function useOperatorState() {
     const refreshId = ++liveRefreshSequenceRef.current;
     const shouldCommit = () =>
       refreshId === liveRefreshSequenceRef.current && selectedPlaneRef.current === planeName;
-    clearRefreshError();
+    setApiError("");
     try {
       const [
         dashboardPayload,
@@ -964,7 +953,7 @@ export function useOperatorState() {
         return;
       }
       setApiHealthy(false);
-      setRefreshError(error);
+      setApiError(error.message || String(error));
     }
   }
   function openTelemetryChart(title, history, meta, valueFormatter = null, historyKey = "") {
@@ -1413,7 +1402,7 @@ export function useOperatorState() {
         scheduleRefresh(planeName);
         return;
       }
-      refreshAll(planeName, { background: true });
+      refreshAll(planeName);
     }, REFRESH_DEBOUNCE_MS);
   }
   async function executePlaneAction(action, planeName = selectedPlane) {
@@ -1421,7 +1410,7 @@ export function useOperatorState() {
       return;
     }
     setActionBusy(action);
-    setApiError("");
+    setActionError("");
     try {
       if (action === "delete") {
         await fetchJson(planePath(planeName), { method: "DELETE" });
@@ -1450,7 +1439,7 @@ export function useOperatorState() {
         // The action failed, but it changed the state of the plane.
         await refreshAll(planeName);
       }
-      setApiError(error.message || String(error));
+      setActionError(error.message || String(error));
     } finally {
       setActionBusy("");
     }
@@ -1466,7 +1455,7 @@ export function useOperatorState() {
     navigate(target);
   }
   async function loadPlaneEditor(mode, planeName = "") {
-    setApiError("");
+    setActionError("");
     try {
       if (mode === "new") {
         let latestHostdHosts = hostdHosts || [];
@@ -1523,7 +1512,7 @@ export function useOperatorState() {
         error: "",
       });
     } catch (error) {
-      setApiError(error.message || String(error));
+      setActionError(error.message || String(error));
     }
   }
   async function savePlaneDialog() {
@@ -1956,14 +1945,17 @@ export function useOperatorState() {
         if (selectedPlaneDetailLoaded) {
           refreshSelectedPlaneLive(selectedPlane);
         } else {
-          refreshAll(selectedPlane, { background: true });
+          refreshAll(selectedPlane);
         }
         return;
       }
-      refreshAll(selectedPlane, { background: true });
+      refreshAll(selectedPlane);
     }, refreshDelay);
     return () => clearInterval(timer);
   }, [authState.authenticated, selectedPlane, selectedPage, planeDetail]);
+  useEffect(() => {
+    setActionError("");
+  }, [authState.authenticated, location.pathname]);
   useEffect(() => {
     globalHostObservationsRef.current = globalHostObservations;
   }, [globalHostObservations]);
@@ -3182,6 +3174,7 @@ export function useOperatorState() {
     alertItems,
     alertSummary,
     apiError,
+    pageError: actionError || apiError,
     apiHealthy,
     assignmentItems,
     authBusy,

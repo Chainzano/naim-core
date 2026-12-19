@@ -19,7 +19,7 @@ export function PlaneDetailPage() {
     actionBusy,
     alertItems,
     alertSummary,
-    apiError,
+    pageError,
     assignmentItems,
     browsingSummaryMeta,
     browsingSummaryValue,
@@ -109,8 +109,8 @@ export function PlaneDetailPage() {
           </div>
           <Link className="ghost-button" to={pagePath("planes")}>All planes</Link>
         </div>
-        {apiError ? (
-          <div className="error-banner" role="alert">{apiError}</div>
+        {pageError ? (
+          <div className="error-banner" role="alert">{pageError}</div>
         ) : loading || !planesLoaded ? (
           <div className="empty-state" role="status">Loading plane…</div>
         ) : (
@@ -207,7 +207,7 @@ export function PlaneDetailPage() {
           interactionReady={interactionReady}
         />
 
-        {apiError ? <div className="error-banner">{apiError}</div> : null}
+        {pageError ? <div className="error-banner">{pageError}</div> : null}
 
         {selectedTab === "status" ? (
           <div className="dashboard-plane-detail-scroll">

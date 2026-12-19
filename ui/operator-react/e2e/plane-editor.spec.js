@@ -1576,6 +1576,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024
     await expect(page.locator(".error-banner").first()).toContainText("The plane is stopped. It cannot start");
     const before = dashboards;
     await expect.poll(() => dashboards).toBeGreaterThan(before + 1);
+    await expect(page.locator(".hero-status-card .status-chip").first()).toHaveAttribute("title", "Controller API status");
     await expect(page.locator(".error-banner").first()).toContainText("The plane is stopped. It cannot start");
     expect(requests.slice(1)).toEqual([
       "POST /api/v1/plane-editor/validation",
