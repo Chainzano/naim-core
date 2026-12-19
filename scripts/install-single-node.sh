@@ -7,7 +7,8 @@ Usage:
   install-single-node.sh [--build-type Debug|Release] [--listen-port <port>] [--node <name>] [--with-web-ui] [--no-cuda] [--skip-prereqs] [--skip-image-build]
 
 Builds naim-node on the current Linux host, installs controller+local-hostd as systemd services,
-and starts them.
+and starts them. With --with-web-ui it also starts the Web UI and the MCP adapter from
+runtime/web-ui/docker-compose.yml.
 
 By default the installer builds CUDA runtime artifacts for the local GPU architecture only.
 Set NAIM_CUDA_NATIVE=OFF and NAIM_CUDA_ARCHITECTURES=<list> before running the installer if you
@@ -391,14 +392,11 @@ install_args=(
   --node "${node_name}"
   --storage-root "${storage_root}"
 )
-if [[ "${with_web_ui}" == "yes" ]]; then
-  install_args+=(--with-web-ui)
-fi
 
 run_as_root /usr/bin/python3 -I "${script_dir}/install-runtime-security.py"
 
 echo "[install-single-node] installing controller and local hostd services"
-run_as_root "${launcher_binary}" "${install_args[@]}"
+install_output="$(run_as_root "${launcher_binary}" "${install_args[@]}" | tee >(cat >&2))"
 
 echo "[install-single-node] verifying services"
 run_as_root systemctl is-active --quiet naim-node-controller.service
@@ -408,8 +406,35 @@ if ! wait_for_http "http://127.0.0.1:${listen_port}/health" 30; then
   exit 1
 fi
 
+if [[ "${with_web_ui}" == "yes" ]]; then
+  echo "[install-single-node] starting the Web UI and the MCP adapter"
+  # In a container, 127.0.0.1 is the container and not this host.
+  controller_upstream="$(sed -n 's/^controller_internal_url=//p' <<<"${install_output}")"
+  web_ui_compose=(
+    run_as_root env
+    NAIM_WEB_UI_IMAGE="${NAIM_WEB_UI_IMAGE:-naim/web-ui:dev}"
+    NAIM_MCP_IMAGE="${NAIM_MCP_IMAGE:-naim/mcp:dev}"
+    NAIM_MCP_ALLOWED_HOSTS="${NAIM_MCP_ALLOWED_HOSTS:-}"
+    NAIM_MCP_ALLOWED_ORIGINS="${NAIM_MCP_ALLOWED_ORIGINS:-}"
+    NAIM_CONTROLLER_UPSTREAM="${controller_upstream/127.0.0.1/host.docker.internal}"
+    NAIM_WEB_UI_LISTEN=18081
+    docker compose -f "${repo_root}/runtime/web-ui/docker-compose.yml"
+  )
+  "${web_ui_compose[@]}" pull --policy missing
+  # Containers of an older version have the same names but another project.
+  run_as_root docker rm -f naim-web-ui naim-mcp >/dev/null 2>&1 || true
+  "${web_ui_compose[@]}" up -d
+  if ! wait_for_http "http://127.0.0.1:18081/api/v1/health" 30; then
+    echo "error: the Web UI did not reach the controller through port 18081" >&2
+    exit 1
+  fi
+fi
+
 echo "installed=ok"
 echo "controller_api_url=http://127.0.0.1:${listen_port}"
+if [[ "${with_web_ui}" == "yes" ]]; then
+  echo "web_ui_url=http://127.0.0.1:18081"
+fi
 echo "node=${node_name}"
 echo "storage_root=${storage_root}"
 if [[ -n "${model_cache_root}" ]]; then

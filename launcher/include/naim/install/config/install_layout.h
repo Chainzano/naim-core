@@ -20,7 +20,6 @@ class InstallLayoutResolver {
   InstallLayout DefaultInstallLayout() const;
   fs::path DefaultControllerDbPath() const;
   fs::path DefaultArtifactsRoot() const;
-  fs::path DefaultWebUiRoot() const;
   fs::path DefaultRuntimeRoot() const;
   fs::path DefaultHostdStateRoot() const;
   bool IsUserServiceLayout(const InstallLayout& layout) const;

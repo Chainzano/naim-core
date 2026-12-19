@@ -384,9 +384,6 @@ int LauncherRunService::RunController(
                       loaded_config->controller.artifacts_root.has_value()
                   ? loaded_config->controller.artifacts_root->string()
                   : install_layout_resolver_.DefaultArtifactsRoot().string());
-  options.web_ui_root =
-      command_line.FindFlagValue("--web-ui-root")
-          .value_or(install_layout_resolver_.DefaultWebUiRoot().string());
   options.listen_host =
       command_line.FindFlagValue("--listen-host")
           .value_or(loaded_config &&
@@ -418,17 +415,9 @@ int LauncherRunService::RunController(
                       loaded_config->controller.internal_listen_host.has_value()
                   ? *loaded_config->controller.internal_listen_host
                   : DefaultInternalListenHost());
-  options.controller_upstream =
-      command_line.FindFlagValue("--controller-upstream").value_or("");
   options.skills_factory_listen_port = LauncherCommandLine::ParseIntValue(
       command_line.FindFlagValue("--skills-factory-listen-port"),
       options.skills_factory_listen_port);
-  options.compose_mode =
-      command_line.FindFlagValue("--compose-mode")
-          .value_or(loaded_config &&
-                            loaded_config->hostd.compose_mode.has_value()
-                        ? *loaded_config->hostd.compose_mode
-                        : options.compose_mode);
   options.hostd_compose_mode =
       command_line.FindFlagValue("--hostd-compose-mode")
           .value_or(loaded_config &&
@@ -471,10 +460,6 @@ int LauncherRunService::RunController(
                         (!command_line.HasFlag("--without-hostd") &&
                          config_local_hostd_enabled)) &&
                        !managed_hostd_service_present;
-  options.with_web_ui =
-      command_line.HasFlag("--with-web-ui") ||
-      (!command_line.HasFlag("--without-web-ui") && loaded_config &&
-       loaded_config->controller.web_ui_enabled.value_or(false));
   options.with_connector =
     command_line.HasFlag("--with-connector") ||
     (!command_line.HasFlag("--without-connector") &&
@@ -532,9 +517,6 @@ int LauncherRunService::RunController(
                           {"--storage-root", options.storage_root});
       if (options.with_hostd) {
         install_args.push_back("--with-hostd");
-      }
-      if (options.with_web_ui) {
-        install_args.push_back("--with-web-ui");
       }
 
       install_args.insert(install_args.end(), {"--connector-host", options.connector_host});
@@ -1452,9 +1434,6 @@ void LauncherRunService::PrepareControllerRuntime(
   std::filesystem::create_directories(options.artifacts_root);
   std::filesystem::create_directories(options.runtime_root);
   std::filesystem::create_directories(options.state_root);
-  if (options.with_web_ui) {
-    std::filesystem::create_directories(options.web_ui_root);
-  }
 
   const auto keys_root = options.state_root.parent_path() / "keys";
   const auto ensure_keypair =
@@ -1501,11 +1480,6 @@ int LauncherRunService::RunControllerSupervisor(
   const std::string local_skills_factory_url =
       "http://" + options.skills_factory_listen_host + ":" +
       std::to_string(options.skills_factory_listen_port);
-  const std::string web_ui_controller_upstream =
-      options.controller_upstream.empty()
-          ? DefaultWebUiControllerUpstream(options.internal_listen_host,
-                                           options.listen_port)
-          : options.controller_upstream;
   const auto controller_public_key_path =
       options.state_root.parent_path() / "keys" / "controller.pub.b64";
   const std::string controller_fingerprint =
@@ -1519,30 +1493,9 @@ int LauncherRunService::RunControllerSupervisor(
       !SetEnvVar("NAIM_CONTROLLER_INTERNAL_UPSTREAM",
                  internal_controller_url) ||
       !SetEnvVar("NAIM_SKILLS_FACTORY_UPSTREAM", local_skills_factory_url) ||
-      !SetEnvVar("NAIM_WEB_UI_ROOT", options.web_ui_root.string()) ||
       !SetEnvVar("NAIM_HOSTD_NODE_NAME", options.node_name)) {
     throw std::runtime_error(
         "failed to export controller internal routing environment");
-  }
-
-  if (options.with_web_ui) {
-    std::vector<std::string> ensure_args = {
-        controller_binary.string(),
-        "ensure-web-ui",
-        "--db",
-        options.db_path.string(),
-        "--web-ui-root",
-        options.web_ui_root.string(),
-        "--listen-port",
-        "18081",
-        "--controller-upstream",
-        web_ui_controller_upstream,
-        "--compose-mode",
-        options.compose_mode,
-    };
-    if (process_runner_.RunCommand(ensure_args) != 0) {
-      throw std::runtime_error("failed to ensure naim-web-ui");
-    }
   }
 
   const pid_t skills_factory_pid =
@@ -1641,12 +1594,7 @@ int LauncherRunService::RunControllerSupervisor(
   std::cout << "controller_api_url=" << local_controller_url << "\n";
   std::cout << "controller_internal_url=" << internal_controller_url << "\n";
   std::cout << "skills_factory_url=" << local_skills_factory_url << "\n";
-  if (options.with_web_ui) {
-    std::cout << "web_ui_url=http://127.0.0.1:18081\n";
-    std::cout << "next_step=open the Web UI and load a plane\n";
-  } else {
-    std::cout << "next_step=use controller API or CLI to load a plane\n";
-  }
+  std::cout << "next_step=use controller API or CLI to load a plane\n";
 
   if (options.with_connector) {
     std::cout << "connector=" << options.connector_host << ":" << options.connector_port << std::endl;
@@ -1813,14 +1761,6 @@ std::string LauncherRunService::DefaultInternalListenHost() const {
     }
   }
   return "127.0.0.1";
-}
-
-std::string LauncherRunService::DefaultWebUiControllerUpstream(
-    const std::string &internal_listen_host, int listen_port) const {
-  if (!internal_listen_host.empty()) {
-    return "http://" + internal_listen_host + ":" + std::to_string(listen_port);
-  }
-  return "http://host.docker.internal:" + std::to_string(listen_port);
 }
 
 std::string LauncherRunService::Trim(const std::string &value) const {

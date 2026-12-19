@@ -101,7 +101,7 @@ HttpRequest Request(const std::string &method, const std::string &path,
 struct RouterFixture {
   explicit RouterFixture(const std::string &db_path, const std::string &root)
       : interaction(InteractionHttpSupport(runtime, policy, interaction_runtime)),
-        router(db_path, root, std::nullopt, false, auth, interaction, health, {},
+        router(db_path, root, false, auth, interaction, health, {},
                {}, Deps()) {}
 
   static naim::controller::ControllerHttpRouter::Deps Deps() {

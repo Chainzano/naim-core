@@ -20,7 +20,6 @@ struct ControllerInstallOptions {
   bool with_hostd = false;
   bool with_connector = false;
 
-  bool with_web_ui = false;
   std::string compose_mode = "exec";
   std::string node_name = "local-hostd";
 };
@@ -54,7 +53,6 @@ struct ConnectorInstallOptions {
 struct ControllerRunOptions {
   fs::path db_path;
   fs::path artifacts_root;
-  fs::path web_ui_root;
   std::string listen_host = "127.0.0.1";
   int listen_port = 18080;
   std::string connector_host = "127.0.0.1";
@@ -63,11 +61,8 @@ struct ControllerRunOptions {
   std::string skills_factory_listen_host = "127.0.0.1";
   int skills_factory_listen_port = 18082;
   bool with_hostd = false;
-  bool with_web_ui = false;
   bool with_connector = false;
 
-  std::string controller_upstream;
-  std::string compose_mode = "exec";
   std::string hostd_compose_mode = "exec";
   std::string node_name = "local-hostd";
   fs::path runtime_root;

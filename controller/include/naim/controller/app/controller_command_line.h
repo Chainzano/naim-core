@@ -21,11 +21,7 @@ class ControllerCommandLine : public CommandLine {
   std::optional<std::string> listen_host() const;
   std::optional<std::string> internal_listen_host() const;
   std::optional<int> listen_port() const;
-  std::optional<std::string> ui_root() const;
-  std::optional<std::string> web_ui_root() const;
-  std::optional<std::string> controller_upstream() const;
   std::optional<std::string> skills_factory_upstream() const;
-  std::optional<std::string> compose_mode() const;
   std::optional<std::string> controller() const;
   std::optional<int> id() const;
   std::optional<int> stale_after() const;

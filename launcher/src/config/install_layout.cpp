@@ -44,10 +44,6 @@ fs::path InstallLayoutResolver::DefaultArtifactsRoot() const {
   return DefaultInstallLayout().state_root / "artifacts";
 }
 
-fs::path InstallLayoutResolver::DefaultWebUiRoot() const {
-  return DefaultInstallLayout().state_root / "web-ui";
-}
-
 fs::path InstallLayoutResolver::DefaultRuntimeRoot() const {
   return DefaultInstallLayout().state_root / "runtime";
 }

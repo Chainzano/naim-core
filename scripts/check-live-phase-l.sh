@@ -63,7 +63,8 @@ base="${PWD}/var/live-phase-l"
 install_root="${base}/install"
 state_root="${install_root}/var/lib/naim-node"
 db_path="${state_root}/controller.sqlite"
-web_ui_root="${state_root}/web-ui"
+web_ui_compose="${PWD}/runtime/web-ui/docker-compose.yml"
+export NAIM_WEB_UI_NETWORK=naim-live-phase-l
 desired_state_path="${base}/alpha.desired-state.v2.json"
 request_body_path="${base}/alpha-upsert.json"
 controller_pid=""
@@ -73,9 +74,7 @@ cleanup() {
     kill "${controller_pid}" >/dev/null 2>&1 || true
     wait "${controller_pid}" >/dev/null 2>&1 || true
   fi
-  if [[ -f "${db_path}" ]]; then
-    "${build_dir}/naim-controller" stop-web-ui --db "${db_path}" --web-ui-root "${web_ui_root}" --compose-mode exec >/dev/null 2>&1 || true
-  fi
+  docker compose -p naim-live-phase-l -f "${web_ui_compose}" down >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -87,7 +86,7 @@ skills_port="$(next_port)"
 run_log="${base}/naim-phase-l-run.log"
 
 echo "phase-l-live: install controller"
-install_output="$(NAIM_INSTALL_ROOT="${install_root}" "${build_dir}/naim-node" install controller --with-hostd --with-web-ui --node node-a --listen-port "${controller_port}" --skip-systemctl)"
+install_output="$(NAIM_INSTALL_ROOT="${install_root}" "${build_dir}/naim-node" install controller --with-hostd --node node-a --listen-port "${controller_port}" --skip-systemctl)"
 printf '%s' "${install_output}" | grep -F 'installed controller' >/dev/null
 printf '%s' "${install_output}" | grep -F "controller_api_url=http://127.0.0.1:${controller_port}" >/dev/null
 
@@ -98,6 +97,9 @@ wait_for_http "http://127.0.0.1:${controller_port}/health"
 auth_token="phase-l-v2-session"
 naim_live_seed_admin_session "${db_path}" "${auth_token}"
 auth_header=(-H "X-Naim-Session-Token: ${auth_token}")
+controller_upstream="$(sed -n 's/^controller_internal_url=//p' <<<"${install_output}")"
+NAIM_WEB_UI_IMAGE=naim/web-ui:dev NAIM_CONTROLLER_UPSTREAM="${controller_upstream/127.0.0.1/host.docker.internal}" \
+  docker compose -p naim-live-phase-l -f "${web_ui_compose}" up -d naim-web-ui >/dev/null
 wait_for_http "http://127.0.0.1:18081/health"
 
 echo "phase-l-live: web ui reachable"

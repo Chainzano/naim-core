@@ -1,7 +1,6 @@
 #pragma once
 
 #include <atomic>
-#include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -54,7 +53,6 @@ class ControllerHttpServer {
     std::string listen_host;
     int listen_port = 0;
 
-    std::optional<std::filesystem::path> ui_root;
     bool restore_telemetry = false;
     std::vector<std::string> additional_listen_hosts{};
     std::function<void()> on_ready{};

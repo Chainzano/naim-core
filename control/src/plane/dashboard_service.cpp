@@ -8,13 +8,10 @@
 #include "naim/control/plane/plane_dashboard_skills_summary_service.h"
 #include "naim/control/plane/plane_placement_payload_builder.h"
 #include "naim/control/read_model/state_aggregate_loader.h"
-#include "naim/control/web/web_ui_service.h"
 #include "naim/http/controller_http_transport.h"
 
 #include <algorithm>
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <map>
 #include <optional>
 #include <sstream>
@@ -587,127 +584,6 @@ json BuildHostdSelfServicePayload(
   };
 }
 
-json BuildWebUiSelfServicePayload() {
-  const ControllerRuntimeSupportService runtime_support_service;
-  const std::string upstream = EnvValue("NAIM_WEB_UI_UPSTREAM");
-  if (!upstream.empty()) {
-    bool healthy = false;
-    try {
-      const auto target = ParseControllerEndpointTarget(upstream);
-      const auto response =
-          SendControllerHttpRequest(target, "GET", "/health", {}, {}, 3000);
-      healthy = response.status_code == 200;
-    } catch (const std::exception &) {
-    }
-    return json{{"id", "web-ui"},
-                {"label", "Web UI"},
-                {"kind", "container"},
-                {"health", healthy ? "healthy" : "critical"},
-                {"state", healthy ? "running" : "unreachable"},
-                {"detail", healthy ? "health endpoint responded"
-                                   : "health endpoint probe failed"},
-                {"targets", json::array({BuildServiceTargetPayload(
-                                "upstream", upstream, healthy)})},
-                {"updated_at", runtime_support_service.UtcNowSqlTimestamp()}};
-  }
-  const std::string web_ui_root = [&]() {
-    const std::string configured = EnvValue("NAIM_WEB_UI_ROOT");
-    return configured.empty() ? WebUiService::DefaultWebUiRoot() : configured;
-  }();
-  const std::filesystem::path state_path =
-      std::filesystem::path(web_ui_root) / "web-ui-state.json";
-  const std::string checked_at = runtime_support_service.UtcNowSqlTimestamp();
-
-  if (!std::filesystem::exists(state_path)) {
-    return json{
-        {"id", "web-ui"},
-        {"label", "Web UI"},
-        {"kind", "container"},
-        {"health", "critical"},
-        {"state", "missing"},
-        {"detail", "web-ui state file is missing"},
-        {"targets",
-         json::array({BuildServiceTargetPayload(
-             "local",
-             "http://127.0.0.1:" + std::to_string(WebUiService::DefaultWebUiPort()),
-             std::nullopt)})},
-        {"updated_at", nullptr},
-    };
-  }
-
-  json state = json::object();
-  try {
-    std::ifstream input(state_path);
-    input >> state;
-  } catch (const std::exception& error) {
-    return json{
-        {"id", "web-ui"},
-        {"label", "Web UI"},
-        {"kind", "container"},
-        {"health", "critical"},
-        {"state", "error"},
-        {"detail", std::string("failed to parse web-ui state: ") + error.what()},
-        {"targets", json::array()},
-        {"updated_at", checked_at},
-    };
-  }
-
-  const int listen_port = state.value("listen_port", WebUiService::DefaultWebUiPort());
-  const std::string local_upstream =
-      "http://127.0.0.1:" + std::to_string(listen_port);
-  const std::string controller_upstream = state.value("controller_upstream", std::string());
-  const bool materialized = state.value("materialized", false);
-  const bool running = state.value("running", false);
-  const std::string persisted_status = state.value("status", std::string("unknown"));
-
-  LocalHealthProbeResult probe;
-  if (materialized || running || persisted_status == "running") {
-    probe = ProbeLocalJsonHealth(local_upstream, "/api/v1/health");
-  }
-  const bool healthy = ProbeLooksHealthy(probe);
-
-  std::string health = "warning";
-  std::string rendered_state = persisted_status;
-  std::vector<std::string> details;
-  if (!controller_upstream.empty()) {
-    details.push_back("controller upstream " + controller_upstream);
-  }
-  if (running && healthy) {
-    health = "healthy";
-    rendered_state = "running";
-    details.push_back("container responded to health probe");
-  } else if ((running || persisted_status == "running") && !healthy) {
-    health = "critical";
-    rendered_state = "unreachable";
-    details.push_back(!probe.error.empty() ? probe.error : "health endpoint probe failed");
-  } else if (materialized) {
-    health = "warning";
-    rendered_state = "materialized";
-    details.push_back("compose state exists but container is not running");
-  } else {
-    health = "warning";
-    details.push_back("web-ui is not running");
-  }
-
-  json targets = json::array();
-  targets.push_back(BuildServiceTargetPayload(
-      "local",
-      local_upstream,
-      probe.attempted ? std::optional<bool>(healthy) : std::nullopt,
-      !probe.error.empty() ? std::optional<std::string>(probe.error) : std::nullopt));
-
-  return json{
-      {"id", "web-ui"},
-      {"label", "Web UI"},
-      {"kind", "container"},
-      {"health", health},
-      {"state", rendered_state},
-      {"detail", JoinDetails(details)},
-      {"targets", std::move(targets)},
-      {"updated_at", checked_at},
-  };
-}
-
 json BuildSelfServicesPayload(
     naim::ControllerStore& store,
     int stale_after_seconds) {
@@ -715,7 +591,6 @@ json BuildSelfServicesPayload(
   items.push_back(BuildControllerSelfServicePayload());
   items.push_back(BuildSkillsFactorySelfServicePayload());
   items.push_back(BuildHostdSelfServicePayload(store, stale_after_seconds));
-  items.push_back(BuildWebUiSelfServicePayload());
 
   int healthy = 0;
   int warning = 0;

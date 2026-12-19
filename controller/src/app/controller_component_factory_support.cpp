@@ -56,18 +56,6 @@ std::unique_ptr<ISchedulerService> CreateSchedulerService(
       BuildControllerSchedulerService(db_path, artifacts_root));
 }
 
-std::unique_ptr<IWebUiService> CreateWebUiService(const std::string& db_path) {
-  return std::make_unique<WebUiService>(
-      db_path,
-      [](naim::ControllerStore& store,
-          const std::string& event_type,
-          const std::string& message,
-          const json& payload) {
-        composition_support::AppendControllerEvent(
-            store, "web-ui", event_type, message, payload);
-      });
-}
-
 InteractionHttpService CreateInteractionHttpService() {
   return ControllerHttpComponentFactory().CreateInteractionHttpService();
 }

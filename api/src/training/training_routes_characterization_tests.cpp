@@ -60,7 +60,7 @@ class TrainingRouteRecorder final {
         artifacts_root_((root / "artifacts").string()),
         training_(request_support_),
         interaction_(InteractionHttpSupport(runtime_, policy_, interaction_runtime_)),
-        router_(db_path_, artifacts_root_, std::nullopt, false, auth_, interaction_, health_,
+        router_(db_path_, artifacts_root_, false, auth_, interaction_, health_,
                 PreAuthHandlers(), PostAuthHandlers(training_), Deps()) {}
 
   void Seed() {

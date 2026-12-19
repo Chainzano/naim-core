@@ -20,27 +20,14 @@ ControllerCompositionRoot::ControllerCompositionRoot(
       host_registry_service_(factory_->CreateHostRegistryService(db_path_)),
       plane_service_(factory_->CreatePlaneService(db_path_)),
       assignment_orchestration_service_(factory_->CreateAssignmentOrchestrationService()),
-      scheduler_service_(factory_->CreateSchedulerService(db_path_, artifacts_root_)),
-      web_ui_service_(factory_->CreateWebUiService(db_path_)) {}
+      scheduler_service_(factory_->CreateSchedulerService(db_path_, artifacts_root_)) {}
 
 ControllerCompositionRoot::~ControllerCompositionRoot() = default;
 
 int ControllerCompositionRoot::Serve(
     const std::string &listen_host, int listen_port,
-    const std::optional<std::string> &requested_ui_root,
     const std::optional<std::string> &skills_factory_upstream,
     const std::optional<std::string> &internal_listen_host) {
-  std::optional<std::filesystem::path> ui_root;
-  if (requested_ui_root.has_value()) {
-    ui_root = std::filesystem::path(*requested_ui_root);
-  } else {
-    ControllerUiService controller_ui_service;
-    const std::filesystem::path default_ui_root = controller_ui_service.DefaultUiRoot();
-    if (std::filesystem::exists(default_ui_root)) {
-      ui_root = default_ui_root;
-    }
-  }
-
   auto connector_service =
     factory_->CreateConnectorService(db_path_);
 
@@ -85,7 +72,6 @@ int ControllerCompositionRoot::Serve(
 
   return serve_support::ServeControllerHttp(
       db_path_, artifacts_root_, listen_host, listen_port, internal_listen_host,
-      ui_root,
       &communication_service,
       *auth_support_, auth_http_service, interaction_http_service,
       &connector_service,
@@ -113,7 +99,6 @@ ControllerCli ControllerCompositionRoot::BuildCli(const ControllerCommandLine& c
       *host_registry_service_,
       *plane_service_,
       *scheduler_service_,
-      *web_ui_service_,
       *bundle_cli_service_,
       *read_model_cli_service_,
       *assignment_orchestration_service_,

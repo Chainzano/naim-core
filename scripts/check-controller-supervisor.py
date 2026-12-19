@@ -37,8 +37,7 @@ def check_case(build, primary, internal):
         config = root / "config.toml"
         config.write_text("")
         command = [str(build / "naim-node"), "run", "controller", "--foreground",
-                   "--without-hostd", "--without-web-ui", "--compose-mode", "skip",
-                   "--db", str(root / "controller.sqlite"), "--artifacts-root", str(root / "artifacts"),
+                   "--without-hostd", "--db", str(root / "controller.sqlite"), "--artifacts-root", str(root / "artifacts"),
                    "--runtime-root", str(root / "runtime"), "--state-root", str(root / "hostd-state"),
                    "--listen-host", primary, "--internal-listen-host", internal,
                    "--listen-port", str(port), "--skills-factory-listen-port", str(skills_port)]

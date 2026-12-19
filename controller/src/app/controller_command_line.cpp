@@ -83,13 +83,10 @@ void ControllerCommandLine::PrintUsage(std::ostream& output) const {
       << "  naim-controller reset-hostd-onboarding --node <node-name> [--db <path>] [--message <text>]\n"
       << "  naim-controller set-hostd-storage-role --node <node-name> --status <enabled|disabled> [--db <path>] [--message <text>]\n"
       << "  naim-controller rollout-release --manifest <path> [--db <path>] [--message <text>]\n"
-      << "  naim-controller ensure-web-ui [--db <path>] [--web-ui-root <path>] [--listen-port <port>] [--controller-upstream <url>] [--compose-mode skip|exec]\n"
-      << "  naim-controller show-web-ui-status [--db <path>] [--web-ui-root <path>]\n"
-      << "  naim-controller stop-web-ui [--db <path>] [--web-ui-root <path>] [--compose-mode skip|exec]\n"
       << "  naim-controller show-state [--db <path>]\n"
       << "  naim-controller render-infer-runtime [--db <path>]\n"
       << "  naim-controller render-compose [--db <path>] [--node <node-name>]\n"
-      << "  naim-controller serve [--db <path>] [--listen-host <host>] --internal-listen-host <host> [--listen-port <port>] [--ui-root <path>] [--skills-factory-upstream <http://host:port>]\n"
+      << "  naim-controller serve [--db <path>] [--listen-host <host>] --internal-listen-host <host> [--listen-port <port>] [--skills-factory-upstream <http://host:port>]\n"
       << "  naim-controller serve-skills-factory [--db <path>] [--artifacts-root <path>] [--listen-host <host>] [--listen-port <port>]\n"
       << "\n"
       << "Remote operator CLI:\n"
@@ -131,25 +128,9 @@ std::optional<int> ControllerCommandLine::listen_port() const {
   return FindIntOption("--listen-port");
 }
 
-std::optional<std::string> ControllerCommandLine::ui_root() const {
-  return FindOptionValue("--ui-root");
-}
-
-std::optional<std::string> ControllerCommandLine::web_ui_root() const {
-  return FindOptionValue("--web-ui-root");
-}
-
-std::optional<std::string> ControllerCommandLine::controller_upstream() const {
-  return FindOptionValue("--controller-upstream");
-}
-
 std::optional<std::string>
 ControllerCommandLine::skills_factory_upstream() const {
   return FindOptionValue("--skills-factory-upstream");
-}
-
-std::optional<std::string> ControllerCommandLine::compose_mode() const {
-  return FindOptionValue("--compose-mode");
 }
 
 std::optional<std::string> ControllerCommandLine::controller() const {

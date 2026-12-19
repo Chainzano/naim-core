@@ -24,8 +24,6 @@ source "${script_dir}/naim-live-v2-lib.sh"
 build_dir="$("${script_dir}/print-build-dir.sh")"
 work_root="${repo_root}/var/check-v2"
 launcher_root="${work_root}/launcher-defaults"
-ui_smoke_root="${work_root}/ui-smoke"
-web_ui_runtime_root="${work_root}/web-ui-runtime"
 db_path="${work_root}/controller.sqlite"
 artifacts_root="${work_root}/artifacts"
 runtime_root="${work_root}/runtime"
@@ -57,7 +55,6 @@ skills_port="$("${script_dir}/naim-devtool.sh" free-port)"
 launcher_install_output="$(NAIM_INSTALL_ROOT="${launcher_root}" \
 "${build_dir}/naim-node" install controller \
   --with-hostd \
-  --with-web-ui \
   --listen-port "${controller_port}" \
   --skip-systemctl)"
 printf '%s' "${launcher_install_output}" | grep -F "installed controller" >/dev/null
@@ -66,7 +63,6 @@ NAIM_INSTALL_ROOT="${launcher_root}" \
 NAIM_INSTALL_ROOT="${launcher_root}" \
 "${build_dir}/naim-node" run controller \
   --listen-host 127.0.0.1 \
-  --compose-mode skip \
   --skills-factory-listen-port "${skills_port}" \
   --skip-systemctl >/tmp/naim-node-default-run.log 2>&1 &
 http_server_pid="$!"
@@ -142,23 +138,14 @@ naim_live_apply_v2_state "${build_dir}" "${db_path}" "${artifacts_root}" "${llm_
   --compose-mode skip >/dev/null
 "${build_dir}/naim-controller" show-plane --db "${db_path}" --plane check-llm | grep -F 'state=running' >/dev/null
 
-# The controller serves static files from --ui-root; one page proves it.
-mkdir -p "${ui_smoke_root}"
-printf '<!doctype html><title>NAIM UI smoke page</title>\n' >"${ui_smoke_root}/index.html"
 http_port="$("${script_dir}/naim-devtool.sh" free-port)"
-"${build_dir}/naim-controller" serve --db "${db_path}" --listen-host 127.0.0.1 --listen-port "${http_port}" --ui-root "${ui_smoke_root}" >/tmp/naim-controller-check-v2.log 2>&1 &
+"${build_dir}/naim-controller" serve --db "${db_path}" --listen-host 127.0.0.1 --listen-port "${http_port}" >/tmp/naim-controller-check-v2.log 2>&1 &
 http_server_pid="$!"
 wait_for_http "http://127.0.0.1:${http_port}/health" 100 /tmp/naim-controller-check-v2.log
-curl -fsS "http://127.0.0.1:${http_port}/" | grep -F 'NAIM UI smoke page' >/dev/null
 curl -fsS "${auth_header[@]}" "http://127.0.0.1:${http_port}/api/v1/planes" | grep -F 'check-llm' >/dev/null
 curl -fsS "${auth_header[@]}" "http://127.0.0.1:${http_port}/api/v1/events" | grep -F '"event_type":"started"' >/dev/null
 kill "${http_server_pid}" >/dev/null 2>&1 || true
 wait "${http_server_pid}" >/dev/null 2>&1 || true
 http_server_pid=""
-
-"${build_dir}/naim-controller" ensure-web-ui --db "${db_path}" --web-ui-root "${web_ui_runtime_root}" --listen-port 19081 --controller-upstream "http://host.docker.internal:18080" --compose-mode skip >/dev/null
-test -f "${web_ui_runtime_root}/docker-compose.yml"
-grep -F 'image: "naim/web-ui:dev"' "${web_ui_runtime_root}/docker-compose.yml" >/dev/null
-"${build_dir}/naim-controller" stop-web-ui --db "${db_path}" --web-ui-root "${web_ui_runtime_root}" --compose-mode skip >/dev/null
 
 echo "check: OK"

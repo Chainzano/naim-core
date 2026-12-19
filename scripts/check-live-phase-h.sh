@@ -28,7 +28,8 @@ db_path="${base}/controller.sqlite"
 artifacts_root="${base}/artifacts"
 runtime_root="${base}/runtime"
 state_root="${base}/state"
-web_ui_root="${base}/web-ui"
+web_ui_compose="${PWD}/runtime/web-ui/docker-compose.yml"
+export NAIM_WEB_UI_NETWORK=naim-live-phase-h
 stream_log="${base}/events-stream.log"
 state_path="${base}/alpha.desired-state.v2.json"
 controller_pid=""
@@ -38,9 +39,7 @@ cleanup() {
     kill "${controller_pid}" >/dev/null 2>&1 || true
     wait "${controller_pid}" >/dev/null 2>&1 || true
   fi
-  if [[ -f "${db_path}" ]]; then
-    "${build_dir}/naim-controller" stop-web-ui --db "${db_path}" --web-ui-root "${web_ui_root}" --compose-mode exec >/dev/null 2>&1 || true
-  fi
+  docker compose -p naim-live-phase-h -f "${web_ui_compose}" down >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -71,7 +70,7 @@ detect_controller_upstream() {
 }
 
 cmake -E remove_directory "${base}"
-mkdir -p "${artifacts_root}" "${runtime_root}" "${state_root}" "${web_ui_root}"
+mkdir -p "${artifacts_root}" "${runtime_root}" "${state_root}"
 
 echo "phase-h-live: init v2 plane"
 "${build_dir}/naim-controller" init-db --db "${db_path}" >/dev/null
@@ -98,8 +97,9 @@ wait_for_http "http://127.0.0.1:${controller_port}/api/v1/health"
 controller_upstream="$(detect_controller_upstream "${controller_port}")"
 echo "phase-h-live: controller_upstream=${controller_upstream}"
 
-echo "phase-h-live: ensure sidecar"
-"${build_dir}/naim-controller" ensure-web-ui --db "${db_path}" --web-ui-root "${web_ui_root}" --listen-port "${ui_port}" --controller-upstream "${controller_upstream}" --compose-mode exec >/dev/null
+echo "phase-h-live: start web ui"
+NAIM_WEB_UI_IMAGE=naim/web-ui:dev NAIM_WEB_UI_LISTEN="${ui_port}" NAIM_CONTROLLER_UPSTREAM="${controller_upstream}" \
+  docker compose -p naim-live-phase-h -f "${web_ui_compose}" up -d naim-web-ui >/dev/null
 wait_for_http "http://127.0.0.1:${ui_port}/health"
 
 echo "phase-h-live: proxied rest"
@@ -133,9 +133,5 @@ curl -fsS "${auth_header[@]}" -X POST "http://127.0.0.1:${ui_port}/api/v1/planes
 "${build_dir}/naim-hostd" apply-next-assignment --db "${db_path}" --node node-b --runtime-root "${runtime_root}" --state-root "${state_root}" --compose-mode skip >/dev/null
 curl -fsS "${auth_header[@]}" "http://127.0.0.1:${ui_port}/api/v1/planes/alpha" | grep -F '"state":"running"' >/dev/null
 curl -fsS "${auth_header[@]}" "http://127.0.0.1:${ui_port}/api/v1/events?plane=alpha&category=plane&limit=10" | grep -F '"event_type":"started"' >/dev/null
-curl -fsS "${auth_header[@]}" "http://127.0.0.1:${ui_port}/api/v1/events?plane=alpha&category=web-ui&limit=10" | grep -F '"category":"web-ui"' >/dev/null
-
-echo "phase-h-live: sidecar status"
-"${build_dir}/naim-controller" show-web-ui-status --db "${db_path}" --web-ui-root "${web_ui_root}" | grep -F 'running=yes' >/dev/null
 
 echo "phase-h-live: OK"

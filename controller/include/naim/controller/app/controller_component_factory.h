@@ -16,7 +16,6 @@ public:
   std::unique_ptr<ISchedulerService> CreateSchedulerService(
     const std::string& db_path,
     const std::string& artifacts_root) const;
-  std::unique_ptr<IWebUiService> CreateWebUiService(const std::string& db_path) const;
 
   InteractionHttpService CreateInteractionHttpService() const;
   AuthHttpService CreateAuthHttpService(AuthSupportService& auth_support) const;

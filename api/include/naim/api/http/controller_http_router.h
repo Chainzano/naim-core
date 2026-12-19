@@ -1,6 +1,5 @@
 #pragma once
 
-#include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -27,26 +26,17 @@ class ControllerHttpRouter {
       int,
       const nlohmann::json&,
       const std::map<std::string, std::string>&)>;
-  using ResolveUiRequestPathFn = std::function<
-      std::optional<std::filesystem::path>(
-          const std::filesystem::path&,
-          const std::string&)>;
-  using BuildStaticFileResponseFn =
-      std::function<HttpResponse(const std::filesystem::path&)>;
   using ExecuteRetryHostAssignmentActionFn = std::function<
       ControllerActionResult(const std::string&, int)>;
 
   struct Deps {
     BuildJsonResponseFn build_json_response;
-    ResolveUiRequestPathFn resolve_ui_request_path;
-    BuildStaticFileResponseFn build_static_file_response;
     ExecuteRetryHostAssignmentActionFn execute_retry_host_assignment_action;
   };
 
   ControllerHttpRouter(
       std::string db_path,
       std::string default_artifacts_root,
-      std::optional<std::filesystem::path> ui_root,
       bool webgateway_routes_enabled,
       AuthSupportService& auth_support,
       InteractionHttpService& interaction_service,
@@ -83,7 +73,6 @@ class ControllerHttpRouter {
 
   std::string db_path_;
   std::string default_artifacts_root_;
-  std::optional<std::filesystem::path> ui_root_;
   bool webgateway_routes_enabled_ = false;
   AuthSupportService& auth_support_;
   PlaneInteractionHttpService plane_interaction_service_;

@@ -2,7 +2,7 @@
 
 #include <iostream>
 
-#include "naim/control/web/web_ui_service.h"
+#include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
 
@@ -11,7 +11,6 @@ ControllerCli::ControllerCli(
     IHostRegistryService& host_registry_service,
     IPlaneService& plane_service,
     ISchedulerService& scheduler_service,
-    IWebUiService& web_ui_service,
     IBundleCliService& bundle_cli_service,
     IReadModelCliService& read_model_cli_service,
     IAssignmentOrchestrationService& assignment_orchestration_service,
@@ -20,7 +19,6 @@ ControllerCli::ControllerCli(
       host_registry_service_(host_registry_service),
       plane_service_(plane_service),
       scheduler_service_(scheduler_service),
-      web_ui_service_(web_ui_service),
       bundle_cli_service_(bundle_cli_service),
       read_model_cli_service_(read_model_cli_service),
       assignment_orchestration_service_(assignment_orchestration_service),
@@ -322,7 +320,6 @@ std::optional<int> ControllerCli::TryRun() const {
     return serve_service_.Serve(
         command_line_.listen_host().value_or("127.0.0.1"),
         command_line_.listen_port().value_or(18080),
-        command_line_.ui_root(),
         command_line_.skills_factory_upstream(),
         command_line_.internal_listen_host());
   }
@@ -383,25 +380,6 @@ std::optional<int> ControllerCli::TryRun() const {
         *node_name,
         *status == "enabled",
         command_line_.message());
-  }
-
-  if (command == "ensure-web-ui") {
-    return web_ui_service_.Ensure(
-        WebUiService::ResolveWebUiRoot(command_line_.web_ui_root()),
-        command_line_.listen_port().value_or(WebUiService::DefaultWebUiPort()),
-        command_line_.controller_upstream().value_or(WebUiService::DefaultControllerUpstream()),
-        WebUiService::ResolveComposeMode(command_line_.compose_mode()));
-  }
-
-  if (command == "show-web-ui-status") {
-    return web_ui_service_.ShowStatus(
-        WebUiService::ResolveWebUiRoot(command_line_.web_ui_root()));
-  }
-
-  if (command == "stop-web-ui") {
-    return web_ui_service_.Stop(
-        WebUiService::ResolveWebUiRoot(command_line_.web_ui_root()),
-        WebUiService::ResolveComposeMode(command_line_.compose_mode()));
   }
 
   return std::nullopt;

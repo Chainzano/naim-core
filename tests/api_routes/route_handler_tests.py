@@ -26,7 +26,6 @@ PATH_USES = {
     "api/src/http/controller_http_router.cpp": {
         "IsSessionOnlyPath(request.path)": "access check",
         "RequiredControllerServiceScope(request.method, request.path)": "access check",
-        "resolve_ui_request_path(*ui_root_, request.path)": "static file",
         "IsTrainingOperatorPath(request.path)": "access check"},
     "api/src/http/controller_http_server.cpp": {'" path=" << request.path': "log"},
     "api/src/http/route_access.cpp": {

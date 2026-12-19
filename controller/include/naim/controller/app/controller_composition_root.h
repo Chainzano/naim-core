@@ -11,7 +11,6 @@
 #include "naim/control/read_model/read_model_cli_service_interface.h"
 #include "naim/control/scheduler/assignment_orchestration_service_interface.h"
 #include "naim/control/scheduler/scheduler_service_interface.h"
-#include "naim/control/web/web_ui_service_interface.h"
 #include "naim/controller/app/controller_cli.h"
 #include "naim/controller/app/controller_command_line.h"
 #include "naim/controller/app/controller_serve_service_interface.h"
@@ -29,7 +28,6 @@ class ControllerCompositionRoot final : public IControllerServeService {
   ControllerCompositionRoot& operator=(const ControllerCompositionRoot&) = delete;
 
   int Serve(const std::string &listen_host, int listen_port,
-            const std::optional<std::string> &requested_ui_root,
             const std::optional<std::string> &skills_factory_upstream,
             const std::optional<std::string> &internal_listen_host) override;
   int ServeSkillsFactory(
@@ -49,7 +47,6 @@ class ControllerCompositionRoot final : public IControllerServeService {
   std::unique_ptr<IPlaneService> plane_service_;
   std::unique_ptr<IAssignmentOrchestrationService> assignment_orchestration_service_;
   std::unique_ptr<ISchedulerService> scheduler_service_;
-  std::unique_ptr<IWebUiService> web_ui_service_;
 };
 
 }  // namespace naim::controller

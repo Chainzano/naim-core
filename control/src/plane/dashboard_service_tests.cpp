@@ -361,28 +361,6 @@ naim::HostObservation BuildDashboardHostObservation(
   return observation;
 }
 
-void WriteWebUiState(
-  const fs::path& web_ui_root,
-  int listen_port,
-  bool materialized,
-  bool running,
-  const std::string& status) {
-  fs::create_directories(web_ui_root);
-  const json state{
-                   {"compose_path", (web_ui_root / "docker-compose.yml").string()},
-                   {"controller_upstream", "http://127.0.0.1:18080"},
-                   {"image", "naim/web-ui:dev"},
-                   {"listen_port", listen_port},
-                   {"materialized", materialized},
-                   {"requested_controller_upstream", "http://127.0.0.1:18080"},
-                   {"running", running},
-                   {"status", status},
-                   {"web_ui_root", web_ui_root.string()},
-                   };
-  std::ofstream out(web_ui_root / "web-ui-state.json");
-  out << state.dump(2) << "\n";
-}
-
 json FindServiceItem(const json& payload, const std::string& id) {
   for (const auto& item : payload.at("self_services").at("items")) {
     if (item.value("id", std::string()) == id) {
@@ -411,32 +389,21 @@ void TestHealthySelfServicesPayload() {
 
   HealthProbeTestServer skills_factory_server(
     json{{"service", "naim-skills-factory"}, {"status", "ok"}});
-  HealthProbeTestServer web_ui_server(
-    json{{"service", "naim-controller"}, {"status", "ok"}});
-  const fs::path web_ui_root =
-    fs::temp_directory_path() /
-    ("naim-dashboard-service-tests-" +
-     std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())) /
-    "healthy-web-ui";
-  WriteWebUiState(web_ui_root, ParseControllerEndpointTarget(web_ui_server.url()).port, true, true, "running");
-
   ScopedEnvVar admin_upstream("NAIM_CONTROLLER_ADMIN_UPSTREAM", std::nullopt);
   ScopedEnvVar internal_upstream("NAIM_CONTROLLER_INTERNAL_UPSTREAM", std::nullopt);
   ScopedEnvVar skills_factory_upstream(
     "NAIM_SKILLS_FACTORY_UPSTREAM",
     skills_factory_server.url());
-  ScopedEnvVar web_ui_root_env("NAIM_WEB_UI_ROOT", web_ui_root.string());
   ScopedEnvVar hostd_node("NAIM_HOSTD_NODE_NAME", std::string("local-hostd"));
 
   const auto payload = MakeDashboardService().BuildPayload(db_path, 300, std::nullopt);
   const auto& items = payload.at("self_services").at("items");
-  Expect(items.size() == 4, "self-services payload should contain four items");
+  Expect(items.size() == 3, "self-services payload should contain three items");
   Expect(items.at(0).at("id").get<std::string>() == "controller", "controller item order mismatch");
   Expect(
     items.at(1).at("id").get<std::string>() == "skills-factory",
     "skills-factory item order mismatch");
   Expect(items.at(2).at("id").get<std::string>() == "hostd", "hostd item order mismatch");
-  Expect(items.at(3).at("id").get<std::string>() == "web-ui", "web-ui item order mismatch");
   Expect(
     FindServiceItem(payload, "controller").at("health").get<std::string>() == "healthy",
     "controller should be healthy");
@@ -446,9 +413,6 @@ void TestHealthySelfServicesPayload() {
   Expect(
     FindServiceItem(payload, "hostd").at("health").get<std::string>() == "healthy",
     "hostd should be healthy with a fresh heartbeat");
-  Expect(
-    FindServiceItem(payload, "web-ui").at("health").get<std::string>() == "healthy",
-    "web-ui should be healthy with a responding health endpoint");
   std::cout << "ok: healthy-self-services-payload" << '\n';
 }
 
@@ -467,7 +431,6 @@ void TestHostdStaleHeartbeatWarning() {
   ScopedEnvVar admin_upstream("NAIM_CONTROLLER_ADMIN_UPSTREAM", std::nullopt);
   ScopedEnvVar internal_upstream("NAIM_CONTROLLER_INTERNAL_UPSTREAM", std::nullopt);
   ScopedEnvVar skills_factory_upstream("NAIM_SKILLS_FACTORY_UPSTREAM", std::nullopt);
-  ScopedEnvVar web_ui_root_env("NAIM_WEB_UI_ROOT", std::nullopt);
   ScopedEnvVar hostd_node("NAIM_HOSTD_NODE_NAME", std::string("local-hostd"));
 
   const auto payload = MakeDashboardService().BuildPayload(db_path, 300, std::nullopt);
@@ -475,37 +438,6 @@ void TestHostdStaleHeartbeatWarning() {
     FindServiceItem(payload, "hostd").at("health").get<std::string>() == "warning",
     "hostd should be warning when the heartbeat is stale");
   std::cout << "ok: hostd-stale-heartbeat-warning" << '\n';
-}
-
-void TestWebUiMissingStateCritical() {
-  const auto db_path = MakeTempDbPath("web-ui-missing");
-  naim::ControllerStore store(db_path);
-  store.Initialize();
-  const naim::controller::ControllerRuntimeSupportService runtime_support_service;
-  const std::string now = runtime_support_service.UtcNowSqlTimestamp();
-  SeedHostRecord(store, "local-hostd", "registered", "connected", now, now);
-
-  const fs::path missing_root =
-    fs::temp_directory_path() /
-    ("naim-dashboard-service-tests-" +
-     std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())) /
-    "missing-web-ui";
-  std::error_code error;
-  fs::remove_all(missing_root, error);
-
-  ScopedEnvVar admin_upstream("NAIM_CONTROLLER_ADMIN_UPSTREAM", std::nullopt);
-  ScopedEnvVar internal_upstream("NAIM_CONTROLLER_INTERNAL_UPSTREAM", std::nullopt);
-  ScopedEnvVar skills_factory_upstream("NAIM_SKILLS_FACTORY_UPSTREAM", std::nullopt);
-  ScopedEnvVar web_ui_root_env("NAIM_WEB_UI_ROOT", missing_root.string());
-  ScopedEnvVar hostd_node("NAIM_HOSTD_NODE_NAME", std::string("local-hostd"));
-
-  const auto payload = MakeDashboardService().BuildPayload(db_path, 300, std::nullopt);
-  const auto web_ui = FindServiceItem(payload, "web-ui");
-  Expect(
-    web_ui.at("health").get<std::string>() == "critical" &&
-      web_ui.at("state").get<std::string>() == "missing",
-    "web-ui should be critical when the state file is missing");
-  std::cout << "ok: web-ui-missing-state-critical" << '\n';
 }
 
 void TestSkillsFactoryProbeFailureDoesNotBreakPayload() {
@@ -521,7 +453,6 @@ void TestSkillsFactoryProbeFailureDoesNotBreakPayload() {
   ScopedEnvVar skills_factory_upstream(
     "NAIM_SKILLS_FACTORY_UPSTREAM",
     std::string("http://127.0.0.1:9"));
-  ScopedEnvVar web_ui_root_env("NAIM_WEB_UI_ROOT", std::nullopt);
   ScopedEnvVar hostd_node("NAIM_HOSTD_NODE_NAME", std::string("local-hostd"));
 
   const auto payload = MakeDashboardService().BuildPayload(db_path, 300, std::nullopt);
@@ -570,7 +501,6 @@ void TestPeerLinksIncludedWithoutDesiredPlane() {
   ScopedEnvVar admin_upstream("NAIM_CONTROLLER_ADMIN_UPSTREAM", std::nullopt);
   ScopedEnvVar internal_upstream("NAIM_CONTROLLER_INTERNAL_UPSTREAM", std::nullopt);
   ScopedEnvVar skills_factory_upstream("NAIM_SKILLS_FACTORY_UPSTREAM", std::nullopt);
-  ScopedEnvVar web_ui_root_env("NAIM_WEB_UI_ROOT", std::nullopt);
   ScopedEnvVar hostd_node("NAIM_HOSTD_NODE_NAME", std::string("local-hostd"));
 
   const auto payload = MakeDashboardService().BuildPayload(db_path, 300, std::nullopt);
@@ -618,7 +548,6 @@ void TestDashboardMovesUnregisteredPeerLinksToDiagnostics() {
   ScopedEnvVar admin_upstream("NAIM_CONTROLLER_ADMIN_UPSTREAM", std::nullopt);
   ScopedEnvVar internal_upstream("NAIM_CONTROLLER_INTERNAL_UPSTREAM", std::nullopt);
   ScopedEnvVar skills_factory_upstream("NAIM_SKILLS_FACTORY_UPSTREAM", std::nullopt);
-  ScopedEnvVar web_ui_root_env("NAIM_WEB_UI_ROOT", std::nullopt);
   ScopedEnvVar hostd_node("NAIM_HOSTD_NODE_NAME", std::string("local-hostd"));
 
   const auto payload = MakeDashboardService().BuildPayload(db_path, 300, std::nullopt);
@@ -666,7 +595,6 @@ void TestDashboardPrunesExpiredPeerLinks() {
   ScopedEnvVar admin_upstream("NAIM_CONTROLLER_ADMIN_UPSTREAM", std::nullopt);
   ScopedEnvVar internal_upstream("NAIM_CONTROLLER_INTERNAL_UPSTREAM", std::nullopt);
   ScopedEnvVar skills_factory_upstream("NAIM_SKILLS_FACTORY_UPSTREAM", std::nullopt);
-  ScopedEnvVar web_ui_root_env("NAIM_WEB_UI_ROOT", std::nullopt);
   ScopedEnvVar hostd_node("NAIM_HOSTD_NODE_NAME", std::string("local-hostd"));
 
   const auto payload = MakeDashboardService().BuildPayload(db_path, 300, std::nullopt);
@@ -1301,8 +1229,6 @@ void TestRemoteSelfServicesUseConfiguredUpstreams() {
   revoked.registration_state = "revoked";
   revoked.session_state = "disconnected";
   store.UpsertRegisteredHost(revoked);
-  HealthProbeTestServer web(json{{"status", "ok"}});
-  ScopedEnvVar web_upstream("NAIM_WEB_UI_UPSTREAM", web.url());
   ScopedEnvVar hostd_node("NAIM_HOSTD_NODE_NAME", std::nullopt);
   const auto payload =
       MakeDashboardService().BuildPayload(db_path, 300, std::nullopt);
@@ -1310,8 +1236,6 @@ void TestRemoteSelfServicesUseConfiguredUpstreams() {
          "registered remote Hostd is healthy");
   Expect(FindServiceItem(payload, "hostd").at("targets").size() == 1,
          "revoked Hostd is excluded from active service health");
-  Expect(FindServiceItem(payload, "web-ui").at("health") == "healthy",
-         "configured WebUI needs no local state file");
   host.session_state = "disconnected";
   store.UpsertRegisteredHost(host);
   const auto disconnected =
@@ -1336,7 +1260,6 @@ int dashboard_service_tests() {
   TestRemoteSelfServicesUseConfiguredUpstreams();
   TestHealthySelfServicesPayload();
   TestHostdStaleHeartbeatWarning();
-  TestWebUiMissingStateCritical();
   TestSkillsFactoryProbeFailureDoesNotBreakPayload();
   TestPeerLinksIncludedWithoutDesiredPlane();
   TestDashboardMovesUnregisteredPeerLinksToDiagnostics();

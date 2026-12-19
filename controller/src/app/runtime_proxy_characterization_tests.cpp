@@ -258,7 +258,7 @@ class RuntimeProxyRecorder final {
         artifacts_root_((root / "artifacts").string()),
         plane_(naim::controller::ControllerPlaneComponentFactory().CreatePlaneHttpService()),
         interaction_(InteractionHttpSupport(runtime_support_, policy_, interaction_runtime_)),
-        router_(db_path_, artifacts_root_, std::nullopt, false, auth_, interaction_, health_, {},
+        router_(db_path_, artifacts_root_, false, auth_, interaction_, health_, {},
                 PostAuthHandlers(knowledge_, plane_), Deps()) {
     Seed();
     hostd_ = std::make_unique<FakeHostd>(db_path_, runtime_);

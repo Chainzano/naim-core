@@ -41,7 +41,7 @@ class TrainingOwnershipFixture final {
         store_(Prepare(root_)),
         training_(request_support_),
         interaction_(InteractionHttpSupport(runtime_, policy_, interaction_runtime_)),
-        router_(store_.db_path(), (root_ / "artifacts").string(), std::nullopt, false, auth_,
+        router_(store_.db_path(), (root_ / "artifacts").string(), false, auth_,
                 interaction_, health_, {}, Handlers(training_), Deps()) {
     store_.Initialize();
     const auto admin = store_.CreateBootstrapAdmin("admin");

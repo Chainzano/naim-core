@@ -16,7 +16,7 @@
       header_up X-Forwarded-Host {host}
     }
 
-    # The controller sets NAIM_MCP_UPSTREAM only when it runs the MCP adapter.
+    # A deployment without the MCP adapter does not set NAIM_MCP_UPSTREAM.
     @mcp_off {
       path /mcp
       expression `{env.NAIM_MCP_UPSTREAM} == ""`

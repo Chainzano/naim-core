@@ -143,7 +143,6 @@ int remote_controller_cli_service_tests();
 int self_connection_tests();
 int controller_listener_policy_tests();
 int controller_knowledge_maintenance_service_tests();
-int web_ui_service_tests();
 int assignment_repository_tests();
 int compose_renderer_tests();
 int execution_plan_tests();
@@ -292,7 +291,6 @@ int main(int argc, char** argv) {
         {"task_delegation_http_tests", task_delegation_http_tests},
         {"webauthn_service_tests", webauthn_service_tests},
         {"controller_listener_policy_tests", controller_listener_policy_tests},
-        {"web_ui_service_tests", web_ui_service_tests},
         {"knowledge_vault_service_tests", knowledge_vault_service_tests},
         {"skills_factory_service_tests", skills_factory_service_tests},
         {"plane_tools_service_tests", plane_tools_service_tests},
@@ -521,7 +519,6 @@ int main(int argc, char** argv) {
     self_connection_tests();
     controller_listener_policy_tests();
     controller_knowledge_maintenance_service_tests();
-    web_ui_service_tests();
     auth_http_service_tests();
     access_model_tests();
     login_link_http_service_tests();
