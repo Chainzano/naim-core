@@ -800,7 +800,7 @@ HttpResponse TaskDelegationHttp::SetExecutors(const RoutedRequest &routed, const
 std::optional<HttpResponse>
 TaskDelegationHttp::Handle(const RoutedRequest &routed) {
   static const RouteActions<bool> exchange{{"peer.delegation", true}};
-  static const RouteActions<bool> task{{"delegation.tasks.read", true}};
+  static const RouteList<bool> task{{"delegation.tasks.read", true}};
   static const RouteActions<Action> user_actions{
       {"delegation.tasks.list", &TaskDelegationHttp::ListTasks},
       {"delegation.tasks.create", &TaskDelegationHttp::CreateTask},

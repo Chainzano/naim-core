@@ -41,7 +41,7 @@ std::string KnowledgeVaultHttpService::ServicePath(const RoutedRequest& request)
 }
 
 bool KnowledgeVaultHttpService::IsPlaneRequest(const RoutedRequest& request) {
-  static const RouteActions<bool> plane{{"knowledge.plane.forward", true}};
+  static const RouteList<bool> plane{{"knowledge.plane.forward", true}};
   return plane.HasPath(request);
 }
 
@@ -272,7 +272,6 @@ std::optional<HttpResponse> KnowledgeVaultHttpService::HandleRequest(
         suffix.rfind("/repair", 0) == 0 ||
         suffix.rfind("/cleanup", 0) == 0 ||
         suffix.rfind("/sources", 0) == 0 ||
-        suffix.rfind("/jobs", 0) == 0 ||
         suffix.rfind("/markdown-export", 0) == 0 ||
         suffix.rfind("/markdown-import", 0) == 0 ||
         suffix.rfind("/client-sync", 0) == 0 ||
@@ -347,10 +346,9 @@ bool KnowledgeVaultHttpService::IsOpenForPlane(const std::string& method,
   static const std::set<std::string_view> data_routes{
       "blocks",          "capsules",       "catalog",        "client-sync",
       "context",         "graph-activity", "graph-overview", "graph-neighborhood",
-      "heads",           "jobs",           "log-segments",   "markdown-export",
-      "markdown-import", "overlays",       "query-route",    "relations",
-      "replica-merges",  "reviews",        "search",         "source-ingest",
-      "sources"};
+      "heads",           "log-segments",   "markdown-export", "markdown-import",
+      "overlays",        "query-route",    "relations",      "replica-merges",
+      "reviews",         "search",         "source-ingest",  "sources"};
   if (!path.starts_with('/')) {
     return false;
   }

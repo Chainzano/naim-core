@@ -531,7 +531,7 @@ std::vector<Step> KnowledgeSteps() {
       {"knowledge block read", "admin", "GET", vault + "/blocks/b1", ""},
       {"knowledge block write", "admin", "PUT", vault + "/blocks/b1", R"({"title":"t"})"},
       {"knowledge block delete", "admin", "DELETE", vault + "/blocks/b1", ""},
-      {"knowledge jobs", "admin", "GET", vault + "/jobs?status=in%20progress", ""},
+      {"knowledge jobs is not forwarded", "admin", "GET", vault + "/jobs?status=in%20progress", ""},
       {"knowledge catalog", "admin", "GET", vault + "/catalog?term=a%26b", ""},
       {"knowledge merges", "admin", "GET",
        vault + "/replica-merges/status?plane_id=alpha&service_id=kv_default", ""},

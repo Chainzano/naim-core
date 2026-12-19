@@ -8,13 +8,13 @@
 #include <chrono>
 
 #include "naim/api/http/controller_listener_policy.h"
+#include "naim/api/http/route_list.h"
 #include "naim/api/interaction/interaction_http_executor_factory.h"
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/interaction/interaction_conversation_service.h"
 #include "naim/control/interaction/interaction_request_identity_support.h"
 #include "naim/control/interaction/interaction_sse_frame_builder.h"
 #include "naim/controller/app/controller_knowledge_maintenance_service.h"
-#include "naim/controller/app/controller_route_summary_builder.h"
 #include "naim/http/controller_network_manager.h"
 #include "naim/http/controller_request_context.h"
 
@@ -114,7 +114,6 @@ int ServeControllerHttp(
   skill_authoring_worker.Start();
   ControllerUiService controller_ui_service;
   ControllerHealthService controller_health_service;
-  MaglevDeviceHttpService maglev_device_http_service(auth_support);
 
   std::vector<std::unique_ptr<IControllerHttpRouteHandler>> pre_auth_handlers;
   pre_auth_handlers.push_back(std::make_unique<AuthHttpRouteHandler>(auth_http_service));
@@ -138,13 +137,10 @@ int ServeControllerHttp(
   post_auth_handlers.push_back(std::make_unique<ReadModelHttpRouteHandler>(read_model_http_service));
   post_auth_handlers.push_back(std::make_unique<CampusHttpService>());
   post_auth_handlers.push_back(std::make_unique<SchedulerHttpRouteHandler>(scheduler_http_service));
-  post_auth_handlers.push_back(
-      std::make_unique<MaglevDeviceHttpRouteHandler>(maglev_device_http_service));
 
   const ControllerListenerPolicy listener_policy;
   const bool webgateway_routes_enabled =
       listener_policy.WebGatewayRoutesEnabledForListener(listen_host);
-  const ControllerRouteSummaryBuilder route_summary_builder;
 
   ControllerHttpRouter router(
       db_path,
@@ -242,8 +238,6 @@ int ServeControllerHttp(
       listen_host,
       listen_port,
       ui_root,
-      route_summary_builder.BuildControllerRoutesSummary(
-          webgateway_routes_enabled),
       true,
       listener_policy.AdditionalListenHosts(listen_host, internal_listen_host),
       start_training_worker,
@@ -259,15 +253,16 @@ int ServeSkillsFactoryHttp(
   ControllerHttpServer server({
       [&](const HttpRequest& request) {
         const ControllerRequestContext::Scope scoped_request(request);
-        if (request.path == "/health" || request.path == "/api/v1/health") {
+        static const RouteList<bool> health{{"health.check", true}, {"system.status", true}};
+        const RoutedRequest routed(request);
+        if (health.HasPath(routed)) {
           return naim::controller::HttpMessageSupport::BuildJsonResponse(
               200,
               json{{"service", "naim-skills-factory"}, {"status", "ok"}},
               {});
         }
         if (const auto response =
-                skills_factory_http_service.HandleRequest(db_path, artifacts_root,
-                                                          RoutedRequest(request));
+                skills_factory_http_service.HandleRequest(db_path, artifacts_root, routed);
             response.has_value()) {
           return *response;
         }
@@ -285,7 +280,6 @@ int ServeSkillsFactoryHttp(
       listen_host,
       listen_port,
       std::nullopt,
-      ControllerRouteSummaryBuilder{}.BuildSkillsFactoryRoutesSummary(),
   });
 }
 

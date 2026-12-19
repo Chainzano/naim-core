@@ -188,7 +188,7 @@ std::optional<HttpResponse> TrainingWorkflowHttpService::TryHandle(
 HttpResponse TrainingWorkflowHttpService::RefuseMethod(const std::string& db_path,
                                                        const RoutedRequest& request) const {
   // The paths with an answer of their own to a wrong method.
-  static const RouteActions<std::pair<int, const char*>> refusals{
+  static const RouteList<std::pair<int, const char*>> refusals{
       {"training.artifacts", {404, kRunNotFound}},
       {"training.blocks", {404, kRunNotFound}},
       {"training.resources", {404, kRunNotFound}},
@@ -208,13 +208,13 @@ HttpResponse TrainingWorkflowHttpService::RefuseMethod(const std::string& db_pat
 HttpResponse TrainingWorkflowHttpService::RejectItem(const std::string& db_path,
                                                      const RoutedRequest& request,
                                                      const HttpResponse& response) const {
-  static const RouteActions<bool> drafts{
+  static const RouteList<bool> drafts{
       {"training.draft.update", true},
       {"training.draft.estimate", true},
       {"training.validate", true},
       {"training.start", true},
   };
-  static const RouteActions<bool> runs{
+  static const RouteList<bool> runs{
       {"training.run.notifications.update", true},
       {"training.run.snapshot", true},
       {"training.results", true},

@@ -168,26 +168,17 @@
   {
     "response": {
       "body": {
-        "answered": "/v1/jobs?status=in+progress",
-        "results": []
+        "message": "knowledge vault route not found",
+        "status": "not_found"
       },
       "content_type": "application/json",
       "headers": {
-        "Content-Type": "application/json",
-        "X-Runtime": "fake",
-        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+        "Cache-Control": "no-store"
       },
-      "status": 200
+      "status": 404
     },
-    "step": "knowledge jobs",
-    "upstream": [
-      {
-        "body": "",
-        "headers": {},
-        "method": "GET",
-        "path": "/v1/jobs?status=in+progress"
-      }
-    ]
+    "step": "knowledge jobs is not forwarded",
+    "upstream": []
   },
   {
     "response": {

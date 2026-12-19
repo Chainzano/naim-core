@@ -21,8 +21,10 @@ int CheckFile(const std::string& file, const std::string& text, int* names) {
   // Each entry starts with a name in quotes. `[^"]` finds a wrong name too.
   static const std::regex entry_pattern(R"re([{,]\s*\{\s*(?:"([^"]*)"\s*,)?)re");
   int lists = 0;
-  for (auto type = text.find("RouteActions<"); type != std::string::npos;
-       type = text.find("RouteActions<", type + 1)) {
+  static const std::regex type_pattern("Route(?:Actions|List)<");
+  for (std::sregex_iterator found_type(text.begin(), text.end(), type_pattern), end_type;
+       found_type != end_type; ++found_type) {
+    const auto type = static_cast<std::size_t>(found_type->position());
     const auto start = text.find('{', type);
     const auto end = text.find("};", type);
     if (start == std::string::npos || end == std::string::npos || text.find(';', type) < start) {
@@ -71,21 +73,23 @@ int route_lists_tests() {
   ExpectFault(list + R"({{"planes.list", true}, {kName, true}};)");
   ExpectFault(list + "{kNames};");
   ExpectFault("const RouteActions<bool>& a = Lists();");
+  ExpectFault(R"(static const RouteList<bool> a{{"planes.lst", true}};)");
 
   int lists = 0;
   int names = 0;
-  for (const auto& entry :
-       std::filesystem::recursive_directory_iterator(NAIM_API_SOURCE_DIR)) {
-    const auto file = entry.path().generic_string();
-    if (!file.ends_with(".cpp") || file.ends_with("_tests.cpp")) {
-      continue;
+  for (const auto* folder : {NAIM_API_SOURCE_DIR, NAIM_CONTROLLER_SOURCE_DIR}) {
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(folder)) {
+      const auto file = entry.path().generic_string();
+      if (!file.ends_with(".cpp") || file.ends_with("_tests.cpp")) {
+        continue;
+      }
+      std::ifstream input(entry.path());
+      const std::string text{std::istreambuf_iterator<char>(input), {}};
+      lists += CheckFile(file, text, &names);
     }
-    std::ifstream input(entry.path());
-    const std::string text{std::istreambuf_iterator<char>(input), {}};
-    lists += CheckFile(file, text, &names);
   }
   // A smaller number is right only when a group was removed.
-  if (lists < 66 || names < 428) {
+  if (lists < 68 || names < 432) {
     throw std::runtime_error("the route lists were not found: " + std::to_string(lists) + ", " +
                              std::to_string(names));
   }

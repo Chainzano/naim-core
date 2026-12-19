@@ -11,7 +11,6 @@
 #include "naim/operations/event_operations.h"
 #include "naim/operations/key_operations.h"
 #include "naim/operations/knowledge_operations.h"
-#include "naim/operations/maglev_operations.h"
 #include "naim/operations/model_operations.h"
 #include "naim/operations/node_operations.h"
 #include "naim/operations/notification_operations.h"
@@ -59,8 +58,7 @@ std::vector<Operation> OperationRegistry::Collect() {
                       SchedulerOperations::List(),
                       BundleOperations::List(),
                       DelegationOperations::List(),
-                      NotificationOperations::List(),
-                      MaglevOperations::List()}) {
+                      NotificationOperations::List()}) {
     std::ranges::move(module, std::back_inserter(operations));
   }
   return operations;

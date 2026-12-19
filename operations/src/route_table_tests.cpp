@@ -1,12 +1,15 @@
 #include <algorithm>
+#include <cstdlib>
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <nlohmann/json.hpp>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 #include "naim/operations/exempt_routes.h"
 #include "naim/operations/operation_registry.h"
@@ -101,6 +104,41 @@ void TestForwardedPrefix() {
               {{"id", "a"}, {"path", "/stream"}});
 }
 
+// operations/routes.json is the table for the tests that are not C++: one route
+// on each line.
+std::string Exported() {
+  std::map<std::pair<std::string, std::string>, std::string> lines;
+  for (const auto& route : RouteTable::Instance().Routes()) {
+    nlohmann::ordered_json line{{"method", route.method}, {"path", route.path}};
+    if (route.exempt != nullptr) {
+      line["exempt"] = route.exempt->name;
+    } else {
+      for (const auto* operation : route.operations) {
+        line["operations"].push_back(operation->name);
+      }
+    }
+    lines[{route.path, route.method}] = line.dump();
+  }
+  std::string text;
+  for (const auto& [key, line] : lines) {
+    text += (text.empty() ? "[\n" : ",\n") + line;
+  }
+  return text + "\n]\n";
+}
+
+void TestExportedTable() {
+  const std::string path = NAIM_API_ROUTES_FILE;
+  const auto expected = Exported();
+  if (std::getenv("NAIM_UPDATE_ROUTES_FILE") != nullptr) {
+    std::ofstream(path, std::ios::binary) << expected;
+  }
+  std::ifstream file(path, std::ios::binary);
+  const std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+  Expect(text == expected,
+         "operations/routes.json is not the route table. Run naim-tests route_table_tests with "
+         "NAIM_UPDATE_ROUTES_FILE=1 and commit the file.");
+}
+
 // Gives each request of the recorded matrix to the check.
 void ForEachRecordedAnswer(
     const std::function<void(const nlohmann::json&, const std::string&, const std::string&)>&
@@ -122,7 +160,7 @@ void ForEachRecordedAnswer(
             request.substr(space + 1, request.find('?') - space - 1));
     }
   }
-  Expect(requests > 10000, "the recorded answers are not complete");
+  Expect(requests > 9000, "the recorded answers are not complete");
 }
 
 // A request that a handler answers must have a route, and the API must not
@@ -158,10 +196,8 @@ void TestRecordedKeyAccess() {
   ForEachRecordedAnswer([&](const auto& step, const auto& method, const auto& path) {
     const auto key = keys.find(step.at("caller").template get<std::string>());
     const auto match = RouteTable::Instance().Match(method, path);
-    // Below a forwarded prefix the scope depends on the rest of the path. The
-    // Maglev routes need a plane header that the recorded requests do not have.
-    if (key == keys.end() || !match || match->route->exempt || match->route->method == "*" ||
-        path.starts_with("/api/v1/maglev/")) {
+    // Below a forwarded prefix the scope depends on the rest of the path.
+    if (key == keys.end() || !match || match->route->exempt || match->route->method == "*") {
       return;
     }
     const int status = step.at("status");
@@ -190,6 +226,7 @@ int route_table_tests() {
   TestMatch();
   TestForwardedPrefix();
   TestLongPath();
+  TestExportedTable();
   TestRecordedAnswers();
   TestRecordedKeyAccess();
   std::cout << "route_table_tests passed\n";

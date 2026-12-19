@@ -443,13 +443,13 @@ void TestInteractionRuntimeForwardsWithPlaneToken() {
 void TestControllerRouteScopeMatrix() {
   using naim::controller::RequiredControllerServiceScope;
   Expect(RequiredControllerServiceScope("GET", "/api/v1/planes") == "controller:read" &&
-             RequiredControllerServiceScope("HEAD", "/api/v1/training/peers") ==
+             RequiredControllerServiceScope("HEAD", "/api/v1/training/executors") ==
                  "controller:read",
          "every read needs controller:read");
   Expect(RequiredControllerServiceScope("POST", "/api/v1/training/jobs") == "training:write" &&
-             !RequiredControllerServiceScope("POST", "/api/v1/training/peers").has_value() &&
+             !RequiredControllerServiceScope("POST", "/api/v1/training/executors").has_value() &&
              !RequiredControllerServiceScope("POST", "/api/v1/state").has_value(),
-         "the table maps writes to scopes and closes peer routes to keys");
+         "the table maps writes to scopes and closes executor routes to keys");
   for (const auto *path : {"/api/v1/auth/users/3/unknown", "/api/v1/delegation/unknown",
                            "/api/v1/me/notifications/email/unknown"}) {
     Expect(!RequiredControllerServiceScope("GET", path).has_value(),
@@ -490,7 +490,7 @@ void TestControllerRouteScopeMatrix() {
       {"POST", "/api/v1/training/jobs", "training:write"},
       {"POST", "/api/v1/skills-factory/skills", "skills:write"},
       {"POST", "/api/v1/hostd/hosts/n1/revoke", "hostd:write"},
-      {"POST", "/api/v1/training/peers", ""},
+      {"POST", "/api/v1/training/executors", ""},
   };
   // The router has no route handlers, so an admitted request ends in 404.
   constexpr int kAdmitted = 404;

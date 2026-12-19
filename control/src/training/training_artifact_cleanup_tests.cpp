@@ -1,4 +1,8 @@
+#include "naim/api/model/model_library_http_service.h"
+#include "naim/control/auth/auth_support_service.h"
 #include "naim/control/auth/mcp_keys.h"
+#include "naim/control/infra/controller_request_support.h"
+#include "naim/control/model/model_library_service.h"
 #include "naim/control/training/training_artifact_cleanup.h"
 #include "naim/control/training/training_artifacts.h"
 #include "naim/security/crypto_utils.h"
@@ -257,6 +261,34 @@ int training_artifact_cleanup_tests() {
   } catch (...) {
     sqlite3_exec(raw, "ROLLBACK", nullptr, nullptr, nullptr);
     throw;
+  }
+  // The route gives the state of a deletion only to its owner.
+  const ControllerRequestSupport request_support;
+  const ModelLibraryService library{ModelLibrarySupport(request_support)};
+  const ModelLibraryHttpService models{ModelLibraryHttpSupport(library)};
+  const auto status = [&](const std::string &session, const std::string &plan_id) {
+    HttpRequest request;
+    request.method = "POST";
+    request.path = "/api/v1/model-library/deletion-status";
+    request.headers = {{"x-naim-session-token", session}};
+    request.body = Json{{"plan_id", plan_id}, {"run_id", "cleanup-run"}}.dump();
+    const auto response = models.HandleRequest(path, RoutedRequest(request));
+    return response ? *response : HttpResponse{0, "", "", {}};
+  };
+  store.CreateRegistrationInvite(owner.id, "invite-stranger", "2099-01-01 00:00:00");
+  const auto stranger = store.CreateInvitedUser("invite-stranger", "stranger");
+  AuthSupportService auth;
+  const auto own = auth.CreateControllerSession(store, owner.id, "web");
+  const auto foreign = auth.CreateControllerSession(store, stranger.id, "web");
+  const auto answer = status(own, plan.at("id"));
+  check(answer.status_code == 200 && Json::parse(answer.body).at("complete"),
+        "the owner must read the state of its deletion");
+  const auto unknown = status(own, "no-plan");
+  check(unknown.status_code == 404, "an unknown plan must give 404");
+  for (const auto &session : {foreign, std::string{}}) {
+    const auto refused = status(session, plan.at("id"));
+    check(refused.status_code == 404 && refused.body == unknown.body,
+          "another caller must get the answer of an unknown plan");
   }
   const auto versions = TrainingArtifacts(store).List();
   const auto deleted =

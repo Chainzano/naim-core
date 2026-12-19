@@ -140,17 +140,6 @@ std::optional<HttpResponse> SchedulerHttpRouteHandler::TryHandle(
   return service_.HandleRequest(db_path, default_artifacts_root, request);
 }
 
-MaglevDeviceHttpRouteHandler::MaglevDeviceHttpRouteHandler(
-    MaglevDeviceHttpService& service)
-    : service_(service) {}
-
-std::optional<HttpResponse> MaglevDeviceHttpRouteHandler::TryHandle(
-    const std::string& db_path,
-    const std::string&,
-    const RoutedRequest& request) const {
-  return service_.HandleRequest(db_path, request.http());
-}
-
 CommunicationServiceHandler::CommunicationServiceHandler(
   CommunicationHttpService &service)
   : service_(service) {

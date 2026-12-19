@@ -5,9 +5,12 @@
 #include <string>
 #include <utility>
 
+#include "naim/api/auth/auth_request_credentials.h"
 #include "naim/api/http/route_actions.h"
+#include "naim/control/auth/auth_support_service.h"
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/infra/service_outcome_code.h"
+#include "naim/control/training/training_artifact_cleanup.h"
 #include "naim/http/http_message_support.h"
 
 using naim::controller::HttpMessageSupport;
@@ -61,6 +64,7 @@ std::optional<HttpResponse> ModelLibraryHttpService::HandleRequest(
       {"models.huggingface.save", &ModelLibraryHttpService::SaveHuggingFaceToken},
       {"models.download", &ModelLibraryHttpService::Download},
       {"models.quantize", &ModelLibraryHttpService::Quantize},
+      {"models.deletion.status", &ModelLibraryHttpService::DeletionStatus},
       {"models.jobs", &ModelLibraryHttpService::Jobs},
       {"models.jobs.stop", &ModelLibraryHttpService::StopJob},
       {"models.jobs.resume", &ModelLibraryHttpService::ResumeJob},
@@ -102,6 +106,39 @@ HttpResponse ModelLibraryHttpService::Delete(const std::string& db_path,
                                              const HttpRequest& request) const {
   return BuildResultResponse(
       support_.model_library_service().DeleteEntryByPath(db_path, EntryPath(request)));
+}
+
+HttpResponse ModelLibraryHttpService::DeletionStatus(const std::string& db_path,
+                                                     const HttpRequest& request) const {
+  naim::ControllerStore store(db_path);
+  const auto caller = naim::controller::AuthRequestCredentials::From(request);
+  const auto user =
+      AuthSupportService().AuthenticateControllerUserSession(store, caller);
+  if (!user.has_value()) {
+    // A deletion belongs to a person. A service account has none.
+    return support_.build_json_response(
+        404, json{{"message", "Cleanup plan not found."}}, {});
+  }
+  std::string plan_id;
+  std::string run_id;
+  try {
+    const json body = HttpMessageSupport::ParseJsonBody(request);
+    plan_id = body.at("plan_id").get<std::string>();
+    run_id = body.at("run_id").get<std::string>();
+  } catch (const json::exception&) {
+    return support_.build_json_response(
+        422, json{{"message", "The body needs the fields plan_id and run_id."}}, {});
+  }
+  try {
+    return support_.build_json_response(
+        200,
+        naim::controller::TrainingArtifactCleanup(store).ReadOwned(
+            plan_id, run_id, user->first.id,
+            caller.mcp_identity ? caller.mcp_identity->key_id : std::string{}),
+        {});
+  } catch (const std::out_of_range& error) {
+    return support_.build_json_response(404, json{{"message", error.what()}}, {});
+  }
 }
 
 HttpResponse ModelLibraryHttpService::HuggingFaceStatus(const std::string&,

@@ -39,7 +39,7 @@ std::optional<HttpResponse>
 LoginLinkHttpService::RestrictLinkSession(const std::string &db_path,
                                           const naim::controller::RoutedRequest &request) const {
   // One name for each path. true: the session cannot read the path either.
-  static const naim::controller::RouteActions<bool> credential_paths{
+  static const naim::controller::RouteList<bool> credential_paths{
       {"access.login-links.list", true},
       {"access.login-links.revoke", true},
       {"access.ssh-keys.list", false},

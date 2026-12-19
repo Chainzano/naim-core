@@ -163,7 +163,8 @@ std::vector<Operation> ModelOperations::List() {
                   {.name = "run_id",
                    .type = "string",
                    .help = "Source run id returned by deletion."}},
-       .scopes = {"model-library:write"}},
+       // The route gives a deletion only to the session of its owner.
+       .scopes = {}},
       {.name = "models.jobs.delete",
        .module = "models",
        .method = "DELETE",

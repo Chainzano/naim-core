@@ -74,7 +74,7 @@ std::optional<HttpResponse> TrainingJobHttpService::HandlePreparation(
        }},
   };
   static const RouteActions<bool> create_job{{"training.jobs.create", true}};
-  static const RouteActions<bool> inspection{{"training.inspection.read", true}};
+  static const RouteList<bool> inspection{{"training.inspection.read", true}};
   const auto caller = TrainingCaller::Request(AuthRequestCredentials::From(request.http()));
   if (const auto* read = reads.Find(request)) {
     return TrainingHttpReply::Of((*read)(training_, caller, db_path, request));
@@ -152,7 +152,7 @@ std::optional<HttpResponse> TrainingJobHttpService::HandleJob(const std::string&
                                       request.http().query_params);
        }},
   };
-  static const RouteActions<bool> job{{"training.jobs.read", true}};
+  static const RouteList<bool> job{{"training.jobs.read", true}};
   if (!actions.HasPath(request)) {
     return std::nullopt;
   }

@@ -2,12 +2,12 @@
 
 #include <algorithm>
 
-#include "naim/api/http/route_actions.h"
+#include "naim/api/http/route_list.h"
 
 namespace naim::controller {
 
 std::optional<std::string> PlaneOfficeStreamRequest::PlaneName(const RoutedRequest& request) {
-  static const RouteActions<bool> stream{{"office.stream", true}};
+  static const RouteList<bool> stream{{"office.stream", true}};
   if (stream.Find(request) == nullptr || !IsIdentifier(request.Argument("id"))) {
     return std::nullopt;
   }

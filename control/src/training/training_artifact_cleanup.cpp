@@ -1,6 +1,7 @@
 #include "naim/control/training/training_artifact_cleanup.h"
 #include "naim/control/auth/mcp_keys.h"
 #include "naim/control/training/training_artifacts.h"
+#include "naim/control/training/training_service.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store_support.h"
@@ -8,6 +9,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <map>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 
@@ -520,17 +522,19 @@ Json TrainingArtifactCleanup::Enqueue(const std::string &id, int actor,
 Json TrainingArtifactCleanup::ReadOwned(const std::string &id,
                                         const std::string &run, int actor,
                                         const std::string &key) {
+  // Inspect updates the state of the plan from the work of the nodes.
+  std::lock_guard<std::recursive_mutex> lock(TrainingService::Mutex());
   Statement q(db_.get(), "SELECT plan_json FROM training_artifact_cleanups "
                          "WHERE id=?1 AND run_id=?2");
   q.BindText(1, id);
   q.BindText(2, run);
-  if (!q.StepRow())
-    throw std::out_of_range("Cleanup plan not found.");
-  const auto plan = Json::parse(ToColumnText(q.raw(), 0));
+  const auto plan =
+      q.StepRow() ? Json::parse(ToColumnText(q.raw(), 0)) : Json::object();
   sqlite3_reset(q.raw());
-  if (plan.at("actor_user_id") != actor ||
+  // The same answer for an unknown plan and for a plan of another owner.
+  if (plan.empty() || plan.at("actor_user_id") != actor ||
       (!key.empty() && plan.at("key_id") != key))
-    throw std::out_of_range("Cleanup plan not found for this owner and key.");
+    throw std::out_of_range("Cleanup plan not found.");
   return Inspect(id);
 }
 Json TrainingArtifactCleanup::Cancel(const std::string &id) {

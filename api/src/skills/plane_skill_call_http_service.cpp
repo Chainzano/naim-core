@@ -5,7 +5,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include "naim/api/http/route_actions.h"
+#include "naim/api/http/route_list.h"
 #include "naim/control/interaction/interaction_service.h"
 #include "naim/security/crypto_utils.h"
 
@@ -103,7 +103,7 @@ PlaneSkillCallHttpService::PlaneSkillCallHttpService(PrepareFn prepare)
 std::optional<HttpResponse> PlaneSkillCallHttpService::Handle(
     const RoutedRequest& routed, const std::string& owner_kind,
     std::optional<int> owner_user_id) const {
-  static const RouteActions<Kind> routes{
+  static const RouteList<Kind> routes{
       {"chat.skills.package", Kind::kPackage},
       {"chat.skills.context", Kind::kCtx},
       {"chat.skills.run", Kind::kRun},

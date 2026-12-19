@@ -17,7 +17,7 @@ delete a plane.
 | `planes` | plane registry, lifecycle, skills, WebGateway, voice, plane apps |
 | `interaction` | chat, sessions, subjects, skill calls |
 | `library` | model library, Skills Factory |
-| `mesh` | delegation, Maglev devices and relay |
+| `mesh` | delegation |
 | `office` | office and reflection of a plane |
 | `training` | training routes through the router |
 | `knowledge` | Knowledge Vault routes of the controller and of a plane |
