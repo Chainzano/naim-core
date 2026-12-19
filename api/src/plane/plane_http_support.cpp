@@ -82,6 +82,22 @@ naim::controller::ControllerActionResult PlaneHttpSupport::stop_plane_action(
   return plane_mutation_service_.ExecuteStopPlaneAction(db_path, plane_name);
 }
 
+naim::controller::ControllerActionResult PlaneHttpSupport::restart_plane_action(
+    const std::string& db_path,
+    const std::string& plane_name) const {
+  return plane_mutation_service_.ExecuteRestartPlaneAction(db_path, plane_name);
+}
+
+void PlaneHttpSupport::check_plane_state(
+    const std::string& db_path,
+    const std::string& desired_state_json,
+    const std::string& artifacts_root,
+    const std::optional<std::string>& plane_name,
+    const std::string& source) const {
+  plane_mutation_service_.CheckPlaneState(
+      db_path, desired_state_json, artifacts_root, plane_name, source);
+}
+
 naim::controller::ControllerActionResult PlaneHttpSupport::delete_plane_action(
     const std::string& db_path,
     const std::string& plane_name) const {

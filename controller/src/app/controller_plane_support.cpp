@@ -38,6 +38,11 @@ PlaneMutationService CreatePlaneMutationService(
             db_path, desired_state, artifacts_root, source_label);
       },
       std::move(make_plane_service),
+      [&](const std::string& db_path,
+          const naim::DesiredState& desired_state,
+          const std::string& artifacts_root) {
+        bundle_cli_service.CheckDesiredState(db_path, desired_state, artifacts_root);
+      },
   });
 }
 

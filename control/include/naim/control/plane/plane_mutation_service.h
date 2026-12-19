@@ -3,6 +3,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -20,11 +21,17 @@ class PlaneMutationService {
       const naim::DesiredState&,
       const std::string&,
       const std::string&)>;
+  // Throws the reason when the controller cannot accept the desired state.
+  using CheckDesiredStateFn = std::function<void(
+      const std::string& db_path,
+      const naim::DesiredState& desired_state,
+      const std::string& artifacts_root)>;
   using MakePlaneServiceFn = std::function<PlaneService(const std::string&)>;
 
   struct Deps {
     ApplyDesiredStateFn apply_desired_state;
     MakePlaneServiceFn make_plane_service;
+    CheckDesiredStateFn check_desired_state;
     bool enable_runtime_sync_after_apply = true;
   };
 
@@ -37,11 +44,27 @@ class PlaneMutationService {
       const std::optional<std::string>& expected_plane_name,
       const std::string& source_label) const;
 
+  // Does the checks of ExecuteUpsertPlaneStateAction and saves nothing.
+  // Throws the reason of a refusal.
+  void CheckPlaneState(
+      const std::string& db_path,
+      const std::string& desired_state_json,
+      const std::string& artifacts_root,
+      const std::optional<std::string>& expected_plane_name,
+      const std::string& source_label) const;
+
+  // A running plane does not have its saved desired state yet.
+  static bool RestartRequired(const std::string& db_path, const std::string& plane_name);
+
   ControllerActionResult ExecuteStartPlaneAction(
       const std::string& db_path,
       const std::string& plane_name) const;
 
   ControllerActionResult ExecuteStopPlaneAction(
+      const std::string& db_path,
+      const std::string& plane_name) const;
+
+  ControllerActionResult ExecuteRestartPlaneAction(
       const std::string& db_path,
       const std::string& plane_name) const;
 
@@ -55,6 +78,18 @@ class PlaneMutationService {
                          const naim::DesiredState& desired_state) const;
 
  private:
+  struct PlaneStateUpdate {
+    naim::DesiredState state;
+    nlohmann::json state_v2;
+  };
+
+  static PlaneStateUpdate ReadPlaneState(
+      const std::string& desired_state_json,
+      const std::optional<std::string>& expected_plane_name,
+      const std::string& source_label);
+  static std::vector<naim::DesiredState> ModelMembers(const nlohmann::json& parent_v2);
+  static bool IsStored(const std::string& db_path, const naim::DesiredState& desired_state);
+
   // Stages the member plane of each `models` entry of a multi-model plane and
   // deletes the member planes of removed entries. The lifecycle actions start,
   // stop and delete the members with their plane.

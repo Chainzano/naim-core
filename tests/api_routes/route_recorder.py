@@ -15,6 +15,9 @@ class RouteRecorder:
         (re.compile(r"\b(\w+-)\d{13,}[-\w]*"), r"\1<id>"),
     )
 
+    # Fields with a decision of the controller: the record has the value.
+    _DECISIONS = ("restart_required", "valid")
+
     def __init__(self, controller):
         self.controller = controller
         self.values = {"now": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
@@ -76,7 +79,8 @@ class RouteRecorder:
 
     def _shape(self, value):
         if isinstance(value, dict):
-            return {self._normalize(key): self._shape(value[key]) for key in sorted(value)}
+            return {self._normalize(key): value[key] if key in self._DECISIONS
+                    else self._shape(value[key]) for key in sorted(value)}
         if isinstance(value, list):
             return [self._shape(value[0])] if value else []
         if isinstance(value, bool):

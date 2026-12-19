@@ -276,6 +276,9 @@ async function mockApi(page, overrides = {}) {
       const handled = overrides.handle(route, path, json);
       if (handled !== undefined) return handled;
     }
+    if (path === "/api/v1/plane-editor/validation") {
+      return json({ status: "ok", valid: true, errors: [] });
+    }
     if (path === "/api/v1/planes") {
       return json({ items: overrides.planes || [] });
     }
@@ -1506,5 +1509,133 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024
     await page.getByRole("button", { name: "Save staged changes" }).click();
     await expect.poll(() => writes.length).toBe(1);
     expect(writes[0]).toEqual({ method: "PATCH", body: { patch: { runtime: { max_num_seqs: 8 } } } });
+  });
+}
+
+for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024 }, { width: 390, height: 844 }]) {
+  test(`a plane save shows the check and the restart of the server at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    const name = "keep-fields-demo";
+    const plane = { name, state: "running", plane_mode: "llm", generation: 3, applied_generation: 3, staged_update: false };
+    const requests = [];
+    let reason = "no node has enough free GPU memory for worker-0";
+    let dashboards = 0;
+    await mockApi(page, {
+      planes: [plane],
+      handle: (route, path, json) => {
+        const method = route.request().method();
+        if (path === `/api/v1/planes/${name}/dashboard`) dashboards += 1;
+        if (method !== "GET" && path.includes("/plane")) requests.push(`${method} ${path}`);
+        if (path === "/api/v1/plane-editor/validation") {
+          expect(route.request().postDataJSON()).toEqual({ plane_name: name, patch: { runtime: { max_num_seqs: 8 } } });
+          return json({ status: "ok", valid: !reason, errors: reason ? [reason] : [] });
+        }
+        if (path === `/api/v1/planes/${name}/restart`) {
+          Object.assign(plane, { state: "stopped", staged_update: true });
+          return route.fulfill({
+            status: 409,
+            contentType: "application/json",
+            body: JSON.stringify({
+              status: "error", plane_state: "stopped",
+              error: { code: "start_refused", message: "The plane is stopped. It cannot start: node buildhost is not connected" },
+            }),
+          });
+        }
+        if (path !== `/api/v1/planes/${name}`) return undefined;
+        if (method === "PATCH") {
+          Object.assign(plane, { generation: 4, staged_update: true });
+          return json({ status: "ok", action: "upsert-plane-state", exit_code: 0, output: "", restart_required: true });
+        }
+        return json({ plane_name: name, desired_state_v2: keepFieldsState, planes: [plane] });
+      },
+    });
+    // Each connection gives one event, which makes the page read the state again.
+    await page.route("**/api/v1/live/stream*", (route) => route.fulfill({
+      contentType: "text/event-stream",
+      body: "retry: 1000\nevent: events.host-observation.reported\ndata: {}\n\n",
+    }));
+    await page.goto(`/planes/${name}/edit?step=advanced`);
+    await page.locator("summary", { hasText: "Runtime tuning" }).click();
+    await page.getByRole("spinbutton", { name: /^Max num seqs/ }).fill("8");
+
+    // The server refuses the change: nothing is saved.
+    await page.getByRole("button", { name: "Save changes" }).click();
+    await expect(page.locator(".error-banner")).toHaveText(reason);
+    expect(requests).toEqual(["POST /api/v1/plane-editor/validation"]);
+    await expectNoHorizontalOverflow(page);
+    await capturePrism(page, "plane-edit-server-check");
+
+    reason = "";
+    await page.getByRole("button", { name: "Save changes" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toContainText("requires a restart to take effect");
+    await capturePrism(page, "plane-edit-restart-question");
+    await dialog.getByRole("button", { name: "Restart now" }).click();
+
+    // The restart is one request. The plane stopped, and it cannot start.
+    await expect(page.locator(".error-banner").first()).toContainText("The plane is stopped. It cannot start");
+    const before = dashboards;
+    await expect.poll(() => dashboards).toBeGreaterThan(before + 1);
+    await expect(page.locator(".hero-status-card .status-chip").first()).toHaveAttribute("title", "Controller API status");
+    await expect(page.locator(".error-banner").first()).toContainText("The plane is stopped. It cannot start");
+    expect(requests.slice(1)).toEqual([
+      "POST /api/v1/plane-editor/validation",
+      `PATCH /api/v1/planes/${name}`,
+      `POST /api/v1/planes/${name}/restart`,
+    ]);
+    await expect(page.getByRole("button", { name: "Start plane" })).toBeEnabled();
+    await expectNoHorizontalOverflow(page);
+    await capturePrism(page, "plane-restart-refused");
+  });
+}
+
+for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024 }, { width: 390, height: 844 }]) {
+  test(`the plane list shows why a plane did not restart at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    const planes = ["alpha", "beta"].map((name) => (
+      { name, state: "running", plane_mode: "llm", generation: 4, applied_generation: 3, staged_update: true }));
+    await mockApi(page, {
+      planes,
+      handle: (route, path, json) => {
+        if (/^\/api\/v1\/planes\/alpha\/(re)?start$/.test(path)) {
+          planes[0].state = "stopped";
+          return route.fulfill({
+            status: 409,
+            contentType: "application/json",
+            body: JSON.stringify({
+              status: "error", plane_state: "stopped",
+              error: { code: "start_refused", message: "The plane is stopped. It cannot start: node buildhost is not connected" },
+            }),
+          });
+        }
+        const name = /^\/api\/v1\/planes\/(alpha|beta)$/.exec(path)?.[1];
+        return name ? json({ plane_name: name, desired_state_v2: keepFieldsState, planes }) : undefined;
+      },
+    });
+    await page.goto("/planes");
+    await page.getByRole("button", { name: "Restart", exact: true }).first().click();
+    await expect(page.locator(".error-banner")).toHaveText(
+      "alpha: The plane is stopped. It cannot start: node buildhost is not connected",
+    );
+    await expectNoHorizontalOverflow(page);
+    await capturePrism(page, "plane-list-restart-refused");
+    const pages = page.getByRole("navigation", { name: "Operator sections" });
+    await pages.getByRole("link", { name: "Models" }).click();
+    await expect(page).toHaveURL(/\/models$/);
+    await pages.getByRole("link", { name: "Planes" }).click();
+    await expect(page.getByRole("button", { name: /^plane alpha / })).toBeVisible();
+    await expect(page.locator(".error-banner")).toHaveCount(0);
+    await page.getByRole("button", { name: "Start", exact: true }).click();
+    await expect(page.locator(".error-banner")).toBeVisible();
+
+    // The error goes to the page of its plane and ends when the user leaves that page.
+    await page.getByRole("button", { name: /^plane alpha / }).click();
+    await expect(page.locator(".error-banner").first()).toHaveText(
+      "The plane is stopped. It cannot start: node buildhost is not connected",
+    );
+    await page.getByRole("link", { name: "All planes" }).click();
+    await page.getByRole("button", { name: /^plane beta / }).click();
+    await expect(page.getByRole("button", { name: "Restart plane" })).toBeVisible();
+    await expect(page.locator(".error-banner")).toHaveCount(0);
   });
 }

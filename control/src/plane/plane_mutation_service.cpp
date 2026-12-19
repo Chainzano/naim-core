@@ -73,22 +73,8 @@ ControllerActionResult PlaneMutationService::ExecuteUpsertPlaneStateAction(
   return RunControllerActionResult(
       "upsert-plane-state",
       [&]() {
-        const auto payload = nlohmann::json::parse(desired_state_json);
-        const bool desired_state_v2 = source_label == "api/v2" || payload.value("version", 0) == 2;
-        const naim::DesiredState desired_state = desired_state_v2
-            ? naim::DesiredStateV2Renderer::Render(payload)
-            : naim::DeserializeDesiredStateJson(desired_state_json);
-        if (expected_plane_name.has_value() &&
-            desired_state.plane_name != *expected_plane_name) {
-          throw std::runtime_error(
-              "plane name mismatch: expected '" + *expected_plane_name +
-              "' but payload contains '" + desired_state.plane_name + "'");
-        }
-        if (!desired_state.parent_plane.empty()) {
-          throw std::runtime_error(
-              "plane '" + desired_state.plane_name + "' is a model of plane '" +
-              desired_state.parent_plane + "'; change the models of that plane instead");
-        }
+        const auto [desired_state, desired_state_v2] =
+            ReadPlaneState(desired_state_json, expected_plane_name, source_label);
         const int result = deps_.apply_desired_state(
             db_path,
             desired_state,
@@ -99,8 +85,7 @@ ControllerActionResult PlaneMutationService::ExecuteUpsertPlaneStateAction(
         }
         const int members_result = ApplyModelMembers(
             db_path,
-            desired_state_v2 ? payload
-                             : nlohmann::json::parse(naim::SerializeDesiredStateV2Json(desired_state)),
+            desired_state_v2,
             artifacts_root,
             source_label);
         if (members_result != 0) {
@@ -113,26 +98,77 @@ ControllerActionResult PlaneMutationService::ExecuteUpsertPlaneStateAction(
       });
 }
 
+void PlaneMutationService::CheckPlaneState(
+    const std::string& db_path,
+    const std::string& desired_state_json,
+    const std::string& artifacts_root,
+    const std::optional<std::string>& expected_plane_name,
+    const std::string& source_label) const {
+  const auto update = ReadPlaneState(desired_state_json, expected_plane_name, source_label);
+  deps_.check_desired_state(db_path, update.state, artifacts_root);
+  for (const auto& member : ModelMembers(update.state_v2)) {
+    if (!IsStored(db_path, member)) {
+      deps_.check_desired_state(db_path, member, artifacts_root);
+    }
+  }
+}
+
+PlaneMutationService::PlaneStateUpdate PlaneMutationService::ReadPlaneState(
+    const std::string& desired_state_json,
+    const std::optional<std::string>& expected_plane_name,
+    const std::string& source_label) {
+  PlaneStateUpdate update;
+  update.state_v2 = nlohmann::json::parse(desired_state_json);
+  if (source_label == "api/v2" || update.state_v2.value("version", 0) == 2) {
+    update.state = naim::DesiredStateV2Renderer::Render(update.state_v2);
+  } else {
+    update.state = naim::DeserializeDesiredStateJson(desired_state_json);
+    update.state_v2 = nlohmann::json::parse(naim::SerializeDesiredStateV2Json(update.state));
+  }
+  if (expected_plane_name.has_value() && update.state.plane_name != *expected_plane_name) {
+    throw std::runtime_error(
+        "plane name mismatch: expected '" + *expected_plane_name +
+        "' but payload contains '" + update.state.plane_name + "'");
+  }
+  if (!update.state.parent_plane.empty()) {
+    throw std::runtime_error(
+        "plane '" + update.state.plane_name + "' is a model of plane '" +
+        update.state.parent_plane + "'; change the models of that plane instead");
+  }
+  return update;
+}
+
+std::vector<naim::DesiredState> PlaneMutationService::ModelMembers(
+    const nlohmann::json& parent_v2) {
+  std::vector<naim::DesiredState> members;
+  for (const auto& member_v2 : naim::DeriveModelMemberDesiredStatesV2(parent_v2)) {
+    members.push_back(naim::DesiredStateV2Renderer::Render(member_v2));
+  }
+  return members;
+}
+
+bool PlaneMutationService::IsStored(const std::string& db_path,
+                                    const naim::DesiredState& desired_state) {
+  ControllerStore store(db_path);
+  store.Initialize();
+  const auto stored = store.LoadDesiredState(desired_state.plane_name);
+  return stored.has_value() &&
+         nlohmann::json::parse(naim::SerializeDesiredStateV2Json(*stored)) ==
+             nlohmann::json::parse(naim::SerializeDesiredStateV2Json(desired_state));
+}
+
 int PlaneMutationService::ApplyModelMembers(const std::string& db_path,
                                             const nlohmann::json& parent_v2,
                                             const std::string& artifacts_root,
                                             const std::string& source_label) const {
   const auto parent_name = parent_v2.at("plane_name").get<std::string>();
   std::set<std::string> listed;
-  for (const auto& member_v2 : naim::DeriveModelMemberDesiredStatesV2(parent_v2)) {
-    const auto member = naim::DesiredStateV2Renderer::Render(member_v2);
+  for (const auto& member : ModelMembers(parent_v2)) {
     listed.insert(member.plane_name);
-    {
-      // An unchanged member keeps its generation, so a restart of the parent
-      // does not restart its models.
-      ControllerStore store(db_path);
-      store.Initialize();
-      const auto stored = store.LoadDesiredState(member.plane_name);
-      if (stored.has_value() &&
-          nlohmann::json::parse(naim::SerializeDesiredStateV2Json(*stored)) ==
-              nlohmann::json::parse(naim::SerializeDesiredStateV2Json(member))) {
-        continue;
-      }
+    // An unchanged member keeps its generation, so a restart of the parent
+    // does not restart its models.
+    if (IsStored(db_path, member)) {
+      continue;
     }
     const int result = deps_.apply_desired_state(db_path, member, artifacts_root, source_label);
     if (result != 0) {
@@ -161,6 +197,15 @@ int PlaneMutationService::ApplyModelMembers(const std::string& db_path,
   return 0;
 }
 
+bool PlaneMutationService::RestartRequired(const std::string& db_path,
+                                           const std::string& plane_name) {
+  ControllerStore store(db_path);
+  store.Initialize();
+  const auto plane = store.LoadPlane(plane_name);
+  return plane.has_value() && plane->state == "running" &&
+         plane->applied_generation < plane->generation;
+}
+
 ControllerActionResult PlaneMutationService::ExecuteStartPlaneAction(
     const std::string& db_path,
     const std::string& plane_name) const {
@@ -177,6 +222,15 @@ ControllerActionResult PlaneMutationService::ExecuteStopPlaneAction(
   return RunControllerActionResult(
       "stop-plane",
       [&]() { return plane_service.StopPlane(plane_name); });
+}
+
+ControllerActionResult PlaneMutationService::ExecuteRestartPlaneAction(
+    const std::string& db_path,
+    const std::string& plane_name) const {
+  PlaneService plane_service = deps_.make_plane_service(db_path);
+  return RunControllerActionResult(
+      "restart-plane",
+      [&]() { return plane_service.RestartPlane(plane_name); });
 }
 
 ControllerActionResult PlaneMutationService::ExecuteDeletePlaneAction(

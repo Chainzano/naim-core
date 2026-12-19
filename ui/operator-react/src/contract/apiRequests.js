@@ -93,7 +93,9 @@ export class ApiRequests {
     const around = this.functionAround(node);
     const name = around && this.functionName(around);
     const calls = name ? this.callsOf(name, file) : [];
-    return (calls.length > 0 ? calls : [null]).flatMap((call) => {
+    // Without a call: the parameters of a function that other code calls.
+    const others = calls.length === 0 || this.goesOn(name, file) ? [null] : [];
+    return [...calls, ...others].flatMap((call) => {
       const read = (choices) => {
         this.choices = choices;
         this.conditions = new Set();
@@ -179,6 +181,37 @@ export class ApiRequests {
         return true;
       default:
         return false;
+    }
+  }
+
+  // Other code gets the function from this file and can call it.
+  goesOn(name, file) {
+    return this.identifiers.some(({ node, file: place }) =>
+      place === file && node.name === name && !this.callOf(node) && this.leaves(node));
+  }
+
+  // A use that is not a declaration, a dependency of a hook or the name of a field.
+  leaves(node) {
+    const parent = this.parents.get(node);
+    const above = this.parents.get(parent);
+    switch (parent.type) {
+      case "VariableDeclarator":
+        return parent.id !== node || this.parents.get(above).type === "ExportNamedDeclaration";
+      case "FunctionDeclaration":
+        return parent.id === node && above.type.startsWith("Export");
+      case "FunctionExpression":
+      case "ArrowFunctionExpression":
+        return parent.body === node;
+      case "ArrayExpression":
+        return above.type !== "CallExpression" || above.arguments[0] === parent;
+      case "Property":
+        return parent.value === node || parent.shorthand;
+      case "MemberExpression":
+        return parent.object === node || parent.computed;
+      case "ImportSpecifier":
+        return false;
+      default:
+        return true;
     }
   }
 
@@ -425,7 +458,9 @@ export class ApiRequests {
       return [typeof value === "string" ? value : ANY];
     }
     if (found?.kind === "parameter") {
-      return this.argumentsOf(found, file).flatMap((item) => this.values(item, file));
+      const given = this.argumentsOf(found, file).flatMap((item) => this.values(item, file));
+      return this.callers.has(found.scope) || !this.goesOn(this.functionName(found.scope), file)
+        ? given : [...given, ANY];
     }
     if (found?.kind === "property") {
       const initial = found.initial ? this.values(found.initial, file) : [];

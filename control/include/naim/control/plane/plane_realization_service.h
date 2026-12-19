@@ -1,5 +1,6 @@
 #pragma once
 
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -19,12 +20,15 @@ class PlaneRealizationService {
       const ControllerRuntimeSupportService* runtime_support_service,
       int default_stale_after_seconds);
 
-  void MaterializeComposeArtifacts(
+  // The files that a save writes: the path and the text.
+  static std::map<std::string, std::string> RenderArtifacts(
       const naim::DesiredState& desired_state,
-      const std::vector<naim::NodeExecutionPlan>& host_plans) const;
+      const std::vector<naim::NodeExecutionPlan>& host_plans,
+      const std::string& artifacts_root);
 
-  void MaterializeInferRuntimeArtifact(
+  void MaterializeArtifacts(
       const naim::DesiredState& desired_state,
+      const std::vector<naim::NodeExecutionPlan>& host_plans,
       const std::string& artifacts_root) const;
 
   std::vector<naim::HostAssignment> BuildHostAssignments(

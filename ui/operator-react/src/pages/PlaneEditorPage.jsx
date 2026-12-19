@@ -175,7 +175,7 @@ export function PlaneEditorPage() {
   const { planeName = "" } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
   const {
-    apiError,
+    pageError,
     closePlaneEditor,
     dashboard,
     loadPlaneEditor,
@@ -215,8 +215,8 @@ export function PlaneEditorPage() {
     return (
       <section className="panel page-panel" aria-labelledby="plane-editor-title">
         <h2 id="plane-editor-title">{mode === "new" ? "New plane" : `Edit plane ${planeName}`}</h2>
-        {apiError ? (
-          <div className="error-banner" role="alert">{apiError}</div>
+        {pageError ? (
+          <div className="error-banner" role="alert">{pageError}</div>
         ) : (
           <div className="empty-state" role="status">Loading plane editor…</div>
         )}

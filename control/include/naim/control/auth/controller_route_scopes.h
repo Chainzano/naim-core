@@ -31,6 +31,7 @@ inline constexpr std::array kControllerRouteScopes{
     ControllerRouteScope{false, "/api/v1/training", "training:write"},
     ControllerRouteScope{false, "/api/v1/model-library", "model-library:write"},
     ControllerRouteScope{false, "/api/v1/planes", "planes:write"},
+    ControllerRouteScope{false, "/api/v1/plane-editor", "planes:write"},
     ControllerRouteScope{false, "/api/v1/skills-factory", "skills:write"},
     ControllerRouteScope{false, "/api/v1/hostd/hosts", "hostd:write"},
 };

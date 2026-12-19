@@ -3,7 +3,7 @@ import { OnboardingCard } from "../components/common.jsx";
 import { PlaneCards } from "../components/PlaneCards.jsx";
 
 export function PlanesPage() {
-  const { openPlaneEditor, planes } = useOperator();
+  const { openPlaneEditor, pageError, planes } = useOperator();
   return (
     <section className="panel page-panel">
       <div className="panel-header">
@@ -18,6 +18,7 @@ export function PlanesPage() {
       <div className="page-copy">
         Open a plane to see its live status, or edit, start, stop and delete it from its card.
       </div>
+      {pageError ? <div className="error-banner" role="alert">{pageError}</div> : null}
       {planes.length === 0 ? (
         <OnboardingCard onCreatePlane={() => openPlaneEditor("new")} />
       ) : (

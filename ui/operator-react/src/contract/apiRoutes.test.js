@@ -50,7 +50,7 @@ const trainingControl = {
 };
 const ACTIONS = {
   [`/api/v1/planes/${ANY}/${ANY}`]: {
-    name: "executePlaneAction", index: 0, other: ["delete", "restart"],
+    name: "executePlaneAction", index: 0, other: ["delete"],
   },
   [`/api/v1/mcp/keys/${ANY}/${ANY}`]: {
     name: "askConfirmation", index: 0, file: "/src/McpSettings.jsx", other: ["save"],
@@ -128,6 +128,24 @@ describe("the request reader", () => {
       { file: "/src/a.jsx", methods: ["POST"], path: `/api/v1/training/runs/${ANY}/resume` },
       { file: "/src/a.jsx", methods: ["GET"], path: `/api/v1/planes/${ANY}/skills` },
     ]);
+  });
+
+  it("does not take the calls of one file for all calls of a function that goes on", () => {
+    const text = (use, start = "") =>
+      `${start} function run(action) { fetchJson("/api/v1/planes/" + action); }
+      run("stop"); ${use}`;
+    const paths = (use) => [...new Set(requestsOf(text(use)).map(({ path }) => path))];
+    expect(paths("")).toEqual(["/api/v1/planes/stop"]);
+    for (const use of ["useCallback(f, [run]);", "x.run; x = { run: 1 };"]) {
+      expect(paths(use), use).toEqual(["/api/v1/planes/stop"]);
+    }
+    for (const use of ["x = { run };", "x = { act: run };", "<A onAct={run} />;",
+      "<A onAct={ready ? run : null} />;", "x = [run];", "register([run]);",
+      "useEffect(run);", "export { run };"]) {
+      expect(paths(use), use).toEqual(["/api/v1/planes/stop", `/api/v1/planes/${ANY}`]);
+    }
+    expect(requestsOf(text("", "export")).map(({ path }) => path))
+      .toContain(`/api/v1/planes/${ANY}`);
   });
 
   it("keeps the method of a call with its path", () => {

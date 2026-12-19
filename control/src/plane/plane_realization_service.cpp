@@ -139,45 +139,49 @@ std::optional<std::string> PlaneRealizationService::ObservedSchedulingGateReason
   return std::nullopt;
 }
 
-void PlaneRealizationService::MaterializeComposeArtifacts(
+std::map<std::string, std::string> PlaneRealizationService::RenderArtifacts(
     const naim::DesiredState& desired_state,
-    const std::vector<naim::NodeExecutionPlan>& host_plans) const {
+    const std::vector<naim::NodeExecutionPlan>& host_plans,
+    const std::string& artifacts_root) {
+  std::map<std::string, std::string> files;
   const auto desired_compose_plans = BuildComposePlanMap(desired_state);
-
   for (const auto& host_plan : host_plans) {
     for (const auto& operation : host_plan.operations) {
-      if (operation.kind == naim::HostOperationKind::WriteComposeFile) {
-        const auto compose_it = desired_compose_plans.find(host_plan.node_name);
-        if (compose_it == desired_compose_plans.end()) {
-          throw std::runtime_error(
-              "missing compose plan for node '" + host_plan.node_name + "'");
-        }
-        WriteTextFile(operation.target, naim::RenderComposeYaml(compose_it->second));
+      if (operation.kind != naim::HostOperationKind::WriteComposeFile) {
+        continue;
       }
-
-      if (operation.kind == naim::HostOperationKind::RemoveComposeFile) {
-        RemoveFileIfExists(operation.target);
+      const auto compose_it = desired_compose_plans.find(host_plan.node_name);
+      if (compose_it == desired_compose_plans.end()) {
+        throw std::runtime_error("missing compose plan for node '" + host_plan.node_name + "'");
       }
+      files[operation.target] = naim::RenderComposeYaml(compose_it->second);
     }
   }
-}
-
-void PlaneRealizationService::MaterializeInferRuntimeArtifact(
-    const naim::DesiredState& desired_state,
-    const std::string& artifacts_root) const {
-  bool wrote_primary = false;
   for (const auto& instance : desired_state.instances) {
     if (instance.role != naim::InstanceRole::Infer) {
       continue;
     }
-    WriteTextFile(
-        InferRuntimeArtifactPathForInstance(artifacts_root, desired_state.plane_name, instance.name),
-        naim::RenderInferRuntimeConfigJsonForInstance(desired_state, instance.name));
-    if (!wrote_primary) {
-      WriteTextFile(
-          InferRuntimeArtifactPath(artifacts_root, desired_state.plane_name),
-          naim::RenderInferRuntimeConfigJsonForInstance(desired_state, instance.name));
-      wrote_primary = true;
+    const auto config = naim::RenderInferRuntimeConfigJsonForInstance(desired_state, instance.name);
+    files[InferRuntimeArtifactPathForInstance(
+        artifacts_root, desired_state.plane_name, instance.name)] = config;
+    // The first instance is the primary one.
+    files.emplace(InferRuntimeArtifactPath(artifacts_root, desired_state.plane_name), config);
+  }
+  return files;
+}
+
+void PlaneRealizationService::MaterializeArtifacts(
+    const naim::DesiredState& desired_state,
+    const std::vector<naim::NodeExecutionPlan>& host_plans,
+    const std::string& artifacts_root) const {
+  for (const auto& [path, text] : RenderArtifacts(desired_state, host_plans, artifacts_root)) {
+    WriteTextFile(path, text);
+  }
+  for (const auto& host_plan : host_plans) {
+    for (const auto& operation : host_plan.operations) {
+      if (operation.kind == naim::HostOperationKind::RemoveComposeFile) {
+        RemoveFileIfExists(operation.target);
+      }
     }
   }
 }

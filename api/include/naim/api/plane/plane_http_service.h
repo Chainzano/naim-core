@@ -70,11 +70,22 @@ class PlaneHttpService {
       const std::string& db_path,
       const std::string& default_artifacts_root,
       const naim::controller::RoutedRequest& request) const;
+  static std::optional<naim::PlaneRecord> FindPlane(const std::string& db_path,
+                                                    const std::string& plane_name);
+  HttpResponse PlaneNotFound(const std::string& plane_name) const;
   HttpResponse StartPlane(
       const std::string& db_path,
       const std::string& default_artifacts_root,
       const naim::controller::RoutedRequest& request) const;
   HttpResponse StopPlane(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const naim::controller::RoutedRequest& request) const;
+  HttpResponse RestartPlane(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const naim::controller::RoutedRequest& request) const;
+  HttpResponse ValidatePlane(
       const std::string& db_path,
       const std::string& default_artifacts_root,
       const naim::controller::RoutedRequest& request) const;

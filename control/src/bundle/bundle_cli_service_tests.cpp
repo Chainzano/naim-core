@@ -124,6 +124,42 @@ int bundle_cli_service_tests() {
     300);
 
   RegisterGpuHost(db_path.string(), temp_root);
+  {
+    naim::ControllerStore store(db_path.string());
+    bundle_cli_service.CheckDesiredState(
+        db_path.string(), BuildRenderedState(16, true), artifacts_root.string());
+    Expect(store.LoadPlanes().empty(), "a check does not save the plane");
+    Expect(!store.LoadSkillsFactorySkill("knowledge-vault-replica-search").has_value(),
+           "a check does not save the common Skills");
+    Expect(store.LoadHostAssignments(std::nullopt, std::nullopt, std::nullopt).empty(),
+           "a check gives no work to a node");
+    const auto reason_of = [](const auto& action) {
+      try {
+        action();
+      } catch (const std::exception& error) {
+        return std::string(error.what());
+      }
+      return std::string();
+    };
+    auto without_gpu = BuildRenderedState(16);
+    for (auto& node : without_gpu.nodes) {
+      node.gpu_memory_mb.clear();
+    }
+    auto without_disk = BuildRenderedState(16);
+    without_disk.disks.clear();
+    for (const auto& refused : {without_gpu, without_disk}) {
+      const auto reason = reason_of([&]() {
+        bundle_cli_service.CheckDesiredState(db_path.string(), refused, artifacts_root.string());
+      });
+      const auto save_reason = reason_of([&]() {
+        (void)bundle_cli_service.ApplyDesiredState(
+            db_path.string(), refused, artifacts_root.string(), "test-refused");
+      });
+      Expect(!reason.empty() && reason == save_reason,
+             "a check gives the reason of the save: '" + reason + "', '" + save_reason + "'");
+    }
+    Expect(store.LoadPlanes().empty(), "a refused save does not store the plane");
+  }
   Expect(
     bundle_cli_service.ApplyDesiredState(
       db_path.string(),

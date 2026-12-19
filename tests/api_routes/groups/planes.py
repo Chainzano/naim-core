@@ -5,6 +5,7 @@ import json
 from controller_fixture import NODE
 from route_step import Step, matrix
 
+VALIDATION = "/api/v1/plane-editor/validation"
 PLANE_CALLERS = ("", "viewer", "plane-key", "admin")
 PLANE = {
     "version": 2, "plane_name": "demo", "plane_mode": "llm",
@@ -64,7 +65,8 @@ def feature_steps(plane):
 
 def steps():
     result = matrix("/api/v1/planes")
-    for path in ("", "/start", "/stop", "/dashboard", "/unknown", "/nested/start"):
+    result += matrix(VALIDATION, ("", "viewer", "reader-key", "writer-key", "admin"))
+    for path in ("", "/start", "/stop", "/restart", "/dashboard", "/unknown", "/nested/start"):
         result += matrix("/api/v1/planes/ghost" + path)
     result += feature_steps("ghost")
     result += create_plane()
@@ -80,12 +82,34 @@ def steps():
         Step("patch invalid", "admin", "PATCH", "/api/v1/planes/demo",
              {"patch": {"plane_mode": "wrong"}}),
         Step("replace", "admin", "PUT", "/api/v1/planes/demo", {"desired_state_v2": PLANE}),
+        Step("check a change", "writer-key", "POST", VALIDATION,
+             {"plane_name": "demo", "patch": {"model": {"served_model_name": "checked"}}}),
+        Step("check a new plane", "admin", "POST", VALIDATION,
+             {"desired_state_v2": {**PLANE, "plane_name": "other"}}),
+        Step("check an invalid change", "admin", "POST", VALIDATION,
+             {"plane_name": "demo", "patch": {"plane_mode": "wrong"}}),
+        Step("check another name", "admin", "POST", VALIDATION,
+             {"plane_name": "demo", "patch": {"plane_name": "other"}}),
+        Step("check a patch without a plane", "admin", "POST", VALIDATION, {"patch": {}}),
+        Step("check two states", "admin", "POST", VALIDATION,
+             {"desired_state": {}, "desired_state_v2": PLANE}),
+        Step("check an unknown plane", "admin", "POST", VALIDATION,
+             {"plane_name": "ghost", "patch": {}}),
         Step("start by viewer", "viewer", "POST", "/api/v1/planes/demo/start", {}),
         Step("start", "admin", "POST", "/api/v1/planes/demo/start", {}),
+        Step("patch a running plane", "admin", "PATCH", "/api/v1/planes/demo",
+             {"patch": {"model": {"served_model_name": "renamed"}}}),
+        Step("restart by viewer", "viewer", "POST", "/api/v1/planes/demo/restart", {}),
+        Step("restart", "writer-key", "POST", "/api/v1/planes/demo/restart", {}),
         Step("stop", "admin", "POST", "/api/v1/planes/demo/stop", {}),
     ]
     result += feature_steps("demo")
     result += [
+        # Without its node, the plane stops but it cannot start.
+        Step("start again", "admin", "POST", "/api/v1/planes/demo/start", {}),
+        Step("revoke the node", "admin", "POST", "/api/v1/hostd/hosts/" + NODE + "/revoke", {}),
+        Step("restart without a node", "admin", "POST", "/api/v1/planes/demo/restart", {}),
+        Step("read the stopped plane", "admin", "GET", "/api/v1/planes/demo"),
         Step("delete", "writer-key", "DELETE", "/api/v1/planes/demo"),
         Step("read deleted", "admin", "GET", "/api/v1/planes/demo"),
     ]

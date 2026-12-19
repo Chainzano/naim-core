@@ -254,6 +254,8 @@ export function useOperatorState() {
     quantization: MODEL_LIBRARY_GGUF_QUANTIZATIONS[0],
   });
   const [apiError, setApiError] = useState("");
+  // The error of a user action on a plane: { planeName, text }. A refresh does not remove it.
+  const [actionError, setActionError] = useState(null);
   const [apiHealthy, setApiHealthy] = useState(false);
   const [streamHealthy, setStreamHealthy] = useState(false);
   const [lastRefreshAt, setLastRefreshAt] = useState("");
@@ -1408,13 +1410,10 @@ export function useOperatorState() {
       return;
     }
     setActionBusy(action);
-    setApiError("");
+    setActionError(null);
     try {
       if (action === "delete") {
         await fetchJson(planePath(planeName), { method: "DELETE" });
-      } else if (action === "restart") {
-        await fetchJson(planePath(planeName, "stop"), { method: "POST" });
-        await fetchJson(planePath(planeName, "start"), { method: "POST" });
       } else {
         await fetchJson(planePath(planeName, action), { method: "POST" });
       }
@@ -1436,7 +1435,11 @@ export function useOperatorState() {
       }
       await refreshAll(planeName);
     } catch (error) {
-      setApiError(error.message || String(error));
+      if (error.payload?.plane_state) {
+        // The action failed, but it changed the state of the plane.
+        await refreshAll(planeName);
+      }
+      setActionError({ planeName, text: error.message || String(error) });
     } finally {
       setActionBusy("");
     }
@@ -1452,7 +1455,7 @@ export function useOperatorState() {
     navigate(target);
   }
   async function loadPlaneEditor(mode, planeName = "") {
-    setApiError("");
+    setActionError(null);
     try {
       if (mode === "new") {
         let latestHostdHosts = hostdHosts || [];
@@ -1499,7 +1502,7 @@ export function useOperatorState() {
         open: true,
         mode,
         planeName,
-        planeState: payload?.state || "",
+        planeState: payload.planes?.find((plane) => plane.name === planeName)?.state || "",
         text: JSON.stringify(storedState || payload.desired_state || {}, null, 2),
         form,
         ...buildStoredPlaneDialogFields(storedState, form),
@@ -1509,7 +1512,7 @@ export function useOperatorState() {
         error: "",
       });
     } catch (error) {
-      setApiError(error.message || String(error));
+      setActionError({ planeName, text: error.message || String(error) });
     }
   }
   async function savePlaneDialog() {
@@ -1528,6 +1531,27 @@ export function useOperatorState() {
       if (planeDialog.mode === "edit" && desiredState.plane_name !== planeDialog.planeName) {
         throw new Error("Plane rename is not supported in edit mode.");
       }
+      // A form edit of a stored plane sends only the changed fields, so the
+      // stored fields that the form does not show stay as they are.
+      const patch = hasStoredPlaneBase(planeDialog) ? buildPlaneFormPatch(planeDialog) : null;
+      if (patch && Object.keys(patch).length === 0) {
+        throw new Error("No changes to save.");
+      }
+      const requestBody = patch
+        ? { patch }
+        : isDesiredStateV2(desiredState)
+          ? { desired_state_v2: desiredState }
+          : { desired_state: desiredState };
+      const check = await fetchJson("/api/v1/plane-editor/validation", {
+        method: "POST",
+        body: JSON.stringify({
+          ...requestBody,
+          ...(planeDialog.mode === "edit" ? { plane_name: planeDialog.planeName } : {}),
+        }),
+      });
+      if (!check.valid) {
+        throw new Error(check.errors[0]);
+      }
       if (
         planeDialog.mode === "edit" &&
         planeDialog.originalSkillsEnabled &&
@@ -1544,43 +1568,27 @@ export function useOperatorState() {
           return;
         }
       }
-      // A form edit of a stored plane sends only the changed fields, so the
-      // stored fields that the form does not show stay as they are.
-      const patch = hasStoredPlaneBase(planeDialog) ? buildPlaneFormPatch(planeDialog) : null;
-      if (patch && Object.keys(patch).length === 0) {
-        throw new Error("No changes to save.");
-      }
-      const requestBody = patch
-        ? { patch }
-        : isDesiredStateV2(desiredState)
-          ? { desired_state_v2: desiredState }
-          : { desired_state: desiredState };
       const method = patch ? "PATCH" : planeDialog.mode === "edit" ? "PUT" : "POST";
       const path =
         planeDialog.mode === "edit"
           ? planePath(planeDialog.planeName)
           : "/api/v1/planes";
-      await fetchJson(path, {
+      const saved = await fetchJson(path, {
         method,
         headers: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify(requestBody),
       });
+      const restartRequired = Boolean(saved.restart_required);
       await refreshSkillsFactory();
       const skillsEnabledNow = Boolean(desiredState?.skills?.enabled);
       const skillsJustEnabled =
         planeDialog.mode === "edit" &&
         !planeDialog.originalSkillsEnabled &&
         skillsEnabledNow;
-      const shouldAutoRestartForSkills =
-        planeDialog.mode === "edit" &&
-        planeDialog.planeState === "running" &&
-        skillsJustEnabled;
-      const shouldOfferRestart =
-        planeDialog.mode === "edit" &&
-        planeDialog.planeState === "running" &&
-        !shouldAutoRestartForSkills;
+      const shouldAutoRestartForSkills = restartRequired && skillsJustEnabled;
+      const shouldOfferRestart = restartRequired && !shouldAutoRestartForSkills;
       let restartAccepted = shouldAutoRestartForSkills;
       if (shouldOfferRestart) {
         restartAccepted = await confirm({
@@ -1945,6 +1953,10 @@ export function useOperatorState() {
     }, refreshDelay);
     return () => clearInterval(timer);
   }, [authState.authenticated, selectedPlane, selectedPage, planeDetail]);
+  useEffect(() => {
+    const stays = authState.authenticated && selectedPage === "planes";
+    setActionError((error) => stays && error?.planeName === routePlane ? error : null);
+  }, [authState.authenticated, routePlane, selectedPage]);
   useEffect(() => {
     globalHostObservationsRef.current = globalHostObservations;
   }, [globalHostObservations]);
@@ -2539,6 +2551,10 @@ export function useOperatorState() {
           status !== "stopped";
       }).length
     : 0;
+  // The page of another plane does not show the error. A page of all planes names the plane.
+  const shownActionError = !actionError || (routePlane && routePlane !== actionError.planeName) ? ""
+    : routePlane || !actionError.planeName ? actionError.text
+      : `${actionError.planeName}: ${actionError.text}`;
   const modelsNavClass = apiError
     ? "is-critical"
     : activeModelJobs > 0
@@ -3163,6 +3179,7 @@ export function useOperatorState() {
     alertItems,
     alertSummary,
     apiError,
+    pageError: shownActionError || apiError,
     apiHealthy,
     assignmentItems,
     authBusy,
