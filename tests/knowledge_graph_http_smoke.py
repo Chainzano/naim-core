@@ -100,12 +100,22 @@ def main(binary):
                 limit = {"plane_only": True, "plane_id": "other-plane"}
                 link = dict(limit, relation_id="new-link", type="depends_on",
                             from_block_id="center", to_block_id="neighbor")
-                for path, data, method in [("/v1/blocks/center", limit, "DELETE"),
+                closed = {"private_closed": True}
+                secret = {"block_id": "private-note", "knowledge_id": "private-note",
+                          "type": "subject_memory", "body": "Test evidence"}
+                call("/v1/blocks", secret)
+                status_before = call("/v1/status")["latest_event_sequence"]
+                for path, data, method in [("/v1/blocks", dict(secret, **closed), "POST"),
+                                           ("/v1/blocks/purge-batch",
+                                            dict(closed, block_ids=["private-note"]), "POST"),
+                                           ("/v1/heads/private-note",
+                                            dict(closed, head_block_id="private-note"), "PUT"),
+                                           ("/v1/blocks/center", limit, "DELETE"),
                                            ("/v1/relations/visible-link", limit, "DELETE"),
                                            ("/v1/relations", link, "POST")]:
                     try:
                         call(path, data, method=method)
-                        raise AssertionError(f"Another plane changed a record: {method} {path}")
+                        raise AssertionError(f"A closed record changed: {method} {path}")
                     except urllib.error.HTTPError as error:
                         body = error.read().decode()
                         assert error.code == 403 and "write_refused" in body, (error.code, body)

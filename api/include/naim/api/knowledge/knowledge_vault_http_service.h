@@ -38,6 +38,10 @@ class KnowledgeVaultHttpService final {
   // Limits the client sync and the record writes on the path of a plane to the
   // records of the plane. For a caller that is not an administrator.
   static void LimitToPlane(HttpRequest* request);
+  // `POST blocks`, `blocks/purge-batch` and `PUT heads` can change the records
+  // of other planes, but not a stored record with a private owner. For a caller
+  // that is not an administrator.
+  static void ClosePrivateRecords(HttpRequest* request);
   // The vault of the plane. The caller cannot select it.
   static std::string PlaneServiceId(const naim::DesiredState& desired_state);
   static HttpRequest BuildPlaneScopedRequest(
@@ -46,6 +50,8 @@ class KnowledgeVaultHttpService final {
       const std::string& plane_name);
 
  private:
+  // Sets a limit that the runtime applies. The caller cannot change it.
+  static void SetLimit(HttpRequest* request, const char* limit);
   // The path without the part of the plane. Empty if it names no plane route.
   static std::string VaultPath(const std::string& path);
   static bool IsPlanePath(const std::string& path);

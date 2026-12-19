@@ -245,6 +245,8 @@ private:
       const naim::knowledge::ClientSyncAccessContext& access) const;
   nlohmann::json ClientSyncRelationRecord(const nlohmann::json& relation,
       const naim::knowledge::ClientSyncAccessContext& access) const;
+  // The write of WriteBlock without its limit. For the writes of the store itself.
+  nlohmann::json WriteBlockRecord(const nlohmann::json& payload);
   nlohmann::json WriteRelationWithAccess(const nlohmann::json& payload,
       const naim::knowledge::ClientSyncAccessContext* access);
   void IndexClientSyncRelationWrite(rocksdb::WriteBatch& batch,
@@ -258,8 +260,8 @@ private:
       const naim::knowledge::ClientSyncAccessContext& access) const;
   nlohmann::json ClientSyncDecodeCursor(const std::string& cursor,
       const std::string& scope, const std::string& kind) const;
-  // The answer to a write that a request with `plane_only` cannot do. It has no
-  // data of a stored record.
+  // The answer to a write that a request with `plane_only` or `private_closed`
+  // cannot do. It has no data of a stored record.
   static nlohmann::json Refused();
   // The blocks and the relations of a proposal.
   using ProposalRecords = std::pair<std::vector<nlohmann::json>, std::vector<nlohmann::json>>;

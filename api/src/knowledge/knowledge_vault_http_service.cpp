@@ -85,11 +85,26 @@ void KnowledgeVaultHttpService::LimitToPlane(HttpRequest* request) {
       (!IsClientSync(path) && !IsRecordWrite(request->method, path))) {
     return;
   }
+  SetLimit(request, "plane_only");
+}
+
+void KnowledgeVaultHttpService::ClosePrivateRecords(HttpRequest* request) {
+  const auto path = VaultPath(request->path);
+  const bool block_write = request->method == "POST" &&
+                           (path == "/api/v1/knowledge-vault/blocks" ||
+                            path == "/api/v1/knowledge-vault/blocks/purge-batch");
+  if (block_write ||
+      (request->method == "PUT" && path.starts_with("/api/v1/knowledge-vault/heads/"))) {
+    SetLimit(request, "private_closed");
+  }
+}
+
+void KnowledgeVaultHttpService::SetLimit(HttpRequest* request, const char* limit) {
   auto body = request->body.empty() ? nlohmann::json::object()
                                     : nlohmann::json::parse(request->body, nullptr, false);
   // The runtime refuses a body that is not an object.
   if (body.is_object()) {
-    body["plane_only"] = true;
+    body[limit] = true;
     request->body = body.dump();
   }
 }

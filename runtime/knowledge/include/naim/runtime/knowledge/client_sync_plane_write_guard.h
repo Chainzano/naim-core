@@ -2,7 +2,6 @@
 
 #include <optional>
 #include <string>
-#include <string_view>
 
 #include <nlohmann/json_fwd.hpp>
 
@@ -55,8 +54,6 @@ class ClientSyncPlaneWriteGuard final {
   // two relations can have one key.
   bool RowIsFree(const std::string& key, const std::string& relation_id) const;
   bool PrivateRelation(const nlohmann::json& relation) const;
-  static bool PrivateId(std::string_view id);
-  static bool PrivateBlock(const nlohmann::json& block);
 
   const RocksDbJsonRepository& repository_;
   ClientSyncPlaneFilter filter_;

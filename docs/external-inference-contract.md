@@ -646,6 +646,13 @@ data of one owner (subject memory, skill data).
 - `POST blocks`, `blocks/purge-batch`, `heads`, `log-segments`, `source-ingest`, `capsules` and
   `catalog` do not have this limit: planes that share a vault replace and purge the blocks of each
   other. An earlier runtime ignores each limit and stores a proposal without it.
+- `POST blocks`, `blocks/purge-batch` and `PUT heads/<id>` refuse, for each caller that is not an
+  administrator session, a change of private owner data: a stored block with a private owner, also
+  after its delete, a knowledge object that a subject wrote or whose head is such a block, and the
+  ids with the prefixes `skill-data-` and `subject-memory-`. A new block cannot have a private type
+  or scope. The answer is 403 `write_refused` without data of the stored record. One such block
+  refuses the whole purge batch, and nothing of it is purged. A purge of an open block also removes
+  its private relations. An earlier runtime ignores this limit.
 - Only the exact form of a Knowledge Vault path is accepted, with and without a plane. Another form
   gives 404.
 
