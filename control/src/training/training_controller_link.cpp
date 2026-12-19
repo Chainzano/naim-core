@@ -1,5 +1,5 @@
 #include "naim/control/training/training_controller_link.h"
-#include "naim/control/training/training_controller_transport.h"
+#include "naim/http/peer_controller_client.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store_support.h"
@@ -65,7 +65,7 @@ Json CheckedApproval(const Json &value) {
     throw std::invalid_argument(
         "The controller identity or fingerprint is invalid.");
   const auto name = value.at("name").get<std::string>();
-  const auto endpoint = TrainingControllerEndpoint(value.at("endpoint"));
+  const auto endpoint = PeerControllerClient::Endpoint(value.at("endpoint"));
   Text(name, 120);
   const auto policy = value.at("policy");
   if (!policy.at("send_checks").is_boolean() ||
@@ -138,7 +138,7 @@ Json CheckedApproval(const Json &value) {
             "Use distinct registered local storage node names.");
       file_sources.push_back(
           {{"node_name", node},
-           {"endpoint", TrainingControllerEndpoint(source.at("endpoint"))}});
+           {"endpoint", PeerControllerClient::Endpoint(source.at("endpoint"))}});
     }
   }
   // Keep only the approved fields; private keys or arbitrary manifest fields
@@ -330,8 +330,8 @@ Json TrainingControllerLink::Peer(const std::string &fingerprint) const {
 Json TrainingControllerLink::Exchange(const std::string &fingerprint,
                                       const Json &payload) {
   const auto request = Seal(fingerprint, payload);
-  const auto response = SendTrainingControllerLinkMessage(
-      Peer(fingerprint).at("endpoint"), request);
+  const auto response = PeerControllerClient::Send(
+      Peer(fingerprint).at("endpoint"), PeerControllerClient::kTrainingPath, request);
   return Open(response, request.at("nonce"));
 }
 

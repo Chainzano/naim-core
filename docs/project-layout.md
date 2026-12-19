@@ -85,9 +85,10 @@ target_link_libraries(app PRIVATE Naim::Api Naim::Host)
 ```
 naim-common (Naim::Common)
 ├── naim-http (Naim::Http)
-│   ├── naim-control (Naim::Control) ──> naim-interaction-runtime, naim-server-connector-core
+│   ├── naim-control (Naim::Control) ──> naim-interaction-runtime
 │   │   └── naim-api (Naim::Api)
 │   │       └── naim-controller-app ──> naim-controller
+│   ├── naim-server-connector-core (Naim::Connector) ──> naim-server-connector
 │   └── naim-webgateway-runtime, naim-knowledge-runtime, naim-skills-runtime, naim-office-runtime
 ├── naim-hostd-core (Naim::Host) ──> naim-hostd
 │   └── naim-launcher-core (Naim::Install) ──> naim-launcher-app ──> naim-node

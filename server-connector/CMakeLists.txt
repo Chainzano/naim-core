@@ -1,9 +1,8 @@
 # Server connector module (task delegation relay).
 #
-#   naim-server-connector-core   relay/store/relay-transport logic. The HTTP
-#                                transport comes from naim-http, the
-#                                training controller transport from
-#                                naim-control.
+#   naim-server-connector-core   relay and store. The HTTP server support and
+#                                the client of the controllers come from
+#                                naim-http. It must not need naim-control.
 #   naim-server-connector        thin executable (main.cpp).
 
 file(GLOB_RECURSE NAIM_SERVER_CONNECTOR_CORE_SOURCES CONFIGURE_DEPENDS
@@ -18,9 +17,6 @@ target_link_libraries(
   PUBLIC
     naim-common
     naim-http
-    naim-control
-  PRIVATE
-    CURL::libcurl
 )
 naim_enable_strict_warnings(naim-server-connector-core)
 naim_package_library(naim-server-connector-core Connector)

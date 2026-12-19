@@ -5,7 +5,7 @@
 #include <map>
 #include <utility>
 
-#include "naim/control/training/training_controller_transport.h"
+#include "naim/http/peer_controller_client.h"
 
 namespace naim::controller {
 
@@ -26,8 +26,8 @@ DelegatedTasks::DelegatedTasks(const std::string& database, const LocalControlle
                 return executor_.Execute(task, capability, emit, cancelled);
               }},
              [](const std::string& endpoint, const json& envelope) {
-               return SendControllerPeerMessage(endpoint, "/api/v1/delegation/exchange", envelope,
-                                                2000);
+               return PeerControllerClient::Send(endpoint, PeerControllerClient::kDelegationPath,
+                                                 envelope, 2000);
              }) {}
 
 json DelegatedTasks::List(const std::string& owner) {
@@ -72,7 +72,7 @@ ServiceResult DelegatedTasks::Submit(const std::string& owner, int user_id, cons
 }
 
 json DelegatedTasks::ApprovePeer(json approval) {
-  approval["endpoint"] = TrainingControllerEndpoint(approval.at("endpoint"));
+  approval["endpoint"] = PeerControllerClient::Endpoint(approval.at("endpoint"));
   return tasks_.Approve(approval);
 }
 

@@ -181,6 +181,7 @@ int plane_office_settings_tests();
 int plane_restart_tests();
 int plane_schema_tests();
 int public_links_tests();
+int peer_controller_client_tests();
 int plane_service_tokens_tests();
 int account_services_tests();
 int sign_in_services_tests();
@@ -278,6 +279,7 @@ int main(int argc, char** argv) {
         {"plane_restart_tests", plane_restart_tests},
         {"plane_schema_tests", plane_schema_tests},
         {"public_links_tests", public_links_tests},
+        {"peer_controller_client_tests", peer_controller_client_tests},
         {"plane_service_tokens_tests", plane_service_tokens_tests},
         {"account_services_tests", account_services_tests},
         {"sign_in_services_tests", sign_in_services_tests},
@@ -564,6 +566,7 @@ int main(int argc, char** argv) {
     plane_restart_tests();
     plane_schema_tests();
     public_links_tests();
+    peer_controller_client_tests();
     plane_service_tokens_tests();
     account_services_tests();
     sign_in_services_tests();

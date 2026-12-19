@@ -8,7 +8,7 @@
 #include <curl/curl.h>
 #include <nlohmann/json.hpp>
 
-#include "naim/control/training/training_controller_transport.h"
+#include "naim/http/peer_controller_client.h"
 #include "naim/security/crypto_utils.h"
 
 namespace naim::controller {
@@ -98,7 +98,7 @@ HttpResponse TaskRuntimeTransport::Send(const std::string& method, const Request
                                         const TaskDelegation::Emit& emit,
                                         const TaskDelegation::Cancelled& cancelled) {
   // Reuse NAIM's URL normalization and libcurl initialization.
-  (void)TrainingControllerEndpoint(request.url);
+  (void)PeerControllerClient::Endpoint(request.url);
   const std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> client(curl_easy_init(),
                                                                    curl_easy_cleanup);
   const auto content_header = "Content-Type: " + request.content_type;

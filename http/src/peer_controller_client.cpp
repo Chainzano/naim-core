@@ -1,4 +1,4 @@
-#include "naim/control/training/training_controller_transport.h"
+#include "naim/http/peer_controller_client.h"
 
 #include <curl/curl.h>
 #include <algorithm>
@@ -41,7 +41,7 @@ std::size_t Receive(char *bytes, std::size_t size, std::size_t count,
 }
 } // namespace
 
-std::string TrainingControllerEndpoint(const std::string &endpoint) {
+std::string PeerControllerClient::Endpoint(const std::string &endpoint) {
   Initialize();
   std::unique_ptr<CURLU, decltype(&curl_url_cleanup)> url(curl_url(),
                                                           curl_url_cleanup);
@@ -60,24 +60,15 @@ std::string TrainingControllerEndpoint(const std::string &endpoint) {
   return result;
 }
 
-nlohmann::json
-SendTrainingControllerLinkMessage(const std::string &endpoint,
-                                  const nlohmann::json &envelope) {
-  return SendControllerPeerMessage(endpoint,
-                                   "/api/v1/training/controller-links/exchange",
-                                   envelope);
-}
-
-nlohmann::json SendControllerPeerMessage(const std::string &endpoint,
+nlohmann::json PeerControllerClient::Send(const std::string &endpoint,
                                           const std::string &path,
                                           const nlohmann::json &envelope,
                                           long timeout_ms) {
   if (timeout_ms < 1 || timeout_ms > 20000)
     throw std::invalid_argument("Use a bounded controller exchange timeout.");
-  if (path != "/api/v1/training/controller-links/exchange" &&
-      path != "/api/v1/delegation/exchange")
+  if (path != kTrainingPath && path != kDelegationPath)
     throw std::invalid_argument("Use a registered controller exchange path.");
-  const auto url = TrainingControllerEndpoint(endpoint) + path;
+  const auto url = Endpoint(endpoint) + path;
   const auto request = envelope.dump();
   if (request.size() > Maximum)
     throw std::invalid_argument("The controller link request is too large.");

@@ -5,9 +5,9 @@
 #include <string_view>
 
 #include "naim/control/delegation/task_delegation.h"
-#include "naim/control/training/training_controller_transport.h"
 #include "naim/control/training/training_executor_contract.h"
 #include "naim/http/controller_http_transport.h"
+#include "naim/http/peer_controller_client.h"
 #include "naim/security/crypto_utils.h"
 
 namespace naim::controller {
@@ -142,7 +142,7 @@ void ExecutorProfile::CheckRuntime(const json& profile) {
     Refuse("Use JSON or the registered mono 16 kHz PCM voice request.");
   }
   const auto target =
-      ParseControllerEndpointTarget(TrainingControllerEndpoint(profile.at("endpoint")));
+      ParseControllerEndpointTarget(PeerControllerClient::Endpoint(profile.at("endpoint")));
   if (target.host != "127.0.0.1" && target.host != "::1") {
     Refuse("Bind task execution to a node-local runtime address.");
   }
