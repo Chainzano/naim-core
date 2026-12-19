@@ -449,9 +449,9 @@ json BuildSkillsFactorySelfServicePayload() {
         {"id", "skills-factory"},
         {"label", "Skills Factory"},
         {"kind", "process"},
-        {"health", "unknown"},
-        {"state", "unknown"},
-        {"detail", "skills factory upstream is not configured"},
+        {"health", "healthy"},
+        {"state", "running"},
+        {"detail", "runs in the process of the controller"},
         {"targets", json::array()},
         {"updated_at", nullptr},
     };

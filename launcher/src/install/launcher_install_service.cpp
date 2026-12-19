@@ -79,9 +79,19 @@ std::string ControllerHostFromUrl(const std::string& url) {
 
 LauncherInstallService::LauncherInstallService(
     const InstallLayoutResolver& install_layout_resolver,
-    const ProcessRunner& process_runner)
+    const ProcessRunner& process_runner,
+    const NodeProgram program)
     : install_layout_resolver_(install_layout_resolver),
-      process_runner_(process_runner) {}
+      process_runner_(process_runner),
+      program_(program) {}
+
+std::string LauncherInstallService::NaimCliCommand(
+    const std::filesystem::path& binary_path,
+    const std::string& command,
+    const std::filesystem::path& config_path) const {
+  return "ExecStart=" + binary_path.string() + " node " + command + " --config " +
+         config_path.string() + "\n";
+}
 
 InstallLayout LauncherInstallService::ParseLayout(
     const LauncherCommandLine& command_line) const {
@@ -126,6 +136,12 @@ void LauncherInstallService::InstallController(
   options.with_connector = command_line.HasFlag("--with-connector");
   const std::string storage_root =
       command_line.FindFlagValue("--storage-root").value_or(HostdInstallOptions{}.storage_root);
+  const std::string execution_mode =
+      command_line.FindFlagValue("--execution-mode").value_or(HostdInstallOptions{}.execution_mode);
+  const int report_interval = LauncherCommandLine::ParseIntValue(
+      command_line.FindFlagValue("--inventory-scan-interval-sec"), 3600);
+  const int trim_interval = LauncherCommandLine::ParseIntValue(
+      command_line.FindFlagValue("--managed-disk-trim-interval-sec"), 86400);
   const bool skip_systemctl = command_line.HasFlag("--skip-systemctl");
 
   const auto keys_root = options.layout.state_root / "keys";
@@ -152,12 +168,12 @@ void LauncherInstallService::InstallController(
         "",
         options.node_name,
         "out",
-        "mixed",
+        execution_mode,
         "",
         storage_root,
         options.compose_mode,
-        3600,
-        86400,
+        report_interval,
+        trim_interval,
         options.internal_listen_host,
         {},
     };
@@ -186,7 +202,7 @@ void LauncherInstallService::InstallController(
       host.public_key_base64 = Trim(ReadTextFile(hostd_public_key));
       host.controller_public_key_fingerprint = controller_fingerprint;
       host.transport_mode = "out";
-      host.execution_mode = "mixed";
+      host.execution_mode = execution_mode;
       host.registration_state = "registered";
       host.session_state = "disconnected";
       host.capabilities_json = nlohmann::json{{"storage_root", storage_root}}.dump();
@@ -211,27 +227,10 @@ void LauncherInstallService::InstallController(
   WriteTextFile(
       options.layout.systemd_dir / "naim-node-controller.service",
       RenderControllerUnit(options, options.layout.config_path));
-  const HostdInstallOptions hostd_options{
-      options.layout,
-      self_path,
-      "http://127.0.0.1:" + std::to_string(options.listen_port),
-      controller_fingerprint,
-      "",
-      options.node_name,
-      "out",
-      "mixed",
-      "",
-      storage_root,
-      options.compose_mode,
-      3600,
-      86400,
-      options.internal_listen_host,
-      {},
-  };
-  if (options.with_hostd) {
+  if (local_hostd_options.has_value()) {
     WriteTextFile(
         options.layout.systemd_dir / "naim-node-hostd.service",
-        RenderHostdUnit(hostd_options, options.layout.config_path));
+        RenderHostdUnit(*local_hostd_options, options.layout.config_path));
   }
 
   if (options.with_connector && connector_options.has_value()) {
@@ -243,8 +242,8 @@ void LauncherInstallService::InstallController(
   MaybeRunSystemctl({}, {"daemon-reload"}, skip_systemctl);
   MaybeRunSystemctl(
       {"naim-node-controller.service"}, {"enable", "restart"}, skip_systemctl);
-  if (options.with_hostd) {
-    InstallHostStateRestoreUnit(hostd_options, skip_systemctl);
+  if (local_hostd_options.has_value()) {
+    InstallHostStateRestoreUnit(*local_hostd_options, skip_systemctl);
     MaybeRunSystemctl(
         {"naim-node-hostd.service"}, {"enable", "restart"}, skip_systemctl);
   }
@@ -355,7 +354,10 @@ void LauncherInstallService::InstallHostd(
   std::cout << "node=" << options.node_name << "\n";
   if (!options.controller_url.empty()) {
     std::cout << "controller_url=" << options.controller_url << "\n";
-    std::cout << "next_step_register=naim-node connect-hostd --db <controller-db> --node "
+    std::cout << "next_step_register="
+              << (program_ == NodeProgram::kNaimCli
+                      ? "naim-cli node connect --db <controller-db> "
+                      : "naim-node connect-hostd --db <controller-db> --node ")
               << options.node_name << " --public-key "
               << (options.layout.state_root / "keys/hostd.pub.b64").string() << "\n";
   }
@@ -369,20 +371,13 @@ void LauncherInstallService::InstallHostd(
 void LauncherInstallService::InstallConnector(const std::filesystem::path &self_path,
                                               const LauncherCommandLine &command_line) const {
   ConnectorInstallOptions options;
-  options.binary_path = self_path;
-  options.listen_host = command_line.FindFlagValue("--listen-host").
-                        value_or(options.listen_host);
-
+  options.listen_host = command_line.FindFlagValue("--listen-host").value_or(options.listen_host);
   options.listen_port = LauncherCommandLine::ParseIntValue(
-    command_line.FindFlagValue("--listen-host"),options.listen_port);
-
-  options.binary_path = self_path;
-
+      command_line.FindFlagValue("--listen-port"), options.listen_port);
   options.layout = ParseLayout(command_line);
   options.binary_path = self_path;
   const bool skip_systemctl = command_line.HasFlag("--skip-systemctl");
 
-  const auto keys_root = options.layout.state_root / "keys";
   std::filesystem::create_directories(options.layout.state_root);
   std::filesystem::create_directories(options.layout.log_root);
   std::filesystem::create_directories(options.layout.systemd_dir);
@@ -467,7 +462,7 @@ void LauncherInstallService::ServiceCommand(
       std::filesystem::remove(layout.systemd_dir / unit);
     }
     const auto restore_unit = layout.systemd_dir / "naim-node-host-restore.service";
-    if (role != "controller" && std::filesystem::exists(restore_unit)) {
+    if ((role == "hostd" || role == "controller-hostd") && std::filesystem::exists(restore_unit)) {
       MaybeRunSystemctl({"naim-node-host-restore.service"}, {"disable"}, skip_systemctl);
       std::filesystem::remove(restore_unit);
     }
@@ -561,16 +556,20 @@ std::string LauncherInstallService::RenderControllerUnit(
   out << "[Service]\n";
   out << "Type=simple\n";
   out << "WorkingDirectory=" << options.layout.state_root.string() << "\n";
-  out << "ExecStart=" << options.binary_path.string()
-      << " run controller"
-      << " --db " << (options.layout.state_root / "controller.sqlite").string()
-      << " --artifacts-root " << (options.layout.state_root / "artifacts").string()
-      << " --listen-host " << options.listen_host
-      << " --listen-port " << options.listen_port
-      << " --internal-listen-host " << options.internal_listen_host
-      << " --runtime-root " << (options.layout.state_root / "runtime").string()
-      << " --state-root " << (options.layout.state_root / "hostd-state").string()
-      << " --node " << options.node_name << "\n";
+  if (program_ == NodeProgram::kNaimCli) {
+    out << NaimCliCommand(options.binary_path, "run --role control", config_path);
+  } else {
+    out << "ExecStart=" << options.binary_path.string()
+        << " run controller"
+        << " --db " << (options.layout.state_root / "controller.sqlite").string()
+        << " --artifacts-root " << (options.layout.state_root / "artifacts").string()
+        << " --listen-host " << options.listen_host
+        << " --listen-port " << options.listen_port
+        << " --internal-listen-host " << options.internal_listen_host
+        << " --runtime-root " << (options.layout.state_root / "runtime").string()
+        << " --state-root " << (options.layout.state_root / "hostd-state").string()
+        << " --node " << options.node_name << "\n";
+  }
   out << "Restart=always\n";
   out << "RestartSec=2\n";
   out << "Environment=NAIM_CONFIG=" << config_path.string() << "\n";
@@ -599,22 +598,26 @@ std::string LauncherInstallService::RenderHostdUnit(
   out << "[Service]\n";
   out << "Type=simple\n";
   out << "WorkingDirectory=" << options.layout.state_root.string() << "\n";
-  out << "ExecStart=" << options.binary_path.string()
-      << " run hostd"
-      << " --node " << options.node_name
-      << " --storage-root " << options.storage_root
-      << " --runtime-root " << (options.layout.state_root / "runtime").string()
-      << " --state-root " << (options.layout.state_root / "hostd-state").string()
-      << " --compose-mode " << options.compose_mode;
-  if (!options.controller_url.empty()) {
-    out << " --controller " << options.controller_url;
-    if (!options.controller_fingerprint.empty()) {
-      out << " --controller-fingerprint " << options.controller_fingerprint;
-    }
+  if (program_ == NodeProgram::kNaimCli) {
+    out << NaimCliCommand(options.binary_path, "run", config_path);
   } else {
-    out << " --db " << (options.layout.state_root / "controller.sqlite").string();
+    out << "ExecStart=" << options.binary_path.string()
+        << " run hostd"
+        << " --node " << options.node_name
+        << " --storage-root " << options.storage_root
+        << " --runtime-root " << (options.layout.state_root / "runtime").string()
+        << " --state-root " << (options.layout.state_root / "hostd-state").string()
+        << " --compose-mode " << options.compose_mode;
+    if (!options.controller_url.empty()) {
+      out << " --controller " << options.controller_url;
+      if (!options.controller_fingerprint.empty()) {
+        out << " --controller-fingerprint " << options.controller_fingerprint;
+      }
+    } else {
+      out << " --db " << (options.layout.state_root / "controller.sqlite").string();
+    }
+    out << "\n";
   }
-  out << "\n";
   out << "Restart=always\n";
   out << "RestartSec=2\n";
   out << "Environment=NAIM_CONFIG=" << config_path.string() << "\n";
@@ -642,13 +645,17 @@ std::string LauncherInstallService::RenderHostStateRestoreUnit(
   out << "Type=oneshot\n";
   out << "RemainAfterExit=yes\n";
   out << "TimeoutStartSec=1800\n";
-  out << "ExecStart=" << (options.binary_path.parent_path() / "naim-hostd").string()
-      << " restore-host-state --phase storage"
-      << " --node " << options.node_name
-      << " --storage-root " << options.storage_root
-      << " --runtime-root " << (options.layout.state_root / "runtime").string()
-      << " --state-root " << (options.layout.state_root / "hostd-state").string()
-      << "\n";
+  if (program_ == NodeProgram::kNaimCli) {
+    out << NaimCliCommand(options.binary_path, "restore --phase storage", config_path);
+  } else {
+    out << "ExecStart=" << (options.binary_path.parent_path() / "naim-hostd").string()
+        << " restore-host-state --phase storage"
+        << " --node " << options.node_name
+        << " --storage-root " << options.storage_root
+        << " --runtime-root " << (options.layout.state_root / "runtime").string()
+        << " --state-root " << (options.layout.state_root / "hostd-state").string()
+        << "\n";
+  }
   out << "Environment=NAIM_CONFIG=" << config_path.string() << "\n\n";
   out << "[Install]\n";
   out << "WantedBy=multi-user.target\n";
@@ -683,13 +690,17 @@ std::string LauncherInstallService::RenderConnectorUnit(const ConnectorInstallOp
   out << "[Service]\n";
   out << "Type=simple\n";
   out << "WorkingDirectory=" << options.layout.state_root.string() << "\n";
-  out << "ExecStart=" << options.binary_path.string()
-      << " run connector"
-      << " --listen-host " << options.listen_host
-      << " --listen-port " << options.listen_port
-      << " --node " << (options.node_name.size() ? options.node_name: "naim-connector")
-      << " --state-root " << (options.layout.state_root / "connector-state").string();
-  out << "\n";
+  if (program_ == NodeProgram::kNaimCli) {
+    out << NaimCliCommand(options.binary_path, "run --role connector", config_path);
+  } else {
+    out << "ExecStart=" << options.binary_path.string()
+        << " run connector"
+        << " --listen-host " << options.listen_host
+        << " --listen-port " << options.listen_port
+        << " --node " << (options.node_name.size() ? options.node_name: "naim-connector")
+        << " --state-root " << (options.layout.state_root / "connector-state").string();
+    out << "\n";
+  }
   out << "Restart=always\n";
   out << "RestartSec=2\n";
   out << "Environment=NAIM_CONFIG=" << config_path.string() << "\n";
@@ -733,6 +744,9 @@ std::vector<std::string> LauncherInstallService::ParseRoleTargets(
   }
   if (role == "hostd") {
     return {"naim-node-hostd.service"};
+  }
+  if (role == "connector") {
+    return {"naim-server-connector.service"};
   }
   if (role == "controller-hostd") {
     return {"naim-node-controller.service", "naim-node-hostd.service"};

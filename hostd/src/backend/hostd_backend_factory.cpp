@@ -17,6 +17,13 @@ std::string DefaultDbPath() {
 
 namespace naim::hostd {
 
+std::unique_ptr<HostdBackend> IHostdBackendFactory::CreateBackend(
+    const NaimNodeConfig& node) const {
+  return CreateBackend(node.db_path, node.controller_url, node.host_private_key,
+                       node.controller_fingerprint, node.onboarding_key, node.onboarding_key_file,
+                       node.node_name, node.storage_root);
+}
+
 HostdBackendFactory::HostdBackendFactory(const IHttpHostdBackendSupport& support)
     : support_(support) {}
 

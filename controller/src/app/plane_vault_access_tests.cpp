@@ -25,7 +25,7 @@
 #include "naim/control/auth/auth_support_service.h"
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/control/knowledge/knowledge_vault_service_repository.h"
-#include "naim/controller/app/controller_plane_component_factory.h"
+#include "naim/api/server/controller_plane_component_factory.h"
 #include "naim/core/platform_compat.h"
 #include "naim/http/controller_http_server_support.h"
 #include "naim/http/controller_request_context.h"

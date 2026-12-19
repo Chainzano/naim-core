@@ -25,6 +25,10 @@ class HostdCompositionRoot final {
 
   int Run(int argc, char** argv) const;
 
+  const HostdAssignmentService& assignments() const { return *assignment_service_; }
+  const HostdObservationService& observations() const { return *observation_service_; }
+  const HostdBackendFactory& backends() const { return *backend_factory_; }
+
  private:
   std::unique_ptr<HostdSupportComponentFactory> support_factory_;
   std::unique_ptr<HostdServiceComponentFactory> service_factory_;

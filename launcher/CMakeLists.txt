@@ -17,10 +17,6 @@ target_link_libraries(
     naim-common
     naim-hostd-core
 )
-if(NAIM_ENABLE_TESTS)
-  # Test-only hooks exposed via hostd_peer_service.h.
-  target_compile_definitions(naim-launcher-core PUBLIC "$<BUILD_INTERFACE:NAIM_HOSTD_PEER_SERVICE_TESTING>")
-endif()
 naim_enable_strict_warnings(naim-launcher-core)
 naim_package_library(naim-launcher-core Install)
 

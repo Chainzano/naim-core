@@ -8,6 +8,7 @@
 #include "naim/install/config/generated_config_loader.h"
 #include "naim/install/config/install_layout.h"
 #include "naim/install/config/launcher_options.h"
+#include "naim/install/config/node_program.h"
 #include "naim/install/platform/process_runner.h"
 
 namespace naim::launcher {
@@ -16,7 +17,8 @@ class LauncherInstallService {
  public:
   LauncherInstallService(
       const InstallLayoutResolver& install_layout_resolver,
-      const ProcessRunner& process_runner);
+      const ProcessRunner& process_runner,
+      NodeProgram program = NodeProgram::kNaimNode);
 
   InstallLayout ParseLayout(const LauncherCommandLine& command_line) const;
   void InstallController(const std::filesystem::path& self_path, const LauncherCommandLine& command_line) const;
@@ -73,7 +75,14 @@ class LauncherInstallService {
   std::string DefaultInternalListenHost() const;
 
   const InstallLayoutResolver& install_layout_resolver_;
+  // The command of a service of naim-cli. The old program gets its own command.
+  std::string NaimCliCommand(
+      const std::filesystem::path& binary_path,
+      const std::string& command,
+      const std::filesystem::path& config_path) const;
+
   const ProcessRunner& process_runner_;
+  NodeProgram program_;
 };
 
 }  // namespace naim::launcher

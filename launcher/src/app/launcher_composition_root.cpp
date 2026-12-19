@@ -52,7 +52,23 @@ int LauncherCompositionRoot::Run(
     }
 
     if (command == "connect-hostd") {
-      hostd_registration_service_->Connect(command_line);
+      const auto db_path = command_line.FindFlagValue("--db");
+      const auto node_name = command_line.FindFlagValue("--node");
+      const auto public_key = command_line.FindFlagValue("--public-key");
+      if (!db_path || !node_name || !public_key) {
+        throw std::runtime_error("--db, --node and --public-key are required for connect-hostd");
+      }
+      hostd_registration_service_->Connect({
+          .db_path = *db_path,
+          .node_name = *node_name,
+          .public_key = *public_key,
+          .advertised_address = command_line.FindFlagValue("--address").value_or(""),
+          .controller_fingerprint =
+              command_line.FindFlagValue("--controller-fingerprint").value_or(""),
+          .transport_mode = command_line.FindFlagValue("--transport").value_or("out"),
+          .execution_mode = command_line.FindFlagValue("--execution-mode").value_or("mixed"),
+          .source = "naim-node connect-hostd",
+      });
       return 0;
     }
 

@@ -7,6 +7,7 @@
 #include <string>
 
 #include "naim/core/platform_compat.h"
+#include "naim/host/app/command_time_limit.h"
 
 namespace naim::hostd {
 
@@ -30,7 +31,7 @@ std::string HostdCommandSupport::RunCommandCapture(const std::string &command,
     *exit_status = -1;
   std::array<char, 512> buffer{};
   std::string output;
-  FILE* pipe = naim::platform::OpenPipe(command.c_str(), "r");
+  FILE* pipe = naim::platform::OpenPipe(CommandTimeLimit::Apply(command).c_str(), "r");
   if (pipe == nullptr) {
     return output;
   }
@@ -40,6 +41,7 @@ std::string HostdCommandSupport::RunCommandCapture(const std::string &command,
   const int status = naim::platform::ClosePipe(pipe);
   if (exit_status)
     *exit_status = status;
+  CommandTimeLimit::Check();
   return output;
 }
 
@@ -56,25 +58,16 @@ std::string HostdCommandSupport::ShellQuote(const std::string& value) const {
   return quoted;
 }
 
-bool HostdCommandSupport::SetEnvVar(const std::string& name, const std::string& value) const {
-  if (value.empty() || name.empty()) {
-    return false;
-  }
-
-#ifdef _WIN32
-  return SetEnvironmentVariableA(name.c_str(), value.c_str()) != 0;
-#else
-  return setenv(name.c_str(), value.c_str(), 1) == 0;
-#endif
-}
-
 bool HostdCommandSupport::RunCommandOk(const std::string& command,
-                                       const EnvPack &additionalEnviromentVariables) const {
-  for (const auto& var: additionalEnviromentVariables) {
-    SetEnvVar(var.first, var.second);
+                                       const EnvPack& environment) const {
+  // Only the command gets the variables, not this process.
+  std::string assignments;
+  for (const auto& [name, value] : environment) {
+    assignments += "export " + name + "=" + ShellQuote(value) + "; ";
   }
-
-  return std::system(command.c_str()) == 0;
+  const int status = std::system(CommandTimeLimit::Apply(assignments + command).c_str());
+  CommandTimeLimit::Check();
+  return status == 0;
 }
 
 bool HostdCommandSupport::EnsureDockerImage(const std::string &docker,
@@ -85,14 +78,14 @@ bool HostdCommandSupport::EnsureDockerImage(const std::string &docker,
 }
 
 std::string HostdCommandSupport::ResolvedDockerCommand() const {
-  static const std::string resolved = []() -> std::string {
-    if (std::system("docker version >/dev/null 2>&1") == 0) {
+  static const std::string resolved = [this]() -> std::string {
+    if (RunCommandOk("docker version >/dev/null 2>&1")) {
       return "docker";
     }
     const std::string windows_docker =
         "/mnt/c/Program Files/Docker/Docker/resources/bin/docker.exe";
     if (std::filesystem::exists(windows_docker) &&
-        std::system(("'" + windows_docker + "' version >/dev/null 2>&1").c_str()) == 0) {
+        RunCommandOk("'" + windows_docker + "' version >/dev/null 2>&1")) {
       return "'" + windows_docker + "'";
     }
     return "docker";

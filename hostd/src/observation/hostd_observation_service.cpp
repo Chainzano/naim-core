@@ -7,6 +7,8 @@
 #include <stdexcept>
 #include <thread>
 
+#include "naim/host/app/command_time_limit.h"
+
 namespace naim::hostd {
 
 HostdObservationService::HostdObservationService(
@@ -137,15 +139,11 @@ void HostdObservationService::ReportLocalObservedState(
     std::cerr << "[hostd] " << problem << "\n";
     status_message += "; " + problem;
   }
-  ReportObservedState(
-      *backend,
-      support_.BuildObservedStateSnapshot(
-          node_name,
-          storage_root,
-          state_root,
-          naim::HostObservationStatus::Idle,
-          status_message),
-      "hostd report-observed-state");
+  const auto observation = support_.BuildObservedStateSnapshot(
+      node_name, storage_root, state_root, naim::HostObservationStatus::Idle, status_message);
+  // Without an answer of a command the state is not complete.
+  CommandTimeLimit::Check();
+  ReportObservedState(*backend, observation, "hostd report-observed-state");
 }
 
 void HostdObservationService::ReportLocalTelemetry(
