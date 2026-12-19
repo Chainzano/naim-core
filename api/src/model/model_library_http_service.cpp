@@ -16,8 +16,9 @@
 using naim::controller::HttpMessageSupport;
 using nlohmann::json;
 
-ModelLibraryHttpService::ModelLibraryHttpService(ModelLibraryHttpSupport support)
-    : support_(std::move(support)) {}
+ModelLibraryHttpService::ModelLibraryHttpService(ModelLibraryHttpSupport support,
+                                                 naim::controller::HuggingFaceHub hub)
+    : support_(std::move(support)), hub_(std::move(hub)) {}
 
 HttpResponse ModelLibraryHttpService::BuildResultResponse(
     const naim::controller::ServiceResult& result) const {
@@ -62,6 +63,7 @@ std::optional<HttpResponse> ModelLibraryHttpService::HandleRequest(
       {"models.delete", &ModelLibraryHttpService::Delete},
       {"models.huggingface.status", &ModelLibraryHttpService::HuggingFaceStatus},
       {"models.huggingface.save", &ModelLibraryHttpService::SaveHuggingFaceToken},
+      {"models.inspect", &ModelLibraryHttpService::Inspect},
       {"models.download", &ModelLibraryHttpService::Download},
       {"models.quantize", &ModelLibraryHttpService::Quantize},
       {"models.deletion.status", &ModelLibraryHttpService::DeletionStatus},
@@ -167,6 +169,11 @@ HttpResponse ModelLibraryHttpService::SaveHuggingFaceToken(const std::string&,
              {"message", "Hugging Face authentication is unavailable"}},
         {});
   }
+}
+
+HttpResponse ModelLibraryHttpService::Inspect(const std::string&,
+                                              const HttpRequest& request) const {
+  return BuildResultResponse(hub_.Inspect(HttpMessageSupport::ParseJsonBody(request)));
 }
 
 HttpResponse ModelLibraryHttpService::Download(const std::string& db_path,

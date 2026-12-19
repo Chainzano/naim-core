@@ -511,6 +511,29 @@ int model_library_service_tests() {
         !fs::exists(injection_marker),
         "model source URL must never be interpreted by a command shell");
 
+    // The operator sees the reason when the Hub does not answer.
+    const auto inspection_request = JsonRequest(
+        "POST", "/api/v1/model-library/inspection", {{"source_repo", "example/model"}});
+    for (const bool reachable : {true, false}) {
+      const ModelLibraryHttpService inspection(
+          ModelLibraryHttpSupport(service),
+          naim::controller::HuggingFaceHub([&](const std::string&) -> HttpResponse {
+            if (!reachable) {
+              throw std::runtime_error("the Hub is closed");
+            }
+            HttpResponse hub_answer;
+            hub_answer.body = R"({"gated":"auto"})";
+            return hub_answer;
+          }));
+      const auto answer = inspection.HandleRequest(
+          db_path.string(), naim::controller::RoutedRequest(inspection_request));
+      const auto payload = nlohmann::json::parse(answer.value().body);
+      Expect(reachable ? answer->status_code == 200 && payload.at("gated") == "auto"
+                       : answer->status_code == 409 && payload.at("error").at("message") ==
+                                                           "the Hub is closed",
+             "the inspection answer is wrong: " + answer->body);
+    }
+
     const fs::path local_hugging_face_root = temp_root / "local-hugging-face";
     const auto hugging_face_response = CallHttp(service,
         db_path.string(),

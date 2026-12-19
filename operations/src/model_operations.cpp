@@ -60,6 +60,23 @@ std::vector<Operation> ModelOperations::List() {
        .description = "Hugging Face account that NAIM uses for gated downloads. The token itself "
                       "is never returned.",
        .scopes = {"controller:read"}},
+      {.name = "models.inspect",
+       .module = "models",
+       .method = "POST",
+       .path = "/api/v1/model-library/inspection",
+       .description = "Read a public Hugging Face repository before models.download: access "
+                      "terms, files, and GGUF files by quantization. It stores nothing. Over "
+                      "MCP, use a new request_id for each page and for each new try.",
+       .apply = true,
+       .body = true,
+       .fields = {{.name = "source_repo",
+                   .type = "string",
+                   .help = "Hugging Face repository, owner/name."},
+                  {.name = "source_revision",
+                   .type = "string",
+                   .help = "Branch, tag or commit. Default: main.",
+                   .required = false}},
+       .scopes = {"model-library:write"}},
       {.name = "models.download",
        .module = "models",
        .method = "POST",

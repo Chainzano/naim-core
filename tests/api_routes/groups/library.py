@@ -7,7 +7,7 @@ CALLERS = ("", "viewer", "reader-key", "writer-key", "admin")
 
 def steps():
     result = []
-    for path in ("", "/huggingface-auth", "/download", "/quantize", "/jobs", "/jobs/stop",
+    for path in ("", "/huggingface-auth", "/inspection", "/download", "/quantize", "/jobs", "/jobs/stop",
                  "/jobs/resume", "/jobs/hide", "/deletion-status", "/unknown"):
         result += matrix("/api/v1/model-library" + path, CALLERS)
     factory = "/api/v1/skills-factory"
@@ -17,6 +17,9 @@ def steps():
                  "/ghost/unknown"):
         result += matrix(factory + path, CALLERS)
     result += [
+        # A name that the controller refuses: no request leaves the test.
+        Step("inspect a wrong name", "admin", "POST", "/api/v1/model-library/inspection",
+             {"source_repo": "https://example.org/a/b"}),
         Step("stop unknown job", "admin", "POST", "/api/v1/model-library/jobs/stop",
              {"job_id": "ghost"}),
         Step("delete unknown model", "admin", "DELETE", "/api/v1/model-library",

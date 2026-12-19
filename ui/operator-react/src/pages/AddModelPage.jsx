@@ -3,9 +3,8 @@ import { Link, useNavigate } from "react-router";
 import { compactBytes } from "../app/format.js";
 import {
   deriveModelTarget,
-  fetchHuggingFaceRepo,
-  ggufVariants,
   huggingFaceFileUrl,
+  inspectHuggingFaceRepo,
   parseHuggingFaceRepo,
 } from "../app/huggingFace.js";
 import { useOperator } from "../app/OperatorContext.jsx";
@@ -45,7 +44,7 @@ function RepoCheckStatus({ check, connected }) {
           ? "Gated repository. The connected account must accept the access terms on the model page."
           : "Gated repository. Connect a Hugging Face account that accepted the access terms."
         : "Public repository. No access terms."}
-      {` ${check.result.siblings.length} files.`}
+      {` ${check.result.files.length} files.`}
     </div>
   );
 }
@@ -67,7 +66,7 @@ export function AddModelPage() {
   const [check, setCheck] = useState({ state: "idle", result: null, error: "" });
   const { repo } = parseHuggingFaceRepo(repoInput);
   const revision = modelDownloadForm.sourceRevision.trim() || "main";
-  const variants = check.state === "done" && check.result.found ? ggufVariants(check.result.siblings) : [];
+  const variants = check.state === "done" && check.result.found ? check.result.variants : [];
 
   const updateForm = (patch) => setModelDownloadForm((current) => ({ ...current, ...patch }));
 
@@ -89,7 +88,7 @@ export function AddModelPage() {
     const timer = window.setTimeout(async () => {
       setCheck({ state: "checking", result: null, error: "" });
       try {
-        const result = await fetchHuggingFaceRepo(repo, revision, { signal: controller.signal });
+        const result = await inspectHuggingFaceRepo(repo, revision, { signal: controller.signal });
         setCheck({ state: "done", result, error: "" });
       } catch (error) {
         if (!controller.signal.aborted) {
@@ -108,7 +107,7 @@ export function AddModelPage() {
     if (sourceKind !== "huggingface") {
       return;
     }
-    const selected = variants.find((item) => item.key === variant);
+    const selected = variants.find((item) => item.name === variant);
     const target = deriveModelTarget(repo, selected?.quantization || "");
     updateForm({
       sourceRepo: selected ? "" : repo,
@@ -265,13 +264,13 @@ export function AddModelPage() {
                 Whole repository
               </label>
               {variants.map((item) => (
-                <label className="radio-row" key={item.key}>
-                  <input type="radio" name="model-variant" checked={variant === item.key}
-                    onChange={() => setVariant(item.key)} />
+                <label className="radio-row" key={item.name}>
+                  <input type="radio" name="model-variant" checked={variant === item.name}
+                    onChange={() => setVariant(item.name)} />
                   <span>{item.quantization}</span>
                   <small className="list-detail">
                     {item.files.length > 1 ? `${item.files.length} files` : item.files[0]}
-                    {item.size ? ` · ${compactBytes(item.size)}` : ""}
+                    {item.size_bytes ? ` · ${compactBytes(item.size_bytes)}` : ""}
                   </small>
                 </label>
               ))}

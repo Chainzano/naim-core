@@ -149,6 +149,7 @@
 {"method":"POST","path":"/api/v1/model-library/download","operations":["models.download"]},
 {"method":"GET","path":"/api/v1/model-library/huggingface-auth","operations":["models.huggingface.status"]},
 {"method":"POST","path":"/api/v1/model-library/huggingface-auth","operations":["models.huggingface.save"]},
+{"method":"POST","path":"/api/v1/model-library/inspection","operations":["models.inspect"]},
 {"method":"DELETE","path":"/api/v1/model-library/jobs","operations":["models.jobs.delete"]},
 {"method":"GET","path":"/api/v1/model-library/jobs","operations":["models.jobs"]},
 {"method":"POST","path":"/api/v1/model-library/jobs/hide","operations":["models.jobs.hide"]},

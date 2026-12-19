@@ -48,8 +48,9 @@ snapshot changes. Index construction does not add canonical relations.
 
 Check `models.huggingface.status` before a gated Hugging Face download. If no
 account is connected, or the account has not accepted the model terms, ask the
-user to do that in NAIM Settings and on the Hugging Face site. Start the import
-with `models.download` and follow it with `models.jobs`.
+user to do that in NAIM Settings and on the Hugging Face site. Read the access
+terms and the files of a public repository with `models.inspect`. Start the
+import with `models.download` and follow it with `models.jobs`.
 
 Read the plane with `planes.get` before a change. Send only the changed fields
 of `desired_state_v2` to `planes.update` as a JSON merge patch. Hidden

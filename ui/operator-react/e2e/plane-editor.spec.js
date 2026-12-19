@@ -932,15 +932,10 @@ test("a library model opens the plane editor with the model selected", async ({ 
 test("Add model checks a repository and queues the selected quantization", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   let queued = null;
-  await page.route("https://huggingface.co/api/models/**", (route) => route.fulfill({
-    contentType: "application/json",
-    headers: { "Access-Control-Allow-Origin": "*" },
-    body: JSON.stringify({ gated: "manual", private: false, siblings: [
-      { rfilename: "README.md" },
-      { rfilename: "Fixture-8B-Q4_K_M.gguf", size: 4_900_000_000 },
-      { rfilename: "Fixture-8B-Q8_0.gguf", size: 8_500_000_000 },
-    ] }),
-  }));
+  // The browser does not ask Hugging Face: the controller does.
+  const hubRequests = [];
+  await page.route("https://huggingface.co/**", (route) => { hubRequests.push(route.request().url()); return route.abort(); });
+  const inspections = [];
   await mockApi(page, {
     modelLibrary: {
       items: [modelLibraryItem],
@@ -952,6 +947,20 @@ test("Add model checks a repository and queues the selected quantization", async
       jobs: [],
     },
     handle: (route, path, json) => {
+      if (path === "/api/v1/model-library/inspection" && route.request().method() === "POST") {
+        const body = route.request().postDataJSON();
+        inspections.push(body);
+        if (body.source_repo === "fixture/Offline") {
+          return route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ status: "huggingface_unavailable", message: "Hugging Face answered 503" }) });
+        }
+        const found = body.source_repo === "fixture/Fixture-8B-GGUF";
+        const variant = (quantization, size_bytes) => ({ name: `Fixture-8B-${quantization}.gguf`, quantization, files: [`Fixture-8B-${quantization}.gguf`], size_bytes });
+        return json({
+          status: "ok", ...body, found, gated: found ? "manual" : false, private: false, sha: "",
+          files: found ? [{ path: "README.md", size_bytes: 10 }, { path: "Fixture-8B-Q4_K_M.gguf", size_bytes: 4_900_000_000 }, { path: "Fixture-8B-Q8_0.gguf", size_bytes: 8_500_000_000 }] : [],
+          variants: found ? [variant("Q4_K_M", 4_900_000_000), variant("Q8_0", 8_500_000_000)] : [],
+        });
+      }
       if (path === "/api/v1/model-library/download" && route.request().method() === "POST") {
         queued = route.request().postDataJSON();
         return json({ job: { id: "job-1" } });
@@ -961,7 +970,17 @@ test("Add model checks a repository and queues the selected quantization", async
   });
   await page.goto("/models");
   await page.getByRole("link", { name: "Add model", exact: true }).click();
-  await page.getByRole("textbox", { name: "Hugging Face repository" }).fill("https://huggingface.co/fixture/Fixture-8B-GGUF");
+  const repository = page.getByRole("textbox", { name: "Hugging Face repository" });
+  const queue = page.getByRole("button", { name: "Queue download", exact: true });
+  await repository.fill("fixture/Offline");
+  await expect(page.getByText("Could not check the repository: Hugging Face answered 503. You can still queue the download.")).toBeVisible();
+  await expect(queue).toBeEnabled();
+  await capturePrism(page, "add-model-unavailable");
+  await repository.fill("fixture/None");
+  await expect(page.getByRole("alert").filter({ hasText: "no public model with this name" })).toBeVisible();
+  await expect(queue).toBeDisabled();
+  await capturePrism(page, "add-model-not-found");
+  await repository.fill("https://huggingface.co/fixture/Fixture-8B-GGUF");
   await expect(page.getByText(/Gated repository/)).toBeVisible();
   await capturePrism(page, "add-model");
   await page.getByRole("radio", { name: /Q4_K_M/ }).check();
@@ -982,6 +1001,8 @@ test("Add model checks a repository and queues the selected quantization", async
     format: "gguf",
     source_urls: ["https://huggingface.co/fixture/Fixture-8B-GGUF/resolve/main/Fixture-8B-Q4_K_M.gguf"],
   });
+  expect(inspections.at(-1)).toEqual({ source_repo: "fixture/Fixture-8B-GGUF", source_revision: "main" });
+  expect(hubRequests).toEqual([]);
 });
 
 test("a failed action asks in an app dialog and reports the error in the banner", async ({ page }) => {

@@ -515,6 +515,7 @@ void TestControllerRouteScopeMatrix() {
       {"POST", "/api/v1/planes/p/office-policy/allow", "planes:write"},
       {"PUT", "/api/v1/planes/p/office-workorder", "planes:write"},
       {"POST", "/api/v1/model-library/download", "model-library:write"},
+      {"POST", "/api/v1/model-library/inspection", "model-library:write"},
       {"POST", "/api/v1/training/jobs", "training:write"},
       {"POST", "/api/v1/skills-factory/skills", "skills:write"},
       {"POST", "/api/v1/hostd/hosts/n1/revoke", "hostd:write"},
