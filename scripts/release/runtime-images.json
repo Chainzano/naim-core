@@ -24,7 +24,6 @@
     "runtime/worker/Dockerfile.in": "worker-runtime"
   },
   "not_released": {
-    "naim/web-ui:dev": "The Web UI has its own release: scripts/ci/web-ui-release.sh.",
     "runtime/asr/Dockerfile": "No script, plane default or release step builds this recipe.",
     "runtime/connector-server/Dockerfile.in": "Connector image of scripts/build-connector-image.sh. It is not a plane runtime image.",
     "runtime/knowledge/Dockerfile.minimal": "No script, plane default or release step builds this recipe. The release builds runtime/knowledge/Dockerfile.",

@@ -94,8 +94,6 @@ GeneratedConfig GeneratedConfigLoader::Load(const fs::path& path) const {
         config.controller.db_path = fs::path(UnquoteTomlValue(raw_value));
       } else if (key == "artifacts_root") {
         config.controller.artifacts_root = fs::path(UnquoteTomlValue(raw_value));
-      } else if (key == "web_ui_enabled") {
-        config.controller.web_ui_enabled = ParseTomlBool(raw_value);
       } else if (key == "local_hostd_enabled") {
         config.controller.local_hostd_enabled = ParseTomlBool(raw_value);
       } else if (key == "connector_enabled") {

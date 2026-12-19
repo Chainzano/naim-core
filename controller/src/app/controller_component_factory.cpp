@@ -34,11 +34,6 @@ std::unique_ptr<ISchedulerService> ControllerComponentFactory::CreateSchedulerSe
   return component_factory_support::CreateSchedulerService(db_path, artifacts_root);
 }
 
-std::unique_ptr<IWebUiService> ControllerComponentFactory::CreateWebUiService(
-    const std::string& db_path) const {
-  return component_factory_support::CreateWebUiService(db_path);
-}
-
 InteractionHttpService ControllerComponentFactory::CreateInteractionHttpService() const {
   return component_factory_support::CreateInteractionHttpService();
 }

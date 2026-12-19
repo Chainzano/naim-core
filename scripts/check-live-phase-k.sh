@@ -148,7 +148,7 @@ PY
 local_auth_token="phase-k-local-session"
 naim_live_seed_admin_session "${local_db_path}" "${local_auth_token}"
 local_auth_header=(-H "X-Naim-Session-Token: ${local_auth_token}")
-"${build_dir}/naim-node" run controller --db "${local_db_path}" --artifacts-root "${local_artifacts_root}" --listen-host 127.0.0.1 --listen-port "${local_http_port}" --with-hostd --node node-a --runtime-root "${local_runtime_root}" --state-root "${local_hostd_state_root}" --compose-mode skip --poll-interval-sec 1 --skills-factory-listen-port "${local_skills_port}" --skip-systemctl >/tmp/naim-phase-k-local.log 2>&1 &
+"${build_dir}/naim-node" run controller --db "${local_db_path}" --artifacts-root "${local_artifacts_root}" --listen-host 127.0.0.1 --listen-port "${local_http_port}" --with-hostd --node node-a --runtime-root "${local_runtime_root}" --state-root "${local_hostd_state_root}" --poll-interval-sec 1 --skills-factory-listen-port "${local_skills_port}" --skip-systemctl >/tmp/naim-phase-k-local.log 2>&1 &
 local_controller_pid="$!"
 wait_for_http "http://127.0.0.1:${local_http_port}/health"
 sqlite3 "${local_db_path}" "UPDATE registered_hosts SET derived_role='worker', role_reason='phase-k live fixture', capabilities_json='{"capacity_summary":{"gpu_count":1,"storage_root":"/tmp/naim","storage_total_bytes":200000000000,"storage_free_bytes":150000000000,"total_memory_bytes":137438953472}}' WHERE node_name='node-a';"

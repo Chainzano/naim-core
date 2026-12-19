@@ -8,7 +8,6 @@ int ServeControllerHttp(
     const std::string &db_path, const std::string &artifacts_root,
     const std::string &listen_host, int listen_port,
     const std::optional<std::string> &internal_listen_host,
-    const std::optional<std::filesystem::path> &ui_root,
   CommunicationHttpService* communication_service,
     AuthSupportService &auth_support, AuthHttpService &auth_http_service,
     InteractionHttpService &interaction_http_service,

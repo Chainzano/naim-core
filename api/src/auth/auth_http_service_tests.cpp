@@ -533,7 +533,7 @@ void TestSubjectSyncIdentityAdmission() {
     return response;
   };
   naim::controller::ControllerHttpRouter router(
-      db_path.string(), temp.path.string(), std::nullopt, false,
+      db_path.string(), temp.path.string(), false,
       auth, interaction, health, {}, {}, std::move(deps));
   const auto identity = [&](const std::string& service) {
     return json{{"plane_name", plane}, {"service_account_id", service},
@@ -1137,7 +1137,7 @@ void TestOperatorRoutesRequireAccess() {
   };
   // No route handlers: a request that passes the access check ends in 404.
   naim::controller::ControllerHttpRouter router(
-      db_path.string(), temp.path.string(), std::nullopt, false, auth,
+      db_path.string(), temp.path.string(), false, auth,
       interaction, health, {}, {}, std::move(deps));
   const auto status = [&](const std::string &method, const std::string &path,
                           const std::string &credential) {
@@ -1301,7 +1301,7 @@ void TestSkillAuthoringJobRoutes() {
     return response;
   };
   naim::controller::ControllerHttpRouter router(db_path.string(), temp.path.string(),
-                                                std::nullopt, false, auth, interaction, health,
+                                                false, auth, interaction, health,
                                                 {}, {}, std::move(deps));
   const std::string base = "/api/v1/planes/" + plane + "/skill-authoring/jobs";
   const auto call = [&](const std::string &method, const std::string &path,
@@ -1398,7 +1398,7 @@ void TestSkillCallRoutes() {
     return response;
   };
   naim::controller::ControllerHttpRouter router(db_path.string(), temp.path.string(),
-                                                std::nullopt, false, auth, interaction, health,
+                                                false, auth, interaction, health,
                                                 {}, {}, std::move(deps));
   const auto call = [&](const std::string &method, const std::string &path, bool signed_in) {
     HttpRequest request;

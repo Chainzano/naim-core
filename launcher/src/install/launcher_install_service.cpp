@@ -124,8 +124,6 @@ void LauncherInstallService::InstallController(
   options.node_name = command_line.FindFlagValue("--node").value_or(options.node_name);
   options.with_hostd = command_line.HasFlag("--with-hostd");
   options.with_connector = command_line.HasFlag("--with-connector");
-
-  options.with_web_ui = command_line.HasFlag("--with-web-ui");
   const std::string storage_root =
       command_line.FindFlagValue("--storage-root").value_or(HostdInstallOptions{}.storage_root);
   const bool skip_systemctl = command_line.HasFlag("--skip-systemctl");
@@ -260,9 +258,6 @@ void LauncherInstallService::InstallController(
   std::cout << "controller_api_url=http://127.0.0.1:" << options.listen_port << "\n";
   std::cout << "controller_internal_url=http://" << options.internal_listen_host << ":"
             << options.listen_port << "\n";
-  if (options.with_web_ui) {
-    std::cout << "web_ui_url=http://127.0.0.1:18081\n";
-  }
   std::cout << "next_step="
             << (install_layout_resolver_.IsUserServiceLayout(options.layout)
                     ? "systemctl --user"
@@ -511,11 +506,9 @@ std::string LauncherInstallService::RenderConfigToml(
         << "\"\n";
     out << "artifacts_root = \"" << (controller->layout.state_root / "artifacts").string()
         << "\"\n";
-    out << "web_ui_enabled = " << (controller->with_web_ui ? "true" : "false") << "\n";
     out << "local_hostd_enabled = " << (controller->with_hostd ? "true" : "false") << "\n";
     out << "controller_private_key = \"" << controller_private_key.string() << "\"\n";
     out << "controller_public_key = \"" << controller_public_key.string() << "\"\n";
-    out << "web_ui_image = \"naim/web-ui:dev\"\n";
     out << "worker_image = \"naim/worker-runtime:dev\"\n";
     out << "infer_image = \"naim/infer-runtime:dev\"\n\n";
   }
@@ -575,16 +568,9 @@ std::string LauncherInstallService::RenderControllerUnit(
       << " --listen-host " << options.listen_host
       << " --listen-port " << options.listen_port
       << " --internal-listen-host " << options.internal_listen_host
-      << " --web-ui-root " << (options.layout.state_root / "web-ui").string()
       << " --runtime-root " << (options.layout.state_root / "runtime").string()
       << " --state-root " << (options.layout.state_root / "hostd-state").string()
-      << " --node " << options.node_name
-      << " --compose-mode " << options.compose_mode;
-  if (options.with_web_ui) {
-    out << " --with-web-ui";
-  }
-
-  out << "\n";
+      << " --node " << options.node_name << "\n";
   out << "Restart=always\n";
   out << "RestartSec=2\n";
   out << "Environment=NAIM_CONFIG=" << config_path.string() << "\n";

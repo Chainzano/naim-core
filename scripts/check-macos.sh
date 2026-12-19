@@ -35,7 +35,6 @@ launcher_output="$(
   NAIM_INSTALL_ROOT="${launcher_root}" \
     "${build_dir}/naim-node" install controller \
       --with-hostd \
-      --with-web-ui \
       --listen-port "${launcher_port}" \
       --skip-systemctl
 )"

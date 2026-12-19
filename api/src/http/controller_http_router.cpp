@@ -118,7 +118,6 @@ bool IsReadMethod(const HttpRequest &request) {
 
 ControllerHttpRouter::ControllerHttpRouter(
     std::string db_path, std::string default_artifacts_root,
-    std::optional<std::filesystem::path> ui_root,
     bool webgateway_routes_enabled, AuthSupportService &auth_support,
     InteractionHttpService &interaction_service,
     ControllerHealthService &health_service,
@@ -128,7 +127,6 @@ ControllerHttpRouter::ControllerHttpRouter(
     Deps deps)
     : db_path_(std::move(db_path)),
       default_artifacts_root_(std::move(default_artifacts_root)),
-      ui_root_(std::move(ui_root)),
       webgateway_routes_enabled_(webgateway_routes_enabled),
       auth_support_(auth_support),
       plane_interaction_service_(db_path_, auth_support_, interaction_service,
@@ -295,21 +293,6 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
     }
   }
   if (auto response = HandleEmailRequest(db_path_, auth_support_, routed)) return *response;
-  if (request.method == "GET" && ui_root_.has_value()) {
-    if (const auto static_path =
-            deps_.resolve_ui_request_path(*ui_root_, request.path);
-        static_path.has_value()) {
-      try {
-        return deps_.build_static_file_response(*static_path);
-      } catch (const std::exception &error) {
-        return deps_.build_json_response(500,
-                                         json{{"status", "internal_error"},
-                                              {"message", error.what()},
-                                              {"path", request.path}},
-                                         {});
-      }
-    }
-  }
   if (check != RouteAccess::Check::kNone) {
     if (check == RouteAccess::Check::kKnowledgeVault) {
       // The routes that control the service. The others read or change its data.

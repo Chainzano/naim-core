@@ -11,7 +11,7 @@ class RouteAccess final {
       "plane API requires a browser session or an access key with plane:access";
 
   enum class Check {
-    // Not below /api/v1/: the health check and the files of the Web UI.
+    // Not below /api/v1/: the health check.
     kNone,
     // A session of a controller user or an access key with the scope of the
     // path. Each route that is not in the list of Of(), also an unknown path.

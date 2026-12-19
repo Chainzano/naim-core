@@ -35,7 +35,6 @@ int ServeControllerHttp(
     const std::string &db_path, const std::string &artifacts_root,
     const std::string &listen_host, int listen_port,
     const std::optional<std::string> &internal_listen_host,
-    const std::optional<std::filesystem::path> &ui_root,
     CommunicationHttpService* communication_service,
     AuthSupportService &auth_support, AuthHttpService &auth_http_service,
     InteractionHttpService &interaction_http_service,
@@ -114,7 +113,6 @@ int ServeControllerHttp(
         interaction_http_service.RunSkillAuthoringJob(db_path, job, authoring);
       });
   skill_authoring_worker.Start();
-  ControllerUiService controller_ui_service;
   ControllerHealthService controller_health_service;
 
   std::vector<std::unique_ptr<IControllerHttpRouteHandler>> pre_auth_handlers;
@@ -149,7 +147,6 @@ int ServeControllerHttp(
   ControllerHttpRouter router(
       db_path,
       artifacts_root,
-      ui_root,
       webgateway_routes_enabled,
       auth_support,
       interaction_http_service,
@@ -161,12 +158,6 @@ int ServeControllerHttp(
               const json& payload,
               const std::map<std::string, std::string>& headers) {
             return naim::controller::HttpMessageSupport::BuildJsonResponse(status_code, payload, headers);
-          },
-          [&](const std::filesystem::path& root, const std::string& request_path) {
-            return controller_ui_service.ResolveRequestPath(root, request_path);
-          },
-          [&](const std::filesystem::path& file_path) {
-            return controller_ui_service.BuildStaticFileResponse(file_path);
           },
           [&](const std::string& action_db_path, int assignment_id) {
             return assignment_orchestration_service.ExecuteRetryHostAssignmentAction(
@@ -241,7 +232,6 @@ int ServeControllerHttp(
       artifacts_root,
       listen_host,
       listen_port,
-      ui_root,
       true,
       listener_policy.AdditionalListenHosts(listen_host, internal_listen_host),
       start_training_worker,
@@ -283,7 +273,6 @@ int ServeSkillsFactoryHttp(
       artifacts_root,
       listen_host,
       listen_port,
-      std::nullopt,
   });
 }
 

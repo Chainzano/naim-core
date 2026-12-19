@@ -23,7 +23,6 @@ struct GeneratedControllerConfig {
   std::optional<std::string> internal_listen_host;
   std::optional<fs::path> db_path;
   std::optional<fs::path> artifacts_root;
-  std::optional<bool> web_ui_enabled;
   std::optional<bool> local_hostd_enabled;
   std::optional<bool> connector_enabled;
 

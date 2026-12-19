@@ -613,9 +613,6 @@ int ControllerHttpServer::Serve(const Config& config) {
   }
   std::cout << "db=" << config.db_path << "\n";
   std::cout << "artifacts_root=" << config.artifacts_root << "\n";
-  if (config.ui_root.has_value()) {
-    std::cout << "ui_root=" << config.ui_root->string() << "\n";
-  }
   std::cout.flush();
   if (config.on_ready) config.on_ready();
 

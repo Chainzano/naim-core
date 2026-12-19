@@ -13,7 +13,6 @@ std::unique_ptr<IAssignmentOrchestrationService> CreateAssignmentOrchestrationSe
 std::unique_ptr<ISchedulerService> CreateSchedulerService(
     const std::string& db_path,
     const std::string& artifacts_root);
-std::unique_ptr<IWebUiService> CreateWebUiService(const std::string& db_path);
 
 InteractionHttpService CreateInteractionHttpService();
 AuthHttpService CreateAuthHttpService(AuthSupportService& auth_support);

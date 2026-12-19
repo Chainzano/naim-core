@@ -73,7 +73,7 @@ class PlaneVaultAccessSuite {
         artifacts_root_((root / "artifacts").string()),
         plane_(naim::controller::ControllerPlaneComponentFactory().CreatePlaneHttpService()),
         interaction_(InteractionHttpSupport(runtime_support_, policy_, interaction_runtime_)),
-        router_(db_path_, artifacts_root_, std::nullopt, false, auth_, interaction_, health_, {},
+        router_(db_path_, artifacts_root_, false, auth_, interaction_, health_, {},
                 Handlers(knowledge_, plane_), Deps()) {
     Seed();
   }

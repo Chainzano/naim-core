@@ -440,17 +440,6 @@ void HostdComposeRuntimeSupport::BuildNaimRuntimeImage(
     build_runtime("runtime/maglev-service/Dockerfile", image);
     return;
   }
-  if (image == "naim/web-ui:dev") {
-    const std::string command =
-        docker + " build -f " +
-        command_support_.ShellQuote((repo_root / "runtime" / "web-ui" / "Dockerfile").string()) +
-        " -t " + command_support_.ShellQuote(image) + " " + repo_root_quoted;
-    if (!command_support_.RunCommandOk(command)) {
-      throw std::runtime_error("failed to auto-build " + image);
-    }
-    return;
-  }
-
   throw std::runtime_error("unsupported auto-build image '" + image + "'");
 }
 
