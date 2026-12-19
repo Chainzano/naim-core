@@ -8,7 +8,7 @@
 #include "naim/install/config/generated_config_loader.h"
 #include "naim/install/config/install_layout.h"
 #include "naim/install/config/launcher_options.h"
-#include "naim/install/config/node_program.h"
+#include "naim/install/config/installed_program.h"
 #include "naim/install/platform/process_runner.h"
 
 namespace naim::launcher {
@@ -18,7 +18,7 @@ class LauncherInstallService {
   LauncherInstallService(
       const InstallLayoutResolver& install_layout_resolver,
       const ProcessRunner& process_runner,
-      NodeProgram program = NodeProgram::kNaimNode);
+      InstalledProgram program = InstalledProgram::kNaimNode);
 
   InstallLayout ParseLayout(const LauncherCommandLine& command_line) const;
   void InstallController(const std::filesystem::path& self_path, const LauncherCommandLine& command_line) const;
@@ -86,7 +86,7 @@ class LauncherInstallService {
       const std::filesystem::path& config_path) const;
 
   const ProcessRunner& process_runner_;
-  NodeProgram program_;
+  InstalledProgram program_;
 };
 
 }  // namespace naim::launcher

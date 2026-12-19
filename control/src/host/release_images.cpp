@@ -1,5 +1,6 @@
 #include "naim/control/host/release_images.h"
 
+#include <algorithm>
 #include <stdexcept>
 
 #include "naim/core/node_program.h"
@@ -45,7 +46,7 @@ ReleaseImages::ReleaseImages(const nlohmann::json& manifest) {
 }
 
 bool ReleaseImages::UpdatesNodes() const {
-  return ForNode(NodeProgram::kNaimCli, gpu_backend_) || ForNode(NodeProgram::kHostd, gpu_backend_);
+  return std::ranges::any_of(images_, [](const auto& item) { return item.first != kKnowledgeRuntime; });
 }
 
 std::optional<std::string> ReleaseImages::KnowledgeRuntime() const {

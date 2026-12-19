@@ -15,6 +15,7 @@
 #include "naim/api/host/hostd_http_support.h"
 #include "naim/control/host/hostd_session_store.h"
 #include "naim/control/infra/controller_time_support.h"
+#include "naim/control/knowledge/knowledge_vault_service_repository.h"
 #include "naim/control/training/training_budget.h"
 #include "naim/control/training/training_uploads.h"
 #include "naim/runtime/runtime_status.h"
@@ -1352,6 +1353,66 @@ void TestModelDeletionJob() {
          "the node got the deletion of a model that a plane uses");
 }
 
+// Only the end of the current assignment gives the status of a vault.
+void TestVaultApplyResult() {
+  const auto db = MakeTempDbPath("vault-apply-result");
+  const auto keys = naim::GenerateSigningKeypair();
+  naim::ControllerStore store(db);
+  store.Initialize();
+  naim::RegisteredHostRecord host;
+  host.node_name = "store01";
+  host.registration_state = "registered";
+  host.onboarding_state = "completed";
+  host.public_key_base64 = keys.public_key_base64;
+  store.UpsertRegisteredHost(host);
+  const naim::controller::KnowledgeVaultServiceRepository repository;
+  naim::controller::KnowledgeVaultServiceRecord vault;
+  vault.service_id = "kv_default";
+  vault.node_name = host.node_name;
+  vault.status = "starting";
+  repository.UpsertService(db, vault);
+  HostdHttpService service{HostdHttpSupport(TestEventSink())};
+  const auto token = OpenSession(service, db, host.node_name, keys.private_key_base64, "vault");
+  std::uint64_t sequence = 0;
+  const auto claim = [&] {
+    const auto claimed = store.ClaimNextHostAssignment(host.node_name);
+    Expect(claimed.has_value(), "the node did not get the work for the vault");
+    return claimed->id;
+  };
+  const auto queue = [&] {
+    naim::HostAssignment assignment;
+    assignment.node_name = host.node_name;
+    assignment.assignment_type = "knowledge-vault-apply";
+    assignment.plane_name = "knowledge-vault:kv_default";
+    assignment.max_attempts = 3;
+    assignment.desired_state_json = json{{"service_id", "kv_default"}}.dump();
+    store.EnqueueHostAssignments({assignment}, "superseded");
+  };
+  const auto status_after = [&](int id, const std::string& action, const json& body) {
+    const auto message = "assignments/" + std::to_string(id) + "/" + action;
+    DecryptResponse(Send(service, db,
+                         EncryptedHostRequest("/api/v1/hostd/" + message, host.node_name, token,
+                                              message, ++sequence, body)),
+                    host.node_name, token, message);
+    return repository.LoadService(db, "kv_default")->status;
+  };
+
+  queue();
+  const auto first = claim();
+  Expect(status_after(first, "failed", {{"status_message", "busy"}, {"retry", true}}) == "starting",
+         "a new try must keep the status");
+  Expect(claim() == first, "the node must try the same work again");
+  queue();
+  Expect(status_after(first, "applied", json::object()) == "starting",
+         "a replaced assignment must not give the status");
+  const auto second = claim();
+  Expect(status_after(second, "failed", {{"status_message", "no image"}, {"retry", false}}) ==
+             "unavailable",
+         "the failure must be visible");
+  queue();
+  Expect(status_after(claim(), "applied", json::object()) == "ready", "the vault must be ready");
+}
+
 }  // namespace
 
 int hostd_http_service_tests() {
@@ -1364,6 +1425,7 @@ int hostd_http_service_tests() {
   TestEmptyFileUploadTicket();
   TestModelDownloadStopIsKept();
   TestModelDeletionJob();
+  TestVaultApplyResult();
   TestExpiredTicketsAreRemoved();
   TestStorageRelativeTransferTicket();
   TestImageTransferTicket();

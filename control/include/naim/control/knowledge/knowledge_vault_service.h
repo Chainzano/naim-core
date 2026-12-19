@@ -46,7 +46,9 @@ class KnowledgeVaultService final {
       const naim::DesiredState& desired_state,
       const std::string& source_label) const;
   // Stores the final status of a vault when a node ends the assignment
-  // "knowledge-vault-apply". A vault of a stopped plane gets no other check.
+  // "knowledge-vault-apply". A vault of a stopped plane gets no other check. An
+  // assignment whose node never answers does not come here: its vault keeps the
+  // status "starting".
   // Other assignments change nothing.
   void RecordApplyResult(const std::string& db_path, const naim::HostAssignment& assignment,
                          naim::HostAssignmentStatus result, const std::string& message) const;

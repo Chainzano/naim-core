@@ -46,6 +46,8 @@ void SeedHost(
   host.registration_state = "registered";
   host.onboarding_state = "completed";
   host.session_state = "connected";
+  host.session_expires_at = naim::controller::ControllerTimeSupport::SqlTimestampAfterSeconds(600);
+  host.last_heartbeat_at = naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
   host.transport_mode = "out";
   host.execution_mode = "mixed";
   host.capabilities_json = json{{"storage_root", storage_root}}.dump();
@@ -501,11 +503,10 @@ void TestStartManagedReleaseRollout() {
   store.Initialize();
   SeedHost(store, "connected-a", "/srv/connected-a");
   SeedHost(store, "connected-b", "/srv/connected-b");
-  naim::RegisteredHostRecord disconnected;
-  disconnected.node_name = "disconnected-c";
-  disconnected.registration_state = "registered";
-  disconnected.onboarding_state = "completed";
-  disconnected.session_state = "disconnected";
+  // A node that went away keeps the session state "connected".
+  SeedHost(store, "disconnected-c", "/srv/disconnected-c");
+  auto disconnected = *store.LoadRegisteredHost("disconnected-c");
+  disconnected.last_heartbeat_at = naim::controller::ControllerTimeSupport::SqlTimestampAfterSeconds(-600);
   store.UpsertRegisteredHost(disconnected);
   naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(
       db_path,
@@ -770,6 +771,9 @@ void TestManagedReleaseRolloutPerProgram() {
     Expect(payload.at("hostd_image") == "hostd:2" && payload.at("cli_image") == "naim-cli:2",
            "wrong images for the node " + name);
   }
+  answer = start({{"naim-cli-vulkan", "naim-cli-vulkan:1"}});
+  Expect(answer.at("targeted_nodes").empty() && answer.at("skipped_nodes").size() == 2,
+         "a release for another GPU backend must name the nodes without an image: " + answer.dump());
   answer = start({{"knowledge-runtime", "knowledge:1"}});
   Expect(answer.at("targeted_nodes").empty() && answer.at("skipped_nodes").empty(),
          "a release of the Knowledge Vault does not concern the programs of the nodes");
@@ -783,7 +787,7 @@ void TestManagedReleaseRolloutOfKnowledgeVaults() {
   SeedHost(store, "on", "/srv/on");
   SeedHost(store, "off", "/srv/off");
   auto off = *store.LoadRegisteredHost("off");
-  off.session_state = "disconnected";
+  off.session_expires_at = naim::controller::ControllerTimeSupport::SqlTimestampAfterSeconds(-600);
   store.UpsertRegisteredHost(off);
   const naim::controller::KnowledgeVaultServiceRepository repository;
   for (const auto& [id, node] : {std::pair<std::string, std::string>{"kv_a", "on"},

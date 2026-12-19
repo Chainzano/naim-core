@@ -9,6 +9,7 @@
 
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/control/knowledge/knowledge_vault_service_repository.h"
+#include "naim/control/model/model_library_node_placement.h"
 #include "naim/core/node_program.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/state/sqlite_store.h"
@@ -81,7 +82,9 @@ std::string ManagedReleaseRollout::Absence(const std::optional<RegisteredHostRec
   if (!host || host->registration_state != "registered") {
     return "node_not_registered";
   }
-  return host->session_state == "connected" ? "" : "node_not_connected";
+  // The session state of a node that went away stays "connected".
+  const auto summary = ModelLibraryNodePlacement::BuildSummary(*host);
+  return ModelLibraryNodePlacement::HasFreshSession(summary) ? "" : "node_not_connected";
 }
 
 void ManagedReleaseRollout::AddAssignment(Plan& plan, const std::string& node_name,

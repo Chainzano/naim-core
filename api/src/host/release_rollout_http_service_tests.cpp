@@ -7,6 +7,7 @@
 
 #include "administrator_route_fixture.h"
 #include "naim/api/host/release_rollout_http_service.h"
+#include "naim/control/infra/controller_time_support.h"
 #include "naim/control/knowledge/knowledge_vault_service_repository.h"
 #include "naim/state/sqlite_store.h"
 
@@ -33,6 +34,8 @@ void ConnectNode(naim::ControllerStore& store) {
   host.registration_state = "registered";
   host.onboarding_state = "completed";
   host.session_state = "connected";
+  host.session_expires_at = naim::controller::ControllerTimeSupport::SqlTimestampAfterSeconds(600);
+  host.last_heartbeat_at = naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
   store.UpsertRegisteredHost(host);
 }
 
