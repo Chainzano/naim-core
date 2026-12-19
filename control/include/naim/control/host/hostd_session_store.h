@@ -26,9 +26,11 @@ public:
   void UpdateHeartbeat(const HostdSession &session, const std::string &state,
                        const std::string &message, const std::string &now,
                        const std::string &expires_at);
+  // Without `storage_role` the choice of the operator stays.
   void UpdateInventory(const HostdSession &session, const std::string &role,
                        const std::string &reason, const std::string &now,
-                       const std::string &capabilities);
+                       const std::string &capabilities,
+                       std::optional<bool> storage_role);
   void ConsumeRequest(const HostdSession &session, std::int64_t sequence,
                       const std::string &now, const std::string &expires_at);
   std::int64_t NextResponse(const HostdSession &session,

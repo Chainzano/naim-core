@@ -101,7 +101,7 @@ bool NodeAgent::Report() const {
     services_.observations().ReportLocalObservedState(
         node_.db_path, node_.controller_url, node_.host_private_key, node_.controller_fingerprint,
         node_.onboarding_key, node_.onboarding_key_file, node_.node_name, node_.storage_root,
-        node_.state_root);
+        node_.state_root, node_.roles);
   });
 }
 

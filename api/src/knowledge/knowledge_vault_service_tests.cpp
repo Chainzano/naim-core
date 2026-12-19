@@ -150,7 +150,7 @@ void SeedWorkerHost(
   host.session_state = "connected";
   host.transport_mode = "out";
   host.execution_mode = "mixed";
-  host.derived_role = "worker";
+  host.derived_role = "compute";
   host.storage_role_enabled = false;
   host.session_expires_at =
       naim::controller::ControllerTimeSupport::SqlTimestampAfterSeconds(600);

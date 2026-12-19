@@ -47,7 +47,7 @@ try:
           last_heartbeat_at,
           capabilities_json,
           status_message
-        ) VALUES (?, 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=', 'out', 'mixed', 'registered', 'worker',
+        ) VALUES (?, 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=', 'out', 'mixed', 'registered', 'compute',
                   'live v2 connected hostd', 'connected', datetime('now', '+1 day'),
                   datetime('now'), datetime('now'), ?, 'registered by live v2 fixture')
         ON CONFLICT(node_name) DO UPDATE SET

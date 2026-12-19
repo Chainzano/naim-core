@@ -77,7 +77,7 @@ int desired_state_policy_service_tests() {
   {
     naim::ControllerStore store(db_path.string());
     store.Initialize();
-    RegisterHost(store, "gpu-node", "worker");
+    RegisterHost(store, "gpu-node", "compute");
     RegisterHost(store, "storage-node", "storage");
 
     Expect(AdmissionError(store, PlaneWithServices(

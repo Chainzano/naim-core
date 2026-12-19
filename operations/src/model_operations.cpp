@@ -138,7 +138,7 @@ std::vector<Operation> ModelOperations::List() {
                    .required = false},
                   {.name = "target_node_name",
                    .type = "string",
-                   .help = "Worker node for the job.",
+                   .help = "Compute node for the job.",
                    .required = false}},
        .scopes = {"model-library:write"}},
       {.name = "models.update",

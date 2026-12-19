@@ -2,6 +2,7 @@
 
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace naim::hostd {
 
@@ -9,6 +10,8 @@ struct NaimNodeConfig {
   std::string db_path = "var/controller.sqlite";
   std::string artifacts_root = "var/artifacts";
   std::string node_name;
+  // The roles that the node asks for: compute, storage.
+  std::vector<std::string> roles;
   std::string controller_url;
   std::string storage_root = "/var/lib/naim";
   std::optional<std::string> runtime_root;

@@ -17,6 +17,12 @@ if [[ -z "${build_jobs}" ]]; then
   fi
 fi
 
+# NAIM_BUILD_TARGET selects one CMake target. Default: all targets.
+build_args=(--build "${BUILD_DIR}")
+if [[ -n "${NAIM_BUILD_TARGET:-}" ]]; then
+  build_args+=(--target "${NAIM_BUILD_TARGET}")
+fi
+
 "${script_dir}/configure-build.sh" "${TARGET_OS}" "${TARGET_ARCH}" "${BUILD_TYPE}"
 if [[ -n "${build_jobs}" ]]; then
   if [[ ! "${build_jobs}" =~ ^[1-9][0-9]*$ ]]; then
@@ -24,8 +30,8 @@ if [[ -n "${build_jobs}" ]]; then
     exit 1
   fi
   echo "[build] cmake build jobs=${build_jobs}" >&2
-  "${cmake_exe}" --build "${BUILD_DIR}" --parallel "${build_jobs}"
+  "${cmake_exe}" "${build_args[@]}" --parallel "${build_jobs}"
 else
   echo "[build] cmake build jobs=generator-default" >&2
-  "${cmake_exe}" --build "${BUILD_DIR}"
+  "${cmake_exe}" "${build_args[@]}"
 fi

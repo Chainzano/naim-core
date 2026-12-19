@@ -209,10 +209,12 @@ void HostdSessionStore::UpdateInventory(const HostdSession &session,
                                         const std::string &role,
                                         const std::string &reason,
                                         const std::string &now,
-                                        const std::string &capabilities) {
+                                        const std::string &capabilities,
+                                        std::optional<bool> storage_role) {
   Statement update(db_.get(),
                    "UPDATE registered_hosts SET derived_role=?3,role_reason=?4,"
-                   "last_inventory_scan_at=?5,capabilities_json=?6,updated_at="
+                   "last_inventory_scan_at=?5,capabilities_json=?6,"
+                   "storage_role_enabled=COALESCE(?7,storage_role_enabled),updated_at="
                    "CURRENT_TIMESTAMP "
                    "WHERE node_name=?1 AND session_token=?2 AND "
                    "registration_state='registered'");
@@ -222,6 +224,7 @@ void HostdSessionStore::UpdateInventory(const HostdSession &session,
   update.BindText(4, reason);
   update.BindText(5, now);
   update.BindText(6, capabilities);
+  update.BindOptionalInt(7, storage_role);
   update.StepDone();
   if (sqlite3_changes(db_.get()) != 1)
     throw std::runtime_error("invalid or missing host session");

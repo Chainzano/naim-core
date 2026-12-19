@@ -110,7 +110,7 @@ class ControllerFixture:
             store.execute(
                 "INSERT INTO registered_hosts(node_name,public_key_base64,onboarding_state,"
                 "derived_role,session_state,session_token,session_expires_at,capabilities_json)"
-                " VALUES(?,?,'completed','worker','disconnected','epoch-1',?,'{}')",
+                " VALUES(?,?,'completed','compute','disconnected','epoch-1',?,'{}')",
                 (NODE, NODE_PUBLIC_KEY, NEVER))
 
     def _seed_node_session(self):

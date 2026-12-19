@@ -123,7 +123,7 @@ with open(request_path, 'w', encoding='utf-8') as output:
     json.dump({'desired_state_v2': state, 'artifacts_root': artifacts_root}, output)
 PY
 curl -fsS "${auth_header[@]}" -X POST -H 'Content-Type: application/json' --data-binary "@${request_body_path}" "http://127.0.0.1:18081/api/v1/planes" | grep -F '"action":"upsert-plane-state"' >/dev/null
-sqlite3 "${db_path}" "UPDATE registered_hosts SET derived_role='worker', role_reason='phase-l live fixture' WHERE node_name='node-a';"
+sqlite3 "${db_path}" "UPDATE registered_hosts SET derived_role='compute', role_reason='phase-l live fixture' WHERE node_name='node-a';"
 curl -fsS "${auth_header[@]}" -X POST "http://127.0.0.1:18081/api/v1/planes/alpha/start" | grep -F '"action":"start-plane"' >/dev/null
 
 wait_for_match 80 '"name":"alpha"' curl -fsS "${auth_header[@]}" "http://127.0.0.1:18081/api/v1/planes"

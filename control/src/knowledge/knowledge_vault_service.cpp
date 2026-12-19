@@ -595,7 +595,7 @@ ServiceResult KnowledgeVaultService::ApplyService(
       {"storage_root", storage_root},
       {"placement_role", selected_summary.derived_role},
       {"storage_fallback",
-       selected_summary.derived_role == "worker" &&
+       selected_summary.derived_role == "compute" &&
            !selected_summary.storage_role_enabled},
   }.dump();
   repository.UpsertService(db_path, record);
@@ -651,7 +651,7 @@ ServiceResult KnowledgeVaultService::ApplyService(
           {"image", record.image},
           {"placement_role", selected_summary.derived_role},
           {"storage_fallback",
-           selected_summary.derived_role == "worker" &&
+           selected_summary.derived_role == "compute" &&
                !selected_summary.storage_role_enabled},
           {"placement_generation", record.placement_generation},
       }};

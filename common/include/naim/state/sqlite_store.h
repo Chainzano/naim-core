@@ -73,6 +73,9 @@ struct HostObservation {
   std::string network_telemetry_json;
   std::string cpu_telemetry_json;
   std::string heartbeat_at;
+  // The roles that the node asks for. Only a report of the node agent has them,
+  // not the database.
+  std::optional<std::vector<std::string>> roles;
 };
 
 struct NodeAvailabilityOverride {
@@ -1167,6 +1170,9 @@ public:
   // Changes stored plane records with removed placement fields to the current
   // format (see stored_placement_upgrade.h). Returns the changed count.
   int UpgradeStoredPlacement();
+  // Gives the role "worker" of an older version its name "compute". Returns the
+  // number of changed nodes.
+  int UpgradeStoredNodeRoles();
   std::optional<std::string>
   LoadControllerSetting(const std::string &setting_key) const;
   void UpsertControllerSetting(const std::string &setting_key,

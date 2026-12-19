@@ -92,7 +92,8 @@ class HostdObservationService {
       const std::optional<std::string>& onboarding_key_file,
       const std::string& node_name,
       const std::string& storage_root,
-      const std::string& state_root) const;
+      const std::string& state_root,
+      const std::optional<std::vector<std::string>>& roles = std::nullopt) const;
   void ReportLocalTelemetry(
       const std::optional<std::string>& db_path,
       const std::optional<std::string>& controller_url,

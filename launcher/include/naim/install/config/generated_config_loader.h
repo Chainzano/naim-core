@@ -32,6 +32,7 @@ struct GeneratedControllerConfig {
 
 struct GeneratedHostdConfig {
   std::optional<std::string> node_name;
+  std::string roles;
   std::optional<std::string> controller_url;
   std::optional<std::string> onboarding_key;
   std::optional<fs::path> onboarding_key_file;

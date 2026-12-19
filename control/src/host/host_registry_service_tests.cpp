@@ -180,36 +180,36 @@ void TestDerivesStorageRole() {
       "storage reason should not include a RAM threshold");
 }
 
-void TestDerivesWorkerRole() {
+void TestDerivesComputeRole() {
   constexpr std::uint64_t kGiB = 1024ULL * 1024ULL * 1024ULL;
   const json item = LoadSingleHostPayload(
-      "worker-node",
+      "compute-node",
       2,
       32ULL * kGiB,
       500ULL * kGiB);
-  Expect(item.at("derived_role").get<std::string>() == "worker", "expected worker role");
-  Expect(item.at("role_eligible").get<bool>(), "worker role should be eligible");
+  Expect(item.at("derived_role").get<std::string>() == "compute", "expected compute role");
+  Expect(item.at("role_eligible").get<bool>(), "the compute role should be eligible");
   Expect(
       item.at("role_reason").get<std::string>() ==
           "eligible: gpu >= 1, ram >= 32 GB, disk > 100 GB",
-      "worker role should use 32 GB RAM threshold");
+      "the compute role should use 32 GB RAM threshold");
   Expect(
       item.at("storage_role_eligible").get<bool>(),
-      "worker with storage capacity should also be storage-role eligible");
+      "a compute node with storage capacity should also be storage-role eligible");
 }
 
-void TestDerivesWorkerRoleWhenGpuMemoryMetricsUnavailable() {
+void TestDerivesComputeRoleWhenGpuMemoryMetricsUnavailable() {
   constexpr std::uint64_t kGiB = 1024ULL * 1024ULL * 1024ULL;
   const json item = LoadSingleHostPayload(
-      "worker-node-unified-gpu",
+      "compute-node-unified-gpu",
       1,
       128ULL * kGiB,
       500ULL * kGiB,
       0);
   Expect(
-      item.at("derived_role").get<std::string>() == "worker",
-      "backend-visible GPU should make the host worker-eligible even when VRAM counters are unavailable");
-  Expect(item.at("role_eligible").get<bool>(), "worker role should be eligible");
+      item.at("derived_role").get<std::string>() == "compute",
+      "backend-visible GPU should make the host eligible for compute even when VRAM counters are unavailable");
+  Expect(item.at("role_eligible").get<bool>(), "the compute role should be eligible");
   Expect(
       item.at("capacity_summary").at("gpu_count").get<int>() == 1,
       "capacity summary should count GPUs with unavailable memory counters");
@@ -226,7 +226,7 @@ void TestDerivesIneligibleRole() {
   Expect(
       item.at("role_reason").get<std::string>() ==
           "gpu present but ram < 32 GB",
-      "expected ineligible reason for low worker RAM");
+      "expected ineligible reason for low RAM");
   Expect(!item.at("role_eligible").get<bool>(), "ineligible role should not be eligible");
   Expect(
       !item.at("storage_role_eligible").get<bool>(),
@@ -312,7 +312,7 @@ void TestResetOnboardingIssuesNewKeyAndClearsIdentity() {
   host.session_host_sequence = 7;
   host.session_controller_sequence = 9;
   host.capabilities_json = json{{"storage_root", "/srv/reset-node"}}.dump();
-  host.derived_role = "worker";
+  host.derived_role = "compute";
   host.role_reason = "old role";
   host.storage_role_enabled = true;
   host.last_inventory_scan_at = "2026-04-09 11:30:00";
@@ -724,8 +724,8 @@ int host_registry_service_tests() {
   TestCurrentStorageRootOverridesRegistration();
   TestPayloadShowsLinkAddress();
   TestDerivesStorageRole();
-  TestDerivesWorkerRole();
-  TestDerivesWorkerRoleWhenGpuMemoryMetricsUnavailable();
+  TestDerivesComputeRole();
+  TestDerivesComputeRoleWhenGpuMemoryMetricsUnavailable();
   TestDerivesIneligibleRole();
   TestHostRegistryPrunesExpiredLanPeers();
   TestSetHostStorageRole();

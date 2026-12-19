@@ -98,7 +98,7 @@ int ModelLibraryNodePlacement::StoragePreference(
   if (summary.storage_role_enabled) {
     return 1;
   }
-  if (summary.derived_role == "worker") {
+  if (summary.derived_role == "compute") {
     return 2;
   }
   return 3;
@@ -146,9 +146,9 @@ bool ModelLibraryNodePlacement::AllowsModelPlacementRole(
     bool storage_role_enabled,
     bool quantization_required) {
   if (quantization_required) {
-    return derived_role == "worker";
+    return derived_role == "compute";
   }
-  return storage_role_enabled || derived_role == "worker" || derived_role == "storage";
+  return storage_role_enabled || derived_role == "compute" || derived_role == "storage";
 }
 
 bool ModelLibraryNodePlacement::PathBelongsToRoot(

@@ -118,7 +118,8 @@ void HostdObservationService::ReportLocalObservedState(
     const std::optional<std::string>& onboarding_key_file,
     const std::string& node_name,
     const std::string& storage_root,
-    const std::string& state_root) const {
+    const std::string& state_root,
+    const std::optional<std::vector<std::string>>& roles) const {
   auto backend = backend_factory_.CreateBackend(
       db_path,
       controller_url,
@@ -139,8 +140,9 @@ void HostdObservationService::ReportLocalObservedState(
     std::cerr << "[hostd] " << problem << "\n";
     status_message += "; " + problem;
   }
-  const auto observation = support_.BuildObservedStateSnapshot(
+  auto observation = support_.BuildObservedStateSnapshot(
       node_name, storage_root, state_root, naim::HostObservationStatus::Idle, status_message);
+  observation.roles = roles;
   // Without an answer of a command the state is not complete.
   CommandTimeLimit::Check();
   ReportObservedState(*backend, observation, "hostd report-observed-state");

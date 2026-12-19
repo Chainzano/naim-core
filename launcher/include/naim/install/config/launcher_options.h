@@ -40,6 +40,8 @@ struct HostdInstallOptions {
   int managed_disk_trim_interval_sec = 3600;
   std::string controller_internal_host;
   fs::path onboarding_key_file;
+  // The roles that the node asks for, for example "compute,storage".
+  std::string roles;
 };
 
 struct ConnectorInstallOptions {

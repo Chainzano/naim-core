@@ -58,6 +58,7 @@ int ServeControllerHttp(
   {
     naim::ControllerStore store(db_path);
     store.Initialize();
+    store.UpgradeStoredNodeRoles();
     const int upgraded = store.UpgradeStoredPlacement();
     if (upgraded > 0)
       std::cout << "Stored placement upgrade: " << upgraded << " plane records\n";

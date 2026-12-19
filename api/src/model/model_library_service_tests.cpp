@@ -399,7 +399,7 @@ int model_library_service_tests() {
     UpsertHost(
         store,
         "worker-node-a",
-        "worker",
+        "compute",
         dst_root,
         500ULL * 1024ULL * 1024ULL * 1024ULL);
     UpsertHost(
@@ -479,7 +479,7 @@ int model_library_service_tests() {
     for (const auto& node : payload.at("nodes")) {
       if (node.at("node_name").get<std::string>() == "worker-node-a") {
         found_worker_node =
-            node.at("derived_role").get<std::string>() == "worker" &&
+            node.at("derived_role").get<std::string>() == "compute" &&
             node.at("storage_root").get<std::string>() == dst_root.string();
       }
       if (node.at("node_name").get<std::string>() == "storage-node-a") {
@@ -894,7 +894,7 @@ int model_library_service_tests() {
     UpsertHost(
         single_store,
         "local-hostd",
-        "worker",
+        "compute",
         single_storage_root,
         500ULL * 1024ULL * 1024ULL * 1024ULL);
     const auto implicit_single_node_response = CallHttp(service,

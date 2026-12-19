@@ -1434,7 +1434,7 @@ ServiceResult ModelLibraryService::EnqueueDownload(
       return ServiceResult{
           ServiceOutcome::Conflict,
           json{{"status", "conflict"},
-               {"message", "target_node_name must have storage role enabled or derived_role storage/worker"}}};
+               {"message", "target_node_name must have storage role enabled or derived_role storage/compute"}}};
     }
     if (summary.storage_root.empty() || !IsUsableAbsoluteHostPath(summary.storage_root)) {
       return ServiceResult{
@@ -1792,7 +1792,7 @@ ServiceResult ModelLibraryService::EnqueueQuantization(
       return ServiceResult{
           ServiceOutcome::Conflict,
           json{{"status", "conflict"},
-               {"message", "quantization requires source_path to live on a worker node"}}};
+               {"message", "quantization requires source_path to live on a compute node"}}};
     }
   }
 

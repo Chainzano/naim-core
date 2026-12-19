@@ -1,6 +1,8 @@
 #include "naim/api/host/hostd_http_service.h"
 #include "naim/api/http/route_actions.h"
 #include "naim/control/host/hostd_session_store.h"
+#include "naim/control/host/node_inventory.h"
+#include "naim/control/host/node_role.h"
 #include "naim/http/http_message_support.h"
 #include "naim/runtime/training_publication_control.h"
 #include "naim/security/host_session_protocol.h"
@@ -154,15 +156,6 @@ bool IsSafeRelativePath(const std::string& value) {
   return !text.empty() && text != "." && text.front() != '/' &&
          text != ".." && text.rfind("../", 0) != 0;
 }
-
-struct HostInventorySummary {
-  std::string storage_root;
-  int gpu_count = 0;
-  std::uint64_t total_memory_bytes = 0;
-  std::uint64_t storage_total_bytes = 0;
-  std::uint64_t storage_free_bytes = 0;
-  bool has_storage_capacity = false;
-};
 
 std::optional<std::string> FindQueryStringValue(
     const HttpRequest& request,
@@ -373,11 +366,8 @@ naim::HostObservation ParseHostObservationPayload(const json& payload) {
 }
 
 json ParseCapabilitiesJson(const std::string& capabilities_json) {
-  if (capabilities_json.empty()) {
-    return json::object();
-  }
-  const json parsed = json::parse(capabilities_json, nullptr, false);
-  return parsed.is_discarded() ? json::object() : parsed;
+  auto capabilities = json::parse(capabilities_json, nullptr, false);
+  return capabilities.is_object() ? capabilities : json::object();
 }
 
 // The link address of a host (see naim::PlaneLinkSpec) must be one IP
@@ -438,7 +428,7 @@ bool HostAllowsModelArtifactSource(
          host.session_state == "connected" &&
          SqlTimestampIsFuture(support, host.session_expires_at) &&
          (host.storage_role_enabled || host.derived_role == "storage" ||
-          host.derived_role == "worker");
+          host.derived_role == "compute");
 }
 
 std::string HostStorageRoot(const naim::RegisteredHostRecord& host) {
@@ -531,75 +521,9 @@ std::vector<std::string> ParseRequestedSourcePaths(const json& body) {
   return source_paths;
 }
 
-HostInventorySummary BuildInventorySummary(
-    const naim::RegisteredHostRecord& host,
-    const naim::HostObservation& observation) {
-  HostInventorySummary summary;
-  const json capabilities = ParseCapabilitiesJson(host.capabilities_json);
-  if (capabilities.contains("storage_root") && capabilities["storage_root"].is_string()) {
-    summary.storage_root = capabilities["storage_root"].get<std::string>();
-  }
-  if (!observation.gpu_telemetry_json.empty()) {
-    summary.gpu_count = static_cast<int>(
-        naim::DeserializeGpuTelemetryJson(observation.gpu_telemetry_json).devices.size());
-  }
-  if (!observation.cpu_telemetry_json.empty()) {
-    summary.total_memory_bytes =
-        naim::DeserializeCpuTelemetryJson(observation.cpu_telemetry_json).total_memory_bytes;
-  }
-  if (!observation.disk_telemetry_json.empty()) {
-    const auto disks = naim::DeserializeDiskTelemetryJson(observation.disk_telemetry_json);
-    // The authenticated current inventory overrides the initial registration
-    // path.
-    for (const auto& item : disks.items) {
-      if (item.disk_name == "storage-root" && !item.mount_point.empty()) {
-        summary.storage_root = item.mount_point;
-        break;
-      }
-    }
-    for (const auto& item : disks.items) {
-      if (item.disk_name == "storage-root" ||
-          (!summary.storage_root.empty() && item.mount_point == summary.storage_root)) {
-        summary.storage_total_bytes = item.total_bytes;
-        summary.storage_free_bytes = item.free_bytes;
-        summary.has_storage_capacity = item.total_bytes > 0;
-        if (summary.storage_root.empty()) {
-          summary.storage_root = item.mount_point;
-        }
-        break;
-      }
-    }
-  }
-  return summary;
-}
-
-constexpr std::uint64_t kStorageRoleMinDiskBytes =
-    100ULL * 1024ULL * 1024ULL * 1024ULL;
-constexpr std::uint64_t kWorkerMinRamBytes =
-    32ULL * 1024ULL * 1024ULL * 1024ULL;
-
-std::pair<std::string, std::string> DeriveRole(const HostInventorySummary& summary) {
-  if (summary.gpu_count == 0 &&
-      summary.storage_total_bytes > kStorageRoleMinDiskBytes) {
-    return {"storage", "eligible: no gpu, disk > 100 GB"};
-  }
-  if (summary.gpu_count >= 1 &&
-      summary.total_memory_bytes >= kWorkerMinRamBytes &&
-      summary.storage_total_bytes > kStorageRoleMinDiskBytes) {
-    return {"worker", "eligible: gpu >= 1, ram >= 32 GB, disk > 100 GB"};
-  }
-  if (summary.storage_total_bytes <= kStorageRoleMinDiskBytes) {
-    return {"ineligible", "disk <= 100 GB"};
-  }
-  if (summary.gpu_count >= 1 && summary.total_memory_bytes < kWorkerMinRamBytes) {
-    return {"ineligible", "gpu present but ram < 32 GB"};
-  }
-  return {"ineligible", "inventory does not match storage or worker role"};
-}
-
 json MergeCapabilities(
     const std::string& capabilities_json,
-    const HostInventorySummary& summary) {
+    const naim::controller::NodeInventory& summary) {
   json capabilities = ParseCapabilitiesJson(capabilities_json);
   if (!summary.storage_root.empty()) {
     capabilities["storage_root"] = summary.storage_root;
@@ -773,12 +697,13 @@ class HostdRequestContext {
                               support_.sql_timestamp_after_seconds(600));
   }
 
-  void UpdateInventory(const naim::RegisteredHostRecord &host) {
+  void UpdateInventory(const naim::RegisteredHostRecord &host,
+                       std::optional<bool> storage_role = std::nullopt) {
     if (!session_)
       throw std::runtime_error("invalid or missing host session");
     sessions_.UpdateInventory(*session_, host.derived_role, host.role_reason,
                               host.last_inventory_scan_at,
-                              host.capabilities_json);
+                              host.capabilities_json, storage_role);
   }
 
   json ParseEncryptedBody(
@@ -2555,19 +2480,37 @@ HttpResponse HostdHttpService::HandleObservations(
                                     std::to_string(maximum));
       protocols[key] = version;
     }
+    if (body.contains("roles")) {
+      naim::controller::NodeRole::CheckDeclared(body.at("roles"));
+    }
     context.store().UpsertHostObservation(observation);
     UpsertPeerLinksFromObservation(&context.store(), observation);
     if (auto current = context.store().LoadRegisteredHost(observation.node_name);
         current.has_value()) {
-      const auto inventory = BuildInventorySummary(*current, observation);
-      const auto [derived_role, role_reason] = DeriveRole(inventory);
-      current->derived_role = derived_role;
-      current->role_reason = role_reason;
-      current->last_inventory_scan_at = support_.utc_now_sql_timestamp();
+      const auto inventory = naim::controller::NodeInventory::Read(*current, observation);
       auto capabilities = MergeCapabilities(current->capabilities_json, inventory);
       capabilities["runtime_capabilities"] = protocols;
+      if (body.contains("roles")) {
+        capabilities["declared_roles"] = body.at("roles");
+      }
+      const auto roles = capabilities.value("declared_roles", json::array());
+      const auto decision = naim::controller::NodeRole::Decide(inventory, roles);
+      // A new declaration of the node sets the storage role. After that, the
+      // choice of an operator stays. A node without the hardware can only lose it.
+      std::optional<bool> storage_role;
+      const bool storage =
+          std::ranges::find(roles, naim::controller::NodeRole::kStorage) != roles.end();
+      if (!roles.empty() && capabilities.value("applied_roles", json()) != roles &&
+          (!storage || decision.role != naim::controller::NodeRole::kIneligible)) {
+        storage_role =
+            storage && naim::controller::NodeRole::PermitsStorage(inventory, decision.role);
+        capabilities["applied_roles"] = roles;
+      }
+      current->derived_role = decision.role;
+      current->role_reason = decision.reason;
+      current->last_inventory_scan_at = support_.utc_now_sql_timestamp();
       current->capabilities_json = capabilities.dump();
-      context.UpdateInventory(*current);
+      context.UpdateInventory(*current, storage_role);
     }
     return context.EncryptedResponse(
         &host,

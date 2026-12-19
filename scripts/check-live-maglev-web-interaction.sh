@@ -224,7 +224,7 @@ try:
           'out',
           'mixed',
           'registered',
-          'worker',
+          'compute',
           'live smoke connected hostd',
           'connected',
           datetime('now', '+1 day'),

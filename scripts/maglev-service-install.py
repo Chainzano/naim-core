@@ -338,7 +338,7 @@ def model_library_node_is_writable(payload: dict[str, Any], node_name: str) -> b
             continue
         return bool(node.get("storage_role_enabled")) or str(
             node.get("derived_role") or ""
-        ).strip() in {"storage", "worker"}
+        ).strip() in {"storage", "compute"}
     return False
 
 
