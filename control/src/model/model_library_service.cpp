@@ -966,10 +966,14 @@ void ModelLibraryService::FinishLocalDeletion(
     ModelLibraryDownloadJob job,
     const std::string& failure) const {
   const auto remaining = ModelLibraryPaths::Existing(job.source_urls);
-  // A download record of the deleted files would keep the item in the catalog.
+  // The catalog shows the model of a download record as complete, without a look
+  // at its files. So the record goes when one of its files was deleted.
+  const auto was_deleted = [&](const std::string& path) {
+    return std::ranges::contains(job.source_urls, path) &&
+           !std::ranges::contains(remaining, path);
+  };
   for (const auto& download : NodeDownloadJobsForItem(store, job.target_paths)) {
-    if (failure.empty() || (remaining.size() < job.source_urls.size() &&
-                            !ModelLibraryPaths::AnyExists(download.target_paths))) {
+    if (failure.empty() || std::ranges::any_of(download.target_paths, was_deleted)) {
       RemoveDownloadJobMetadata(download);
       store.DeleteModelLibraryDownloadJob(download.id);
     }
@@ -1241,8 +1245,11 @@ void ModelLibraryService::ApplyRemoteDeleteProgress(
     ApplyRemoteDeleteResult(store, assignment, true, "");
     return;
   }
+  // A late report must not change a job that has its result.
+  const auto current = store.LoadHostAssignment(assignment.id);
   const json payload = json::parse(assignment.desired_state_json, nullptr, false);
-  if (!payload.is_object()) {
+  if (!current || current->status != naim::HostAssignmentStatus::Claimed ||
+      !payload.is_object()) {
     return;
   }
   auto job = store.LoadModelLibraryDownloadJob(payload.value("deletion_job_id", std::string{}));

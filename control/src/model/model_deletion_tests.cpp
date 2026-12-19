@@ -423,6 +423,28 @@ void TestDeletionStopsInTheMiddle() {
          "the files that were left could not be deleted");
 }
 
+// The files on the controller host also belong to a completed node download.
+void TestPartOfANodeDownload() {
+  Library library;
+  const auto folder = library.Folder("model");
+  auto download = library.AddJob("node-download", "download", "completed",
+                                 folder + "/config.json", "store01");
+  download.desired_output_format = "model-directory";
+  download.target_paths.push_back(folder + "/model.safetensors");
+  library.store->UpsertModelLibraryDownloadJob(download);
+  library.runtime->refused = "config.json";
+  library.AcceptedId(folder);
+  library.RunWork();
+  Expect(library.store->LoadModelLibraryDownloadJob("node-download").has_value(),
+         "a deletion that deleted nothing removed the download");
+  library.runtime->refused = "model.safetensors";
+  library.AcceptedId(folder);
+  library.RunWork();
+  const auto item = library.Item(folder);
+  Expect(!item.is_null() && item.at("format") == "incomplete",
+         "a model with deleted files looks complete: " + item.dump());
+}
+
 void TestJobActions() {
   Library library;
   const auto folder = library.Folder("model");
@@ -676,6 +698,7 @@ int model_deletion_tests() {
   TestOtherJobsExclude();
   TestControllerRestart();
   TestDeletionStopsInTheMiddle();
+  TestPartOfANodeDownload();
   TestJobActions();
   TestReadersLeaveTheKindOut();
   TestResumeLeavesTheKindOut();
