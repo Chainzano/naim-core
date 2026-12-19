@@ -46,10 +46,6 @@ std::optional<int> FindQueryInt(const HttpRequest &request,
   return std::stoi(it->second);
 }
 
-bool IsMaglevMeshRequest(const std::string &path) {
-  return ControllerHttpServerSupport::StartsWithPath(path, "/api/v1/maglev/");
-}
-
 // The plane skill catalog and the package blobs of its skills: the reads of
 // the skills runtime replica.
 bool IsPlaneSkillsSyncRequest(const RoutedRequest &request) {
@@ -533,15 +529,6 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
           404,
           json{{"status", "not_found"}, {"message", "knowledge vault route not found"}},
           {});
-    }
-    if (IsMaglevMeshRequest(request.path)) {
-      for (const auto &handler : post_auth_handlers_) {
-        if (const auto response =
-                handler->TryHandle(db_path_, default_artifacts_root_, routed);
-            response.has_value()) {
-          return *response;
-        }
-      }
     }
     const bool office_request = check == RouteAccess::Check::kPlaneOffice;
     const bool webgateway_routes_enabled =

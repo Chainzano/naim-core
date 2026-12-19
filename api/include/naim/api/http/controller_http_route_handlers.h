@@ -10,7 +10,6 @@
 #include "naim/api/host/hostd_http_service.h"
 #include "naim/api/http/controller_http_route_handler.h"
 #include "naim/api/knowledge/knowledge_vault_http_service.h"
-#include "naim/api/maglev/maglev_device_http_service.h"
 #include "naim/api/model/model_library_http_service.h"
 #include "naim/api/plane/plane_http_service.h"
 #include "naim/api/read_model/read_model_http_service.h"
@@ -139,18 +138,6 @@ class SchedulerHttpRouteHandler final : public IControllerHttpRouteHandler {
 
  private:
   SchedulerHttpService& service_;
-};
-
-class MaglevDeviceHttpRouteHandler final : public IControllerHttpRouteHandler {
- public:
-  explicit MaglevDeviceHttpRouteHandler(MaglevDeviceHttpService& service);
-  std::optional<HttpResponse> TryHandle(
-      const std::string& db_path,
-      const std::string& default_artifacts_root,
-      const RoutedRequest& request) const override;
-
- private:
-  MaglevDeviceHttpService& service_;
 };
 
 class CommunicationServiceHandler final : public IControllerHttpRouteHandler {

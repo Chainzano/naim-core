@@ -114,7 +114,6 @@ int ServeControllerHttp(
   skill_authoring_worker.Start();
   ControllerUiService controller_ui_service;
   ControllerHealthService controller_health_service;
-  MaglevDeviceHttpService maglev_device_http_service(auth_support);
 
   std::vector<std::unique_ptr<IControllerHttpRouteHandler>> pre_auth_handlers;
   pre_auth_handlers.push_back(std::make_unique<AuthHttpRouteHandler>(auth_http_service));
@@ -138,8 +137,6 @@ int ServeControllerHttp(
   post_auth_handlers.push_back(std::make_unique<ReadModelHttpRouteHandler>(read_model_http_service));
   post_auth_handlers.push_back(std::make_unique<CampusHttpService>());
   post_auth_handlers.push_back(std::make_unique<SchedulerHttpRouteHandler>(scheduler_http_service));
-  post_auth_handlers.push_back(
-      std::make_unique<MaglevDeviceHttpRouteHandler>(maglev_device_http_service));
 
   const ControllerListenerPolicy listener_policy;
   const bool webgateway_routes_enabled =

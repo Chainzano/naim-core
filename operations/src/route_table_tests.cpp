@@ -122,7 +122,7 @@ void ForEachRecordedAnswer(
             request.substr(space + 1, request.find('?') - space - 1));
     }
   }
-  Expect(requests > 10000, "the recorded answers are not complete");
+  Expect(requests > 9000, "the recorded answers are not complete");
 }
 
 // A request that a handler answers must have a route, and the API must not
@@ -158,10 +158,8 @@ void TestRecordedKeyAccess() {
   ForEachRecordedAnswer([&](const auto& step, const auto& method, const auto& path) {
     const auto key = keys.find(step.at("caller").template get<std::string>());
     const auto match = RouteTable::Instance().Match(method, path);
-    // Below a forwarded prefix the scope depends on the rest of the path. The
-    // Maglev routes need a plane header that the recorded requests do not have.
-    if (key == keys.end() || !match || match->route->exempt || match->route->method == "*" ||
-        path.starts_with("/api/v1/maglev/")) {
+    // Below a forwarded prefix the scope depends on the rest of the path.
+    if (key == keys.end() || !match || match->route->exempt || match->route->method == "*") {
       return;
     }
     const int status = step.at("status");
