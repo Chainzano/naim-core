@@ -4,6 +4,8 @@
 
 #include "naim/api/http/route_actions.h"
 
+namespace naim::controller {
+
 using nlohmann::json;
 
 BundleHttpService::BundleHttpService(
@@ -123,3 +125,5 @@ naim::controller::ControllerActionResult BundleHttpService::Apply(
       request_support_.ResolveArtifactsRoot(FindQueryString(request, "artifacts_root"),
                                             default_artifacts_root));
 }
+
+}  // namespace naim::controller

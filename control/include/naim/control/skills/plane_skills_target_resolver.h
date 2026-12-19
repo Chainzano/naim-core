@@ -5,6 +5,7 @@
 #include <utility>
 #include <vector>
 
+#include "naim/control/infra/runtime_result.h"
 #include "naim/control/interaction/interaction_types.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/state/models.h"
@@ -22,7 +23,7 @@ class PlaneSkillsTargetResolver final {
       const DesiredState& desired_state,
       InstanceRole role = InstanceRole::Skills);
   // `policy` is the hostd runtime proxy policy: "skills" or "skill-runner".
-  static ::HttpResponse SendPlaneLocalRequest(
+  static RuntimeResult SendPlaneLocalRequest(
       const std::string& db_path,
       const std::string& plane_name,
       const ControllerEndpointTarget& target,

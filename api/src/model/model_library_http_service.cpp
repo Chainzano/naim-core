@@ -14,7 +14,8 @@
 #include "naim/control/training/training_artifact_cleanup.h"
 #include "naim/http/http_message_support.h"
 
-using naim::controller::HttpMessageSupport;
+namespace naim::controller {
+
 using nlohmann::json;
 
 ModelLibraryHttpService::ModelLibraryHttpService(ModelLibraryHttpSupport support,
@@ -237,3 +238,5 @@ HttpResponse ModelLibraryHttpService::DeleteJob(const std::string& db_path,
   return BuildResultResponse(
       support_.model_library_service().DeleteDownloadJob(db_path, JobId(request)));
 }
+
+}  // namespace naim::controller

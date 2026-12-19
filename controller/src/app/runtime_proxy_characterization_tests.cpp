@@ -59,6 +59,9 @@ namespace {
 using nlohmann::json;
 using naim::controller::ControllerHttpServerSupport;
 using naim::controller::ControllerTimeSupport;
+using naim::controller::InteractionHttpService;
+using naim::controller::InteractionHttpSupport;
+using naim::controller::PlaneHttpService;
 
 constexpr const char* kNode = "node-a";
 constexpr const char* kForged = "forged-by-client";

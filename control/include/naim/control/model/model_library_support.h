@@ -8,6 +8,8 @@
 
 #include "naim/control/infra/controller_request_support.h"
 
+namespace naim::controller {
+
 class ModelLibrarySupport final {
  public:
   explicit ModelLibrarySupport(
@@ -18,3 +20,5 @@ class ModelLibrarySupport final {
  private:
   const naim::controller::ControllerRequestSupport& request_support_;
 };
+
+}  // namespace naim::controller

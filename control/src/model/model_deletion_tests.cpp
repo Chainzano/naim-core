@@ -26,9 +26,12 @@ namespace {
 
 namespace fs = std::filesystem;
 using naim::controller::ControllerTimeSupport;
+using naim::controller::LlamaCppToolPaths;
 using naim::controller::ModelDeletionRuntime;
 using naim::controller::ModelLibraryJobKind;
 using naim::controller::ModelLibraryPaths;
+using naim::controller::ModelLibraryService;
+using naim::controller::ModelLibrarySupport;
 using naim::controller::ServiceOutcome;
 using naim::controller::ServiceResult;
 using nlohmann::json;

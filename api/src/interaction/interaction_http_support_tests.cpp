@@ -29,6 +29,9 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include "naim/platform/posix_file_descriptor.h"
+
+using naim::controller::InteractionHttpService;
+using naim::controller::InteractionHttpSupport;
 #endif
 
 namespace {

@@ -18,6 +18,9 @@
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 
+using naim::controller::AuthHttpService;
+using naim::controller::AuthHttpSupport;
+
 namespace fs = std::filesystem;
 
 namespace {

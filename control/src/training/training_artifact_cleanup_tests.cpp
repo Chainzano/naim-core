@@ -13,6 +13,11 @@
 #include <filesystem>
 #include <stdexcept>
 
+using naim::controller::ModelLibraryHttpService;
+using naim::controller::ModelLibraryHttpSupport;
+using naim::controller::ModelLibraryService;
+using naim::controller::ModelLibrarySupport;
+
 int training_artifact_cleanup_tests() {
   using namespace naim::controller;
   using Json = nlohmann::json;

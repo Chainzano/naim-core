@@ -8,6 +8,8 @@
 #include "naim/api/http/route_actions.h"
 #include "naim/control/telemetry/telemetry_live_store.h"
 
+namespace naim::controller {
+
 using nlohmann::json;
 
 ReadModelHttpService::ReadModelHttpService(ReadModelHttpSupport support)
@@ -207,3 +209,5 @@ HttpResponse ReadModelHttpService::Events(const std::string& db_path,
           support_.find_query_int(request, "limit").value_or(100)),
       {});
 }
+
+}  // namespace naim::controller

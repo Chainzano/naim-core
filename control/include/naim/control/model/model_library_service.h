@@ -20,6 +20,8 @@
 #include "naim/control/model/model_library_support.h"
 #include "naim/state/sqlite_store.h"
 
+namespace naim::controller {
+
 class ModelLibraryService {
  public:
   explicit ModelLibraryService(
@@ -257,3 +259,5 @@ class ModelLibraryService {
   std::shared_ptr<ModelConversionService> conversion_service_;
   std::shared_ptr<const naim::controller::ModelDeletionRuntime> deletion_runtime_;
 };
+
+}  // namespace naim::controller

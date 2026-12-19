@@ -139,7 +139,7 @@ int main(int argc, char **argv) {
     if (argc == 3 && std::string(argv[2]) == "skills-timeout") {
       response =
           naim::controller::PlaneSkillsTargetResolver::SendPlaneLocalRequest(
-              "", "synthetic", target, "GET", "/", "", {}, 150);
+              "", "synthetic", target, "GET", "/", "", {}, 150).AsAnswer();
     } else if (argc == 3) {
       const std::string body = R"({"text":"a","language":"de","sampleRate":24000,"pcmBase64":"AP8BgA==","phonemes":[{"phoneme":"a"}]})";
       const bool foreign = std::string(argv[2]).find("foreign") != std::string::npos;
@@ -166,7 +166,7 @@ int main(int argc, char **argv) {
         const auto value = naim::controller::PlaneVoiceMakerService().ProxyPlaneVoiceMakerRequest(
             "", state, "POST", "/audio/alignment", body, {{"Content-Type", "application/json"}}, nullptr, nullptr);
         if (!value) return 1;
-        response = *value;
+        response = value->AsAnswer();
       }
     } else {
       response = SendControllerHttpRequest(target, "GET", "/", "", {}, 3000);

@@ -32,6 +32,15 @@ void TestForwardedPathKeepsTheCheck() {
   }
 }
 
+// A named office operation has the check of the forwarded path.
+void TestOfficeGoals() {
+  for (const std::string path : {"goals", "goals/g/answer", "goals/g/cancel", "approvals/a"}) {
+    for (const std::string method : {"GET", "POST", "DELETE"}) {
+      Expect(method, "/api/v1/planes/p/office/" + path, Check::kPlaneOffice);
+    }
+  }
+}
+
 void TestUnknownPathNeedsAController() {
   for (const std::string path :
        {"/api/v1/planes/p/unknown", "/api/v1/planes/p/interaction/unknown",
@@ -64,6 +73,7 @@ void TestWrongMethodKeepsTheCheck() {
 
 int route_access_tests() {
   TestForwardedPathKeepsTheCheck();
+  TestOfficeGoals();
   TestUnknownPathNeedsAController();
   TestNodeRoutes();
   TestWrongMethodKeepsTheCheck();

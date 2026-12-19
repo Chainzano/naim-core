@@ -17,6 +17,8 @@
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
 
+namespace naim::controller {
+
 class PlaneHttpSupport final {
  public:
   using PlaneKnowledgeVaultRequestFn = std::function<std::optional<HttpResponse>(
@@ -93,3 +95,5 @@ class PlaneHttpSupport final {
   int stale_after_seconds_;
   PlaneKnowledgeVaultRequestFn plane_knowledge_vault_request_;
 };
+
+}  // namespace naim::controller

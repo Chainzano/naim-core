@@ -279,8 +279,8 @@ std::optional<HttpResponse> KnowledgeVaultHttpService::HandleRequest(
         suffix.rfind("/graph-overview", 0) == 0 ||
         suffix.rfind("/graph-neighborhood", 0) == 0 ||
         suffix.rfind("/catalog", 0) == 0) {
-      return service_.ProxyServiceRequest(db_path, KnowledgeVaultRequestReader::From(request),
-                                          "/v1" + suffix);
+      return KnowledgeVaultHttpReply::Of(service_.ProxyServiceRequest(
+          db_path, KnowledgeVaultRequestReader::From(request), "/v1" + suffix));
     }
     return RouteNotFound();
   } catch (const InvalidJsonBody& error) {

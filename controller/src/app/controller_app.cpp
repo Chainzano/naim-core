@@ -5,10 +5,9 @@
 #include "naim/controller/app/remote_controller_cli_service.h"
 
 #include "naim/control/auth/access_keys.h"
+#include "naim/control/auth/installation_grants.h"
 #include "naim/control/auth/plane_service_tokens.h"
 #include "naim/control/auth/registration_invites.h"
-#include "naim/control/auth/service_account_name.h"
-#include "naim/control/auth/service_account_scopes.h"
 #include "naim/control/auth/training_operators.h"
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/control/interaction/service_conversation_admin_service.h"
@@ -18,8 +17,6 @@
 #include "naim/state/sqlite_store.h"
 
 #include <nlohmann/json.hpp>
-#include <ranges>
-#include <set>
 #include <sstream>
 
 namespace naim::controller {
@@ -35,43 +32,6 @@ std::string ReadRequiredFile(const std::filesystem::path &path) {
   std::ostringstream buffer;
   buffer << input.rdbuf();
   return buffer.str();
-}
-
-json NormalizeInstallationAccounts(const json &value) {
-  if (!value.is_array() || value.empty() || value.size() > 16)
-    throw std::runtime_error(
-        "accounts manifest must contain between 1 and 16 entries");
-  std::set<std::string> names;
-  json normalized = json::array();
-  for (const auto &entry : value) {
-    if (!entry.is_object())
-      throw std::runtime_error("accounts manifest entries must be objects");
-    const auto name = entry.value("name", "");
-    const auto plane_name = entry.value("plane_name", "");
-    if (!ServiceAccountName::IsValid(name) || !names.insert(name).second)
-      throw std::runtime_error(
-          "account names must be valid and unique in the manifest");
-    const auto scopes = entry.value("scopes", json::array());
-    if (!scopes.is_array() || scopes.empty())
-      throw std::runtime_error("each account must define at least one scope");
-    std::set<std::string> unique_scopes;
-    for (const auto &scope : scopes) {
-      if (!scope.is_string() ||
-          !ServiceAccountScopes().contains(scope.get<std::string>()))
-        throw std::runtime_error(
-            "accounts manifest contains an unsupported scope");
-      unique_scopes.insert(scope.get<std::string>());
-    }
-    normalized.push_back(
-        {{"name", name},
-         {"plane_name", plane_name},
-         {"scopes", unique_scopes},
-         {"expires_at",
-          entry.value("expires_at",
-                      ControllerTimeSupport::SqlTimestampAfterSeconds(
-                          90 * 24 * 60 * 60))}});
-  }
-  return normalized;
 }
 
 void WriteOwnerOnlyFile(const std::filesystem::path &path,
@@ -273,10 +233,7 @@ int ControllerApp::Run() {
       if (!creator || creator->role != "admin")
         throw std::runtime_error(
             "Select an existing administrator as the invitation owner");
-      const auto token = NewRegistrationInviteToken();
-      const auto invite = store.CreateRegistrationInvite(
-          creator->id, naim::ComputeSha256Hex(token),
-          ControllerTimeSupport::SqlTimestampAfterSeconds(lifetime));
+      const auto [invite, token] = RegistrationInvites(store).Create(creator->id, lifetime);
       try {
         WriteOwnerOnlyFile(
             *cli_.output_file(),
@@ -392,56 +349,31 @@ int ControllerApp::Run() {
         throw std::runtime_error(
             "--plan-fingerprint, --node-public-key, --accounts, and --output "
             "are required");
-      if (plan_fingerprint->size() != 64 ||
-          !std::ranges::all_of(*plan_fingerprint, [](unsigned char item) {
-            return std::isdigit(item) || (item >= 'a' && item <= 'f');
-          }))
+      if (!InstallationGrants::IsFingerprint(*plan_fingerprint))
         throw std::runtime_error(
             "--plan-fingerprint must be a lowercase SHA-256 hex digest");
-      const int expires_in = cli_.expires_in().value_or(3600);
-      if (expires_in < 300 || expires_in > 3600)
+      const int expires_in =
+          cli_.expires_in().value_or(InstallationGrants::kMaxLifetimeSeconds);
+      if (expires_in < InstallationGrants::kMinLifetimeSeconds ||
+          expires_in > InstallationGrants::kMaxLifetimeSeconds)
         throw std::runtime_error("--expires-in must be between 300 and 3600");
       const auto public_key_pem = ReadRequiredFile(*node_public_key_file);
-      const auto accounts = NormalizeInstallationAccounts(
-          json::parse(ReadRequiredFile(*accounts_file)));
-      (void)naim::EncryptForRsaPublicKeyPem(
-          "{}", public_key_pem, "naim-installation-grant-validation");
-
-      const auto token =
-          "naim_ig_" + naim::ComputeSha256Hex(naim::RandomTokenBase64(48));
-      naim::InstallationGrantRecord grant;
-      grant.id = "ig-" + naim::ComputeSha256Hex(token).substr(0, 24);
-      grant.token_hash = naim::ComputeSha256Hex(token);
-      grant.plan_fingerprint = *plan_fingerprint;
-      grant.node_public_key_pem = public_key_pem;
-      grant.node_key_fingerprint = naim::ComputeSha256Hex(public_key_pem);
-      grant.account_manifest_json = accounts.dump();
-      grant.expires_at =
-          ControllerTimeSupport::SqlTimestampAfterSeconds(expires_in);
-      const auto db_path = ResolveDbPath(db_arg);
-      naim::ControllerStore store(db_path);
+      const auto new_grant = InstallationGrants::Make(
+          {*plan_fingerprint, public_key_pem,
+           json::parse(ReadRequiredFile(*accounts_file)), expires_in});
+      const auto &grant = new_grant.record;
+      naim::ControllerStore store(ResolveDbPath(db_arg));
       store.Initialize();
-      store.InsertInstallationGrant(grant);
-      store.InsertAuthAuditEvent(
-          {0,
-           "installation_grant.create",
-           "success",
-           0,
-           grant.id,
-           "local-cli",
-           json{{"plan_fingerprint", grant.plan_fingerprint},
-                {"node_key_fingerprint", grant.node_key_fingerprint}}
-               .dump(),
-           ""});
+      InstallationGrants(store).Save(new_grant, AuditActor::LocalCommand());
       const auto payload =
           json{{"schema", "naim.installation-grant.v1"},
                {"id", grant.id},
                {"plan_fingerprint", grant.plan_fingerprint},
                {"node_key_fingerprint", grant.node_key_fingerprint},
-               {"accounts", accounts},
+               {"accounts", json::parse(grant.account_manifest_json)},
                {"expires_at", ControllerTimeSupport::FormatApiUtcTimestamp(
                                   grant.expires_at)},
-               {"token", token},
+               {"token", new_grant.token},
                {"token_visible_once", true}};
       try {
         WriteOwnerOnlyFile(*output_file, payload.dump(2));

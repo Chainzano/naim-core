@@ -37,6 +37,9 @@
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 
+using naim::controller::InteractionHttpService;
+using naim::controller::InteractionHttpSupport;
+
 namespace fs = std::filesystem;
 
 namespace {

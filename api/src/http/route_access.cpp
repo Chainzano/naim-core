@@ -24,6 +24,8 @@ RouteAccess::Check RouteAccess::Of(const RoutedRequest& request) {
       {"voice.listener.forward", Check::kPlane},
       {"voice.maker.forward", Check::kPlane},
       {"office.stream", Check::kPlaneOffice},
+      {"office.goals.add", Check::kPlaneOffice},
+      {"office.goals.cancel", Check::kPlaneOffice},
       {"office.forward", Check::kPlaneOffice},
       {"browsing.forward", Check::kPlaneBrowsing},
       {"runtime-callback.reflection", Check::kPlaneReflection},

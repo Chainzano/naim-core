@@ -42,14 +42,8 @@
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 
-using naim::controller::ControllerTimeSupport;
-using naim::controller::ModelDeletionJob;
-using naim::controller::ModelLibraryJobKind;
-using naim::controller::ModelLibraryPaths;
-using naim::controller::ModelQuantization;
-using naim::controller::ModelUsage;
-using naim::controller::ServiceOutcome;
-using naim::controller::ServiceResult;
+namespace naim::controller {
+
 using nlohmann::json;
 
 namespace {
@@ -4097,3 +4091,5 @@ void ModelLibraryService::StartDownloadJob(
     clear_active();
   }).detach();
 }
+
+}  // namespace naim::controller

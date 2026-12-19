@@ -54,7 +54,7 @@ PlaneSkillRunResponse CallPlaneSkillRunner(const std::string& db_path, const std
   try {
     response = PlaneSkillsTargetResolver::SendPlaneLocalRequest(
         db_path, plane, *target, "POST", path, request.dump(), headers, timeout_ms,
-        "skill-runner");
+        "skill-runner").AsAnswer();
   } catch (const std::exception& error) {
     throw PlaneSkillRunnerUnavailable(std::string("the skill runner did not answer: ") +
                                       error.what());

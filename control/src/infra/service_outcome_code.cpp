@@ -22,6 +22,8 @@ int ServiceOutcomeCode::Of(ServiceOutcome outcome) {
     return 405;
   case ServiceOutcome::Conflict:
     return 409;
+  case ServiceOutcome::Gone:
+    return 410;
   case ServiceOutcome::Unprocessable:
     return 422;
   case ServiceOutcome::InternalError:
@@ -30,6 +32,8 @@ int ServiceOutcomeCode::Of(ServiceOutcome outcome) {
     return 502;
   case ServiceOutcome::Unavailable:
     return 503;
+  case ServiceOutcome::UpstreamTimeout:
+    return 504;
   }
   return 500;
 }

@@ -34,7 +34,7 @@ bool PlaneSkillsService::ProbeTargetOk(
         "GET",
         path,
         "",
-        PlaneSkillsTargetResolver::DefaultJsonHeaders());
+        PlaneSkillsTargetResolver::DefaultJsonHeaders()).AsAnswer();
     return response.status_code == 200;
   } catch (const std::exception&) {
     return false;
@@ -227,7 +227,7 @@ std::optional<InteractionValidationError> PlaneSkillsService::ResolveInteraction
         "POST",
         "/v1/skills/resolve",
         request_payload.dump(),
-        PlaneSkillsTargetResolver::DefaultJsonHeaders());
+        PlaneSkillsTargetResolver::DefaultJsonHeaders()).AsAnswer();
     if (response.status_code == 400) {
       json error_payload = response.body.empty() ? json::object() : json::parse(response.body);
       const std::string code = error_payload.value("error", std::string("invalid_skill_reference"));

@@ -7,6 +7,8 @@
 #include "naim/control/auth/audit_actor.h"
 #include "naim/http/controller_http_types.h"
 
+namespace naim::controller {
+
 // The check of a request that only an administrator can send who signed in, from
 // the origin of the controller. An access key and an MCP key are refused.
 // LoginLinkHttpService::RestrictLinkSession refuses a login link session
@@ -40,3 +42,5 @@ class AdministratorRequest final {
   std::optional<HttpResponse> refusal_;
   naim::controller::AuditActor actor_;
 };
+
+}  // namespace naim::controller

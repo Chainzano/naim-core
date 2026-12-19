@@ -9,10 +9,11 @@
 #include "naim/api/http/routed_request.h"
 #include "naim/api/plane/plane_http_support.h"
 #include "naim/control/office/plane_office_settings_service.h"
-#include "naim/control/plane/plane_desired_state_request_parser.h"
 #include "naim/control/skills/plane_skill_catalog_service.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
+
+namespace naim::controller {
 
 class PlaneHttpService {
  public:
@@ -160,6 +161,7 @@ class PlaneHttpService {
 
   PlaneHttpSupport support_;
   naim::controller::PlaneSkillCatalogService plane_skill_catalog_service_;
-  PlaneDesiredStateRequestParser request_parser_;
   ModelLibraryItemsFn model_library_items_;
 };
+
+}  // namespace naim::controller

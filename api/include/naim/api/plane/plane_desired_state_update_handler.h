@@ -9,7 +9,8 @@
 #include "naim/control/plane/plane_desired_state_request_parser.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
-#include "naim/state/desired_state_v2_validator.h"
+
+namespace naim::controller {
 
 // Only the operator's single-plane PUT route uses this boundary. Keep request
 // validation separate from rendering, persistence and runtime synchronization.
@@ -28,12 +29,9 @@ HttpResponse HandlePlaneDesiredStateUpdate(
   try {
     body = request.body.empty() ? nlohmann::json::object()
                                 : nlohmann::json::parse(request.body);
-    parsed = PlaneDesiredStateRequestParser{}.ParseUpsertRequestBody(body);
-    if (parsed.source_label == "api/v2") {
-      // This pure validator reports invalid configuration as runtime_error.
-      // Translate it here, before any apply callback can perform a mutation.
-      naim::DesiredStateV2Validator::ValidateOrThrow(parsed.desired_state_payload);
-    }
+    // A wrong configuration is a runtime_error here. Translate it before any
+    // apply callback can perform a mutation.
+    parsed = PlaneDesiredStateRequestParser{}.ParseCheckedUpsertRequestBody(body);
   } catch (const nlohmann::json::exception& error) {
     return error_response(400, error);
   } catch (const std::invalid_argument& error) {
@@ -54,3 +52,5 @@ HttpResponse HandlePlaneDesiredStateUpdate(
     return error_response(500, error);
   }
 }
+
+}  // namespace naim::controller

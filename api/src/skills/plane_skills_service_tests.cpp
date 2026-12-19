@@ -1689,16 +1689,17 @@ int plane_skills_service_tests() {
       BuildDesiredStateWithBrowsingPort("127.0.0.1", runtime.port());
     std::string error_code;
     std::string error_message;
-    const auto response = browsing_service.ProxyPlaneBrowsingRequest(
+    const auto result = browsing_service.ProxyPlaneBrowsingRequest(
       desired_state,
       "POST",
       "/search",
       R"({"query":"example"})",
       &error_code,
       &error_message);
-    Expect(response.has_value(), "browsing proxy should return upstream response");
-    Expect(response->status_code == 200, "browsing proxy should preserve upstream status");
-    const auto payload = json::parse(response->body);
+    Expect(result.has_value(), "browsing proxy should return upstream response");
+    const auto response = result->AsAnswer();
+    Expect(response.status_code == 200, "browsing proxy should preserve upstream status");
+    const auto payload = json::parse(response.body);
     Expect(payload.at("query").get<std::string>() == "example",
            "browsing proxy should return upstream payload body");
     Expect(payload.at("results").is_array(),

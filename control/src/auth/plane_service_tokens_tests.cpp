@@ -1,6 +1,5 @@
 #include "naim/control/auth/plane_service_tokens.h"
 
-#include <chrono>
 #include <filesystem>
 #include <stdexcept>
 #include <string>
@@ -10,6 +9,7 @@
 #include <sqlite3.h>
 
 #include "naim/state/sqlite_store.h"
+#include "test_folder.h"
 
 namespace {
 
@@ -25,23 +25,6 @@ void Expect(bool condition, const std::string& message) {
 constexpr auto* kNoAudit =
     "CREATE TRIGGER no_audit BEFORE INSERT ON auth_audit_events "
     "BEGIN SELECT RAISE(ABORT, 'no audit'); END;";
-
-// The store closes its files before this folder is deleted.
-class Folder final {
- public:
-  Folder()
-      : path(std::filesystem::temp_directory_path() /
-             ("naim-plane-service-tokens-" +
-              std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))) {
-    std::filesystem::create_directory(path);
-  }
-  ~Folder() {
-    std::error_code error;
-    std::filesystem::remove_all(path, error);
-  }
-
-  const std::filesystem::path path;
-};
 
 class Fixture final {
  public:
@@ -93,7 +76,7 @@ class Fixture final {
   }
 
  private:
-  const Folder folder_;
+  const TestFolder folder_{"plane-service-tokens"};
   const std::filesystem::path path_;
 
  public:

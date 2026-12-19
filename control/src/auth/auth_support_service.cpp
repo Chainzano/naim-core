@@ -20,6 +20,10 @@
 #include "naim/security/crypto_utils.h"
 #include "naim/state/plane_runtime_token.h"
 
+using naim::controller::LoginLinkRedeemLimiter;
+using naim::controller::PendingSshChallenge;
+using naim::controller::PendingWebAuthnFlow;
+
 using nlohmann::json;
 
 namespace {

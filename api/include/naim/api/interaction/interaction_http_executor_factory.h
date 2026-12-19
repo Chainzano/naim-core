@@ -18,12 +18,12 @@ class InteractionHttpExecutorFactory final {
           InteractionRequestContext*)>;
 
   explicit InteractionHttpExecutorFactory(
-      const ::InteractionHttpSupport &support,
+      const InteractionHttpSupport &support,
       InteractionRequestClass request_class = InteractionRequestClass::Background,
       int timeout_ms = 90000);
   // A background job: each model call waits for dispatch at most
   // `timeout_ms`, and never past `job_deadline`.
-  InteractionHttpExecutorFactory(const ::InteractionHttpSupport &support, int timeout_ms,
+  InteractionHttpExecutorFactory(const InteractionHttpSupport &support, int timeout_ms,
                                  std::chrono::steady_clock::time_point job_deadline);
 
   InteractionPlaneResolver MakePlaneResolver() const;
@@ -37,7 +37,7 @@ class InteractionHttpExecutorFactory final {
   InteractionStreamSessionExecutor MakeStreamSessionExecutor() const;
 
  private:
-  const ::InteractionHttpSupport& support_;
+  const InteractionHttpSupport& support_;
   InteractionRequestClass request_class_;
   std::chrono::steady_clock::time_point deadline_;
   int timeout_ms_ = 90000;

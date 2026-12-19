@@ -11,6 +11,8 @@
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
 
+namespace naim::controller {
+
 class HostdHttpService {
  public:
   explicit HostdHttpService(HostdHttpSupport support);
@@ -26,6 +28,14 @@ class HostdHttpService {
   using RoutedAction = HttpResponse (HostdHttpService::*)(
       const std::string& db_path, const naim::controller::RoutedRequest& routed) const;
 
+  // Authenticates the node and decrypts the request. The answer has the result
+  // of `operation(store, node_name, body)`.
+  template <typename Operation>
+  HttpResponse HandleNodeRequest(
+      const std::string& db_path,
+      const HttpRequest& request,
+      const std::string& message_type,
+      const Operation& operation) const;
   HttpResponse HandleRegister(
       const std::string& db_path,
       const HttpRequest& request) const;
@@ -115,3 +125,5 @@ class HostdHttpService {
 
   HostdHttpSupport support_;
 };
+
+}  // namespace naim::controller

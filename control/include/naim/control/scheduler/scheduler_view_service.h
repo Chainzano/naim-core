@@ -11,6 +11,8 @@
 #include "naim/state/models.h"
 #include "naim/state/sqlite_store.h"
 
+namespace naim::controller {
+
 enum class SchedulerRolloutPhase {
   Planned,
   EvictionEnqueued,
@@ -186,3 +188,5 @@ class SchedulerViewService {
       const SchedulerRuntimeView& view,
       int verification_stable_samples_required) const;
 };
+
+}  // namespace naim::controller

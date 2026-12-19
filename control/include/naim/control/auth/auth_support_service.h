@@ -70,24 +70,24 @@ public:
                                   const std::string &signature,
                                   const std::string &signature_namespace) const;
 
-  std::optional<PendingWebAuthnFlow>
+  std::optional<naim::controller::PendingWebAuthnFlow>
   LoadPendingWebAuthnFlow(const std::string &flow_id) const;
-  void SavePendingWebAuthnFlow(const PendingWebAuthnFlow &flow) const;
+  void SavePendingWebAuthnFlow(const naim::controller::PendingWebAuthnFlow &flow) const;
   void ErasePendingWebAuthnFlow(const std::string &flow_id) const;
 
-  std::optional<PendingSshChallenge>
+  std::optional<naim::controller::PendingSshChallenge>
   LoadPendingSshChallenge(const std::string &challenge_id) const;
-  void SavePendingSshChallenge(const PendingSshChallenge &challenge) const;
+  void SavePendingSshChallenge(const naim::controller::PendingSshChallenge &challenge) const;
   void ErasePendingSshChallenge(const std::string &challenge_id) const;
   // Gives a challenge for a session of naim-cli and erases it, so only one
   // caller gets it.
-  std::optional<PendingSshChallenge>
+  std::optional<naim::controller::PendingSshChallenge>
   TakePendingCliChallenge(const std::string &challenge_id) const;
 
   void CleanupExpiredPendingAuthFlows() const;
 
   // Counts the failed login link attempts of each address.
-  LoginLinkRedeemLimiter &LoginLinkLimiter() const;
+  naim::controller::LoginLinkRedeemLimiter &LoginLinkLimiter() const;
 
   // Every plane API call needs a credential: a browser session, an access key
   // with plane:access (bound to this plane or unbound), or a plane-bound
@@ -106,10 +106,10 @@ public:
 
 private:
   mutable std::mutex pending_webauthn_mutex_;
-  mutable std::map<std::string, PendingWebAuthnFlow> pending_webauthn_flows_;
+  mutable std::map<std::string, naim::controller::PendingWebAuthnFlow> pending_webauthn_flows_;
   mutable std::mutex pending_ssh_mutex_;
-  mutable std::map<std::string, PendingSshChallenge> pending_ssh_challenges_;
-  mutable LoginLinkRedeemLimiter login_link_limiter_{
+  mutable std::map<std::string, naim::controller::PendingSshChallenge> pending_ssh_challenges_;
+  mutable naim::controller::LoginLinkRedeemLimiter login_link_limiter_{
       naim::controller::kLoginLinkMaxFailedAttempts,
       std::chrono::seconds(naim::controller::kLoginLinkFailureWindowSeconds),
       naim::controller::kLoginLinkMaxTrackedAddresses};

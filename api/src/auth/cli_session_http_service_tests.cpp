@@ -14,6 +14,9 @@
 #include "naim/control/auth/auth_support_service.h"
 #include "naim/security/crypto_utils.h"
 
+using naim::controller::AuthHttpService;
+using naim::controller::AuthHttpSupport;
+
 namespace {
 
 using nlohmann::json;
@@ -221,10 +224,13 @@ void TestCredentials() {
            {"DELETE", "auth/service-accounts/a"},
            {"POST", "auth/installation-grants"},
            {"DELETE", "auth/installation-grants/a"},
-           {"GET", "auth/users"},
+           {"PATCH", "auth/users/1"},
+           {"GET", "auth/users/1/sessions"},
            {"DELETE", "auth/users/1/sessions"},
-           {"GET", "auth/login-links"},
+           {"DELETE", "auth/users/1/passkeys/1"},
+           {"POST", "auth/users/1/recovery-invite"},
            {"POST", "auth/login-links"},
+           {"DELETE", "auth/login-links/1"},
            {"POST", "user-storage"},
            {"POST", "training/controller-links"},
            {"POST", "delegation/peers"},
@@ -242,6 +248,61 @@ void TestCredentials() {
   Expect(fixture.Call("GET", "/api/v1/auth/me", token).status_code == 401 &&
              fixture.Call("GET", "/api/v1/auth/me", fixture.browser).status_code == 200,
          "a deleted key has a session");
+}
+
+// naim-cli reads the same objects as the browser session of the same user.
+void TestReads() {
+  Fixture fixture;
+  const auto invite = fixture.Call("POST", "/api/v1/auth/invites", fixture.browser, json::object());
+  const auto link =
+      fixture.Call("POST", "/api/v1/auth/login-links", fixture.browser, {{"label", "tablet"}});
+  const auto key =
+      fixture.Call("POST", "/api/v1/auth/service-accounts", fixture.browser,
+                   {{"name", "ci"}, {"scopes", {"service-accounts:write", "controller:read"}}});
+  const auto invite_token =
+      json::parse(invite.body).at("invite").at("token").get<std::string>();
+  const auto link_token = json::parse(link.body).at("token").get<std::string>();
+  const auto secret = json::parse(key.body).at("token").get<std::string>();
+  const auto user =
+      fixture.store.CreateInvitedUser(naim::ComputeSha256Hex(invite_token), "reader").id;
+  fixture.Call("POST", "/api/v1/auth/invites", fixture.browser, json::object());
+  const auto user_browser = fixture.auth.CreateControllerSession(fixture.store, user, "web");
+  const auto user_console = fixture.auth.CreateControllerSession(fixture.store, user, "cli");
+  Expect(fixture.Call("POST", "/api/v1/auth/login-links", user_browser, {{"label", "phone"}})
+                 .status_code == 201,
+         "a user cannot make a link to the own account");
+  const auto console = fixture.Login();
+
+  for (const std::string path : {"users", "users/1", "users/1/passkeys", "invites",
+                                 "service-accounts", "login-links"}) {
+    const auto read = [&](const std::string& session) {
+      return fixture.Call("GET", "/api/v1/auth/" + path, session);
+    };
+    const auto answer = read(console);
+    Expect(answer.status_code == 200 && answer.body == read(fixture.browser).body,
+           "the administrator does not read " + path + " as in the browser: " + answer.body);
+    for (const auto& text : {invite_token, link_token, secret}) {
+      Expect(!answer.body.contains(text) && !answer.body.contains(naim::ComputeSha256Hex(text)),
+             path + " shows a secret or its hash");
+    }
+    const auto own = read(user_console);
+    const auto own_browser = read(user_browser);
+    Expect(own.status_code == own_browser.status_code && own.body == own_browser.body &&
+               (own.status_code == 200) == (path == "login-links"),
+           "a user has other rights to " + path + " than in the browser: " + own.body);
+    Expect((read(secret).status_code == 200) == (path == "service-accounts"),
+           "an access key has other rights to " + path);
+  }
+  const auto labels = [&](const std::string& session) {
+    const auto items =
+        json::parse(fixture.Call("GET", "/api/v1/auth/login-links", session).body).at("items");
+    return items.size() == 1 ? items.at(0).at("label").get<std::string>() : std::string();
+  };
+  Expect(labels(console) == "tablet" && labels(user_console) == "phone",
+         "a user reads the links of another user");
+  Expect(fixture.Call("POST", "/api/v1/auth/login-links", user_console, json::object())
+                 .status_code == 403,
+         "naim-cli makes a login link");
 }
 
 void TestLogout() {
@@ -268,6 +329,7 @@ int cli_session_http_service_tests() {
   TestSignIn();
   TestRefusals();
   TestCredentials();
+  TestReads();
   TestLogout();
   TestPlaneSession();
   return 0;

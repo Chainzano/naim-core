@@ -37,8 +37,6 @@ struct KnowledgeContextRequest {
 KnowledgeContextRequest BuildKnowledgeContextRequest(const PlaneInteractionResolution& resolution,
                                                      const InteractionRequestContext& context);
 
-}  // namespace naim::controller
-
 class InteractionHttpService {
  public:
   explicit InteractionHttpService(InteractionHttpSupport support);
@@ -152,3 +150,5 @@ class InteractionHttpService {
   SkillsFactoryRequester skills_factory_requester_;
   PlaneSkillAttacher plane_skill_attacher_;
 };
+
+}  // namespace naim::controller

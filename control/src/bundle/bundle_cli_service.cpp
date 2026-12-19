@@ -170,7 +170,7 @@ void RequestSkillsRuntimeRefresh(
         "/v1/sync",
         "{}",
         PlaneSkillsTargetResolver::DefaultJsonHeaders(),
-        kSkillsRuntimeSyncTimeoutMs);
+        kSkillsRuntimeSyncTimeoutMs).AsAnswer();
     if (response.status_code < 200 || response.status_code >= 300) {
       std::cerr << "[naim-controller] skills runtime sync warning plane="
                 << desired_state.plane_name << " source=" << source_label

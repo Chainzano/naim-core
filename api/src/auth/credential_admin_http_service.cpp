@@ -12,11 +12,8 @@
 #include "naim/state/plane_service_name.h"
 #include "naim/state/sqlite_store.h"
 
-using naim::controller::AuditActor;
-using naim::controller::PlaneServiceTokens;
-using naim::controller::RoutedRequest;
-using naim::controller::ServiceConversationAdminService;
-using naim::controller::TrainingOperators;
+namespace naim::controller {
+
 using nlohmann::json;
 
 CredentialAdminHttpService::CredentialAdminHttpService(const AuthHttpSupport& support)
@@ -180,3 +177,5 @@ HttpResponse CredentialAdminHttpService::Refuse(int status, const std::string& c
 HttpResponse CredentialAdminHttpService::Respond(int status, const json& payload) const {
   return support_.build_json_response(status, payload, {{"Cache-Control", "no-store"}});
 }
+
+}  // namespace naim::controller

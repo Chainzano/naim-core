@@ -7,6 +7,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/control/infra/runtime_result.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/state/models.h"
 
@@ -24,7 +25,7 @@ class PlaneVoiceService final {
       const DesiredState& desired_state,
       const std::optional<std::string>& plane_state) const;
 
-  std::optional<HttpResponse> ProxyPlaneVoiceRequest(
+  std::optional<RuntimeResult> ProxyPlaneVoiceRequest(
       const std::string& db_path,
       const DesiredState& desired_state,
       const std::string& method,
@@ -47,7 +48,7 @@ class PlaneVoiceMakerService final {
       const DesiredState& desired_state,
       const std::optional<std::string>& plane_state) const;
 
-  std::optional<HttpResponse> ProxyPlaneVoiceMakerRequest(
+  std::optional<RuntimeResult> ProxyPlaneVoiceMakerRequest(
       const std::string& db_path,
       const DesiredState& desired_state,
       const std::string& method,

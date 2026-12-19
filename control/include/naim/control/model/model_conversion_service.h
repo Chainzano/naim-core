@@ -8,6 +8,8 @@
 
 #include "naim/control/model/llama_cpp_tool_paths.h"
 
+namespace naim::controller {
+
 class ModelConversionService {
  public:
   struct Request {
@@ -175,3 +177,5 @@ class ModelConversionService {
 
   LlamaCppToolLocator tool_locator_;
 };
+
+}  // namespace naim::controller

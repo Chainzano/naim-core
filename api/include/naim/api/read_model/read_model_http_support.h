@@ -12,6 +12,8 @@
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
 
+namespace naim::controller {
+
 class ReadModelHttpSupport final {
  public:
   ReadModelHttpSupport(
@@ -49,3 +51,5 @@ class ReadModelHttpSupport final {
   const naim::controller::StateAggregateLoader& state_aggregate_loader_;
   int stale_after_seconds_;
 };
+
+}  // namespace naim::controller

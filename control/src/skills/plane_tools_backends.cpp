@@ -116,8 +116,9 @@ HttpResponse SendThroughVaultService(const PlaneToolsScope& scope, const std::st
   // data.
   std::vector<std::string> admitted;
   if (!scope.owner_scope.empty()) admitted.push_back(scope.owner_scope);
-  return KnowledgeVaultService().ProxyOwnerRequest(scope.db_path, request, path, timeout_ms,
-                                                   admitted);
+  return KnowledgeVaultService()
+      .ProxyOwnerRequest(scope.db_path, request, path, timeout_ms, admitted)
+      .runtime.AsAnswer();
 }
 
 PlaneCtxReply KnowledgeSearch(const PlaneKnowledgeTransport& send, const PlaneToolsScope& scope,
@@ -550,15 +551,16 @@ PlaneCtxReply HttpGet(const PlaneToolsScope& scope, const std::string& op, const
   const json request{{"url", url}, {"egress_authorization", authorization}};
   std::string error_code;
   std::string error_message;
-  const auto response = browsing.ProxyPlaneBrowsingRequest(
+  const auto result = browsing.ProxyPlaneBrowsingRequest(
       scope.db_path, scope.desired_state, "POST", "/fetch", request.dump(), &error_code,
       &error_message, static_cast<int>(std::min<long long>(timeout_ms, limit)));
-  if (!response) {
+  if (!result) {
     throw PlaneCtxError(error_code.empty() ? "fetch_failed" : error_code,
                         Receipt(op, url, "error", 0));
   }
-  const auto parsed = json::parse(response->body, nullptr, false);
-  if (response->status_code != 200 || !parsed.is_object()) {
+  const auto response = result->AsAnswer();
+  const auto parsed = json::parse(response.body, nullptr, false);
+  if (response.status_code != 200 || !parsed.is_object()) {
     // The WebGateway sends {"error": {"code", "message"}}; older answers
     // send {"error": "<code>"}.
     const auto error = parsed.is_object() ? parsed.value("error", json()) : json();
@@ -567,7 +569,7 @@ PlaneCtxReply HttpGet(const PlaneToolsScope& scope, const std::string& op, const
                           ? error.at("code").get<std::string>()
                           : std::string{};
     throw PlaneCtxError(code.empty() ? "fetch_failed" : code,
-                        Receipt(op, url, "error", response->body.size()));
+                        Receipt(op, url, "error", response.body.size()));
   }
   const auto text = parsed.value("visible_text", json()).is_string()
                         ? parsed.at("visible_text").get<std::string>()
@@ -578,7 +580,7 @@ PlaneCtxReply HttpGet(const PlaneToolsScope& scope, const std::string& op, const
                             {"title", parsed.value("title", json(nullptr))},
                             {"text", TruncateUtf8(text, kMaxFetchTextBytes)},
                             {"truncated", text.size() > kMaxFetchTextBytes}},
-                       Receipt(op, url, "ok", response->body.size())};
+                       Receipt(op, url, "ok", response.body.size())};
 }
 
 // The JSON answer of a plane service is at most this size.

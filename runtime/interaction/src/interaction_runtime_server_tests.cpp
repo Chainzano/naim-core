@@ -32,6 +32,9 @@
 #include "naim/runtime/interaction/tool_disclosure_service.h"
 #include "naim/state/state_json.h"
 
+using naim::controller::InteractionHttpService;
+using naim::controller::InteractionHttpSupport;
+
 namespace {
 
 void Expect(bool condition, const std::string& message) {

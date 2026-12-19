@@ -25,6 +25,11 @@
 #include "naim/state/sqlite_store.h"
 #include "naim/state/sqlite_store_support.h"
 
+using naim::controller::AuthHttpService;
+using naim::controller::AuthHttpSupport;
+using naim::controller::InteractionHttpService;
+using naim::controller::InteractionHttpSupport;
+
 namespace fs = std::filesystem;
 
 namespace {

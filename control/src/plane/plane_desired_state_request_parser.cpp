@@ -4,6 +4,10 @@
 #include <limits>
 #include <stdexcept>
 
+#include "naim/state/desired_state_v2_validator.h"
+
+namespace naim::controller {
+
 namespace {
 
 constexpr const char* kExpectedGeneration = "expected_generation";
@@ -37,6 +41,15 @@ PlaneDesiredStateRequestParser::ParseUpsertRequestBody(const nlohmann::json& bod
       source_label,
       ExpectedGeneration(body),
   };
+}
+
+PlaneDesiredStateRequestParser::ParsedUpsertRequest
+PlaneDesiredStateRequestParser::ParseCheckedUpsertRequestBody(const nlohmann::json& body) const {
+  auto parsed = ParseUpsertRequestBody(body);
+  if (parsed.source_label == "api/v2") {
+    naim::DesiredStateV2Validator::ValidateOrThrow(parsed.desired_state_payload);
+  }
+  return parsed;
 }
 
 std::optional<int> PlaneDesiredStateRequestParser::ExpectedGeneration(
@@ -85,3 +98,5 @@ nlohmann::json PlaneDesiredStateRequestParser::StripEnvelopeFields(
   payload.erase(kExpectedGeneration);
   return payload;
 }
+
+}  // namespace naim::controller

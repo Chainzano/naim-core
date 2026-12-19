@@ -709,7 +709,7 @@ void TestProxyFailsFastWhenHostdIsStale() {
           db_path,
           naim::controller::KnowledgeVaultRequestReader::From(request),
           "/v1/search",
-          1);
+          1).runtime.AsAnswer();
   const auto payload = nlohmann::json::parse(response.body);
   Expect(response.status_code == 503, "stale hostd proxy should fail fast with 503");
   Expect(
@@ -742,7 +742,7 @@ void TestProxyTimeoutSupersedesQueuedAssignment() {
           db_path,
           naim::controller::KnowledgeVaultRequestReader::From(request),
           "/v1/context",
-          1);
+          1).runtime.AsAnswer();
   Expect(response.status_code == 504,
          "an unclaimed remote proxy should return a bounded timeout");
   Expect(
@@ -809,8 +809,9 @@ void TestMaintenanceSkipsMissingDefaultWithoutSelectingPlaneVault() {
   record.service_id = "kv_company";
   naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(db_path, record);
   const naim::controller::KnowledgeVaultService service;
-  for (const auto& response : {service.RecalculationUsageIndexs(db_path),
+  for (const auto& result : {service.RecalculationUsageIndexs(db_path),
                                service.CleanUnusageData(db_path)}) {
+    const auto response = result.AsAnswer();
     Expect(response.status_code == 200, "optional default vault must not fail maintenance");
     Expect(nlohmann::json::parse(response.body).at("status") == "skipped",
            "maintenance must explicitly report that no default vault is configured");
@@ -824,8 +825,9 @@ void TestMaintenanceReportsUnavailableConfiguredDefault() {
   naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(
       db_path, BuildReadyServiceRecord());
   const naim::controller::KnowledgeVaultService service;
-  for (const auto& response : {service.RecalculationUsageIndexs(db_path),
+  for (const auto& result : {service.RecalculationUsageIndexs(db_path),
                                service.CleanUnusageData(db_path)}) {
+    const auto response = result.AsAnswer();
     Expect(response.status_code == 503, "configured unavailable vault must remain an error");
     Expect(nlohmann::json::parse(response.body).at("code") == "knowledge_vault_hostd_unavailable",
            "maintenance must preserve the unavailable host diagnostic");
@@ -1110,7 +1112,7 @@ void TestProxyRejectsUnknownSelectedService() {
       db_path,
       naim::controller::KnowledgeVaultRequestReader::From(request),
       "/v1/search",
-      1);
+      1).runtime.AsAnswer();
   const auto payload = nlohmann::json::parse(response.body);
   Expect(response.status_code == 404, "unknown selected knowledge service must fail closed");
   Expect(

@@ -100,7 +100,7 @@ void TestMcpOperations() {
   // the module that permits it. Then change this number.
   Expect(std::ranges::count_if(OperationRegistry::All(), [](const auto& operation) {
            return operation.mcp_exclusion.empty();
-         }) == 163,
+         }) == 165,
          "the number of MCP operations is not the reviewed number");
 }
 
@@ -132,6 +132,14 @@ void TestInputSchema() {
   Expect(approve.at("required") == nlohmann::json::array({"id", "version"}) &&
              approve.at("properties").at("body").at("properties").contains("plane"),
          "an approval can name a plane, and it needs no body");
+  const auto goal = OperationInputSchema::ForMcp(*OperationRegistry::Find("office.goals.add"));
+  Expect(goal.at("properties").at("body").at("required") == nlohmann::json::array({"text"}) &&
+             goal.at("properties").at("body").at("additionalProperties") == false,
+         "a goal needs only its text");
+  const auto cancel =
+      OperationInputSchema::ForMcp(*OperationRegistry::Find("office.goals.cancel"));
+  Expect(cancel.at("required") == nlohmann::json::array({"id", "goal_id"}),
+         "the end of a goal needs the plane and the goal");
   // A request with another field or without a necessary field reaches the handler.
   const auto retry =
       OperationInputSchema::Of(*OperationRegistry::Find("nodes.assignments.retry"));

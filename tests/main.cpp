@@ -22,7 +22,10 @@ int bundle_cli_service_tests();
 int host_registry_service_tests();
 int node_role_tests();
 int campus_service_tests();
+int host_assignment_tests();
 int hostd_http_service_tests();
+int node_transfer_tests();
+int runtime_proxy_queue_tests();
 int hostd_peer_service_tests();
 int peer_image_policy_tests();
 int json_depth_tests();
@@ -164,11 +167,16 @@ int desired_state_v2_projector_tests();
 int desired_state_v2_model_members_tests();
 int plane_model_members_tests();
 int plane_approval_guard_tests();
+int plane_app_service_tests();
+int plane_state_changes_tests();
 int plane_office_settings_tests();
 int plane_restart_tests();
 int plane_schema_tests();
 int public_link_tests();
 int plane_service_tokens_tests();
+int account_services_tests();
+int sign_in_services_tests();
+int executor_profiles_tests();
 int event_repository_tests();
 int stored_placement_upgrade_tests();
 int desired_state_policy_service_tests();
@@ -256,11 +264,16 @@ int main(int argc, char** argv) {
          desired_state_v2_model_members_tests},
         {"plane_model_members_tests", plane_model_members_tests},
         {"plane_approval_guard_tests", plane_approval_guard_tests},
+        {"plane_app_service_tests", plane_app_service_tests},
+        {"plane_state_changes_tests", plane_state_changes_tests},
         {"plane_office_settings_tests", plane_office_settings_tests},
         {"plane_restart_tests", plane_restart_tests},
         {"plane_schema_tests", plane_schema_tests},
         {"public_link_tests", public_link_tests},
         {"plane_service_tokens_tests", plane_service_tokens_tests},
+        {"account_services_tests", account_services_tests},
+        {"sign_in_services_tests", sign_in_services_tests},
+        {"executor_profiles_tests", executor_profiles_tests},
         {"interaction_stream_http_request_preparation_service_tests",
          interaction_stream_http_request_preparation_service_tests},
         {"interaction_conversation_service_tests",
@@ -360,7 +373,10 @@ int main(int argc, char** argv) {
         {"host_registry_service_tests", host_registry_service_tests},
         {"node_role_tests", node_role_tests},
         {"campus_service_tests", campus_service_tests},
+        {"host_assignment_tests", host_assignment_tests},
         {"hostd_http_service_tests", hostd_http_service_tests},
+        {"node_transfer_tests", node_transfer_tests},
+        {"runtime_proxy_queue_tests", runtime_proxy_queue_tests},
         {"file_batch_tests", file_batch_tests},
         {"hostd_desired_state_apply_plan_support_tests",
          hostd_desired_state_apply_plan_support_tests},
@@ -523,6 +539,8 @@ int main(int argc, char** argv) {
     desired_state_v2_model_members_tests();
     plane_model_members_tests();
     plane_approval_guard_tests();
+    plane_app_service_tests();
+    plane_state_changes_tests();
     plane_office_settings_tests();
     hugging_face_hub_tests();
     model_deletion_tests();
@@ -531,6 +549,9 @@ int main(int argc, char** argv) {
     plane_schema_tests();
     public_link_tests();
     plane_service_tokens_tests();
+    account_services_tests();
+    sign_in_services_tests();
+    executor_profiles_tests();
     assignment_repository_tests();
     event_repository_tests();
     stored_placement_upgrade_tests();
@@ -568,7 +589,10 @@ int main(int argc, char** argv) {
     host_registry_service_tests();
     node_role_tests();
     campus_service_tests();
+    host_assignment_tests();
     hostd_http_service_tests();
+    node_transfer_tests();
+    runtime_proxy_queue_tests();
     file_batch_tests();
     hostd_peer_service_tests();
     peer_image_policy_tests();

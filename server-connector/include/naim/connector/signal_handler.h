@@ -2,6 +2,7 @@
 
 #include <atomic>
 
+namespace naim::connector_server {
 
 class SignalHandler final {
  public:
@@ -11,3 +12,5 @@ class SignalHandler final {
   static void HandleSignal(int signal_number);
   static std::atomic<bool>* stop_requested_;
 };
+
+}  // namespace naim::connector_server
