@@ -1,5 +1,4 @@
 #include "naim/control/notifications/email_service.h"
-#include "naim/control/infra/public_link.h"
 #include "naim/control/notifications/mail.hpp"
 #include "naim/state/sqlite_statement.h"
 #include <algorithm>
@@ -200,13 +199,9 @@ std::map<std::string, ProblemDelivery> PendingProblems(sqlite3 *db, int owner,
   return groups;
 }
 } // namespace
-std::filesystem::path EmailService::CredentialsFile() {
-  const char *value = std::getenv("NAIM_NOTIFICATION_SMTP_FILE");
-  return value && *value ? std::filesystem::path(value)
-                         : std::filesystem::path{};
-}
-EmailService::EmailService(const std::string &path)
-    : db_(nullptr, sqlite3_close) {
+EmailService::EmailService(const std::string &path, const MailSettings &mail,
+                           const PublicLinks &links)
+    : db_(nullptr, sqlite3_close), mail_(mail), links_(links) {
   sqlite3 *raw = nullptr;
   if (sqlite3_open_v2(path.c_str(), &raw,
                       SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE |
@@ -453,7 +448,7 @@ void EmailService::Collect() {
       if (category == "training") {
         const auto run_id = Text(events.raw(), 6);
         event["run"] = run_id;
-        if (const auto link = PublicLink("NAIM_TRAINING_RUN_PATH", run_id);
+        if (const auto link = links_.TrainingRun(run_id);
             link.starts_with("https://"))
           event["run_url"] = link;
       }

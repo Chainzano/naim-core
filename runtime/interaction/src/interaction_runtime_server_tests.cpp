@@ -1,4 +1,5 @@
 #include "naim/api/interaction/interaction_http_service.h"
+#include "default_settings.h"
 #include "naim/control/interaction/provided_context_policy.h"
 #include <array>
 #include <chrono>
@@ -31,6 +32,15 @@
 #include "naim/control/skills/plane_tools_service.h"
 #include "naim/runtime/interaction/tool_disclosure_service.h"
 #include "naim/state/state_json.h"
+
+using naim::FindHttpHeaderValue;
+using naim::HttpRequest;
+using naim::HttpResponse;
+using naim::OpenInteractionStreamRequest;
+using naim::ParseControllerEndpointTarget;
+using naim::ScopedInteractionClientCancellation;
+using naim::controller::InteractionHttpService;
+using naim::controller::InteractionHttpSupport;
 
 namespace {
 
@@ -1177,7 +1187,7 @@ void TestControllerProvidedStreamAcknowledgementBeforePublication() {
   naim::controller::DesiredStatePolicyService desired_policy;
   naim::controller::InteractionRuntimeSupportService interaction_support;
   InteractionHttpSupport support(runtime_support, desired_policy,
-                                 interaction_support);
+                                 interaction_support, naim::test::kDefaultSettings.control);
   InteractionHttpService controller(support);
   naim::controller::PlaneInteractionResolution response_resolution;
   response_resolution.desired_state = BuildDesiredState();

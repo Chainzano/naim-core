@@ -1,4 +1,5 @@
 #include "naim/control/interaction/interaction_knowledge_context.h"
+#include "default_settings.h"
 #include "naim/control/interaction/interaction_model_metrics.h"
 #include <algorithm>
 #include <atomic>
@@ -29,6 +30,10 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include "naim/platform/posix_file_descriptor.h"
+
+using naim::ParseControllerEndpointTarget;
+using naim::controller::InteractionHttpService;
+using naim::controller::InteractionHttpSupport;
 #endif
 
 namespace {
@@ -110,7 +115,8 @@ void TestProvidedHttpFailureBeforeAcknowledgement(int upstream_status = 422,
   const DesiredStatePolicyService desired_policy;
   const InteractionRuntimeSupportService interaction_support;
   InteractionHttpService service(InteractionHttpSupport(runtime_support, desired_policy,
-                                                       interaction_support));
+                                                       interaction_support,
+                                                       naim::test::kDefaultSettings.control));
   InteractionStreamSetup setup;
   setup.plane_name = "provided-http-check";
   setup.resolution.desired_state.plane_name = setup.plane_name;
@@ -216,7 +222,8 @@ void TestInteractionSupportMatchesRuntimeOnlyPlaneObservation() {
   const InteractionHttpSupport support(
       runtime_support_service,
       desired_state_policy_service,
-      interaction_runtime_support_service);
+      interaction_runtime_support_service,
+      naim::test::kDefaultSettings.control);
 
   naim::HostObservation observation;
   observation.node_name = "remote-app-host";
@@ -1026,7 +1033,8 @@ void TestHostdStreamArrivesBeforeCompletion(bool sequence_gap = false) {
   const naim::controller::ControllerRuntimeSupportService runtime;
   const naim::controller::DesiredStatePolicyService policy;
   const naim::controller::InteractionRuntimeSupportService interaction;
-  const InteractionHttpSupport support(runtime, policy, interaction);
+  const InteractionHttpSupport support(runtime, policy, interaction,
+                                       naim::test::kDefaultSettings.control);
   auto resolution = BuildToolTestResolution();
   resolution.db_path = db;
   resolution.target->route_via_hostd_proxy = true;

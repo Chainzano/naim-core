@@ -17,6 +17,7 @@
 #include "naim/state/observation_repository.h"
 #include "naim/state/plane_repository.h"
 #include "naim/state/registered_host_repository.h"
+#include "naim/state/retention_repository.h"
 #include "naim/state/scheduler_repository.h"
 #include "naim/state/skills_factory_repository.h"
 #include "naim/state/sqlite_statement.h"
@@ -2025,6 +2026,14 @@ void ControllerStore::UpsertControllerSetting(
     const std::string &setting_key, const std::string &setting_value) {
   ControllerSettingsRepository(AsSqlite(db_))
       .UpsertSetting(setting_key, setting_value);
+}
+
+void ControllerStore::SaveRetention(const RetentionSettings &settings) {
+  RetentionRepository(AsSqlite(db_)).Save(settings);
+}
+
+void ControllerStore::SaveMissingRetention(const RetentionSettings &settings) {
+  RetentionRepository(AsSqlite(db_)).SaveMissing(settings);
 }
 
 bool ControllerStore::DeleteControllerSetting(const std::string &setting_key) {

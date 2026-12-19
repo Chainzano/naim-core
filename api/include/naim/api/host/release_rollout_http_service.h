@@ -12,7 +12,7 @@ namespace naim::controller {
 // Vaults to a release. Only for an administrator with a browser session.
 class ReleaseRolloutHttpService final : public IControllerHttpRouteHandler {
  public:
-  explicit ReleaseRolloutHttpService(AuthSupportService& auth_support);
+  ReleaseRolloutHttpService(AuthSupportService& auth_support, const ControlNodeSettings& settings);
 
   std::optional<HttpResponse> TryHandle(const std::string& db_path,
                                         const std::string& default_artifacts_root,

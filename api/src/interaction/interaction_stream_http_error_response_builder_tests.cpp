@@ -6,6 +6,8 @@
 
 #include "naim/api/interaction/interaction_stream_http_error_response_builder.h"
 
+using naim::HttpResponse;
+
 namespace {
 
 void Expect(bool condition, const std::string& message) {
@@ -16,7 +18,7 @@ void Expect(bool condition, const std::string& message) {
 
 void TestBuildStandaloneErrorResponse() {
   const naim::controller::InteractionStreamHttpErrorResponseBuilder builder;
-  const ::HttpResponse response = builder.Build(
+  const HttpResponse response = builder.Build(
       404,
       "req-1",
       "plane_not_found",
@@ -41,7 +43,7 @@ void TestBuildPlaneErrorResponse() {
       {"reason", "not_ready"},
   };
 
-  const ::HttpResponse response = builder.Build(
+  const HttpResponse response = builder.Build(
       409,
       "req-2",
       "plane_not_ready",

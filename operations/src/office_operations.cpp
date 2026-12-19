@@ -16,6 +16,46 @@ std::vector<Operation> OfficeOperations::List() {
        .stream = true,
        .last_event = "office.error",
        .mcp_exclusion = McpExclusion::kStream},
+      {.name = "office.goals.add",
+       .module = "campus",
+       .method = "POST",
+       .path = "/api/v1/planes/{id}/office/goals",
+       .description = "Give a goal to the office of a plane. The answer has the ID of the goal.",
+       .apply = true,
+       .body = true,
+       .fields = {OperationField::Required("text", "string",
+                                           "What the office must do, at most 64000 characters."),
+                  {.name = "tasks",
+                   .type = "array",
+                   .help = "The tasks of the goal. Each one has a key, a role of the office and a "
+                           "goal, and can have a title, an acceptance and depends_on: the keys of "
+                           "earlier tasks. Without this field the office plans the tasks.",
+                   .required = false,
+                   .items = "object"},
+                  OperationField::Optional("result_schema", "object",
+                                           "The JSON Schema of the result. Without this field the "
+                                           "result is a text."),
+                  OperationField::Optional("origin", "string",
+                                           "The source of the goal, at most 64 characters. "
+                                           "Default: api. A longer source, or one with a prefix "
+                                           "that the office reserves, becomes api."),
+                  OperationField::Optional("owner", "string",
+                                           "The client of the goal, at most 128 characters. The "
+                                           "events of the goal have it."),
+                  OperationField::Optional("origin_ref", "string",
+                                           "The ID of the goal at the client, at most 128 "
+                                           "characters. The events of the goal have it.")},
+       .id_help = "The plane.",
+       .scopes = {"plane:access"}},
+      {.name = "office.goals.cancel",
+       .module = "campus",
+       .method = "POST",
+       .path = "/api/v1/planes/{id}/office/goals/{goal_id}/cancel",
+       .description = "Cancel a goal of a plane office and its open tasks. An unknown or ended "
+                      "goal gives 409 goal_not_active.",
+       .apply = true,
+       .id_help = "The plane.",
+       .scopes = {"plane:access"}},
       {.name = "office.forward",
        .module = "office",
        .method = "*",

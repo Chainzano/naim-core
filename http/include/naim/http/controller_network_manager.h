@@ -5,7 +5,9 @@
 
 #include "naim/core/platform_compat.h"
 
+namespace naim {
 struct HttpResponse;
+}  // namespace naim
 
 namespace naim::controller {
 

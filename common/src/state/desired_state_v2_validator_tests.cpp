@@ -353,7 +353,7 @@ int desired_state_v2_validator_tests() {
                              return instance.role == naim::InstanceRole::Office;
                            }),
            "the office did not survive the state JSON round trip");
-    const auto plans = naim::BuildNodeComposePlans(state);
+    const auto plans = naim::BuildNodeComposePlans(state, {});
     Expect(std::any_of(plans.front().services.begin(), plans.front().services.end(),
                        [](const auto& service) { return service.name == "office-llama-plane"; }),
            "the office service was not planned");
@@ -480,7 +480,7 @@ int desired_state_v2_validator_tests() {
           instance.role == naim::InstanceRole::Infer)
         instance.gpu_device = "/dev/dri/renderD130";
     }
-    for (const auto& plan : naim::BuildNodeComposePlans(assigned)) {
+    for (const auto& plan : naim::BuildNodeComposePlans(assigned, {})) {
       for (const auto&service : plan.services) {
         if (service.gpu_device !=
             std::optional<std::string>("/dev/dri/renderD130"))
@@ -497,7 +497,7 @@ int desired_state_v2_validator_tests() {
         instance.gpu_device = "0";
     }
     bool checked_nvidia = false;
-    for (const auto&plan : naim::BuildNodeComposePlans(assigned)) {
+    for (const auto&plan : naim::BuildNodeComposePlans(assigned, {})) {
       for (const auto&service : plan.services) {
         if (service.gpu_device != std::optional<std::string>("0"))
           continue;
@@ -1602,7 +1602,7 @@ int desired_state_v2_validator_tests() {
             });
         Expect(shared != copied_state.disks.end(), "mixed-backend: no shared disk on strix-hostd");
         std::map<std::string, std::string> model_sources;
-        for (const auto& plan : naim::BuildNodeComposePlans(copied_state)) {
+        for (const auto& plan : naim::BuildNodeComposePlans(copied_state, {})) {
           for (const auto& service : plan.services) {
             for (const auto& volume : service.volumes) {
               if (volume.target == "/models/qwen/model.gguf") model_sources[service.name] = volume.source;
@@ -1637,7 +1637,7 @@ int desired_state_v2_validator_tests() {
              "mixed-backend: infer runtime config does not follow the node backend");
       bool checked_strix = false;
       bool checked_cuda = false;
-      for (const auto& plan : naim::BuildNodeComposePlans(state)) {
+      for (const auto& plan : naim::BuildNodeComposePlans(state, {})) {
         for (const auto& service : plan.services) {
           if (service.name != "worker-mixed-backend-a" &&
               service.name != "worker-mixed-backend-b")
@@ -1663,7 +1663,7 @@ int desired_state_v2_validator_tests() {
         auto slice = naim::SliceDesiredStateForNode(state, node);
         Expect(slice.plane_links.size() == 1, "mixed-backend: " + node + " has no plane link");
         slice.plane_links.front().key = "link-key";
-        const auto plan = naim::FindNodeComposePlan(slice, node);
+        const auto plan = naim::FindNodeComposePlan(slice, node, {});
         const auto link_service = std::find_if(
             plan->services.begin(), plan->services.end(), [](const naim::ComposeService& service) {
               return service.inference_component == naim::InferenceComponent::Link;
@@ -1803,7 +1803,7 @@ int desired_state_v2_validator_tests() {
                          .to_address == "10.102.0.9",
              "plane-link: a node slice keeps its link");
       const auto port = std::to_string(link.port);
-      const auto in_plan = naim::FindNodeComposePlan(replica_assignment, "remote-hostd");
+      const auto in_plan = naim::FindNodeComposePlan(replica_assignment, "remote-hostd", {});
       const auto in_service = std::find_if(
           in_plan->services.begin(), in_plan->services.end(),
           [](const auto& service) { return service.name == "link-infer-llama-backend-b"; });
@@ -1818,7 +1818,7 @@ int desired_state_v2_validator_tests() {
       const auto in_yaml = naim::RenderComposeYaml(*in_plan);
       Expect(in_yaml.find("\"10.102.0.9:" + port + ":" + port + "\"") != std::string::npos,
              "plane-link: link-in publishes the replica port on the link address");
-      const auto out_plan = naim::FindNodeComposePlan(gateway_slice, "local-hostd");
+      const auto out_plan = naim::FindNodeComposePlan(gateway_slice, "local-hostd", {});
       const auto out_service = std::find_if(
           out_plan->services.begin(), out_plan->services.end(),
           [](const auto& service) { return service.name == "infer-llama-backend-b"; });
@@ -1843,7 +1843,7 @@ int desired_state_v2_validator_tests() {
         stopped.instances.clear();
         Expect(!stopped.plane_links.empty() && stopped.plane_links.front().key.empty(),
                "plane-link: a stopped slice keeps its link without the key");
-        const auto stopped_plan = naim::FindNodeComposePlan(stopped, node);
+        const auto stopped_plan = naim::FindNodeComposePlan(stopped, node, {});
         Expect(!stopped_plan.has_value() ||
                    std::none_of(stopped_plan->services.begin(), stopped_plan->services.end(),
                                 [](const auto& service) {
@@ -2101,7 +2101,7 @@ int desired_state_v2_validator_tests() {
               refresh_runtime_details.end(),
               "infer-llama-three-replicas-c") != refresh_runtime_details.end(),
           "llama-three-replicas: compose refresh missing replica c infer runtime write");
-      const auto compose_plans = naim::BuildNodeComposePlans(state);
+      const auto compose_plans = naim::BuildNodeComposePlans(state, {});
       Expect(compose_plans.size() == 1,
              "llama-three-replicas: expected a single compose plan for single-node topology");
       std::set<int> seen_infer_gateway_ports;
@@ -2271,7 +2271,7 @@ int desired_state_v2_validator_tests() {
       Expect(worker_disk_it->size_gb == 2,
              "llm-no-infer-private: worker private disk default size should be 2 GB");
 
-      const auto compose_plans = naim::BuildNodeComposePlans(state);
+      const auto compose_plans = naim::BuildNodeComposePlans(state, {});
       const auto infer_it = std::find_if(
           state.instances.begin(),
           state.instances.end(),
@@ -2352,7 +2352,7 @@ int desired_state_v2_validator_tests() {
       Expect(skills_disk.size_gb == 9,
              "llm-with-skills: skills disk size mismatch");
 
-      const auto compose_plans = naim::BuildNodeComposePlans(state);
+      const auto compose_plans = naim::BuildNodeComposePlans(state, {});
       Expect(compose_plans.size() == 1,
              "llm-with-skills: expected a single compose plan for single-node topology");
       const auto service_it = std::find_if(
@@ -2432,7 +2432,7 @@ int desired_state_v2_validator_tests() {
       Expect(projected.at("skills").at("programs") == json({{"enabled", true}}),
              "skills-programs: projector must keep skills.programs");
 
-      const auto plans = naim::BuildNodeComposePlans(state);
+      const auto plans = naim::BuildNodeComposePlans(state, {});
       const auto service = std::find_if(
           plans.front().services.begin(), plans.front().services.end(),
           [](const naim::ComposeService& item) { return item.name == "skill-runner-programs"; });
@@ -2724,7 +2724,7 @@ int desired_state_v2_validator_tests() {
       Expect(browsing_disk.size_gb == 7,
              "llm-with-browsing: browsing disk size mismatch");
 
-      const auto compose_plans = naim::BuildNodeComposePlans(state);
+      const auto compose_plans = naim::BuildNodeComposePlans(state, {});
       Expect(compose_plans.size() == 1,
              "llm-with-browsing: infer and browsing should share the execution node plan");
       const auto browse_plan_it = std::find_if(
@@ -2801,7 +2801,7 @@ int desired_state_v2_validator_tests() {
       Expect(state.browsing->outbound_broker.enabled &&
                  state.browsing->outbound_broker.image == "naim/outbound-broker:dev",
              "outbound-broker: settings mismatch");
-      const auto plans = naim::BuildNodeComposePlans(state);
+      const auto plans = naim::BuildNodeComposePlans(state, {});
       const auto broker = std::find_if(
           plans.front().services.begin(), plans.front().services.end(),
           [](const naim::ComposeService& item) { return item.name == "outbound-broker-egress"; });
@@ -2852,7 +2852,7 @@ int desired_state_v2_validator_tests() {
       with_broker["webgateway"]["outbound_broker"] = {{"enabled", true},
                                                       {"image", "example/broker:test"}};
       const auto custom = RenderValid(with_broker, "outbound-broker-image");
-      const auto custom_plans = naim::BuildNodeComposePlans(custom);
+      const auto custom_plans = naim::BuildNodeComposePlans(custom, {});
       Expect(std::any_of(custom_plans.front().services.begin(),
                          custom_plans.front().services.end(),
                          [](const naim::ComposeService& item) {
@@ -3471,7 +3471,7 @@ int desired_state_v2_validator_tests() {
              "maglev-service: raw model endpoint env mismatch");
       Expect(helper.environment.at("MAGLEV_SERVICE_DISCOVERY_TTL_SECONDS") == "90",
              "maglev-service: ttl env mismatch");
-      const auto compose_plans = naim::BuildNodeComposePlans(state);
+      const auto compose_plans = naim::BuildNodeComposePlans(state, {});
       Expect(!compose_plans.empty(),
              "maglev-service: compose plan should be rendered");
       const auto service_it = std::find_if(
@@ -3531,7 +3531,7 @@ int desired_state_v2_validator_tests() {
       Expect(voice.app_model_mounts.front().source_path ==
                  "/models/whisper/ggml-base.bin",
              "app-model-plane: source path should be retained");
-      const auto compose_plans = naim::BuildNodeComposePlans(state);
+      const auto compose_plans = naim::BuildNodeComposePlans(state, {});
       const auto& service = *std::find_if(
           compose_plans.front().services.begin(),
           compose_plans.front().services.end(),
@@ -3669,7 +3669,7 @@ int desired_state_v2_validator_tests() {
              "gpu-voice-listener-plane: voice module gpu_fraction mismatch");
       Expect(voice.memory_cap_mb == std::optional<int>(4096),
              "gpu-voice-listener-plane: voice module memory cap mismatch");
-      const auto compose_plans = naim::BuildNodeComposePlans(state);
+      const auto compose_plans = naim::BuildNodeComposePlans(state, {});
       const auto& service = *std::find_if(
           compose_plans.front().services.begin(),
           compose_plans.front().services.end(),

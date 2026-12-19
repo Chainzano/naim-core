@@ -11,6 +11,10 @@
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 
+using naim::ControllerTransportError;
+using naim::HttpRequest;
+using naim::controller::AuthSupportService;
+
 namespace {
 
 void Expect(bool condition, const std::string &message) {

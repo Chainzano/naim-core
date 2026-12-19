@@ -25,14 +25,15 @@ namespace {
 
 constexpr int kSkillsRuntimeSyncTimeoutMs = 5000;
 
-void PrintPreviewSummary(std::ostream& out, const naim::DesiredState& state) {
+void PrintPreviewSummary(std::ostream& out, const naim::DesiredState& state,
+                         const ComposeSettings& compose) {
   out << "preview:\n";
   out << "  plane=" << state.plane_name << "\n";
   out << "  nodes=" << state.nodes.size() << "\n";
   out << "  disks=" << state.disks.size() << "\n";
   out << "  instances=" << state.instances.size() << "\n";
 
-  const auto node_plans = naim::BuildNodeComposePlans(state);
+  const auto node_plans = naim::BuildNodeComposePlans(state, compose);
   for (const auto& plan : node_plans) {
     out << "  node " << plan.node_name
         << ": services=" << plan.services.size()
@@ -43,9 +44,10 @@ void PrintPreviewSummary(std::ostream& out, const naim::DesiredState& state) {
 int RenderComposeForState(
     std::ostream& out,
     const naim::DesiredState& state,
-    const std::optional<std::string>& node_name) {
+    const std::optional<std::string>& node_name,
+    const ComposeSettings& compose) {
   if (node_name.has_value()) {
-    const auto plan = naim::FindNodeComposePlan(state, *node_name);
+    const auto plan = naim::FindNodeComposePlan(state, *node_name, compose);
     if (!plan.has_value()) {
       std::cerr << "error: node '" << *node_name << "' not found in state\n";
       return 1;
@@ -54,7 +56,7 @@ int RenderComposeForState(
     return 0;
   }
 
-  const auto plans = naim::BuildNodeComposePlans(state);
+  const auto plans = naim::BuildNodeComposePlans(state, compose);
   for (std::size_t index = 0; index < plans.size(); ++index) {
     if (index > 0) {
       out << "\n---\n";
@@ -145,6 +147,7 @@ void DetachRemovedFactorySkillBindings(
 }
 
 void RequestSkillsRuntimeRefresh(
+    const ControllerNodeNames& nodes,
     const std::string& db_path,
     const naim::DesiredState& desired_state,
     const std::string& source_label) {
@@ -157,7 +160,7 @@ void RequestSkillsRuntimeRefresh(
   if (!plane.has_value() || plane->applied_generation <= 0 || plane->state != "running") {
     return;
   }
-  const auto target = PlaneSkillsTargetResolver::ResolvePlaneLocalTarget(desired_state);
+  const auto target = PlaneSkillsTargetResolver::ResolvePlaneLocalTarget(desired_state, nodes);
   if (!target.has_value()) {
     return;
   }
@@ -170,7 +173,7 @@ void RequestSkillsRuntimeRefresh(
         "/v1/sync",
         "{}",
         PlaneSkillsTargetResolver::DefaultJsonHeaders(),
-        kSkillsRuntimeSyncTimeoutMs);
+        kSkillsRuntimeSyncTimeoutMs).AsAnswer();
     if (response.status_code < 200 || response.status_code >= 300) {
       std::cerr << "[naim-controller] skills runtime sync warning plane="
                 << desired_state.plane_name << " source=" << source_label
@@ -189,12 +192,14 @@ BundleCliService::BundleCliService(
     const ControllerPrintService& controller_print_service,
     const DesiredStatePolicyService& desired_state_policy_service,
     const PlaneRealizationService& plane_realization_service,
+    const ControlSettings& settings,
     ControllerRuntimeSupportService runtime_support_service,
     std::string default_artifacts_root,
     int default_stale_after_seconds)
     : controller_print_service_(controller_print_service),
       desired_state_policy_service_(desired_state_policy_service),
       plane_realization_service_(plane_realization_service),
+      settings_(settings),
       runtime_support_service_(std::move(runtime_support_service)),
       default_artifacts_root_(std::move(default_artifacts_root)),
       default_stale_after_seconds_(default_stale_after_seconds) {}
@@ -233,7 +238,7 @@ void BundleCliService::ShowDemoPlan() const {
 
 int BundleCliService::RenderDemoCompose(
     const std::optional<std::string>& node_name) const {
-  return RenderComposeForState(std::cout, naim::BuildDemoState(), node_name);
+  return RenderComposeForState(std::cout, naim::BuildDemoState(), node_name, settings_.compose);
 }
 
 int BundleCliService::InitDb(const std::string& db_path) const {
@@ -249,7 +254,7 @@ int BundleCliService::ValidateBundle(std::ostream& out, const std::string& bundl
   const naim::SchedulingPolicyReport scheduling_report =
       naim::EvaluateSchedulingPolicy(state);
   out << "bundle validation: OK\n";
-  PrintPreviewSummary(out, state);
+  PrintPreviewSummary(out, state, settings_.compose);
   out << naim::RenderSchedulingPolicyReport(scheduling_report);
   controller_print_service_.PrintSchedulerDecisionSummary(out, state);
   controller_print_service_.PrintRolloutGateSummary(out, scheduling_report);
@@ -263,12 +268,12 @@ int BundleCliService::PreviewBundle(
   const naim::DesiredState state = naim::ImportPlaneBundle(bundle_dir);
   const naim::SchedulingPolicyReport scheduling_report =
       naim::EvaluateSchedulingPolicy(state);
-  PrintPreviewSummary(out, state);
+  PrintPreviewSummary(out, state, settings_.compose);
   out << naim::RenderSchedulingPolicyReport(scheduling_report);
   controller_print_service_.PrintSchedulerDecisionSummary(out, state);
   controller_print_service_.PrintRolloutGateSummary(out, scheduling_report);
   out << "\ncompose-preview:\n";
-  return RenderComposeForState(out, state, node_name);
+  return RenderComposeForState(out, state, node_name, settings_.compose);
 }
 
 int BundleCliService::PlanBundle(
@@ -376,7 +381,7 @@ int BundleCliService::ImportBundle(
   store.UpdatePlaneArtifactsRoot(desired_state.plane_name, default_artifacts_root_);
   store.ClearSchedulerPlaneRuntime(desired_state.plane_name);
   store.ReplaceRolloutActions(desired_state.plane_name, desired_generation, {});
-  RequestSkillsRuntimeRefresh(db_path, desired_state, "import-bundle");
+  RequestSkillsRuntimeRefresh(settings_.node_names, db_path, desired_state, "import-bundle");
   AppendEvent(
       store,
       "bundle",
@@ -433,7 +438,7 @@ int BundleCliService::ApplyBundle(
   store.UpdatePlaneArtifactsRoot(desired_state.plane_name, artifacts_root);
   store.ClearSchedulerPlaneRuntime(desired_state.plane_name);
   store.ReplaceRolloutActions(desired_state.plane_name, desired_generation, {});
-  RequestSkillsRuntimeRefresh(db_path, desired_state, "apply-bundle");
+  RequestSkillsRuntimeRefresh(settings_.node_names, db_path, desired_state, "apply-bundle");
   AppendEvent(
       store,
       "bundle",
@@ -481,7 +486,7 @@ void BundleCliService::CheckDesiredState(
   const auto admitted = AdmitDesiredState(store, desired_state);
   const auto host_plans = naim::BuildNodeExecutionPlans(
       store.LoadDesiredState(admitted.plane_name), admitted, artifacts_root);
-  (void)PlaneRealizationService::RenderArtifacts(admitted, host_plans, artifacts_root);
+  (void)plane_realization_service_.RenderArtifacts(admitted, host_plans, artifacts_root);
 }
 
 int BundleCliService::ApplyDesiredState(
@@ -538,8 +543,9 @@ int BundleCliService::ApplyDesiredState(
       {"reason", "managed rollout waits for explicit start-plane"},
   };
   if (materialize_artifacts) {
-    RequestSkillsRuntimeRefresh(db_path, effective_desired_state, source_label);
-    knowledge_ensure = KnowledgeVaultService{}.EnsureServiceForDesiredState(
+    RequestSkillsRuntimeRefresh(settings_.node_names, db_path, effective_desired_state,
+                                source_label);
+    knowledge_ensure = KnowledgeVaultService(settings_).EnsureServiceForDesiredState(
         db_path, effective_desired_state, source_label);
   }
 
@@ -621,7 +627,7 @@ int BundleCliService::RenderCompose(
     std::cerr << "error: no desired state found in db '" << db_path << "'\n";
     return 1;
   }
-  return RenderComposeForState(std::cout, *state, node_name);
+  return RenderComposeForState(std::cout, *state, node_name, settings_.compose);
 }
 
 int BundleCliService::RenderInferRuntime(const std::string& db_path) const {

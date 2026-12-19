@@ -38,7 +38,7 @@ std::size_t CountOccurrences(const std::string& text, const std::string& pattern
 
 int compose_renderer_tests() {
   const auto syslog = naim::ResolveContainerLoggingConfig(
-    {{"NAIM_CONTAINER_LOG_DRIVER", "syslog"},
+      {}, {{"NAIM_CONTAINER_LOG_DRIVER", "syslog"},
      {"NAIM_CONTAINER_LOG_MAX_SIZE", "1m"}});
   const std::string syslog_yaml = naim::RenderContainerLoggingYaml(syslog, "    ");
   Expect(
@@ -47,12 +47,14 @@ int compose_renderer_tests() {
     "non-file logging drivers should not receive file rotation options");
   Expect(
     naim::RenderContainerLoggingYaml(
-      naim::ResolveContainerLoggingConfig({{"NAIM_CONTAINER_LOG_DRIVER", "inherit"}}),
+      naim::ResolveContainerLoggingConfig(
+      {}, {{"NAIM_CONTAINER_LOG_DRIVER", "inherit"}}),
       "    ")
       .empty(),
     "an explicit inherit driver should disable the generated logging block");
   const std::string disabled_logging_yaml = naim::RenderContainerLoggingYaml(
-    naim::ResolveContainerLoggingConfig({{"NAIM_CONTAINER_LOG_DRIVER", "none"}}),
+    naim::ResolveContainerLoggingConfig(
+      {}, {{"NAIM_CONTAINER_LOG_DRIVER", "none"}}),
     "    ");
   Expect(
     disabled_logging_yaml.find("driver: \"none\"") != std::string::npos &&
@@ -212,13 +214,8 @@ int compose_renderer_tests() {
       yaml_with_infer.find("start_period: 60s") != std::string::npos,
     "compose renderer should use service-specific healthcheck timing");
 
-#if defined(_WIN32)
-  _putenv_s("NAIM_CONTROLLER_INTERNAL_HOST", "10.101.21.13");
-  _putenv_s("NAIM_HOSTD_CONTROLLER_URL", "http://10.101.21.13:18084");
-#else
-  setenv("NAIM_CONTROLLER_INTERNAL_HOST", "10.101.21.13", 1);
-  setenv("NAIM_HOSTD_CONTROLLER_URL", "http://10.101.21.13:18084", 1);
-#endif
+  const naim::ComposeSettings settings{
+    .controller_internal_host = "10.101.21.13", .controller_url = "http://10.101.21.13:18084"};
   auto control_state = naim::BuildDemoState();
   naim::InstanceSpec control_instance;
   control_instance.name = "control-synthetic";
@@ -240,7 +237,7 @@ int compose_renderer_tests() {
   const auto control_url = [&](const auto& values) {
     return control_service(values).environment.at("NAIM_CONTROLLER_URL");
   };
-  const auto plans = naim::BuildNodeComposePlans(control_state);
+  const auto plans = naim::BuildNodeComposePlans(control_state, settings);
   Expect(!plans.empty(), "planner should render at least one compose plan");
   Expect(!plans.front().services.empty(), "planner should render at least one service");
   const auto& extra_hosts = control_hosts(plans);
@@ -251,14 +248,9 @@ int compose_renderer_tests() {
   Expect(control_url(plans) == "http://controller.internal:18084",
          "a remote node should reach the controller at the port of its hostd controller URL");
 
-#if defined(_WIN32)
-  _putenv_s("NAIM_CONTROLLER_INTERNAL_HOST", "127.0.0.1");
-  _putenv_s("NAIM_HOSTD_CONTROLLER_URL", "http://10.102.0.1:18084");
-#else
-  setenv("NAIM_CONTROLLER_INTERNAL_HOST", "127.0.0.1", 1);
-  setenv("NAIM_HOSTD_CONTROLLER_URL", "http://10.102.0.1:18084", 1);
-#endif
-  const auto recovered_plans = naim::BuildNodeComposePlans(control_state);
+  const naim::ComposeSettings recovered_settings{
+    .controller_internal_host = "127.0.0.1", .controller_url = "http://10.102.0.1:18084"};
+  const auto recovered_plans = naim::BuildNodeComposePlans(control_state, recovered_settings);
   const auto& recovered_hosts = control_hosts(recovered_plans);
   Expect(
     std::find(recovered_hosts.begin(), recovered_hosts.end(), "controller.internal:10.102.0.1") !=
@@ -267,14 +259,9 @@ int compose_renderer_tests() {
   Expect(control_url(recovered_plans) == "http://controller.internal:18084",
          "a recovered remote controller host should keep the port of the hostd controller URL");
 
-#if defined(_WIN32)
-  _putenv_s("NAIM_CONTROLLER_INTERNAL_HOST", "127.0.0.1");
-  _putenv_s("NAIM_HOSTD_CONTROLLER_URL", "http://127.0.0.1:18080");
-#else
-  setenv("NAIM_CONTROLLER_INTERNAL_HOST", "127.0.0.1", 1);
-  setenv("NAIM_HOSTD_CONTROLLER_URL", "http://127.0.0.1:18080", 1);
-#endif
-  const auto local_controller_plans = naim::BuildNodeComposePlans(control_state);
+  const naim::ComposeSettings local_settings{
+    .controller_internal_host = "127.0.0.1", .controller_url = "http://127.0.0.1:18080"};
+  const auto local_controller_plans = naim::BuildNodeComposePlans(control_state, local_settings);
   const auto& local_controller_hosts = control_hosts(local_controller_plans);
   Expect(
     std::find(local_controller_hosts.begin(), local_controller_hosts.end(),
@@ -285,7 +272,7 @@ int compose_renderer_tests() {
 
   auto llama_state = naim::BuildDemoState();
   llama_state.inference.runtime_engine = "llama.cpp";
-  const auto llama_plans = naim::BuildNodeComposePlans(llama_state);
+  const auto llama_plans = naim::BuildNodeComposePlans(llama_state, {});
   Expect(!llama_plans.empty(),
          "planner should render a compose plan for llama.cpp demo state");
   const auto infer_it = std::find_if(
@@ -327,7 +314,7 @@ int compose_renderer_tests() {
   app_instance.image = "naim/app-runtime:test";
   app_instance.private_disk_name.clear();
   reference_state.instances.push_back(std::move(app_instance));
-  const auto reference_plans = naim::BuildNodeComposePlans(reference_state);
+  const auto reference_plans = naim::BuildNodeComposePlans(reference_state, {});
   const auto node_a_plan = std::find_if(
     reference_plans.begin(),
     reference_plans.end(),
@@ -361,7 +348,7 @@ int compose_renderer_tests() {
 
   auto local_reference_state = reference_state;
   local_reference_state.inference.distributed_backend = "local";
-  const auto local_reference_plans = naim::BuildNodeComposePlans(local_reference_state);
+  const auto local_reference_plans = naim::BuildNodeComposePlans(local_reference_state, {});
   const auto local_node_plan = std::find_if(
       local_reference_plans.begin(), local_reference_plans.end(),
       [](const naim::NodeComposePlan& plan) { return plan.node_name == "node-a"; });
@@ -376,7 +363,7 @@ int compose_renderer_tests() {
   vllm_state.inference.runtime_engine = "vllm";
   vllm_state.inference.distributed_backend = "mp";
   vllm_state.inference.tensor_parallel_size = 1;
-  const auto vllm_plans = naim::BuildNodeComposePlans(vllm_state);
+  const auto vllm_plans = naim::BuildNodeComposePlans(vllm_state, {});
   const auto vllm_infer_it = std::find_if(
     vllm_plans.front().services.begin(),
     vllm_plans.front().services.end(),
@@ -396,7 +383,7 @@ int compose_renderer_tests() {
     "planner should expose vllm inherited gpu devices through NVIDIA_VISIBLE_DEVICES");
   auto multi_gpu_vllm_state = vllm_state;
   multi_gpu_vllm_state.inference.tensor_parallel_size = 2;
-  const auto multi_gpu_vllm_plans = naim::BuildNodeComposePlans(multi_gpu_vllm_state);
+  const auto multi_gpu_vllm_plans = naim::BuildNodeComposePlans(multi_gpu_vllm_state, {});
   const auto multi_gpu_vllm_infer_it = std::find_if(
     multi_gpu_vllm_plans.front().services.begin(),
     multi_gpu_vllm_plans.front().services.end(),
@@ -417,7 +404,7 @@ int compose_renderer_tests() {
     "planner should bind infer compose identity to its runtime configuration");
   auto updated_vllm_state = vllm_state;
   updated_vllm_state.inference.gpu_memory_utilization = 0.68;
-  const auto updated_vllm_plans = naim::BuildNodeComposePlans(updated_vllm_state);
+  const auto updated_vllm_plans = naim::BuildNodeComposePlans(updated_vllm_state, {});
   const auto updated_vllm_infer_it = std::find_if(
     updated_vllm_plans.front().services.begin(),
     updated_vllm_plans.front().services.end(),
@@ -429,14 +416,6 @@ int compose_renderer_tests() {
       updated_vllm_infer_it->labels.at("io.naim.runtime-config-sha256") !=
         vllm_config_digest->second,
     "runtime-only changes should alter infer compose identity and trigger recreation");
-
-#if defined(_WIN32)
-  _putenv_s("NAIM_CONTROLLER_INTERNAL_HOST", "");
-  _putenv_s("NAIM_HOSTD_CONTROLLER_URL", "");
-#else
-  unsetenv("NAIM_CONTROLLER_INTERNAL_HOST");
-  unsetenv("NAIM_HOSTD_CONTROLLER_URL");
-#endif
 
   // Existing ordinary services retain their controller mesh and authority.
   naim::NodeComposePlan voice_plan;
@@ -517,14 +496,14 @@ int compose_renderer_tests() {
     instance["environment"]["NAIM_DEVICE_GROUP_IDS"] = "0,10002,4444";
   }
   const auto caller_plans = naim::BuildNodeComposePlans(
-      naim::DeserializeDesiredStateJson(caller_state.dump()));
+      naim::DeserializeDesiredStateJson(caller_state.dump()), {});
   for (const auto& caller_plan : caller_plans) {
     for (const auto& service : caller_plan.services) {
       Expect(service.device_group_ids.empty(),
              "serialized instance fields and environment must not admit hardware groups");
     }
   }
-  const auto split_plans = naim::BuildNodeComposePlans(split_state);
+  const auto split_plans = naim::BuildNodeComposePlans(split_state, {});
   const auto& split_plan = *std::find_if(split_plans.begin(), split_plans.end(), [&](const auto& value) {
     return value.node_name == voice_instance.node_name;
   });
@@ -551,14 +530,14 @@ int compose_renderer_tests() {
              public_voice.depends_on == std::vector<std::string>{private_voice.name} &&
              private_voice.published_ports.empty() && public_voice.published_ports.size() == 1,
          "one compose lifecycle must preserve the public identity without publishing model ports");
-  const auto repeated_split = naim::BuildNodeComposePlans(split_state);
+  const auto repeated_split = naim::BuildNodeComposePlans(split_state, {});
   const auto repeated_plan = std::find_if(repeated_split.begin(), repeated_split.end(), [&](const auto& value) {
     return value.node_name == split_plan.node_name;
   });
   Expect(naim::RenderComposeYaml(split_plan) == naim::RenderComposeYaml(*repeated_plan),
          "repeated planning must be stable");
   split_state.instances.pop_back();
-  for (const auto& stopped : naim::BuildNodeComposePlans(split_state)) {
+  for (const auto& stopped : naim::BuildNodeComposePlans(split_state, {})) {
     Expect(std::none_of(stopped.services.begin(), stopped.services.end(), [](const auto& value) {
              return value.name == "voice-synthetic" || value.name == "voice-synthetic-model";
            }), "removal must remove both services from the same compose project");

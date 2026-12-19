@@ -32,6 +32,7 @@
 namespace {
 
 using nlohmann::json;
+using naim::HttpRequest;
 using naim::office::OfficeConfig;
 using naim::office::OfficeDatabase;
 using naim::office::OfficeModelReply;

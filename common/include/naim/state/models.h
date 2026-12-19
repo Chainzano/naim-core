@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include "naim/state/container_logging_config.h"
+
 namespace naim {
 
 enum class InstanceRole {
@@ -668,6 +670,8 @@ struct NodeComposePlan {
   std::vector<DiskSpec> disks;
   std::vector<ComposeService> services;
   std::vector<ModelControlSeed> model_control_seeds;
+  // The log options of a container that has none of its own.
+  ContainerLoggingConfig logging;
 };
 
 std::string ToString(InstanceRole role);

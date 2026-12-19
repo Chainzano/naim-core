@@ -8,6 +8,7 @@
 #include <nlohmann/json.hpp>
 
 #include "naim/control/plane/plane_mutation_service.h"
+#include "naim/control/settings/controller_node_names.h"
 #include "naim/control/skills/plane_skill_runner_client.h"
 #include "naim/control/skills/skill_runner_client.h"
 #include "naim/state/sqlite_store.h"
@@ -65,8 +66,9 @@ class SkillsFactoryService final {
   SkillsFactoryService(
       PlaneMutationService plane_mutation_service,
       ResolveArtifactsRootFn resolve_artifacts_root,
-      SkillRunnerCall skill_runner = SkillRunnerFromEnvironment(),
-      PlaneSkillRunnerFn plane_skill_runner = PlaneSkillRunnerCall);
+      const ControllerNodeNames& nodes,
+      SkillRunnerCall skill_runner,
+      PlaneSkillRunnerFn plane_skill_runner);
 
   nlohmann::json BuildListPayload(const std::string& db_path) const;
   nlohmann::json BuildSkillPayload(const std::string& db_path,
@@ -141,6 +143,7 @@ class SkillsFactoryService final {
   void SyncPlanes(naim::ControllerStore& store) const;
 
   PlaneMutationService plane_mutation_service_;
+  const ControllerNodeNames& nodes_;
   ResolveArtifactsRootFn resolve_artifacts_root_;
   SkillRunnerCall skill_runner_;
   PlaneSkillRunnerFn plane_skill_runner_;

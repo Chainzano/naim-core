@@ -8,6 +8,7 @@
 #include <nlohmann/json.hpp>
 
 #include "naim/api/http/controller_http_route_handler.h"
+#include "naim/control/settings/controller_node_names.h"
 
 namespace naim::controller {
 
@@ -18,6 +19,8 @@ class ICampusOfficeClient;
 // only an administrator send a POST to these paths.
 class CampusHttpService final : public IControllerHttpRouteHandler {
  public:
+  explicit CampusHttpService(const ControllerNodeNames& nodes) : nodes_(nodes) {}
+
   std::optional<HttpResponse> TryHandle(const std::string& db_path,
                                         const std::string& default_artifacts_root,
                                         const RoutedRequest& request) const override;
@@ -50,6 +53,8 @@ class CampusHttpService final : public IControllerHttpRouteHandler {
                             const nlohmann::json& details = nullptr);
   static nlohmann::json Body(const HttpRequest& request);
   static std::int64_t NowMs();
+
+  const ControllerNodeNames& nodes_;
 };
 
 }  // namespace naim::controller

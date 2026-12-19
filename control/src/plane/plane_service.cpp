@@ -175,10 +175,12 @@ std::vector<naim::HostAssignment> BuildRemovedNodeCleanupAssignments(
 PlaneService::PlaneService(
   std::string db_path,
   std::shared_ptr<const PlaneStatePresentationSupport> state_presentation_support,
-  std::shared_ptr<const PlaneLifecycleSupport> lifecycle_support)
+  std::shared_ptr<const PlaneLifecycleSupport> lifecycle_support,
+  const ControlSettings& settings)
     : db_path_(std::move(db_path)),
       state_presentation_support_(std::move(state_presentation_support)),
-      lifecycle_support_(std::move(lifecycle_support)){}
+      lifecycle_support_(std::move(lifecycle_support)),
+      settings_(settings) {}
 
 bool PlaneService::FinalizeDeletedPlaneIfReady(
     naim::ControllerStore& store,
@@ -189,7 +191,7 @@ bool PlaneService::FinalizeDeletedPlaneIfReady(
     return false;
   }
 
-  PurgePlaneSkillData(store.db_path(), plane_name);
+  PurgePlaneSkillData(settings_, store.db_path(), plane_name);
   store.DeletePlane(plane_name);
   lifecycle_support_->AppendPlaneEvent(
       store,
@@ -271,7 +273,7 @@ int PlaneService::StartSinglePlane(std::ostream& out, const std::string& plane_n
   }
 
   lifecycle_support_->PrepareDesiredState(store, &*desired_state);
-  (void)KnowledgeVaultService{}.EnsureServiceForDesiredState(
+  (void)KnowledgeVaultService(settings_).EnsureServiceForDesiredState(
       db_path_,
       *desired_state,
       "start-plane");

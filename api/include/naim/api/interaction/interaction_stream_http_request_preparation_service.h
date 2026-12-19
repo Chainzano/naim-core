@@ -9,12 +9,12 @@
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
 
-class AuthSupportService;
-
 namespace naim::controller {
 
+class AuthSupportService;
+
 struct InteractionStreamHttpRequestPreparationResult {
-  std::optional<::HttpResponse> error_response;
+  std::optional<HttpResponse> error_response;
   std::optional<InteractionStreamSetup> setup;
 };
 

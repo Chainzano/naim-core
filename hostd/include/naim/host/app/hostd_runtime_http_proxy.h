@@ -31,6 +31,9 @@ struct HostdRuntimeHttpResponse {
 
 class HostdRuntimeHttpProxy final {
  public:
+  // The file has the service token that a Knowledge Vault request needs.
+  explicit HostdRuntimeHttpProxy(std::string knowledge_token_file);
+
   std::map<std::string, std::string> ParseProxyHeaders(
       const nlohmann::json& headers_json) const;
   // The runtime token never travels in the controller assignment: hostd
@@ -70,6 +73,9 @@ class HostdRuntimeHttpProxy final {
   static bool HeaderValueContainsChunkedTransfer(const std::string& value);
   static std::string DecodeCompleteChunkedBody(const std::string& encoded);
   static HostdRuntimeHttpResponse ParseHttpResponse(const std::string& response_text);
+
+ private:
+  std::string knowledge_token_file_;
 };
 
 }  // namespace naim::hostd

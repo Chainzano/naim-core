@@ -6,6 +6,7 @@
 namespace naim::controller::plane_deletion_support {
 
 bool FinalizeDeletedPlaneIfReady(
+    const ControlSettings& settings,
     naim::ControllerStore& store,
     const std::string& plane_name,
     const PlaneDeleteFinalizer& can_finalize_deleted_plane,
@@ -20,7 +21,7 @@ bool FinalizeDeletedPlaneIfReady(
     return false;
   }
 
-  PurgePlaneSkillData(store.db_path(), plane_name);
+  PurgePlaneSkillData(settings, store.db_path(), plane_name);
   store.DeletePlane(plane_name);
   event_appender(
       store,
@@ -36,6 +37,7 @@ bool FinalizeDeletedPlaneIfReady(
 }
 
 void FinalizeDeletedPlanesIfReady(
+    const ControlSettings& settings,
     naim::ControllerStore& store,
     const PlaneDeleteFinalizer& can_finalize_deleted_plane,
     const PlaneEventAppender& event_appender) {
@@ -44,6 +46,7 @@ void FinalizeDeletedPlanesIfReady(
       continue;
     }
     FinalizeDeletedPlaneIfReady(
+        settings,
         store,
         plane.name,
         can_finalize_deleted_plane,

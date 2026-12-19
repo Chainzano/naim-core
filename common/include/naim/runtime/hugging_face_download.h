@@ -1,11 +1,12 @@
 #pragma once
 
-#include <cstdlib>
 #include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include "naim/settings/hugging_face_settings.h"
 
 namespace naim {
 
@@ -104,11 +105,11 @@ inline std::optional<HuggingFaceDownloadPlan> BuildHuggingFaceDownloadPlan(
   };
 }
 
-inline std::optional<std::filesystem::path> FindHuggingFaceCli() {
+inline std::optional<std::filesystem::path> FindHuggingFaceCli(
+    const HuggingFaceSettings& settings) {
   std::vector<std::filesystem::path> candidates;
-  if (const char* configured_path = std::getenv("NAIM_HF_CLI_PATH");
-      configured_path != nullptr && *configured_path != '\0') {
-    candidates.emplace_back(configured_path);
+  if (!settings.cli.empty()) {
+    candidates.emplace_back(settings.cli);
   }
   candidates.emplace_back("/opt/naim/huggingface/bin/hf");
   candidates.emplace_back("/usr/local/bin/hf");
@@ -133,20 +134,27 @@ inline std::optional<std::filesystem::path> FindHuggingFaceCli() {
   return std::nullopt;
 }
 
+// The start of a command of `hf`. The program gets the account of these settings,
+// not the one of this process.
+inline std::vector<std::string> HuggingFaceCliCommand(
+    const HuggingFaceSettings& settings,
+    const std::filesystem::path& cli_path) {
+  if (settings.home.empty()) {
+    return {"/usr/bin/env", "-u", "HF_HOME", cli_path.string()};
+  }
+  return {"/usr/bin/env", "HF_HOME=" + settings.home, cli_path.string()};
+}
+
 inline std::vector<std::string> BuildHuggingFaceCliArguments(
+    const HuggingFaceSettings& settings,
     const std::filesystem::path& cli_path,
     const HuggingFaceDownloadPlan& plan) {
-  return {
-      cli_path.string(),
-      "download",
-      plan.repo_id,
-      plan.relative_path,
-      "--revision",
-      plan.revision,
-      "--local-dir",
-      plan.local_directory.string(),
-      "--quiet",
-  };
+  auto command = HuggingFaceCliCommand(settings, cli_path);
+  command.insert(
+      command.end(),
+      {"download", plan.repo_id, plan.relative_path, "--revision", plan.revision, "--local-dir",
+       plan.local_directory.string(), "--quiet"});
+  return command;
 }
 
 }  // namespace naim

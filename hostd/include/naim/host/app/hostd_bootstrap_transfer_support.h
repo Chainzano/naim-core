@@ -18,7 +18,8 @@ class HostdBootstrapTransferSupport final {
   HostdBootstrapTransferSupport(
       const HostdCommandSupport& command_support,
       const HostdFileSupport& file_support,
-      const HostdReportingSupport& reporting_support);
+      const HostdReportingSupport& reporting_support,
+      const HuggingFaceSettings& hugging_face);
 
   std::optional<std::uintmax_t> FileSizeIfExists(const std::string& path) const;
   std::optional<std::uintmax_t> ProbeContentLength(const std::string& source_url) const;
@@ -75,6 +76,7 @@ class HostdBootstrapTransferSupport final {
   const HostdCommandSupport& command_support_;
   const HostdFileSupport& file_support_;
   const HostdReportingSupport& reporting_support_;
+  const HuggingFaceSettings& hugging_face_;
 };
 
 }  // namespace naim::hostd

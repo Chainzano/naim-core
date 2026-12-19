@@ -1,6 +1,7 @@
 import axe from "axe-core";
 import { expect, test } from "@playwright/test";
 import { installApiFixtures } from "./apiFixtures.js";
+import { stopMotion } from "./stopMotion.js";
 
 // Screens of the control board for the design review, when SHIELD_REVIEW_DIR is set.
 const reviewDir = process.env.SHIELD_REVIEW_DIR || "";
@@ -64,6 +65,7 @@ async function installBoardFixtures(page) {
 }
 
 async function axeViolations(page) {
+  await stopMotion(page);
   const results = await page.evaluate(async (source) => {
     // eslint-disable-next-line no-eval
     window.eval(source);

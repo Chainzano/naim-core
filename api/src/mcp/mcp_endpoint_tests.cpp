@@ -13,12 +13,15 @@
 #include <thread>
 #include <vector>
 
+#include "default_settings.h"
 #include "naim/api/mcp/mcp_request_limit.h"
 #include "naim/control/auth/mcp_keys.h"
 #include "naim/state/sqlite_store.h"
 
 namespace {
 
+using naim::HttpRequest;
+using naim::HttpResponse;
 using naim::controller::McpDispatch;
 using naim::controller::McpEndpoint;
 using naim::controller::RoutedRequest;
@@ -35,9 +38,9 @@ class Fixture final {
  public:
   Fixture() {
     std::filesystem::create_directories(folder_);
-    setenv("NAIM_WEBAUTHN_ORIGIN", "https://naim.example", 1);
-    setenv("NAIM_MCP_ALLOWED_HOSTS", "Internal.Example, 10.0.0.5:18080", 1);
-    setenv("NAIM_MCP_ALLOWED_ORIGINS", "https://app.example/", 1);
+    settings_.sign_in.origin = "https://naim.example";
+    settings_.mcp.allowed_hosts = "Internal.Example, 10.0.0.5:18080";
+    settings_.mcp.allowed_origins = "https://app.example/";
     naim::ControllerStore store(database_);
     store.Initialize();
     const auto owner = store.CreateBootstrapAdmin("owner").id;
@@ -47,13 +50,9 @@ class Fixture final {
                   {"model", "any"},
                   {"permissions", {{"models", {{"read", true}}}}}}));
     }
-    endpoint_ = std::make_unique<McpEndpoint>(database_);
+    endpoint_ = std::make_unique<McpEndpoint>(database_, settings_);
   }
   ~Fixture() {
-    for (const auto* name :
-         {"NAIM_WEBAUTHN_ORIGIN", "NAIM_MCP_ALLOWED_HOSTS", "NAIM_MCP_ALLOWED_ORIGINS"}) {
-      unsetenv(name);
-    }
     std::filesystem::remove_all(folder_);
   }
 
@@ -110,6 +109,7 @@ class Fixture final {
                                   ("naim-mcp-endpoint-" + std::to_string(getpid()));
   std::string database_ = (folder_ / "controller.sqlite").string();
   std::vector<Json> keys_;
+  naim::controller::ControlNodeSettings settings_;
   std::unique_ptr<McpEndpoint> endpoint_;
 };
 
@@ -302,7 +302,8 @@ int mcp_endpoint_tests() {
   TestPlaces();
   HttpRequest other;
   other.path = "/mcp/a";
-  Expect(!McpEndpoint(fixture.Database()).TryHandle(RoutedRequest(other), {}),
+  Expect(!McpEndpoint(fixture.Database(), naim::test::kDefaultSettings)
+              .TryHandle(RoutedRequest(other), {}),
          "the endpoint answers another path");
   return 0;
 }

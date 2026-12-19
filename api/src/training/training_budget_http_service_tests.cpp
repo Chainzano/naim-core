@@ -1,4 +1,5 @@
 #include "naim/api/training/training_budget_http_service.h"
+#include "default_settings.h"
 #include "naim/control/training/training_budget.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
@@ -6,6 +7,8 @@
 #include <chrono>
 #include <filesystem>
 #include <stdexcept>
+
+using naim::HttpRequest;
 
 int training_budget_http_service_tests() {
   using Json = nlohmann::json;
@@ -44,7 +47,7 @@ int training_budget_http_service_tests() {
       session.expires_at = "2099-01-01 00:00:00";
       store.InsertAuthSession(session);
     }
-    const naim::controller::TrainingBudgetHttpService service;
+    const naim::controller::TrainingBudgetHttpService service(naim::test::kDefaultSettings.sign_in);
     const auto request =
         [&](const std::string &method, const std::string &suffix,
             const std::string &username, Json body = Json::object(),

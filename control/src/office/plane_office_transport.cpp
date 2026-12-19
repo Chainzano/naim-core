@@ -6,8 +6,9 @@
 
 namespace naim::controller {
 
-PlaneOfficeTransport::PlaneOfficeTransport(std::string db_path, std::string plane_name)
-    : db_path_(std::move(db_path)), plane_name_(std::move(plane_name)) {}
+PlaneOfficeTransport::PlaneOfficeTransport(std::string db_path, std::string plane_name,
+                                           const ControllerNodeNames& nodes)
+    : db_path_(std::move(db_path)), plane_name_(std::move(plane_name)), nodes_(nodes) {}
 
 HttpResponse PlaneOfficeTransport::Send(const std::string& method,
                                         const std::string& suffix,
@@ -18,7 +19,7 @@ HttpResponse PlaneOfficeTransport::Send(const std::string& method,
   request.path_suffix = suffix;
   request.query = query;
   request.body = body;
-  return PlaneOfficeService().Proxy(db_path_, plane_name_, request).AsAnswer();
+  return PlaneOfficeService(nodes_).Proxy(db_path_, plane_name_, request).AsAnswer();
 }
 
 }  // namespace naim::controller

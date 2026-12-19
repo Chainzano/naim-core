@@ -19,6 +19,8 @@
 
 #include "naim/core/platform_compat.h"
 
+namespace naim::controller {
+
 namespace {
 
 constexpr std::string_view kFormatGguf = "gguf";
@@ -94,7 +96,7 @@ std::filesystem::path FindBuildArtifact(
 }  // namespace
 
 ModelConversionService::ModelConversionService(std::filesystem::path repo_root,
-                                               LlamaCppToolPaths configured_tools)
+                                               ModelToolSettings configured_tools)
     : tool_locator_(repo_root.empty() ? DetectRepoRoot() : std::move(repo_root),
                     std::move(configured_tools)) {}
 
@@ -429,33 +431,25 @@ void ModelConversionService::ExecuteVllmFp8ScaleCalibration(
 }
 
 ModelConversionService::LlamaCppToolLocator::LlamaCppToolLocator(
-    std::filesystem::path repo_root, LlamaCppToolPaths configured_tools)
+    std::filesystem::path repo_root, ModelToolSettings configured_tools)
     : repo_root_(repo_root.empty() ? DetectRepoRoot() : std::move(repo_root)),
       configured_tools_(std::move(configured_tools)) {}
 
 ModelConversionService::ToolPaths
 ModelConversionService::LlamaCppToolLocator::Resolve() const {
   ToolPaths paths;
-  if (const char* value = std::getenv("NAIM_MODEL_LIBRARY_PYTHON");
-      value != nullptr && *value != '\0') {
-    paths.python_executable = value;
-  } else if (const char* value = std::getenv("NAIM_LLAMA_CPP_PYTHON");
-             value != nullptr && *value != '\0') {
-    paths.python_executable = value;
+  if (!configured_tools_.python.empty()) {
+    paths.python_executable = configured_tools_.python;
   } else if (std::filesystem::exists("/usr/bin/python3")) {
     paths.python_executable = "/usr/bin/python3";
   } else {
     paths.python_executable = "python3";
   }
 
-  if (const char* value = std::getenv("NAIM_MODEL_LIBRARY_CONVERT_SCRIPT");
-      value != nullptr && *value != '\0') {
-    paths.convert_script_path = value;
-  } else if (const char* value = std::getenv("NAIM_LLAMA_CPP_CONVERT_SCRIPT");
-             value != nullptr && *value != '\0') {
-    paths.convert_script_path = value;
+  if (!configured_tools_.convert_script.empty()) {
+    paths.convert_script_path = configured_tools_.convert_script;
   } else {
-    const auto& source_tree = configured_tools_.source_tree;
+    const auto& source_tree = configured_tools_.built_tools.source_tree;
     if (!source_tree.empty() &&
         std::filesystem::exists(source_tree / "convert_hf_to_gguf.py")) {
       paths.convert_script_path = source_tree / "convert_hf_to_gguf.py";
@@ -469,14 +463,10 @@ ModelConversionService::LlamaCppToolLocator::Resolve() const {
     }
   }
 
-  if (const char* value = std::getenv("NAIM_MODEL_LIBRARY_QUANTIZE_BIN");
-      value != nullptr && *value != '\0') {
-    paths.quantize_executable_path = value;
-  } else if (const char* value = std::getenv("NAIM_LLAMA_CPP_QUANTIZE");
-             value != nullptr && *value != '\0') {
-    paths.quantize_executable_path = value;
+  if (!configured_tools_.quantize.empty()) {
+    paths.quantize_executable_path = configured_tools_.quantize;
   } else {
-    const auto& quantize_dir = configured_tools_.quantize_dir;
+    const auto& quantize_dir = configured_tools_.built_tools.quantize_dir;
     if (!quantize_dir.empty() && std::filesystem::exists(quantize_dir / "llama-quantize")) {
       paths.quantize_executable_path = quantize_dir / "llama-quantize";
     }
@@ -502,12 +492,8 @@ ModelConversionService::LlamaCppToolLocator::Resolve() const {
       paths.vllm_fp8_calibrator_path = runtime_candidate;
     }
   }
-  if (const char* value = std::getenv("NAIM_MODEL_LIBRARY_VLLM_FP8_CALIBRATOR");
-      value != nullptr && *value != '\0') {
-    paths.vllm_fp8_calibrator_path = value;
-  } else if (const char* value = std::getenv("NAIM_VLLM_FP8_SCALE_CALIBRATOR");
-             value != nullptr && *value != '\0') {
-    paths.vllm_fp8_calibrator_path = value;
+  if (!configured_tools_.vllm_fp8_calibrator.empty()) {
+    paths.vllm_fp8_calibrator_path = configured_tools_.vllm_fp8_calibrator;
   } else if (paths.vllm_fp8_calibrator_path.empty()) {
     const auto repo_candidate =
         repo_root_ / "runtime" / "infer" / "vllm" / "naim_vllm_fp8_scale_calibrator.py";
@@ -816,3 +802,5 @@ void ModelConversionService::RunCommand(
   }
 #endif
 }
+
+}  // namespace naim::controller

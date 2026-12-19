@@ -138,7 +138,7 @@ std::optional<HttpResponse> CampusHttpService::TryHandle(const std::string& db_p
     return actions.HasPath(request) ? std::optional(WrongMethod(request)) : std::nullopt;
   }
   try {
-    return (*action)(db_path, CampusPlaneOfficeClient(db_path), request);
+    return (*action)(db_path, CampusPlaneOfficeClient(db_path, nodes_), request);
   } catch (const CampusRequestError& error) {
     return Error(error.status(), error.code(), error.what(), error.details());
   } catch (const std::exception& error) {

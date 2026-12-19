@@ -17,6 +17,8 @@
 #include "naim/control/training/training_service.h"
 #include "naim/control/training/training_storage_lifecycle.h"
 #include "naim/control/training/training_workflow_catalog.h"
+#include "naim/control/training/training_workflow_templates.h"
+#include "naim/runtime/runtime_status.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
 #include <algorithm>
@@ -1860,6 +1862,11 @@ Json TrainingService::WorkflowResources(ControllerStore &store) const {
       storage_nodes.push_back(
           {{"node_name", host.node_name},
            {"connected", host.session_state == "connected"}});
+  Json gpu_nodes = Json::array();
+  for (const auto &observation : store.LoadHostObservations())
+    if (!observation.gpu_telemetry_json.empty() &&
+        !naim::DeserializeGpuTelemetryJson(observation.gpu_telemetry_json).devices.empty())
+      gpu_nodes.push_back(observation.node_name);
   Json completed_runs = Json::array();
   std::map<std::string, Json> source_runs;
   for (const auto &record : store.LoadModelTrainingRuns()) {
@@ -1905,6 +1912,7 @@ Json TrainingService::WorkflowResources(ControllerStore &store) const {
           {"native_sources", TrainingNativeArtifactSources(store)},
           {"checkpoint_jobs", checkpoint_jobs},
           {"storage_nodes", storage_nodes},
+          {"gpu_nodes", gpu_nodes},
           {"credential_profiles", TrainingCredentialProfiles(store)},
           {"artifacts", TrainingArtifactResources(store)},
           {"completed_runs", completed_runs}};
@@ -2034,7 +2042,9 @@ ServiceResult TrainingService::ListBlocks(const AuthCredentials& caller,
                                           const std::string& db_path) const {
   return WorkflowOperation(
       caller, db_path, TrainingAccess::Need::Read, [&](ControllerStore& store) -> ServiceResult {
-    return Result(ServiceOutcome::Ok, TrainingWorkflowCatalog(TrainingGraphExecutors(store)));
+    auto answer = TrainingWorkflowCatalog(TrainingGraphExecutors(store));
+    answer["templates"] = TrainingWorkflowTemplates::Of(answer.at("blocks"));
+    return Result(ServiceOutcome::Ok, std::move(answer));
   });
 }
 
@@ -3024,7 +3034,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
   if (!db.Acquire())
     return;
   try {
-    TrainingStorageLifecycle(store).Pump(db.lease, [&] { db.Renew(); });
+    TrainingStorageLifecycle(store, settings_).Pump(db.lease, [&] { db.Renew(); });
     store.UpsertControllerSetting("training.storage.last_error", "");
   } catch (const std::exception &error) {
     store.UpsertControllerSetting("training.storage.last_error", error.what());

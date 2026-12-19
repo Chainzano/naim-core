@@ -16,6 +16,8 @@
 
 #include "naim/state/models.h"
 
+namespace naim::controller {
+
 class ISchedulerServiceFactory {
  public:
   virtual ~ISchedulerServiceFactory() = default;
@@ -105,3 +107,5 @@ class SchedulerHttpService {
   const naim::controller::AssignmentOrchestrationService& assignment_orchestration_service_;
   const ISchedulerServiceFactory& scheduler_service_factory_;
 };
+
+}  // namespace naim::controller

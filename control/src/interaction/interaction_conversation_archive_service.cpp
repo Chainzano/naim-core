@@ -2,6 +2,8 @@
 
 #include <chrono>
 #include <fstream>
+#include <map>
+#include <mutex>
 #include <sstream>
 #include <stdexcept>
 
@@ -20,13 +22,24 @@ namespace {
 using nlohmann::json;
 
 constexpr int kArchiveAgeSeconds = 7 * 24 * 60 * 60;
-constexpr int kArchiveSweepIntervalSeconds = 60;
+constexpr std::chrono::minutes kArchiveSweepInterval{1};
 constexpr int kZstdCompressionLevel = 3;
 
 }  // namespace
 
-std::atomic<long long>
-    InteractionConversationArchiveService::last_archive_sweep_epoch_ms_{0};
+bool InteractionConversationArchiveService::SweepIsDue(const std::string& db_path) {
+  using Clock = std::chrono::steady_clock;
+  static std::mutex mutex;
+  static std::map<std::string, Clock::time_point> last;
+  const auto now = Clock::now();
+  const std::lock_guard lock(mutex);
+  const auto [entry, is_first] = last.try_emplace(db_path, now);
+  if (!is_first && now - entry->second < kArchiveSweepInterval) {
+    return false;
+  }
+  entry->second = now;
+  return true;
+}
 
 nlohmann::json InteractionConversationArchiveService::ReadArchivePayload(
     const std::string& path, const std::string& checksum) const {
@@ -148,20 +161,11 @@ InteractionConversationArchiveService::RestoreArchivedSession(
 
 void InteractionConversationArchiveService::MaybeArchiveInactiveSessions(
     const std::string& db_path) const {
+  if (!SweepIsDue(db_path)) {
+    return;
+  }
   const InteractionConversationPayloadBuilder payload_builder;
   const InteractionConversationRecordBuilder record_builder;
-  const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
-                       std::chrono::system_clock::now().time_since_epoch())
-                       .count();
-  long long previous = last_archive_sweep_epoch_ms_.load();
-  if (previous != 0 &&
-      now - previous < static_cast<long long>(kArchiveSweepIntervalSeconds) * 1000) {
-    return;
-  }
-  if (!last_archive_sweep_epoch_ms_.compare_exchange_strong(previous, now)) {
-    return;
-  }
-
   naim::ControllerStore store(db_path);
   store.Initialize();
   const std::string cutoff = SqlTimestampBeforeSeconds(kArchiveAgeSeconds);

@@ -1,6 +1,13 @@
 {
   auto_https off
   admin off
+  # Only a proxy of this list can name another client address. It adds the address
+  # of its client at the end of X-Forwarded-For. So {client_ip} is the last address
+  # there that is not in the list. For all other clients it is their own address.
+  servers {
+    trusted_proxies static {$NAIM_WEB_UI_TRUSTED_PROXIES:127.0.0.1/32}
+    trusted_proxies_strict
+  }
 }
 
 :8080 {
@@ -14,12 +21,14 @@
     reverse_proxy @events {$NAIM_CONTROLLER_UPSTREAM} {
       header_up X-Forwarded-Proto {http.request.header.X-Forwarded-Proto}
       header_up X-Forwarded-Host {host}
+      header_up X-Forwarded-For {client_ip}
     }
 
     @api path /api/* /mcp
     reverse_proxy @api {$NAIM_CONTROLLER_UPSTREAM} {
       header_up X-Forwarded-Proto {http.request.header.X-Forwarded-Proto}
       header_up X-Forwarded-Host {host}
+      header_up X-Forwarded-For {client_ip}
     }
 
     @assets path /assets/*

@@ -212,7 +212,7 @@ int training_controller_checks_tests() {
                               {"spec", spec}});
   const auto assignment_id = prepared.at("assignment_id").get<int>();
   ControllerRequestSupport request_support;
-  TrainingService service(request_support);
+  TrainingService service(request_support, {});
   check(
       service
               .UpdateJobStatus(TrainingCaller::Request(AuthCredentials{}), target_path,

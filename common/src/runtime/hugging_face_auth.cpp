@@ -2,7 +2,6 @@
 
 #include <cerrno>
 #include <cstdio>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -19,29 +18,23 @@
 namespace naim {
 namespace {
 
-std::filesystem::path AuthHome() {
-  const char *home = std::getenv("HF_HOME");
-  if (home == nullptr || *home == '\0') {
+std::filesystem::path AuthHome(const HuggingFaceSettings &settings) {
+  if (settings.home.empty()) {
     throw std::runtime_error("HF_HOME is not configured for this NAIM service");
   }
-  return std::filesystem::path(home);
-}
-
-std::string ConfiguredPath(const char *name, const char *fallback) {
-  const char *value = std::getenv(name);
-  return value != nullptr && *value != '\0' ? value : fallback;
+  return std::filesystem::path(settings.home);
 }
 
 } // namespace
 
-std::string StoreHuggingFaceToken(const std::string &token) {
+std::string StoreHuggingFaceToken(const HuggingFaceSettings &settings, const std::string &token) {
   if (token.size() < 20 || token.size() > 4096 || token.rfind("hf_", 0) != 0 ||
       token.find_first_of("\r\n") != std::string::npos ||
       token.find('\0') != std::string::npos) {
     throw std::invalid_argument(
         "a valid Hugging Face access token is required");
   }
-  (void)AuthHome();
+  (void)AuthHome(settings);
 #if defined(_WIN32)
   throw std::runtime_error("Hugging Face UI login requires a Unix host");
 #else
@@ -60,10 +53,7 @@ std::string StoreHuggingFaceToken(const std::string &token) {
     std::fclose(token_input);
     throw std::runtime_error("failed to open Hugging Face output pipe");
   }
-  const std::string python =
-      ConfiguredPath("NAIM_HF_PYTHON_PATH", "/opt/naim/huggingface/bin/python");
-  const std::string script = ConfiguredPath(
-      "NAIM_HF_AUTH_SCRIPT", "/runtime/common/hugging_face_auth.py");
+  const std::string home = "HF_HOME=" + settings.home;
   const pid_t child = fork();
   if (child < 0) {
     std::fclose(token_input);
@@ -82,7 +72,8 @@ std::string StoreHuggingFaceToken(const std::string &token) {
     std::fclose(token_input);
     close(output_pipe[1]);
     close(null_fd);
-    execl(python.c_str(), python.c_str(), script.c_str(), nullptr);
+    execl("/usr/bin/env", "env", home.c_str(), settings.python.c_str(),
+          settings.auth_script.c_str(), nullptr);
     _exit(127);
   }
   std::fclose(token_input);
@@ -112,8 +103,8 @@ std::string StoreHuggingFaceToken(const std::string &token) {
 #endif
 }
 
-std::optional<std::string> ReadHuggingFaceToken() {
-  const auto path = AuthHome() / "token";
+std::optional<std::string> ReadHuggingFaceToken(const HuggingFaceSettings &settings) {
+  const auto path = AuthHome(settings) / "token";
   std::error_code error;
   const auto permissions = std::filesystem::status(path, error).permissions();
   if (!error && (permissions & (std::filesystem::perms::group_all |
@@ -131,8 +122,8 @@ std::optional<std::string> ReadHuggingFaceToken() {
   return token.empty() ? std::nullopt : std::make_optional(token);
 }
 
-std::optional<std::string> ReadHuggingFaceUsername() {
-  std::ifstream input(AuthHome() / "naim-auth-status.json");
+std::optional<std::string> ReadHuggingFaceUsername(const HuggingFaceSettings &settings) {
+  std::ifstream input(AuthHome(settings) / "naim-auth-status.json");
   if (!input) {
     return std::nullopt;
   }

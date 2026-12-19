@@ -8,6 +8,8 @@
 
 #include "naim/state/sqlite_store.h"
 
+namespace naim::controller {
+
 struct ModelLibraryNodeSummary {
   std::string node_name;
   std::string registration_state;
@@ -45,3 +47,5 @@ class ModelLibraryNodePlacement final {
       const std::filesystem::path& path,
       const std::filesystem::path& root);
 };
+
+}  // namespace naim::controller

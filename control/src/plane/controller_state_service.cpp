@@ -12,7 +12,8 @@ using nlohmann::json;
 
 namespace naim::controller {
 
-ControllerStateService::ControllerStateService(Deps deps) : deps_(std::move(deps)) {}
+ControllerStateService::ControllerStateService(const ControlSettings& settings, Deps deps)
+    : settings_(settings), deps_(std::move(deps)) {}
 
 json ControllerStateService::BuildPayload(
     const std::string& db_path,
@@ -36,12 +37,14 @@ json ControllerStateService::BuildPayload(
 
   if (plane_name.has_value()) {
     plane_deletion_support::FinalizeDeletedPlaneIfReady(
+        settings_,
         store,
         *plane_name,
         deps_.can_finalize_deleted_plane,
         deps_.event_appender);
   } else {
     plane_deletion_support::FinalizeDeletedPlanesIfReady(
+        settings_,
         store,
         deps_.can_finalize_deleted_plane,
         deps_.event_appender);

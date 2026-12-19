@@ -13,6 +13,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "default_settings.h"
 #include "naim/control/infra/controller_runtime_support_service.h"
 #include "naim/control/interaction/interaction_runtime_support_service.h"
 #include "naim/control/plane/dashboard_service.h"
@@ -24,6 +25,8 @@
 #include "naim/http/controller_http_transport.h"
 #include "naim/state/sqlite_store.h"
 
+using naim::controller::SchedulerViewService;
+
 namespace fs = std::filesystem;
 using nlohmann::json;
 
@@ -34,50 +37,6 @@ void Expect(bool condition, const std::string& message) {
     throw std::runtime_error(message);
   }
 }
-
-bool SetEnvVar(const std::string& key, const std::string& value) {
-#if defined(_WIN32)
-  return _putenv_s(key.c_str(), value.c_str()) == 0;
-#else
-  return ::setenv(key.c_str(), value.c_str(), 1) == 0;
-#endif
-}
-
-bool UnsetEnvVar(const std::string& key) {
-#if defined(_WIN32)
-  return _putenv_s(key.c_str(), "") == 0;
-#else
-  return ::unsetenv(key.c_str()) == 0;
-#endif
-}
-
-class ScopedEnvVar {
-public:
-  ScopedEnvVar(std::string key, std::optional<std::string> value)
-    : key_(std::move(key)) {
-    const char* existing = std::getenv(key_.c_str());
-    if (existing != nullptr) {
-      previous_value_ = std::string(existing);
-    }
-    if (value.has_value()) {
-      Expect(SetEnvVar(key_, *value), "failed to set env var " + key_);
-    } else {
-      Expect(UnsetEnvVar(key_), "failed to unset env var " + key_);
-    }
-  }
-
-  ~ScopedEnvVar() {
-    if (previous_value_.has_value()) {
-      (void)SetEnvVar(key_, *previous_value_);
-    } else {
-      (void)UnsetEnvVar(key_);
-    }
-  }
-
-private:
-  std::string key_;
-  std::optional<std::string> previous_value_;
-};
 
 class HealthProbeTestServer {
 public:
@@ -266,7 +225,8 @@ naim::controller::SchedulerDomainService MakeSchedulerDomainService() {
     });
 }
 
-naim::controller::DashboardService MakeDashboardService() {
+naim::controller::DashboardService MakeDashboardService(
+    const naim::controller::ControlSettings& settings = naim::test::kDefaultSettings.control) {
   static const naim::controller::ControllerRuntimeSupportService runtime_support_service;
   static const SchedulerViewService scheduler_view_service;
   static const naim::controller::SchedulerDomainService scheduler_domain_service =
@@ -275,7 +235,7 @@ naim::controller::DashboardService MakeDashboardService() {
     scheduler_domain_service,
     scheduler_view_service,
     1);
-  static const naim::controller::DashboardService dashboard_service(
+  return naim::controller::DashboardService(
     naim::controller::DashboardService::Deps{
       &state_aggregate_loader,
       [](const naim::EventRecord& event) {
@@ -306,8 +266,8 @@ naim::controller::DashboardService MakeDashboardService() {
       [&](const naim::HostObservation& observation) {
         return runtime_support_service.ParseGpuTelemetry(observation);
       },
-    });
-  return dashboard_service;
+    },
+    settings);
 }
 
 std::string MakeTempDbPath(const std::string& test_name) {
@@ -389,14 +349,11 @@ void TestHealthySelfServicesPayload() {
 
   HealthProbeTestServer skills_factory_server(
     json{{"service", "naim-skills-factory"}, {"status", "ok"}});
-  ScopedEnvVar admin_upstream("NAIM_CONTROLLER_ADMIN_UPSTREAM", std::nullopt);
-  ScopedEnvVar internal_upstream("NAIM_CONTROLLER_INTERNAL_UPSTREAM", std::nullopt);
-  ScopedEnvVar skills_factory_upstream(
-    "NAIM_SKILLS_FACTORY_UPSTREAM",
-    skills_factory_server.url());
-  ScopedEnvVar hostd_node("NAIM_HOSTD_NODE_NAME", std::string("local-hostd"));
+  naim::controller::ControlSettings settings;
+  settings.node_names.node_agent = "local-hostd";
+  settings.upstreams.skills_factory = skills_factory_server.url();
 
-  const auto payload = MakeDashboardService().BuildPayload(db_path, 300, std::nullopt);
+  const auto payload = MakeDashboardService(settings).BuildPayload(db_path, 300, std::nullopt);
   Expect(
     payload.at("alarm_levels") == json{{"temperature_c", 85}, {"memory_fraction", 0.9}},
     "the dashboard has no alarm levels");
@@ -431,12 +388,10 @@ void TestHostdStaleHeartbeatWarning() {
     "2000-01-01 00:00:00",
     "2000-01-01 00:00:00");
 
-  ScopedEnvVar admin_upstream("NAIM_CONTROLLER_ADMIN_UPSTREAM", std::nullopt);
-  ScopedEnvVar internal_upstream("NAIM_CONTROLLER_INTERNAL_UPSTREAM", std::nullopt);
-  ScopedEnvVar skills_factory_upstream("NAIM_SKILLS_FACTORY_UPSTREAM", std::nullopt);
-  ScopedEnvVar hostd_node("NAIM_HOSTD_NODE_NAME", std::string("local-hostd"));
+  naim::controller::ControlSettings settings;
+  settings.node_names.node_agent = "local-hostd";
 
-  const auto payload = MakeDashboardService().BuildPayload(db_path, 300, std::nullopt);
+  const auto payload = MakeDashboardService(settings).BuildPayload(db_path, 300, std::nullopt);
   Expect(
     FindServiceItem(payload, "hostd").at("health").get<std::string>() == "warning",
     "hostd should be warning when the heartbeat is stale");
@@ -451,14 +406,11 @@ void TestSkillsFactoryProbeFailureDoesNotBreakPayload() {
   const std::string now = runtime_support_service.UtcNowSqlTimestamp();
   SeedHostRecord(store, "local-hostd", "registered", "connected", now, now);
 
-  ScopedEnvVar admin_upstream("NAIM_CONTROLLER_ADMIN_UPSTREAM", std::nullopt);
-  ScopedEnvVar internal_upstream("NAIM_CONTROLLER_INTERNAL_UPSTREAM", std::nullopt);
-  ScopedEnvVar skills_factory_upstream(
-    "NAIM_SKILLS_FACTORY_UPSTREAM",
-    std::string("http://127.0.0.1:9"));
-  ScopedEnvVar hostd_node("NAIM_HOSTD_NODE_NAME", std::string("local-hostd"));
+  naim::controller::ControlSettings settings;
+  settings.node_names.node_agent = "local-hostd";
+  settings.upstreams.skills_factory = "http://127.0.0.1:9";
 
-  const auto payload = MakeDashboardService().BuildPayload(db_path, 300, std::nullopt);
+  const auto payload = MakeDashboardService(settings).BuildPayload(db_path, 300, std::nullopt);
   Expect(
     payload.at("service").get<std::string>() == "naim-controller",
     "dashboard payload should still be produced when the skills factory probe fails");
@@ -501,12 +453,10 @@ void TestPeerLinksIncludedWithoutDesiredPlane() {
   storage_to_hpc.last_probe_at = now;
   store.UpsertHostPeerLink(storage_to_hpc);
 
-  ScopedEnvVar admin_upstream("NAIM_CONTROLLER_ADMIN_UPSTREAM", std::nullopt);
-  ScopedEnvVar internal_upstream("NAIM_CONTROLLER_INTERNAL_UPSTREAM", std::nullopt);
-  ScopedEnvVar skills_factory_upstream("NAIM_SKILLS_FACTORY_UPSTREAM", std::nullopt);
-  ScopedEnvVar hostd_node("NAIM_HOSTD_NODE_NAME", std::string("local-hostd"));
+  naim::controller::ControlSettings settings;
+  settings.node_names.node_agent = "local-hostd";
 
-  const auto payload = MakeDashboardService().BuildPayload(db_path, 300, std::nullopt);
+  const auto payload = MakeDashboardService(settings).BuildPayload(db_path, 300, std::nullopt);
   const auto summary = payload.at("peer_links").at("summary");
   Expect(summary.at("total").get<int>() == 2, "dashboard should include peer links without a desired plane");
   Expect(summary.at("direct").get<int>() == 2, "bidirectional reachable peer links should be direct");
@@ -548,12 +498,10 @@ void TestDashboardMovesUnregisteredPeerLinksToDiagnostics() {
   hpc_to_local.last_probe_at = now;
   store.UpsertHostPeerLink(hpc_to_local);
 
-  ScopedEnvVar admin_upstream("NAIM_CONTROLLER_ADMIN_UPSTREAM", std::nullopt);
-  ScopedEnvVar internal_upstream("NAIM_CONTROLLER_INTERNAL_UPSTREAM", std::nullopt);
-  ScopedEnvVar skills_factory_upstream("NAIM_SKILLS_FACTORY_UPSTREAM", std::nullopt);
-  ScopedEnvVar hostd_node("NAIM_HOSTD_NODE_NAME", std::string("local-hostd"));
+  naim::controller::ControlSettings settings;
+  settings.node_names.node_agent = "local-hostd";
 
-  const auto payload = MakeDashboardService().BuildPayload(db_path, 300, std::nullopt);
+  const auto payload = MakeDashboardService(settings).BuildPayload(db_path, 300, std::nullopt);
   const auto peer_links = payload.at("peer_links");
   Expect(
     peer_links.at("summary").at("total").get<int>() == 2,
@@ -595,12 +543,10 @@ void TestDashboardPrunesExpiredPeerLinks() {
   expired_link.last_probe_at = "2000-01-01 00:00:00";
   store.UpsertHostPeerLink(expired_link);
 
-  ScopedEnvVar admin_upstream("NAIM_CONTROLLER_ADMIN_UPSTREAM", std::nullopt);
-  ScopedEnvVar internal_upstream("NAIM_CONTROLLER_INTERNAL_UPSTREAM", std::nullopt);
-  ScopedEnvVar skills_factory_upstream("NAIM_SKILLS_FACTORY_UPSTREAM", std::nullopt);
-  ScopedEnvVar hostd_node("NAIM_HOSTD_NODE_NAME", std::string("local-hostd"));
+  naim::controller::ControlSettings settings;
+  settings.node_names.node_agent = "local-hostd";
 
-  const auto payload = MakeDashboardService().BuildPayload(db_path, 300, std::nullopt);
+  const auto payload = MakeDashboardService(settings).BuildPayload(db_path, 300, std::nullopt);
   const auto items = payload.at("peer_links").at("items");
   Expect(items.size() == 1, "dashboard should remove expired peer links");
   Expect(
@@ -1232,7 +1178,6 @@ void TestRemoteSelfServicesUseConfiguredUpstreams() {
   revoked.registration_state = "revoked";
   revoked.session_state = "disconnected";
   store.UpsertRegisteredHost(revoked);
-  ScopedEnvVar hostd_node("NAIM_HOSTD_NODE_NAME", std::nullopt);
   const auto payload =
       MakeDashboardService().BuildPayload(db_path, 300, std::nullopt);
   Expect(FindServiceItem(payload, "hostd").at("health") == "healthy",

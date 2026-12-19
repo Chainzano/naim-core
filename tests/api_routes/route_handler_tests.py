@@ -23,6 +23,8 @@ FOLDERS = ("api/src", "api/include", "controller/src", "controller/include",
 PATH_USES = {
     "api/src/auth/auth_request_credentials.cpp": {
         "credentials.path = request.path": "copies the path for the access check"},
+    "api/src/delegation/controller_api_client.cpp": {
+        "http.path = request.path": "makes a request"},
     "api/src/http/controller_http_router.cpp": {
         "IsSessionOnlyPath(request.path)": "access check",
         "RequiredControllerServiceScope(request.method, request.path)": "access check",
@@ -57,8 +59,6 @@ PATH_USES = {
         'credentials.path != route + "/stream"': "access check",
         'credentials.path != route + "/prepare"': "access check"},
 }
-# The service sends these parts of a vault path to the vault.
-FORWARDED_PART = re.compile(r'suffix\.rfind\("(/[a-z-]+)", 0\) == 0')
 
 
 def sources():
@@ -128,12 +128,14 @@ class RouteHandlerTests(unittest.TestCase):
         self.assertEqual(sorted({name for name in self.named if self.named.count(name) > 1}), [])
 
     def test_the_vault_gets_each_vault_route(self):
-        parts = FORWARDED_PART.findall(
-            self.texts["api/src/knowledge/knowledge_vault_http_service.cpp"])
+        """contracts_file_tests keeps this list equal to the list of the service."""
+        contracts = json.loads(
+            (ROOT / "contracts/naim-contracts.json").read_text(encoding="utf-8"))
+        parts = contracts["knowledge_vault"]["controller_parts"]
         self.assertGreater(len(parts), 10)
-        root = "/api/v1/knowledge-vault"
+        root = "/api/v1/knowledge-vault/"
         lost = [route["path"] for route in uncovered_by_name(self.routes, set(self.named))
-                if route["path"].startswith(root + "/")
+                if route["path"].startswith(root)
                 and not route["path"].removeprefix(root).startswith(tuple(parts))]
         self.assertEqual(lost, [])
 

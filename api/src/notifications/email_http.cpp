@@ -4,10 +4,10 @@
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/notifications/email_service.h"
 #include "naim/http/http_message_support.h"
-#include <cstdlib>
 namespace naim::controller {
 std::optional<HttpResponse> HandleEmailRequest(const std::string &db_path,
                                                AuthSupportService &auth,
+                                               const ControlNodeSettings &settings,
                                                const RoutedRequest &routed) {
   using Json = nlohmann::json;
   using Action = std::pair<int, Json> (*)(EmailService &email, int owner, const std::string &body);
@@ -51,11 +51,10 @@ std::optional<HttpResponse> HandleEmailRequest(const std::string &db_path,
     return response(403, {{"status", "personal_session_required"}});
   if (request.method != "GET" && request.method != "HEAD") {
     const auto origin = request.headers.find("origin");
-    const char *configured_origin = std::getenv("NAIM_WEBAUTHN_ORIGIN");
     const auto host = request.headers.find("host");
     const std::string expected =
-        configured_origin && *configured_origin
-            ? configured_origin
+        !settings.sign_in.origin.empty()
+            ? settings.sign_in.origin
             : (host != request.headers.end() ? "https://" + host->second : "");
     if (origin != request.headers.end() && origin->second != expected)
       return response(403, {{"status", "origin_forbidden"}});
@@ -65,7 +64,7 @@ std::optional<HttpResponse> HandleEmailRequest(const std::string &db_path,
       return response(415, {{"status", "json_required"}});
   }
   try {
-    EmailService email(db_path);
+    EmailService email(db_path, settings.control.mail, settings.control.links);
     if (const auto *action = actions.Find(routed)) {
       const auto [status, body] = (*action)(email, session->first.id, request.body);
       return response(status, body);

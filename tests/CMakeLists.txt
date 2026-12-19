@@ -28,6 +28,7 @@ if(NAIM_ENABLE_TESTS)
     "${CMAKE_SOURCE_DIR}/controller/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/hostd/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/launcher/src/*_tests.cpp"
+    "${CMAKE_SOURCE_DIR}/launcher/app/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/server-connector/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/runtime/browsing/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/runtime/knowledge/src/*_tests.cpp"
@@ -60,7 +61,9 @@ if(NAIM_ENABLE_TESTS)
       "NAIM_API_ROUTES_GOLDEN_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/api_routes/golden\"")
   set_property(SOURCE "${CMAKE_SOURCE_DIR}/operations/src/route_table_tests.cpp" APPEND PROPERTY
     COMPILE_DEFINITIONS "NAIM_API_ROUTES_FILE=\"${CMAKE_SOURCE_DIR}/operations/routes.json\"")
-  set_source_files_properties("${CMAKE_SOURCE_DIR}/control/src/plane/plane_schema_tests.cpp"
+  set_source_files_properties(
+    "${CMAKE_SOURCE_DIR}/control/src/plane/plane_schema_tests.cpp"
+    "${CMAKE_SOURCE_DIR}/api/src/server/contracts_file_tests.cpp"
     PROPERTIES COMPILE_DEFINITIONS "NAIM_SOURCE_DIR=\"${CMAKE_SOURCE_DIR}\"")
   set_source_files_properties("${CMAKE_SOURCE_DIR}/client/src/client_tests.cpp" PROPERTIES
     COMPILE_DEFINITIONS "NAIM_API_ROUTES_FILE=\"${CMAKE_SOURCE_DIR}/operations/routes.json\"")
@@ -82,7 +85,7 @@ if(NAIM_ENABLE_TESTS)
       naim-operations
       naim-control
       naim-hostd-core
-      naim-launcher-core
+      naim-launcher-app
       naim-webgateway-runtime
       naim-knowledge-runtime
       naim-interaction-runtime

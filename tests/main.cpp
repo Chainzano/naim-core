@@ -22,7 +22,10 @@ int bundle_cli_service_tests();
 int host_registry_service_tests();
 int node_role_tests();
 int campus_service_tests();
+int host_assignment_tests();
 int hostd_http_service_tests();
+int node_transfer_tests();
+int runtime_proxy_queue_tests();
 int hostd_peer_service_tests();
 int peer_image_policy_tests();
 int json_depth_tests();
@@ -89,6 +92,13 @@ int mcp_protocol_tests();
 int mcp_module_tests();
 int operation_registry_tests();
 int route_table_tests();
+int contracts_file_tests();
+int control_node_settings_loader_tests();
+int control_node_tests();
+int client_connections_tests();
+int listen_sockets_tests();
+int controller_http_server_tests();
+int access_audit_tests();
 int route_access_tests();
 int route_lists_tests();
 int route_actions_tests();
@@ -136,12 +146,14 @@ int hostd_cli_request_resolution_support_tests();
 int hostd_assignment_lock_tests();
 int hostd_assignment_service_tests();
 int generated_config_loader_tests();
+int launcher_options_reader_tests();
 int controller_http_server_support_tests();
 int controller_composition_support_tests();
 int http_message_support_tests();
 int client_tests();
 int client_request_builder_tests();
 int client_stream_tests();
+int client_steps_tests();
 int cli_app_tests();
 int mcp_stdio_server_tests();
 int cli_session_http_service_tests();
@@ -164,11 +176,17 @@ int desired_state_v2_projector_tests();
 int desired_state_v2_model_members_tests();
 int plane_model_members_tests();
 int plane_approval_guard_tests();
+int plane_app_service_tests();
+int plane_state_changes_tests();
 int plane_office_settings_tests();
 int plane_restart_tests();
 int plane_schema_tests();
-int public_link_tests();
+int public_links_tests();
+int peer_controller_client_tests();
 int plane_service_tokens_tests();
+int account_services_tests();
+int sign_in_services_tests();
+int executor_profiles_tests();
 int event_repository_tests();
 int stored_placement_upgrade_tests();
 int desired_state_policy_service_tests();
@@ -256,11 +274,17 @@ int main(int argc, char** argv) {
          desired_state_v2_model_members_tests},
         {"plane_model_members_tests", plane_model_members_tests},
         {"plane_approval_guard_tests", plane_approval_guard_tests},
+        {"plane_app_service_tests", plane_app_service_tests},
+        {"plane_state_changes_tests", plane_state_changes_tests},
         {"plane_office_settings_tests", plane_office_settings_tests},
         {"plane_restart_tests", plane_restart_tests},
         {"plane_schema_tests", plane_schema_tests},
-        {"public_link_tests", public_link_tests},
+        {"public_links_tests", public_links_tests},
+        {"peer_controller_client_tests", peer_controller_client_tests},
         {"plane_service_tokens_tests", plane_service_tokens_tests},
+        {"account_services_tests", account_services_tests},
+        {"sign_in_services_tests", sign_in_services_tests},
+        {"executor_profiles_tests", executor_profiles_tests},
         {"interaction_stream_http_request_preparation_service_tests",
          interaction_stream_http_request_preparation_service_tests},
         {"interaction_conversation_service_tests",
@@ -334,6 +358,13 @@ int main(int argc, char** argv) {
         {"mcp_module_tests", mcp_module_tests},
         {"operation_registry_tests", operation_registry_tests},
         {"route_table_tests", route_table_tests},
+        {"contracts_file_tests", contracts_file_tests},
+        {"control_node_settings_loader_tests", control_node_settings_loader_tests},
+        {"control_node_tests", control_node_tests},
+        {"client_connections_tests", client_connections_tests},
+        {"listen_sockets_tests", listen_sockets_tests},
+        {"controller_http_server_tests", controller_http_server_tests},
+        {"access_audit_tests", access_audit_tests},
         {"route_access_tests", route_access_tests},
         {"route_lists_tests", route_lists_tests},
         {"route_actions_tests", route_actions_tests},
@@ -360,7 +391,10 @@ int main(int argc, char** argv) {
         {"host_registry_service_tests", host_registry_service_tests},
         {"node_role_tests", node_role_tests},
         {"campus_service_tests", campus_service_tests},
+        {"host_assignment_tests", host_assignment_tests},
         {"hostd_http_service_tests", hostd_http_service_tests},
+        {"node_transfer_tests", node_transfer_tests},
+        {"runtime_proxy_queue_tests", runtime_proxy_queue_tests},
         {"file_batch_tests", file_batch_tests},
         {"hostd_desired_state_apply_plan_support_tests",
          hostd_desired_state_apply_plan_support_tests},
@@ -399,6 +433,7 @@ int main(int argc, char** argv) {
         {"client_tests", client_tests},
         {"client_request_builder_tests", client_request_builder_tests},
         {"client_stream_tests", client_stream_tests},
+        {"client_steps_tests", client_steps_tests},
         {"cli_app_tests", cli_app_tests},
         {"mcp_stdio_server_tests", mcp_stdio_server_tests},
         {"cli_session_http_service_tests", cli_session_http_service_tests},
@@ -419,6 +454,7 @@ int main(int argc, char** argv) {
         {"stored_placement_upgrade_tests", stored_placement_upgrade_tests},
         {"desired_state_policy_service_tests", desired_state_policy_service_tests},
         {"generated_config_loader_tests", generated_config_loader_tests},
+        {"launcher_options_reader_tests", launcher_options_reader_tests},
         {"hostd_assignment_lock_tests", hostd_assignment_lock_tests},
         {"hostd_bootstrap_active_model_support_tests",
          hostd_bootstrap_active_model_support_tests},
@@ -523,14 +559,20 @@ int main(int argc, char** argv) {
     desired_state_v2_model_members_tests();
     plane_model_members_tests();
     plane_approval_guard_tests();
+    plane_app_service_tests();
+    plane_state_changes_tests();
     plane_office_settings_tests();
     hugging_face_hub_tests();
     model_deletion_tests();
     model_deletion_http_tests();
     plane_restart_tests();
     plane_schema_tests();
-    public_link_tests();
+    public_links_tests();
+    peer_controller_client_tests();
     plane_service_tokens_tests();
+    account_services_tests();
+    sign_in_services_tests();
+    executor_profiles_tests();
     assignment_repository_tests();
     event_repository_tests();
     stored_placement_upgrade_tests();
@@ -543,6 +585,7 @@ int main(int argc, char** argv) {
     client_tests();
     client_request_builder_tests();
     client_stream_tests();
+    client_steps_tests();
     cli_app_tests();
     mcp_stdio_server_tests();
     cli_session_http_service_tests();
@@ -568,7 +611,10 @@ int main(int argc, char** argv) {
     host_registry_service_tests();
     node_role_tests();
     campus_service_tests();
+    host_assignment_tests();
     hostd_http_service_tests();
+    node_transfer_tests();
+    runtime_proxy_queue_tests();
     file_batch_tests();
     hostd_peer_service_tests();
     peer_image_policy_tests();
@@ -634,6 +680,13 @@ int main(int argc, char** argv) {
     mcp_module_tests();
     operation_registry_tests();
     route_table_tests();
+    contracts_file_tests();
+    control_node_settings_loader_tests();
+    control_node_tests();
+    client_connections_tests();
+    listen_sockets_tests();
+    controller_http_server_tests();
+    access_audit_tests();
     route_access_tests();
     route_lists_tests();
     route_actions_tests();
@@ -682,6 +735,7 @@ int main(int argc, char** argv) {
     hostd_assignment_service_tests();
     hostd_repo_root_support_tests();
     generated_config_loader_tests();
+    launcher_options_reader_tests();
     browsing_server_tests();
     interaction_runtime_server_tests();
     office_runtime_tests();

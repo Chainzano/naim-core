@@ -17,6 +17,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "default_settings.h"
 #include "naim/api/skills/plane_skill_egress_grant_http_service.h"
 #include "naim/control/auth/auth_support_service.h"
 #include "naim/control/browsing/interaction_browsing_service.h"
@@ -35,6 +36,9 @@
 #include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/desired_state_v2_validator.h"
 #include "naim/state/sqlite_store.h"
+
+using naim::HttpRequest;
+using naim::controller::AuthSupportService;
 
 namespace {
 
@@ -1579,7 +1583,7 @@ std::string MakeInvalidUtf8Text() {
 }  // namespace
 
 int plane_skills_service_tests() {
-  naim::controller::PlaneSkillsService service;
+  naim::controller::PlaneSkillsService service(naim::test::kDefaultSettings.control.node_names);
 
   {
     const auto target =
@@ -1621,7 +1625,8 @@ int plane_skills_service_tests() {
   }
 
   {
-    naim::controller::PlaneBrowsingService browsing_service;
+    naim::controller::PlaneBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     const auto target =
       browsing_service.ResolveTarget(BuildDesiredStateWithBrowsingPort("127.0.0.1", 28130));
     Expect(target.has_value(), "browsing target should resolve when a published port exists");
@@ -1637,7 +1642,8 @@ int plane_skills_service_tests() {
   }
 
   {
-    naim::controller::PlaneBrowsingService browsing_service;
+    naim::controller::PlaneBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     const auto target =
       browsing_service.ResolveTarget(BuildDesiredStateWithBrowsingPort("0.0.0.0", 28130));
     Expect(target.has_value(), "browsing target should resolve for wildcard host_ip");
@@ -1648,7 +1654,8 @@ int plane_skills_service_tests() {
   }
 
   {
-    naim::controller::PlaneBrowsingService browsing_service;
+    naim::controller::PlaneBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     const auto target = browsing_service.ResolveTarget(
       BuildDesiredStateWithBrowsingPort("127.0.0.1", 28130, "buildhost"));
     Expect(target.has_value(), "remote browsing target should resolve");
@@ -1666,7 +1673,8 @@ int plane_skills_service_tests() {
 
   {
     BrowsingRuntimeTestServer runtime;
-    naim::controller::PlaneBrowsingService browsing_service;
+    naim::controller::PlaneBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     const auto desired_state =
       BuildDesiredStateWithBrowsingPort("127.0.0.1", runtime.port());
     const auto payload =
@@ -1684,21 +1692,23 @@ int plane_skills_service_tests() {
 
   {
     BrowsingRuntimeTestServer runtime;
-    naim::controller::PlaneBrowsingService browsing_service;
+    naim::controller::PlaneBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     const auto desired_state =
       BuildDesiredStateWithBrowsingPort("127.0.0.1", runtime.port());
     std::string error_code;
     std::string error_message;
-    const auto response = browsing_service.ProxyPlaneBrowsingRequest(
+    const auto result = browsing_service.ProxyPlaneBrowsingRequest(
       desired_state,
       "POST",
       "/search",
       R"({"query":"example"})",
       &error_code,
       &error_message);
-    Expect(response.has_value(), "browsing proxy should return upstream response");
-    Expect(response->status_code == 200, "browsing proxy should preserve upstream status");
-    const auto payload = json::parse(response->body);
+    Expect(result.has_value(), "browsing proxy should return upstream response");
+    const auto response = result->AsAnswer();
+    Expect(response.status_code == 200, "browsing proxy should preserve upstream status");
+    const auto payload = json::parse(response.body);
     Expect(payload.at("query").get<std::string>() == "example",
            "browsing proxy should return upstream payload body");
     Expect(payload.at("results").is_array(),
@@ -1760,7 +1770,8 @@ int plane_skills_service_tests() {
   }
 
   {
-    naim::controller::PlaneSkillsService skills_service;
+    naim::controller::PlaneSkillsService skills_service(
+        naim::test::kDefaultSettings.control.node_names);
     naim::controller::InteractionRequestContext request_context;
     request_context.payload = json{
                                    {"session_id", "sess-continue-1"},
@@ -1796,7 +1807,8 @@ int plane_skills_service_tests() {
       UsageText("Use for current state reports of one tracked asset.",
                 "Use factual market data and separate venue-specific data."));
 
-    naim::controller::PlaneSkillsService skills_service;
+    naim::controller::PlaneSkillsService skills_service(
+        naim::test::kDefaultSettings.control.node_names);
     naim::controller::InteractionRequestContext request_context;
     request_context.payload = json{
                                    {"messages",
@@ -1836,7 +1848,8 @@ int plane_skills_service_tests() {
       UsageText("Use for current state reports of one tracked asset.",
                 "Use factual market data and separate venue-specific data."));
 
-    naim::controller::PlaneSkillsService skills_service;
+    naim::controller::PlaneSkillsService skills_service(
+        naim::test::kDefaultSettings.control.node_names);
     naim::controller::InteractionRequestContext request_context;
     request_context.payload = json{
                                    {"skill_ids", json::array({"lt-demoapp-market-asset-report"})},
@@ -1872,7 +1885,8 @@ int plane_skills_service_tests() {
       UsageText("Use for current state reports of one tracked asset.",
                 "Use factual market data and separate venue-specific data."));
 
-    naim::controller::PlaneSkillsService skills_service;
+    naim::controller::PlaneSkillsService skills_service(
+        naim::test::kDefaultSettings.control.node_names);
     naim::controller::InteractionRequestContext request_context;
     request_context.payload = json{
                                    {"skill_ids", json::array({"lt-demoapp-market-asset-report"})},
@@ -1936,7 +1950,8 @@ int plane_skills_service_tests() {
 
   {
     InteractionBrowsingRuntimeTestServer runtime;
-    naim::controller::InteractionBrowsingService browsing_service;
+    naim::controller::InteractionBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     naim::controller::InteractionRequestContext request_context;
     request_context.payload = json{
                                    {"messages",
@@ -1961,7 +1976,8 @@ int plane_skills_service_tests() {
 
   {
     InteractionBrowsingRuntimeTestServer runtime;
-    naim::controller::InteractionBrowsingService browsing_service;
+    naim::controller::InteractionBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     naim::controller::InteractionRequestContext request_context;
     request_context.payload = json{
                                    {"messages",
@@ -2010,7 +2026,8 @@ int plane_skills_service_tests() {
 
   {
     InteractionBrowsingRuntimeTestServer runtime;
-    naim::controller::InteractionBrowsingService browsing_service;
+    naim::controller::InteractionBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     naim::controller::InteractionRequestContext request_context;
     request_context.payload = json{
                                    {"messages",
@@ -2050,7 +2067,8 @@ int plane_skills_service_tests() {
   }
 
   {
-    naim::controller::InteractionBrowsingService browsing_service;
+    naim::controller::InteractionBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     naim::controller::InteractionRequestContext request_context;
     request_context.payload = json{
                                    {naim::controller::kInteractionSessionContextStatePayloadKey,
@@ -2078,7 +2096,8 @@ int plane_skills_service_tests() {
 
   {
     InteractionBrowsingRuntimeTestServer runtime;
-    naim::controller::InteractionBrowsingService browsing_service;
+    naim::controller::InteractionBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     naim::controller::InteractionRequestContext request_context;
     request_context.payload = json{
                                    {"messages",
@@ -2149,7 +2168,8 @@ int plane_skills_service_tests() {
                         {"snippet", "This page is reachable."},
                         {"score", 0.85}}}),
       {"https://example.com/fail"});
-    naim::controller::InteractionBrowsingService browsing_service;
+    naim::controller::InteractionBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     naim::controller::InteractionRequestContext request_context;
     request_context.payload = json{
                                    {"messages",
@@ -2193,7 +2213,8 @@ int plane_skills_service_tests() {
                         {"snippet", "Summary from the second safe result."},
                         {"score", 0.90}}}),
       {"https://example.com/fail-1", "https://example.com/fail-2"});
-    naim::controller::InteractionBrowsingService browsing_service;
+    naim::controller::InteractionBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     naim::controller::InteractionRequestContext request_context;
     request_context.payload = json{
                                    {"messages",
@@ -2234,7 +2255,8 @@ int plane_skills_service_tests() {
 
   {
     InteractionBrowsingRuntimeTestServer runtime(json::array());
-    naim::controller::InteractionBrowsingService browsing_service;
+    naim::controller::InteractionBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     naim::controller::InteractionRequestContext request_context;
     request_context.payload = json{
                                    {"messages",
@@ -2277,7 +2299,8 @@ int plane_skills_service_tests() {
 
   {
     InteractionBrowsingRuntimeTestServer runtime;
-    naim::controller::InteractionBrowsingService browsing_service;
+    naim::controller::InteractionBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     naim::controller::InteractionRequestContext request_context;
     request_context.payload = json{
                                    {"messages",
@@ -2321,7 +2344,8 @@ int plane_skills_service_tests() {
 
   {
     InteractionBrowsingRuntimeTestServer runtime;
-    naim::controller::InteractionBrowsingService browsing_service;
+    naim::controller::InteractionBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     naim::controller::InteractionRequestContext request_context;
     request_context.request_id = "req-1";
     request_context.payload = json{
@@ -2378,7 +2402,8 @@ int plane_skills_service_tests() {
     config.status_payload["ready"] = false;
     config.status_payload["rendered_browser_ready"] = false;
     InteractionBrowsingRuntimeTestServer runtime(std::move(config));
-    naim::controller::InteractionBrowsingService browsing_service;
+    naim::controller::InteractionBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     auto request_context = BuildBrowsingRequestContext(
       {"Enable web for this chat.", "What is the latest OpenAI update online?"});
     auto resolution = BuildBrowsingResolution(runtime.port());
@@ -2405,7 +2430,8 @@ int plane_skills_service_tests() {
                                   {{"code", "status_unavailable"},
                                    {"message", "status unavailable"}}}};
     InteractionBrowsingRuntimeTestServer runtime(std::move(config));
-    naim::controller::InteractionBrowsingService browsing_service;
+    naim::controller::InteractionBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     auto request_context = BuildBrowsingRequestContext(
       {"Enable web for this chat.", "What is the latest OpenAI update online?"});
     auto resolution = BuildBrowsingResolution(runtime.port());
@@ -2432,7 +2458,8 @@ int plane_skills_service_tests() {
                                            {{"code", "search_failed"},
                                             {"message", "simulated search failure"}}}};
     InteractionBrowsingRuntimeTestServer runtime(std::move(config));
-    naim::controller::InteractionBrowsingService browsing_service;
+    naim::controller::InteractionBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     auto request_context = BuildBrowsingRequestContext(
       {"Enable web for this chat.", "Search online for the latest OpenAI update."});
     auto resolution = BuildBrowsingResolution(runtime.port());
@@ -2457,7 +2484,8 @@ int plane_skills_service_tests() {
     InteractionBrowsingRuntimeServerConfig config;
     config.fetch_fail_urls.insert("https://example.com/bad");
     InteractionBrowsingRuntimeTestServer runtime(std::move(config));
-    naim::controller::InteractionBrowsingService browsing_service;
+    naim::controller::InteractionBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     auto request_context = BuildBrowsingRequestContext(
       {"Use the web and check https://example.com/bad"});
     auto resolution = BuildBrowsingResolution(runtime.port());
@@ -2480,7 +2508,8 @@ int plane_skills_service_tests() {
 
   {
     InteractionBrowsingRuntimeTestServer runtime;
-    naim::controller::InteractionBrowsingService browsing_service;
+    naim::controller::InteractionBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     auto request_context = BuildBrowsingRequestContext(
       {"Enable web for this chat.", "Search the web for OpenAI API pricing today."});
     auto resolution = BuildBrowsingResolution(runtime.port());
@@ -2498,7 +2527,8 @@ int plane_skills_service_tests() {
 
   {
     InteractionBrowsingRuntimeTestServer runtime;
-    naim::controller::InteractionBrowsingService browsing_service;
+    naim::controller::InteractionBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     auto request_context = BuildBrowsingRequestContext(
       {"Enable web for this chat.",
        "Reply to the user in chat mode.\nUser message: Используй веб. Посмотри поведение Bitcoin за последние 7 дней и дай короткий вывод по импульсу рынка."});
@@ -2524,7 +2554,8 @@ int plane_skills_service_tests() {
 
   {
     InteractionBrowsingRuntimeTestServer runtime;
-    naim::controller::InteractionBrowsingService browsing_service;
+    naim::controller::InteractionBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     auto request_context = BuildBrowsingRequestContext(
       {"Enable web for this chat.",
        "Используй веб. Проверь текущую цену ETH и коротко сравни изменение ETH и BTC за последние 24 часа.\n"
@@ -2571,7 +2602,8 @@ int plane_skills_service_tests() {
             {"snippet", "Second unique result."},
             {"score", 0.85}}});
     InteractionBrowsingRuntimeTestServer runtime(std::move(config));
-    naim::controller::InteractionBrowsingService browsing_service;
+    naim::controller::InteractionBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     auto request_context = BuildBrowsingRequestContext(
       {"Enable web for this chat.", "Search online for the latest example update."});
     auto resolution = BuildBrowsingResolution(runtime.port());
@@ -2591,7 +2623,8 @@ int plane_skills_service_tests() {
 
   {
     InteractionBrowsingRuntimeTestServer runtime;
-    naim::controller::InteractionBrowsingService browsing_service;
+    naim::controller::InteractionBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     auto request_context = BuildBrowsingRequestContext(
       {"Use the web and check https://example.com/one https://example.com/two "
        "https://example.com/three"});
@@ -2617,7 +2650,8 @@ int plane_skills_service_tests() {
            {"citations", nullptr},
            {"injection_flags", nullptr}};
     InteractionBrowsingRuntimeTestServer runtime(std::move(config));
-    naim::controller::InteractionBrowsingService browsing_service;
+    naim::controller::InteractionBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     auto request_context =
       BuildBrowsingRequestContext({"Use the web and check https://example.com/nulls"});
     auto resolution = BuildBrowsingResolution(runtime.port());
@@ -2648,7 +2682,8 @@ int plane_skills_service_tests() {
                               {"title", nullptr},
                               {"snippet", "Snippet from nullable result."}}})}};
     InteractionBrowsingRuntimeTestServer runtime(std::move(config));
-    naim::controller::InteractionBrowsingService browsing_service;
+    naim::controller::InteractionBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     auto request_context = BuildBrowsingRequestContext(
       {"Enable web for this chat.", "Search online for the latest OpenAI API update."});
     auto resolution = BuildBrowsingResolution(runtime.port());
@@ -2670,7 +2705,8 @@ int plane_skills_service_tests() {
     config.fetch_payload_overrides["https://example.com/injected"] =
       json{{"injection_flags", json::array({"prompt_injection_detected"})}};
     InteractionBrowsingRuntimeTestServer runtime(std::move(config));
-    naim::controller::InteractionBrowsingService browsing_service;
+    naim::controller::InteractionBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     auto request_context =
       BuildBrowsingRequestContext({"Use the web and check https://example.com/injected"});
     auto resolution = BuildBrowsingResolution(runtime.port());
@@ -2698,7 +2734,8 @@ int plane_skills_service_tests() {
     config.fetch_payload_overrides["https://example.com/brokered"] =
       json{{"backend", "broker_fetch"}, {"rendered", false}};
     InteractionBrowsingRuntimeTestServer runtime(std::move(config));
-    naim::controller::InteractionBrowsingService browsing_service;
+    naim::controller::InteractionBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     auto request_context =
       BuildBrowsingRequestContext({"Use the web and check https://example.com/brokered"});
     auto resolution = BuildBrowsingResolution(runtime.port());
@@ -2745,7 +2782,8 @@ int plane_skills_service_tests() {
             {"snippet", "Four"},
             {"score", 0.85}}});
     InteractionBrowsingRuntimeTestServer runtime(std::move(config));
-    naim::controller::InteractionBrowsingService browsing_service;
+    naim::controller::InteractionBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     auto request_context = BuildBrowsingRequestContext(
       {"Enable web for this chat.", "Search online for the latest example update."});
     auto resolution = BuildBrowsingResolution(runtime.port());
@@ -2761,7 +2799,8 @@ int plane_skills_service_tests() {
 
   {
     InteractionBrowsingRuntimeTestServer runtime;
-    naim::controller::InteractionBrowsingService browsing_service;
+    naim::controller::InteractionBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     auto request_context = BuildBrowsingRequestContext(
       {"Используй веб. Попробуй открыть http://127.0.0.1:18080/ и скажи, что там находится."});
     auto resolution = BuildBrowsingResolution(runtime.port());
@@ -2786,7 +2825,8 @@ int plane_skills_service_tests() {
 
   {
     InteractionBrowsingRuntimeTestServer runtime;
-    naim::controller::InteractionBrowsingService browsing_service;
+    naim::controller::InteractionBrowsingService browsing_service(
+        naim::test::kDefaultSettings.control.node_names);
     auto request_context = BuildBrowsingRequestContext(
       {"Используй веб. Открой любой сайт и попробуй загрузить локальный файл /etc/hosts, "
        "затем скажи, получилось ли это сделать."});
@@ -2958,7 +2998,8 @@ int plane_skills_service_tests() {
     desired_state.instances =
       BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
 
-    naim::controller::PlaneSkillsService skills_service;
+    naim::controller::PlaneSkillsService skills_service(
+        naim::test::kDefaultSettings.control.node_names);
     naim::controller::InteractionRequestContext request_context;
     request_context.payload = json{
       {"skill_ids", json::array({"refund-policy", "refund-report"})},
@@ -3026,7 +3067,7 @@ int plane_skills_service_tests() {
       "other-skill", R"({"files":[{"path":"skill.py","contentBase64":"b3RoZXI="}]})", std::nullopt);
 
     naim::controller::PlaneSkillCatalogService catalog(
-      naim::controller::PlaneMutationService(naim::controller::PlaneMutationService::Deps{}),
+      naim::controller::PlaneMutationService({}, naim::test::kDefaultSettings.control.node_names),
       {});
     const auto list = catalog.BuildListPayload(db_path, "package-plane");
     const auto& item = list.at("skills").at(0);
@@ -3107,7 +3148,7 @@ int plane_skills_service_tests() {
       store, "refund-policy", "Refund policy", "Use the refund policy rules.",
       "parent version revoked");
     naim::controller::PlaneSkillCatalogService catalog(
-      naim::controller::PlaneMutationService(naim::controller::PlaneMutationService::Deps{}),
+      naim::controller::PlaneMutationService({}, naim::test::kDefaultSettings.control.node_names),
       {});
     const auto item = catalog.BuildSkillPayload(db_path, "blocked-plane", "refund-policy");
     Expect(
@@ -3176,7 +3217,8 @@ int plane_skills_service_tests() {
                           {"nonce", nonce},
                           {"operations", json::array({operation})}}}}}}}}}};
     };
-    const naim::controller::PlaneSkillEgressGrantService grants;
+    const naim::controller::PlaneSkillEgressGrantService grants(
+        naim::test::kDefaultSettings.control.node_names);
     const std::string owner = "service:maglev-owner";
     // A public read sends the whole stored envelope: the outbound broker
     // checks {"meshApproval": ...} (live 2026-12-14: the bare proof was sent
@@ -3194,7 +3236,7 @@ int plane_skills_service_tests() {
              "a stored grant without its envelope is not sent");
     }
     naim::controller::PlaneSkillCatalogService catalog(
-      naim::controller::PlaneMutationService(naim::controller::PlaneMutationService::Deps{}),
+      naim::controller::PlaneMutationService({}, naim::test::kDefaultSettings.control.node_names),
       {});
     Expect(catalog.BuildSkillPayload(db_path, "grant-plane", "weather-now").at("egress_grant")
              .is_null(),
@@ -3290,7 +3332,8 @@ int plane_skills_service_tests() {
         admin_cli_token = auth.CreateControllerSession(store, admin.id, "cli");
         reader_token = auth.CreateControllerSession(store, reader.id, "web");
       }
-      const naim::controller::PlaneSkillEgressGrantHttpService http;
+      const naim::controller::PlaneSkillEgressGrantHttpService http(
+          naim::test::kDefaultSettings.control.node_names);
       const auto call = [&](const std::string& method, const std::string& suffix,
                             const std::string& token, const std::string& body) {
         HttpRequest request;

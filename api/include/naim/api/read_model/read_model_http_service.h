@@ -14,6 +14,8 @@
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
 
+namespace naim::controller {
+
 class ReadModelHttpService {
  public:
   explicit ReadModelHttpService(ReadModelHttpSupport support);
@@ -45,3 +47,5 @@ class ReadModelHttpService {
   // Keeps the revisions of the campus entries between requests.
   std::unique_ptr<naim::controller::CampusService> campus_service_;
 };
+
+}  // namespace naim::controller

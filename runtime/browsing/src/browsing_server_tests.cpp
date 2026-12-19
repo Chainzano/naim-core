@@ -25,6 +25,7 @@
 #include "naim/runtime/browsing/browsing_server.h"
 #undef private
 
+using naim::HttpRequest;
 
 namespace {
 

@@ -13,6 +13,15 @@
 #   NAIM_WEB_UI_LISTEN=127.0.0.1:18083
 #   NAIM_WEB_UI_NETWORK=naim-control
 #   NAIM_WEB_UI_NETWORK_EXTERNAL=true
+#   NAIM_WEB_UI_TRUSTED_PROXIES=172.18.0.1
+#
+# NAIM_WEB_UI_TRUSTED_PROXIES has the addresses or ranges of the reverse proxies in
+# front of the Web UI, with a space between them. The controller gets the client
+# address that such a proxy adds to X-Forwarded-For. Without a proxy, do not set it:
+# a client with an address of the list can send a false address. The Web UI sees a
+# proxy on the same computer with the gateway address of the Docker network:
+#
+#   docker network inspect --format '{{range .IPAM.Config}}{{.Gateway}} {{end}}' naim-control
 name: naim-web-ui
 
 services:
@@ -32,6 +41,7 @@ services:
         compress: "true"
     environment:
       NAIM_CONTROLLER_UPSTREAM: ${NAIM_CONTROLLER_UPSTREAM:-http://host.docker.internal:18080}
+      NAIM_WEB_UI_TRUSTED_PROXIES: ${NAIM_WEB_UI_TRUSTED_PROXIES:-127.0.0.1/32}
     ports:
       - "${NAIM_WEB_UI_LISTEN:-18081}:8080"
 

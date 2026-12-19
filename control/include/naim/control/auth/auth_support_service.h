@@ -14,6 +14,8 @@
 #include "naim/state/models.h"
 #include "naim/state/sqlite_store.h"
 
+namespace naim::controller {
+
 class AuthSupportService {
 public:
   // The person who signed in, in the browser or with naim-cli, or the owner of
@@ -21,35 +23,33 @@ public:
   std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
   AuthenticateControllerUserSession(
       naim::ControllerStore &store,
-      const naim::controller::AuthCredentials &credentials) const;
+      const AuthCredentials &credentials) const;
 
   std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
   AuthenticateControllerServiceAccount(naim::ControllerStore &store,
-                                       const naim::controller::AuthCredentials &credentials,
+                                       const AuthCredentials &credentials,
                                        const std::string &required_scope) const;
 
   std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
   AuthenticatePlaneServiceAccount(naim::ControllerStore& store,
-                                  const naim::controller::AuthCredentials& credentials,
+                                  const AuthCredentials& credentials,
                                   const std::string& plane_name,
                                   const std::string& required_scope) const;
 
   std::optional<naim::UserRecord>
   RequireControllerAdminUser(naim::ControllerStore &store,
-                             const naim::controller::AuthCredentials &credentials) const;
+                             const AuthCredentials &credentials) const;
 
   // True when the request carries an active access key. The router uses it
   // to answer 403 instead of 401 when the key does not have the scope.
   bool HasActiveAccessKey(naim::ControllerStore &store,
-                          const naim::controller::AuthCredentials &credentials) const;
+                          const AuthCredentials &credentials) const;
 
   // Ends the session that the request carries. Service account tokens are
   // not sessions and stay valid.
   void RevokeControllerSession(naim::ControllerStore &store,
-                               const naim::controller::AuthCredentials &credentials) const;
+                               const AuthCredentials &credentials) const;
 
-  std::string ResolveWebAuthnRpName() const;
-  std::string ResolvePublicBasePath() const;
   nlohmann::json RunWebAuthnHelper(const std::string &action,
                                    const nlohmann::json &payload) const;
   // Returns the session token. The store keeps only its SHA-256 hash.
@@ -94,14 +94,14 @@ public:
   // service, SSH or secured-connection session.
   std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
   AuthenticatePlaneRequest(naim::ControllerStore &store,
-                           const naim::controller::AuthCredentials &credentials,
+                           const AuthCredentials &credentials,
                            const std::string &plane_name) const;
 
   // The office service of the plane sends the request with the plane runtime
   // token (POST /api/v1/planes/<plane>/reflection). No other credential is
   // accepted on that route.
   bool AuthenticatePlaneOffice(naim::ControllerStore &store,
-                               const naim::controller::AuthCredentials &credentials,
+                               const AuthCredentials &credentials,
                                const std::string &plane_name) const;
 
 private:
@@ -110,7 +110,9 @@ private:
   mutable std::mutex pending_ssh_mutex_;
   mutable std::map<std::string, PendingSshChallenge> pending_ssh_challenges_;
   mutable LoginLinkRedeemLimiter login_link_limiter_{
-      naim::controller::kLoginLinkMaxFailedAttempts,
-      std::chrono::seconds(naim::controller::kLoginLinkFailureWindowSeconds),
-      naim::controller::kLoginLinkMaxTrackedAddresses};
+      kLoginLinkMaxFailedAttempts,
+      std::chrono::seconds(kLoginLinkFailureWindowSeconds),
+      kLoginLinkMaxTrackedAddresses};
 };
+
+}  // namespace naim::controller

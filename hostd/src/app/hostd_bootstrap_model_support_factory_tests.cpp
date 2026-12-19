@@ -436,11 +436,13 @@ int hostd_bootstrap_model_support_factory_tests() {
   const naim::hostd::HostdCommandSupport command_support;
   const naim::hostd::HostdFileSupport file_support;
   const naim::hostd::HostdReportingSupport reporting_support;
+  const naim::HuggingFaceSettings hugging_face;
   const naim::hostd::HostdBootstrapModelSupportFactory factory(
     path_support,
     command_support,
     file_support,
-    reporting_support);
+    reporting_support,
+    hugging_face);
 
   const fs::path temp_root =
     fs::temp_directory_path() /

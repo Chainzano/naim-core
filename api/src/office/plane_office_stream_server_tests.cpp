@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "default_settings.h"
 #include "naim/core/platform_compat.h"
 
 #if !defined(_WIN32)
@@ -31,7 +32,8 @@ int plane_office_stream_server_tests() {
   std::filesystem::remove(db_path);
   int sockets[2];
   Expect(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0, "no socket pair");
-  naim::controller::PlaneOfficeStreamServer::Serve(sockets[0], db_path.string(), "alpha", 7);
+  naim::controller::PlaneOfficeStreamServer::Serve(
+      sockets[0], db_path.string(), naim::test::kDefaultSettings.control.node_names, "alpha", 7);
   std::string text;
   char buffer[4096];
   for (;;) {

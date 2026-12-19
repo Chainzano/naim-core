@@ -2,6 +2,7 @@ import axe from "axe-core";
 import { expect, test } from "@playwright/test";
 import { installApiFixtures } from "./apiFixtures.js";
 import { buildCampus, buildInbox } from "./campusFixture.js";
+import { stopMotion } from "./stopMotion.js";
 
 // Screens of the bulk actions for the design review, when BULK_REVIEW_DIR is set.
 const reviewDir = process.env.BULK_REVIEW_DIR || "";
@@ -17,6 +18,7 @@ async function shot(page, testInfo, name, part) {
 }
 
 async function seriousViolations(page) {
+  await stopMotion(page);
   await page.addScriptTag({ content: axe.source });
   return page.evaluate(async () => {
     const result = await window.axe.run(document, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21aa"] } });

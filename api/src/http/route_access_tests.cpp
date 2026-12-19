@@ -4,6 +4,8 @@
 #include <stdexcept>
 #include <string>
 
+using naim::HttpRequest;
+
 namespace {
 
 using Check = naim::controller::RouteAccess::Check;
@@ -29,6 +31,15 @@ void TestForwardedPathKeepsTheCheck() {
     Expect("GET", "/api/v1/planes/p/office/" + text + "/status", Check::kPlaneOffice);
     Expect("GET", "/api/v1/planes/p/skills/" + text, Check::kPlane);
     Expect("DELETE", "/api/v1/planes/" + text, Check::kController);
+  }
+}
+
+// A named office operation has the check of the forwarded path.
+void TestOfficeGoals() {
+  for (const std::string path : {"goals", "goals/g/answer", "goals/g/cancel", "approvals/a"}) {
+    for (const std::string method : {"GET", "POST", "DELETE"}) {
+      Expect(method, "/api/v1/planes/p/office/" + path, Check::kPlaneOffice);
+    }
   }
 }
 
@@ -64,6 +75,7 @@ void TestWrongMethodKeepsTheCheck() {
 
 int route_access_tests() {
   TestForwardedPathKeepsTheCheck();
+  TestOfficeGoals();
   TestUnknownPathNeedsAController();
   TestNodeRoutes();
   TestWrongMethodKeepsTheCheck();

@@ -2,28 +2,25 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cstdlib>
 #include <regex>
 #include <sstream>
 
 namespace naim::controller {
 
-McpCallers McpCallers::FromEnvironment() {
-  McpCallers callers;
-  auto hosts = List("NAIM_MCP_ALLOWED_HOSTS");
-  callers.origins_ = List("NAIM_MCP_ALLOWED_ORIGINS");
-  for (const auto& origin : List("NAIM_WEBAUTHN_ORIGIN")) {
-    callers.origins_.insert(origin);
+McpCallers::McpCallers(const McpSettings& settings, const std::string& public_origin)
+    : origins_(List(settings.allowed_origins)) {
+  auto hosts = List(settings.allowed_hosts);
+  for (const auto& origin : List(public_origin)) {
+    origins_.insert(origin);
     if (const auto scheme = origin.find("://"); scheme != std::string::npos) {
       hosts.insert(origin.substr(scheme + 3));
     }
   }
   for (const auto& host : hosts) {
     if (const auto name = HostName(host)) {
-      callers.hosts_.insert(*name);
+      hosts_.insert(*name);
     }
   }
-  return callers;
 }
 
 std::optional<std::string> McpCallers::HostName(const std::string& header) {
@@ -40,10 +37,9 @@ std::optional<std::string> McpCallers::HostName(const std::string& header) {
   return name;
 }
 
-std::set<std::string> McpCallers::List(const char* variable) {
+std::set<std::string> McpCallers::List(const std::string& list) {
   std::set<std::string> entries;
-  const char* value = std::getenv(variable);
-  std::istringstream text(value != nullptr ? value : "");
+  std::istringstream text(list);
   for (std::string entry; std::getline(text, entry, ',');) {
     const auto first = entry.find_first_not_of(" \t");
     const auto last = entry.find_last_not_of(" \t/");

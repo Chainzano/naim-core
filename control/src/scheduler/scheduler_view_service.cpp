@@ -2,6 +2,8 @@
 
 #include <iostream>
 
+namespace naim::controller {
+
 using nlohmann::json;
 
 namespace {
@@ -605,3 +607,5 @@ void SchedulerViewService::PrintSchedulerRuntimeView(
     }
   }
 }
+
+}  // namespace naim::controller

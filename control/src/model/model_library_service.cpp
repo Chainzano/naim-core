@@ -42,14 +42,8 @@
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 
-using naim::controller::ControllerTimeSupport;
-using naim::controller::ModelDeletionJob;
-using naim::controller::ModelLibraryJobKind;
-using naim::controller::ModelLibraryPaths;
-using naim::controller::ModelQuantization;
-using naim::controller::ModelUsage;
-using naim::controller::ServiceOutcome;
-using naim::controller::ServiceResult;
+namespace naim::controller {
+
 using nlohmann::json;
 
 namespace {
@@ -181,16 +175,16 @@ bool IsDownloadJobComplete(
 
 std::optional<std::string> SealHuggingFaceTokenForDownload(
     naim::ControllerStore& store,
-    const naim::ModelLibraryDownloadJobRecord& job) {
-  const char* hf_home = std::getenv("HF_HOME");
-  if (hf_home == nullptr || *hf_home == '\0' ||
+    const naim::ModelLibraryDownloadJobRecord& job,
+    const HuggingFaceSettings& hugging_face) {
+  if (hugging_face.home.empty() ||
       std::none_of(job.source_urls.begin(), job.source_urls.end(),
                    [](const std::string& url) {
                      return naim::IsHuggingFaceResolveUrl(url);
                    })) {
     return std::nullopt;
   }
-  const auto token = naim::ReadHuggingFaceToken();
+  const auto token = naim::ReadHuggingFaceToken(hugging_face);
   if (!token.has_value()) {
     return std::nullopt;
   }
@@ -320,9 +314,10 @@ bool IsHuggingFaceRuntimeFile(const std::string& path) {
 
 std::vector<HuggingFaceRepoFile> ResolveHuggingFaceRepoFiles(
     const std::string& repo,
-    const std::string& revision) {
+    const std::string& revision,
+    const HuggingFaceSettings& hugging_face) {
   json payload;
-  if (const auto hugging_face_cli = naim::FindHuggingFaceCli();
+  if (const auto hugging_face_cli = naim::FindHuggingFaceCli(hugging_face);
       hugging_face_cli.has_value()) {
     const std::filesystem::path temp_path =
         std::filesystem::temp_directory_path() /
@@ -330,18 +325,10 @@ std::vector<HuggingFaceRepoFile> ResolveHuggingFaceRepoFiles(
          std::to_string(naim::platform::CurrentProcessId()) + "-" +
          std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
          ".json");
-    const int result = RunProcessToFile(
-        {
-            hugging_face_cli->string(),
-            "models",
-            "list",
-            repo,
-            "-R",
-            "--revision",
-            revision,
-            "--json",
-        },
-        temp_path);
+    auto command = naim::HuggingFaceCliCommand(hugging_face, *hugging_face_cli);
+    command.insert(
+        command.end(), {"models", "list", repo, "-R", "--revision", revision, "--json"});
+    const int result = RunProcessToFile(command, temp_path);
     if (result != 0) {
       std::error_code cleanup_error;
       std::filesystem::remove(temp_path, cleanup_error);
@@ -444,16 +431,19 @@ std::vector<naim::ModelLibraryDownloadJobRecord> NodeDownloadJobsForItem(
 
 ModelLibraryService::ModelLibraryService(
     ModelLibrarySupport support,
-    LlamaCppToolPaths conversion_tools,
+    ModelToolSettings models,
+    HuggingFaceSettings hugging_face,
     std::shared_ptr<const naim::controller::ModelDeletionRuntime> deletion_runtime)
     : support_(std::move(support)),
       state_(std::make_shared<State>()),
       conversion_service_(std::make_shared<ModelConversionService>(
-          std::filesystem::path{}, std::move(conversion_tools))),
+          std::filesystem::path{}, models)),
+      library_roots_(std::move(models.library_roots)),
+      hugging_face_(std::move(hugging_face)),
       deletion_runtime_(std::move(deletion_runtime)) {}
 
 json ModelLibraryService::BuildHuggingFaceAuthPayload() const {
-  const auto username = naim::ReadHuggingFaceUsername();
+  const auto username = naim::ReadHuggingFaceUsername(hugging_face_);
   return json{{"connected", username.has_value()},
               {"username", username.value_or(std::string{})}};
 }
@@ -469,7 +459,7 @@ ServiceResult ModelLibraryService::SetHuggingFaceAuth(const json& body) const {
                   {"message", "Enter a Hugging Face access token"}}};
   }
   try {
-    const auto username = naim::StoreHuggingFaceToken(token);
+    const auto username = naim::StoreHuggingFaceToken(hugging_face_, token);
     return ServiceResult{
         ServiceOutcome::Ok, json{{"connected", true}, {"username", username}}};
   } catch (const std::exception&) {
@@ -1345,7 +1335,8 @@ ServiceResult ModelLibraryService::EnqueueDownload(
                {"message", "source_repo is required for huggingface_repo downloads"}}};
     }
     try {
-      const auto repo_files = ResolveHuggingFaceRepoFiles(source_repo, source_revision);
+      const auto repo_files =
+          ResolveHuggingFaceRepoFiles(source_repo, source_revision, hugging_face_);
       source_urls.clear();
       source_relative_paths.clear();
       source_urls.reserve(repo_files.size());
@@ -1398,7 +1389,7 @@ ServiceResult ModelLibraryService::EnqueueDownload(
     bool complete = true;
     for (const auto& candidate_url : source_urls) {
       if (naim::IsHuggingFaceResolveUrl(candidate_url) &&
-          naim::FindHuggingFaceCli().has_value()) {
+          naim::FindHuggingFaceCli(hugging_face_).has_value()) {
         complete = false;
         break;
       }
@@ -2073,7 +2064,7 @@ void ModelLibraryService::EnqueueRemoteDownloadAssignment(
           {"target_subdir", job.target_subdir},
           {"transport", job.transport},
       };
-  if (auto sealed = SealHuggingFaceTokenForDownload(store, job);
+  if (auto sealed = SealHuggingFaceTokenForDownload(store, job, hugging_face_);
       sealed.has_value()) {
     desired_state["sealed_hugging_face_token"] = *sealed;
   }
@@ -2595,23 +2586,10 @@ std::vector<std::string> ModelLibraryService::DiscoverRoots(
       roots.insert(NormalizePathString(std::filesystem::path(summary.storage_root)));
     }
   }
-  if (const char* env_value = std::getenv("NAIM_NODE_MODEL_LIBRARY_ROOTS");
-      env_value != nullptr && *env_value != '\0') {
-    std::string current;
-    for (char ch : std::string(env_value)) {
-      if (ch == ':' || ch == ';') {
-        const std::string trimmed = Trim(current);
-        if (IsUsableAbsoluteHostPath(trimmed)) {
-          roots.insert(NormalizePathString(trimmed));
-        }
-        current.clear();
-      } else {
-        current.push_back(ch);
-      }
-    }
-    const std::string trimmed = Trim(current);
-    if (IsUsableAbsoluteHostPath(trimmed)) {
-      roots.insert(NormalizePathString(trimmed));
+  for (const auto& configured : library_roots_) {
+    const std::string root = Trim(configured);
+    if (IsUsableAbsoluteHostPath(root)) {
+      roots.insert(NormalizePathString(root));
     }
   }
   for (const auto& desired_state : desired_states) {
@@ -3073,7 +3051,7 @@ void ModelLibraryService::ReconcileRemoteDownloadStorageFailover(
             {"storage_failover", true},
             {"previous_node_name", previous_node},
         };
-    if (auto sealed = SealHuggingFaceTokenForDownload(store, job);
+    if (auto sealed = SealHuggingFaceTokenForDownload(store, job, hugging_face_);
         sealed.has_value()) {
       desired_state["sealed_hugging_face_token"] = *sealed;
     }
@@ -3582,15 +3560,16 @@ void ModelLibraryService::DownloadFile(
   // The header file lives until the curl process ends.
   const auto auth_header =
       !hugging_face_plan.has_value() && naim::IsHuggingFaceResolveUrl(source_url)
-          ? naim::HuggingFaceAuthHeaderFile::CreateIfTokenAvailable()
+          ? naim::HuggingFaceAuthHeaderFile::CreateIfTokenAvailable(hugging_face_)
           : nullptr;
   const auto hugging_face_cli =
-      hugging_face_plan.has_value() ? naim::FindHuggingFaceCli() : std::nullopt;
+      hugging_face_plan.has_value() ? naim::FindHuggingFaceCli(hugging_face_) : std::nullopt;
   const bool use_hugging_face =
       hugging_face_plan.has_value() && hugging_face_cli.has_value();
   std::vector<std::string> download_arguments =
       use_hugging_face
-          ? naim::BuildHuggingFaceCliArguments(*hugging_face_cli, *hugging_face_plan)
+          ? naim::BuildHuggingFaceCliArguments(
+                hugging_face_, *hugging_face_cli, *hugging_face_plan)
           : std::vector<std::string>{
                 "/usr/bin/curl",
                 "-fL",
@@ -3788,7 +3767,7 @@ void ModelLibraryService::StartDownloadJob(
                   source_url,
                   std::filesystem::path(snapshot->target_paths.at(index)))
                   .has_value() &&
-              naim::FindHuggingFaceCli().has_value()) {
+              naim::FindHuggingFaceCli(service.hugging_face_).has_value()) {
             aggregate_total = std::nullopt;
             break;
           }
@@ -4097,3 +4076,5 @@ void ModelLibraryService::StartDownloadJob(
     clear_active();
   }).detach();
 }
+
+}  // namespace naim::controller

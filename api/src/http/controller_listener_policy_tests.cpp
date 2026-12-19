@@ -1,6 +1,5 @@
 #include "naim/api/http/controller_listener_policy.h"
 
-#include <cstdlib>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -13,29 +12,11 @@ void Expect(bool condition, const std::string& message) {
   }
 }
 
-void SetInternalHost(const std::string& value) {
-#if defined(_WIN32)
-  _putenv_s("NAIM_CONTROLLER_INTERNAL_HOST", value.c_str());
-#else
-  if (setenv("NAIM_CONTROLLER_INTERNAL_HOST", value.c_str(), 1) != 0) {
-    throw std::runtime_error("failed to set NAIM_CONTROLLER_INTERNAL_HOST");
-  }
-#endif
-}
-
-void ClearInternalHost() {
-#if defined(_WIN32)
-  _putenv_s("NAIM_CONTROLLER_INTERNAL_HOST", "");
-#else
-  unsetenv("NAIM_CONTROLLER_INTERNAL_HOST");
-#endif
-}
-
 }  // namespace
 
 int controller_listener_policy_tests() {
   using naim::controller::serve_support::ControllerListenerPolicy;
-  const ControllerListenerPolicy policy;
+  const ControllerListenerPolicy policy("");
 
   Expect(policy.AdditionalListenHosts("127.0.0.1", std::nullopt).empty(),
          "one listener is the default");
@@ -54,7 +35,6 @@ int controller_listener_policy_tests() {
   }
   Expect(rejected, "internal interface must not expand to all addresses");
 
-  ClearInternalHost();
   Expect(policy.WebGatewayRoutesEnabledForListener("127.0.0.1"),
          "loopback listener should expose protected WebGateway routes");
   Expect(policy.WebGatewayRoutesEnabledForListener("10.102.0.1"),
@@ -62,22 +42,21 @@ int controller_listener_policy_tests() {
   Expect(!policy.WebGatewayRoutesEnabledForListener("0.0.0.0"),
          "wildcard listener without an internal route must fail closed");
 
-  SetInternalHost("10.102.0.1");
-  Expect(policy.WebGatewayRoutesEnabledForListener("10.102.0.1"),
+  const ControllerListenerPolicy internal("10.102.0.1");
+  Expect(internal.WebGatewayRoutesEnabledForListener("10.102.0.1"),
          "configured internal listener should expose WebGateway routes");
-  Expect(policy.WebGatewayRoutesEnabledForListener("0.0.0.0"),
+  Expect(internal.WebGatewayRoutesEnabledForListener("0.0.0.0"),
          "wildcard container listener should include the configured internal "
          "route");
-  Expect(policy.WebGatewayRoutesEnabledForListener("::"),
+  Expect(internal.WebGatewayRoutesEnabledForListener("::"),
          "IPv6 wildcard container listener should include the configured "
          "internal route");
-  Expect(!policy.WebGatewayRoutesEnabledForListener("203.0.113.10"),
+  Expect(!internal.WebGatewayRoutesEnabledForListener("203.0.113.10"),
          "unrelated public listener must keep WebGateway routes disabled");
 
-  SetInternalHost("controller.example.com");
-  Expect(!policy.WebGatewayRoutesEnabledForListener("0.0.0.0"),
+  const ControllerListenerPolicy named("controller.example.com");
+  Expect(!named.WebGatewayRoutesEnabledForListener("0.0.0.0"),
          "wildcard listener must reject a non-private configured address");
-  ClearInternalHost();
 
   std::cout << "ok: controller-listener-webgateway-policy\n";
   return 0;

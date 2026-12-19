@@ -283,7 +283,7 @@ bool PlaneSkillEgressGrantService::RevokeInBroker(const std::string &db_path,
   naim::ControllerStore store(db_path);
   store.Initialize();
   const auto desired_state = store.LoadDesiredState(plane_name);
-  const PlaneBrowsingService browsing;
+  const PlaneBrowsingService browsing(nodes_);
   if (!desired_state.has_value() || !browsing.IsEnabled(*desired_state)) {
     *error_code = "browsing_disabled";
     return false;
@@ -294,7 +294,7 @@ bool PlaneSkillEgressGrantService::RevokeInBroker(const std::string &db_path,
       db_path, *desired_state, "POST", "/revoke",
       json{{"egress_authorization", authorization}}.dump(), error_code, &error_message,
       kRevokeTimeoutMs);
-  const bool revoked = response.has_value() && response->status_code == 200;
+  const bool revoked = response.has_value() && response->AsAnswer().status_code == 200;
   if (response.has_value() && !revoked) *error_code = "broker_revoke_failed";
   return revoked;
 }

@@ -424,7 +424,7 @@ Runner HTTP API (`runtime/skill-runner/naim_skill_runner/server.py`):
   `cgroup_unavailable` (also for `/v1/test`) while the call cgroups do not work.
 - The service writes `/tmp/naim-ready` while it listens.
 
-The controller calls the runner with `RunPlaneSkill(db_path, plane, request, timeout_ms)`
+The controller calls the runner with `RunPlaneSkill(nodes, db_path, plane, request, timeout_ms)`
 (`control/include/naim/control/skills/plane_skill_runner_client.h`): direct on the controller node, else
 through the hostd runtime proxy policy `skill-runner` (`GET /v1/health`, `POST /v1/run`, body at
 most 8 MiB, response timeout 60 s). On the proxy route the controller does not send the token:

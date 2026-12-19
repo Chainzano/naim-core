@@ -86,16 +86,16 @@ std::string PlaneOfficeService::DeciderOf(const naim::UserRecord& user,
   return {};
 }
 
-PlaneOfficeResult PlaneOfficeService::Proxy(const std::string& db_path,
-                                            const std::string& plane_name,
-                                            const PlaneOfficeRequest& request) const {
+RuntimeResult PlaneOfficeService::Proxy(const std::string& db_path,
+                                        const std::string& plane_name,
+                                        const PlaneOfficeRequest& request) const {
   if (request.method != "GET" && request.method != "POST") {
-    return PlaneOfficeResult::Refusal(
+    return Refusal(
         ServiceOutcome::MethodNotAllowed, "method_not_allowed",
         "the office accepts only GET and POST");
   }
   if (!BuildUpstreamPath(request.path_suffix, request.query).has_value()) {
-    return PlaneOfficeResult::Refusal(
+    return Refusal(
         ServiceOutcome::InvalidRequest, "invalid_office_request",
         "the office path or query is not valid");
   }
@@ -106,19 +106,19 @@ PlaneOfficeResult PlaneOfficeService::Proxy(const std::string& db_path,
     store.Initialize();
     const auto desired_state = store.LoadDesiredState(plane_name);
     if (!desired_state.has_value()) {
-      return PlaneOfficeResult::Refusal(
+      return Refusal(
           ServiceOutcome::NotFound, "plane_not_found", "plane '" + plane_name + "' not found");
     }
-    target = PlaneSkillsTargetResolver::ResolvePlaneLocalTarget(*desired_state,
+    target = PlaneSkillsTargetResolver::ResolvePlaneLocalTarget(*desired_state, nodes_,
                                                                 InstanceRole::Office);
     token = store.LoadPlaneRuntimeToken(plane_name);
   }
   if (!target.has_value()) {
-    return PlaneOfficeResult::Refusal(
+    return Refusal(
         ServiceOutcome::NotFound, "office_disabled", "the plane has no office");
   }
   if (!token.has_value()) {
-    return PlaneOfficeResult::Refusal(
+    return Refusal(
         ServiceOutcome::Unavailable, "office_not_ready",
         "the office of the plane has no runtime token yet");
   }
@@ -144,14 +144,22 @@ PlaneOfficeResult PlaneOfficeService::Proxy(const std::string& db_path,
     }
   }
   try {
-    return PlaneOfficeResult::Answer(PlaneSkillsTargetResolver::SendPlaneLocalRequest(
+    return PlaneSkillsTargetResolver::SendPlaneLocalRequest(
         db_path, plane_name, *target, request.method, *upstream_path, body, headers,
-        kOfficeRequestTimeoutMs, "office"));
+        kOfficeRequestTimeoutMs, "office");
   } catch (const std::exception& error) {
-    return PlaneOfficeResult::Refusal(
+    return Refusal(
         ServiceOutcome::Unavailable, "office_unavailable",
         std::string("the office did not answer: ") + error.what());
   }
+}
+
+RuntimeResult PlaneOfficeService::Refusal(ServiceOutcome outcome, const std::string& code,
+                                          const std::string& message) {
+  return RuntimeResult::Local(ServiceResult{
+      outcome, json{{"status", "error"},
+                    {"error", {{"code", code}, {"message", message}}},
+                    {"message", message}}});
 }
 
 std::string PlaneOfficeService::ErrorCode(const HttpResponse& response) {

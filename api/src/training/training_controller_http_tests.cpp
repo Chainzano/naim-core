@@ -7,6 +7,9 @@
 #include <filesystem>
 #include <stdexcept>
 
+using naim::HttpRequest;
+using naim::controller::AuthSupportService;
+
 int training_controller_http_tests() {
   using namespace naim::controller;
   using Json = nlohmann::json;

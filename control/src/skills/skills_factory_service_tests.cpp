@@ -12,6 +12,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "default_settings.h"
 #include "naim/control/plane/plane_mutation_service.h"
 #include "naim/control/skills/built_in_skill_seed.h"
 #include "naim/control/skills/code_agent_common_skills.h"
@@ -89,7 +90,8 @@ naim::controller::PlaneMutationService MakeMutationService() {
     throw std::runtime_error("plane service should not be used in skills tests");
   };
   deps.enable_runtime_sync_after_apply = false;
-  return naim::controller::PlaneMutationService(std::move(deps));
+  return naim::controller::PlaneMutationService(std::move(deps),
+                                                naim::test::kDefaultSettings.control.node_names);
 }
 
 // A skill runner for tests. It records each request and answers with the
@@ -110,6 +112,7 @@ SkillsFactoryService MakeService(const std::shared_ptr<FakeRunner>& runner,
       [](const std::string&, const std::string&, const std::string& fallback) {
         return fallback;
       },
+      naim::test::kDefaultSettings.control.node_names,
       [runner](const std::string& action, const json& request) {
         if (runner->unavailable) {
           throw naim::controller::SkillRunnerUnavailable("runner is down");

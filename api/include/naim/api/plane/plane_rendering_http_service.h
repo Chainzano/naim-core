@@ -13,7 +13,7 @@ namespace naim::controller {
 // administrator with a browser session can read them.
 class PlaneRenderingHttpService final : public IControllerHttpRouteHandler {
  public:
-  explicit PlaneRenderingHttpService(AuthSupportService& auth_support);
+  PlaneRenderingHttpService(AuthSupportService& auth_support, const ControlNodeSettings& settings);
 
   std::optional<HttpResponse> TryHandle(const std::string& db_path,
                                         const std::string& default_artifacts_root,
@@ -29,6 +29,7 @@ class PlaneRenderingHttpService final : public IControllerHttpRouteHandler {
   HttpResponse Respond(int status, const nlohmann::json& payload) const;
 
   AuthHttpSupport support_;
+  const ComposeSettings& compose_;
 };
 
 }  // namespace naim::controller

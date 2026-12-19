@@ -12,6 +12,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "default_settings.h"
 #include "naim/control/office/plane_office_call_turn.h"
 #include "naim/control/office/plane_office_service.h"
 #include "naim/control/office/plane_office_stream.h"
@@ -21,6 +22,8 @@
 
 namespace {
 
+using naim::HttpResponse;
+using naim::ScopedInteractionClientCancellation;
 using naim::controller::PlaneOfficeService;
 
 void Expect(bool condition, const std::string& message) {
@@ -96,9 +99,10 @@ void ProxyErrors() {
   using naim::controller::ServiceOutcome;
   const auto refused = [&](const naim::controller::PlaneOfficeRequest& request,
                            ServiceOutcome outcome, const std::string& code) {
-    const auto result = PlaneOfficeService().Proxy(db_path, "alpha", request);
-    return result.refusal() != nullptr && result.refusal()->outcome == outcome &&
-           result.refusal()->payload.at("error").at("code") == code;
+    const auto result = PlaneOfficeService(naim::test::kDefaultSettings.control.node_names)
+                            .Proxy(db_path, "alpha", request);
+    return result.local() != nullptr && result.local()->outcome == outcome &&
+           result.local()->payload.at("error").at("code") == code;
   };
   Expect(refused({.method = "DELETE", .path_suffix = "/goals/1"}, ServiceOutcome::MethodNotAllowed,
                  "method_not_allowed"),
@@ -111,8 +115,9 @@ void ProxyErrors() {
          "the office proxy must refuse an unknown query parameter");
   Expect(refused({.method = "GET"}, ServiceOutcome::NotFound, "plane_not_found"),
          "the office proxy must report an unknown plane");
-  const auto answer =
-      naim::controller::PlaneOfficeTransport(db_path, "alpha").Send("GET", "", {}, "");
+  const auto answer = naim::controller::PlaneOfficeTransport(
+                          db_path, "alpha", naim::test::kDefaultSettings.control.node_names)
+                          .Send("GET", "", {}, "");
   Expect(answer.status_code == 404 && PlaneOfficeService::ErrorCode(answer) == "plane_not_found",
          "a transport must give a refusal as an answer with its status and code");
   std::filesystem::remove(db_path);

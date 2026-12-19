@@ -1,5 +1,4 @@
 #include "naim/control/training/training_controller_link.h"
-#include "naim/control/training/training_controller_transport.h"
 #include "naim/security/crypto_utils.h"
 
 #include <atomic>
@@ -10,7 +9,6 @@
 #include <vector>
 
 int training_controller_link_tests() {
-  using naim::controller::TrainingControllerEndpoint;
   using naim::controller::TrainingControllerLink;
   using Json = nlohmann::json;
   const auto root =
@@ -55,17 +53,6 @@ int training_controller_link_tests() {
                                        std::string(64, 'a')}}})}}}};
   };
   try {
-    check(TrainingControllerEndpoint("https://example.invalid/naim/") ==
-                  "https://example.invalid/naim" &&
-              TrainingControllerEndpoint("http://[::1]:18084/") ==
-                  "http://[::1]:18084",
-          "controller URL parsing lost a base path or IPv6 address");
-    for (const auto *invalid :
-         {"file:///tmp/private", "https://user:password@example.invalid",
-          "https://example.invalid?token=value",
-          "http://example.invalid:99999"})
-      rejects([&] { TrainingControllerEndpoint(invalid); },
-              "an unsafe controller address was accepted");
     TrainingControllerLink first((root / "first.sqlite").string(), clock);
     TrainingControllerLink second((root / "second.sqlite").string(), clock);
     const auto alias = root / "linked-database.sqlite";

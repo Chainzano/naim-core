@@ -8,6 +8,8 @@
 #include <thread>
 #include <vector>
 
+using naim::HttpRequest;
+
 namespace {
 using namespace naim::controller;
 using Clock = std::chrono::steady_clock;

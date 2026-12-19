@@ -17,12 +17,14 @@ constexpr int kReviewTimeoutMs = 90000;
 
 }  // namespace
 
-PlaneSkillRunResponse RunPlaneSkill(const std::string& db_path, const std::string& plane,
-                                    const nlohmann::json& request, int timeout_ms) {
-  return CallPlaneSkillRunner(db_path, plane, "/v1/run", request, timeout_ms);
+PlaneSkillRunResponse RunPlaneSkill(const ControllerNodeNames& nodes, const std::string& db_path,
+                                    const std::string& plane, const nlohmann::json& request,
+                                    int timeout_ms) {
+  return CallPlaneSkillRunner(nodes, db_path, plane, "/v1/run", request, timeout_ms);
 }
 
-PlaneSkillRunResponse CallPlaneSkillRunner(const std::string& db_path, const std::string& plane,
+PlaneSkillRunResponse CallPlaneSkillRunner(const ControllerNodeNames& nodes,
+                                           const std::string& db_path, const std::string& plane,
                                            const std::string& path,
                                            const nlohmann::json& request, int timeout_ms) {
   std::optional<std::string> token;
@@ -33,7 +35,7 @@ PlaneSkillRunResponse CallPlaneSkillRunner(const std::string& db_path, const std
     const auto desired_state = store.LoadDesiredState(plane);
     if (desired_state.has_value()) {
       target = PlaneSkillsTargetResolver::ResolvePlaneLocalTarget(
-          *desired_state, InstanceRole::SkillRunner);
+          *desired_state, nodes, InstanceRole::SkillRunner);
     }
     token = store.LoadPlaneRuntimeToken(plane);
   }
@@ -54,7 +56,7 @@ PlaneSkillRunResponse CallPlaneSkillRunner(const std::string& db_path, const std
   try {
     response = PlaneSkillsTargetResolver::SendPlaneLocalRequest(
         db_path, plane, *target, "POST", path, request.dump(), headers, timeout_ms,
-        "skill-runner");
+        "skill-runner").AsAnswer();
   } catch (const std::exception& error) {
     throw PlaneSkillRunnerUnavailable(std::string("the skill runner did not answer: ") +
                                       error.what());
@@ -75,14 +77,15 @@ PlaneSkillRunResponse CallPlaneSkillRunner(const std::string& db_path, const std
   return {response.status_code, std::move(body)};
 }
 
-SkillRunnerCall PlaneSkillRunnerCall(const std::string& db_path, const std::string& plane) {
-  return [db_path, plane](const std::string& action, const nlohmann::json& request) {
+SkillRunnerCall PlaneSkillRunnerCall(const ControllerNodeNames& nodes, const std::string& db_path,
+                                     const std::string& plane) {
+  return [&nodes, db_path, plane](const std::string& action, const nlohmann::json& request) {
     if (action != "check" && action != "test") {
       throw std::invalid_argument("unknown skill runner action " + action);
     }
     PlaneSkillRunResponse response;
     try {
-      response = CallPlaneSkillRunner(db_path, plane, "/v1/" + action, request,
+      response = CallPlaneSkillRunner(nodes, db_path, plane, "/v1/" + action, request,
                                       kReviewTimeoutMs);
     } catch (const PlaneSkillRunnerUnavailable& error) {
       throw SkillRunnerUnavailable(error.what());

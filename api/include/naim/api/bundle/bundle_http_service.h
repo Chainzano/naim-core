@@ -12,6 +12,8 @@
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
 
+namespace naim::controller {
+
 class BundleHttpService {
  public:
   BundleHttpService(
@@ -73,3 +75,5 @@ class BundleHttpService {
   const naim::controller::IBundleCliService& bundle_cli_service_;
   naim::controller::ControllerRequestSupport request_support_;
 };
+
+}  // namespace naim::controller

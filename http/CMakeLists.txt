@@ -1,9 +1,10 @@
 # HTTP module: the low-level HTTP layer (Naim::Http).
 #
 #   naim-http   request and response types, the HTTP client transport, the
-#               network manager, the server support code and the shared
-#               upstream error types. It has no router and no route
-#               handlers: these are in Naim::Api (api/).
+#               client of other controllers (libcurl), the network manager,
+#               the server support code and the shared upstream error types.
+#               It has no router and no route handlers: these are in
+#               Naim::Api (api/).
 
 file(GLOB_RECURSE NAIM_HTTP_SOURCES CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
@@ -17,6 +18,7 @@ target_link_libraries(
     naim-common
     nlohmann_json::nlohmann_json
   PRIVATE
+    CURL::libcurl
     $<BUILD_INTERFACE:naim-http-decoder-headers>
 )
 if(WIN32)

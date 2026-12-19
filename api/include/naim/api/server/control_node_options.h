@@ -3,7 +3,7 @@
 #include <optional>
 #include <string>
 
-#include "naim/control/model/llama_cpp_tool_paths.h"
+#include "naim/api/settings/control_node_settings.h"
 
 namespace naim::controller {
 
@@ -16,9 +16,7 @@ struct ControlNodeOptions {
   std::optional<std::string> internal_listen_host;
   // A Skills Factory in another process. Without it this process has it.
   std::optional<std::string> skills_factory_upstream;
-  // An installed program gives the tools with NAIM_MODEL_LIBRARY_CONVERT_SCRIPT
-  // and NAIM_MODEL_LIBRARY_QUANTIZE_BIN.
-  LlamaCppToolPaths conversion_tools;
+  ControlNodeSettings settings;
 };
 
 }  // namespace naim::controller

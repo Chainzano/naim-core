@@ -21,6 +21,8 @@
 
 #include "plane_tools_test_support.h"
 
+using naim::HttpRequest;
+
 namespace {
 
 using namespace plane_tools_test;

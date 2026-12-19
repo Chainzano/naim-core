@@ -80,6 +80,16 @@ inline int ShutdownSocket(const SocketHandle socket_handle) {
   return shutdown(socket_handle, SD_BOTH);
 }
 
+// Gives another handle of the same socket, or kInvalidSocket.
+inline SocketHandle DuplicateSocket(const SocketHandle socket_handle) {
+  WSAPROTOCOL_INFOW info{};
+  if (WSADuplicateSocketW(socket_handle, GetCurrentProcessId(), &info) != 0) {
+    return kInvalidSocket;
+  }
+  return WSASocketW(FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, &info, 0,
+                    WSA_FLAG_OVERLAPPED);
+}
+
 inline int Poll(PollFd* fds, const unsigned long count, const int timeout_ms) {
   return WSAPoll(fds, count, timeout_ms);
 }
@@ -100,6 +110,14 @@ inline bool ConnectIsInProgress() {
 
 inline bool LastSocketErrorWasInterrupted() {
   return WSAGetLastError() == WSAEINTR;
+}
+
+// After each other error, for example too many open sockets or a client that
+// left before the accept, a later accept can succeed.
+inline bool LastAcceptErrorWasPermanent() {
+  const int error = WSAGetLastError();
+  return error == WSAEBADF || error == WSAEINVAL || error == WSAENOTSOCK ||
+         error == WSAEFAULT || error == WSAEOPNOTSUPP || error == WSANOTINITIALISED;
 }
 
 inline std::string LastSocketErrorMessage() {
@@ -175,6 +193,11 @@ inline int ShutdownSocket(const SocketHandle socket_handle) {
   return shutdown(socket_handle, SHUT_RDWR);
 }
 
+// Gives another handle of the same socket, or kInvalidSocket.
+inline SocketHandle DuplicateSocket(const SocketHandle socket_handle) {
+  return fcntl(socket_handle, F_DUPFD_CLOEXEC, 0);
+}
+
 inline int Poll(PollFd* fds, const unsigned long count, const int timeout_ms) {
   return poll(fds, count, timeout_ms);
 }
@@ -198,6 +221,12 @@ inline bool ConnectIsInProgress() {
 
 inline bool LastSocketErrorWasInterrupted() {
   return errno == EINTR;
+}
+
+// After each other error, for example too many open files or a client that left
+// before the accept, a later accept can succeed.
+inline bool LastAcceptErrorWasPermanent() {
+  return errno == EBADF || errno == EINVAL || errno == ENOTSOCK || errno == EFAULT;
 }
 
 inline std::string LastSocketErrorMessage() {

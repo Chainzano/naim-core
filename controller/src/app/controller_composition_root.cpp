@@ -4,13 +4,16 @@
 
 #include "naim/api/server/control_node.h"
 #include "naim/api/server/controller_component_factory.h"
+#include "naim/core/stop_signal.h"
 
 namespace naim::controller {
 
 ControllerCompositionRoot::ControllerCompositionRoot(
     std::string db_path,
-    std::string artifacts_root)
-    : factory_(std::make_unique<ControllerComponentFactory>()),
+    std::string artifacts_root,
+    ControlNodeSettings settings)
+    : settings_(std::move(settings)),
+      factory_(std::make_unique<ControllerComponentFactory>(settings_)),
       db_path_(std::move(db_path)),
       artifacts_root_(std::move(artifacts_root)),
       bundle_cli_service_(factory_->CreateBundleCliService()),
@@ -33,29 +36,31 @@ int ControllerCompositionRoot::Serve(
       .listen_port = listen_port,
       .internal_listen_host = internal_listen_host,
       .skills_factory_upstream = skills_factory_upstream,
-      .conversion_tools = {},
+      .settings = settings_,
   };
   // Build tree places of the llama.cpp tools.
 #if defined(NAIM_LLAMA_CPP_SOURCE_TREE)
-  options.conversion_tools.source_tree = NAIM_LLAMA_CPP_SOURCE_TREE;
+  options.settings.control.models.built_tools.source_tree = NAIM_LLAMA_CPP_SOURCE_TREE;
 #endif
 #if defined(NAIM_LLAMA_CPP_RUNTIME_OUTPUT_DIR)
-  options.conversion_tools.quantize_dir = NAIM_LLAMA_CPP_RUNTIME_OUTPUT_DIR;
+  options.settings.control.models.built_tools.quantize_dir = NAIM_LLAMA_CPP_RUNTIME_OUTPUT_DIR;
 #endif
-  return ControlNode(std::move(options)).Serve();
+  const StopSignal stop(ControlNode::kStopLimit);
+  return ControlNode(std::move(options)).Serve(stop.Token());
 }
 
 int ControllerCompositionRoot::ServeSkillsFactory(
     const std::string& listen_host,
     int listen_port) {
+  const StopSignal stop(ControlNode::kStopLimit);
   return ControlNode({.db_path = db_path_,
                       .artifacts_root = artifacts_root_,
                       .listen_host = listen_host,
                       .listen_port = listen_port,
                       .internal_listen_host = std::nullopt,
                       .skills_factory_upstream = std::nullopt,
-                      .conversion_tools = {}})
-      .ServeSkillsFactory();
+                      .settings = settings_})
+      .ServeSkillsFactory(stop.Token());
 }
 
 ControllerCli ControllerCompositionRoot::BuildCli(const ControllerCommandLine& cli) {

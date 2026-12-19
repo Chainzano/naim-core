@@ -247,11 +247,6 @@ struct LocalHealthProbeResult {
   std::string error;
 };
 
-std::string EnvValue(const char* name) {
-  const char* value = std::getenv(name);
-  return value != nullptr && *value != '\0' ? std::string(value) : std::string{};
-}
-
 LocalHealthProbeResult ProbeLocalJsonHealth(
     const std::optional<std::string>& upstream,
     const std::string& path) {
@@ -392,11 +387,9 @@ std::optional<naim::RuntimeStatus> ResolveDashboardRuntimeStatus(
       parse_instance_runtime_statuses);
 }
 
-json BuildControllerSelfServicePayload() {
+json BuildControllerSelfServicePayload(const UpstreamSettings& upstreams) {
   const ControllerRuntimeSupportService runtime_support_service;
   const std::string checked_at = runtime_support_service.UtcNowSqlTimestamp();
-  const std::string admin_upstream = EnvValue("NAIM_CONTROLLER_ADMIN_UPSTREAM");
-  const std::string internal_upstream = EnvValue("NAIM_CONTROLLER_INTERNAL_UPSTREAM");
 
   std::string health = "healthy";
   std::string state = "running";
@@ -421,9 +414,9 @@ json BuildControllerSelfServicePayload() {
         }
       };
 
-  add_target_probe("admin", admin_upstream);
-  if (internal_upstream != admin_upstream) {
-    add_target_probe("internal", internal_upstream);
+  add_target_probe("admin", upstreams.admin);
+  if (upstreams.internal != upstreams.admin) {
+    add_target_probe("internal", upstreams.internal);
   }
 
   return json{
@@ -438,14 +431,8 @@ json BuildControllerSelfServicePayload() {
   };
 }
 
-json BuildSkillsFactorySelfServicePayload() {
-  const std::optional<std::string> upstream =
-      [&]() -> std::optional<std::string> {
-    const std::string value = EnvValue("NAIM_SKILLS_FACTORY_UPSTREAM");
-    return value.empty() ? std::nullopt : std::optional<std::string>(value);
-  }();
-
-  if (!upstream.has_value()) {
+json BuildSkillsFactorySelfServicePayload(const std::string& upstream) {
+  if (upstream.empty()) {
     return json{
         {"id", "skills-factory"},
         {"label", "Skills Factory"},
@@ -472,7 +459,7 @@ json BuildSkillsFactorySelfServicePayload() {
       {"targets",
        json::array({BuildServiceTargetPayload(
            "local",
-           *upstream,
+           upstream,
            probe.attempted ? std::optional<bool>(healthy) : std::nullopt,
            !probe.error.empty() ? std::optional<std::string>(probe.error) : std::nullopt)})},
       {"updated_at", probe.checked_at.empty() ? json(nullptr) : json(probe.checked_at)},
@@ -481,9 +468,9 @@ json BuildSkillsFactorySelfServicePayload() {
 
 json BuildHostdSelfServicePayload(
     naim::ControllerStore& store,
+    const std::string& node_name,
     int stale_after_seconds) {
   const ControllerRuntimeSupportService runtime_support_service;
-  const std::string node_name = EnvValue("NAIM_HOSTD_NODE_NAME");
   if (node_name.empty()) {
     auto hosts = store.LoadRegisteredHosts();
     std::erase_if(hosts, [](const auto &host) {
@@ -587,11 +574,13 @@ json BuildHostdSelfServicePayload(
 
 json BuildSelfServicesPayload(
     naim::ControllerStore& store,
+    const ControlSettings& settings,
     int stale_after_seconds) {
   json items = json::array();
-  items.push_back(BuildControllerSelfServicePayload());
-  items.push_back(BuildSkillsFactorySelfServicePayload());
-  items.push_back(BuildHostdSelfServicePayload(store, stale_after_seconds));
+  items.push_back(BuildControllerSelfServicePayload(settings.upstreams));
+  items.push_back(BuildSkillsFactorySelfServicePayload(settings.upstreams.skills_factory));
+  items.push_back(
+      BuildHostdSelfServicePayload(store, settings.node_names.node_agent, stale_after_seconds));
 
   int healthy = 0;
   int warning = 0;
@@ -625,7 +614,8 @@ json BuildSelfServicesPayload(
 
 }  // namespace
 
-DashboardService::DashboardService(Deps deps) : deps_(std::move(deps)) {}
+DashboardService::DashboardService(Deps deps, const ControlSettings& settings)
+    : deps_(std::move(deps)), settings_(settings) {}
 
 void DashboardService::AlertSummary::Push(
     const std::string& severity,
@@ -705,7 +695,7 @@ nlohmann::json DashboardService::BuildPayload(
                                            : json(nullptr)},
   };
   payload["alarm_levels"] = AlarmLevels::ToJson();
-  payload["self_services"] = BuildSelfServicesPayload(store, stale_after_seconds);
+  payload["self_services"] = BuildSelfServicesPayload(store, settings_, stale_after_seconds);
   store.DeleteStaleHostPeerLinks(
       ControllerTimeSupport::SqlTimestampAfterSeconds(-kPeerLinkFreshSeconds));
   std::set<std::string> registered_node_names;
@@ -826,7 +816,7 @@ nlohmann::json DashboardService::BuildPayload(
   payload["skills"] = PlaneDashboardSkillsSummaryService::BuildPayload(
       *view.desired_state,
       store.LoadPlaneSkillBindings(view.desired_state->plane_name, std::nullopt));
-  payload["webgateway"] = PlaneBrowsingService().BuildStatusPayload(
+  payload["webgateway"] = PlaneBrowsingService(settings_.node_names).BuildStatusPayload(
       db_path,
       *view.desired_state,
       webgateway_plane_state);

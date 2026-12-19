@@ -1,5 +1,6 @@
 #pragma once
 
+#include <expected>
 #include <map>
 #include <optional>
 #include <string>
@@ -9,12 +10,16 @@
 
 #include "naim/api/auth/auth_http_support.h"
 #include "naim/api/http/routed_request.h"
-#include "naim/control/auth/auth_pending_flows.h"
+#include "naim/control/auth/audit_actor.h"
+#include "naim/control/auth/sign_in_caller.h"
+#include "naim/control/infra/service_result.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
 
 #include "naim/state/models.h"
 #include "naim/state/sqlite_store.h"
+
+namespace naim::controller {
 
 class AuthHttpService {
 public:
@@ -71,6 +76,8 @@ private:
                                      const std::string &user_id) const;
   HttpResponse HandleUserStorageAuthLog(const std::string &db_path,
                                         const HttpRequest &request) const;
+  HttpResponse RefuseWithoutAdministrator() const;
+  naim::controller::SignInCaller PlaneSignInCaller(const HttpRequest &request) const;
   HttpResponse HandleSshChallenge(const std::string &db_path,
                                   const HttpRequest &request) const;
   HttpResponse HandleSshVerify(const std::string &db_path,
@@ -83,11 +90,16 @@ private:
   HttpResponse HandleServiceAccountRevoke(const std::string &db_path,
                                           const HttpRequest &request,
                                           const std::string &id) const;
-  // The answer when the caller cannot change the access key.
-  std::optional<HttpResponse>
-  RefuseServiceAccountChange(naim::ControllerStore &store,
-                             const HttpRequest &request,
-                             const std::string &id) const;
+  // `done_headers` are for a result without a refusal.
+  HttpResponse Answer(const naim::controller::ServiceResult &result,
+                      const std::map<std::string, std::string> &done_headers = {}) const;
+  // Who changes the access key, or the answer when the caller cannot do it.
+  std::expected<naim::controller::AuditActor, HttpResponse>
+  AuthorizeServiceAccountChange(naim::ControllerStore &store,
+                                const HttpRequest &request,
+                                const std::string &id) const;
+  // The installer of a node has no user.
+  naim::controller::AuditActor Installer(const HttpRequest &request) const;
   HttpResponse HandleInstallationGrants(const std::string &db_path,
                                         const HttpRequest &request) const;
   HttpResponse HandleInstallationGrantExchange(
@@ -103,3 +115,5 @@ private:
 
   AuthHttpSupport support_;
 };
+
+}  // namespace naim::controller

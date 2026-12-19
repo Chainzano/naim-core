@@ -3,6 +3,8 @@
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/http/http_message_support.h"
 
+namespace naim::controller {
+
 ModelLibraryHttpSupport::ModelLibraryHttpSupport(
     const ModelLibraryService& model_library_service)
     : model_library_service_(model_library_service) {}
@@ -20,3 +22,5 @@ HttpResponse ModelLibraryHttpSupport::build_json_response(
 const ModelLibraryService& ModelLibraryHttpSupport::model_library_service() const {
   return model_library_service_;
 }
+
+}  // namespace naim::controller

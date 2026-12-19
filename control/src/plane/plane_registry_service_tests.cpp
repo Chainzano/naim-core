@@ -7,6 +7,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "default_settings.h"
 #include "naim/control/plane/plane_lifecycle_support.h"
 #include "naim/control/plane/plane_registry_query_support.h"
 #include "naim/control/plane/plane_registry_service.h"
@@ -208,7 +209,8 @@ void TestExecutionNodeRegistryPayload() {
     std::make_shared<TestPlaneRegistryQuerySupport>();
   const naim::controller::PlaneRegistryService service(
     lifecycle_support,
-    query_support);
+    query_support,
+    naim::test::kDefaultSettings.control);
 
   const auto payload = service.BuildPlanesPayload(db_path);
   const auto item = FindPlaneItem(payload, "placement-plane");
@@ -274,7 +276,8 @@ void TestWorkerNodesRegistryPayload() {
     std::make_shared<TestPlaneRegistryQuerySupport>();
   const naim::controller::PlaneRegistryService service(
     lifecycle_support,
-    query_support);
+    query_support,
+    naim::test::kDefaultSettings.control);
 
   const auto payload = service.BuildPlanesPayload(db_path);
   const auto item = FindPlaneItem(payload, "legacy-plane");

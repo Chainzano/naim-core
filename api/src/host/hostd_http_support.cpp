@@ -5,9 +5,14 @@
 #include "naim/http/http_message_support.h"
 #include "naim/http/invalid_json_body.h"
 
+namespace naim::controller {
+
 HostdHttpSupport::HostdHttpSupport(
-    naim::controller::HostRegistryEventSink host_registry_event_sink)
-    : host_registry_event_sink_(std::move(host_registry_event_sink)) {}
+    naim::controller::HostRegistryEventSink host_registry_event_sink,
+    const ControlSettings& settings, TelemetryLiveStore& telemetry)
+    : host_registry_event_sink_(std::move(host_registry_event_sink)),
+      settings_(settings),
+      telemetry_(telemetry) {}
 
 HttpResponse HostdHttpSupport::build_json_response(
     int status_code,
@@ -48,11 +53,8 @@ std::string HostdHttpSupport::sql_timestamp_after_seconds(int seconds) const {
   return naim::controller::ControllerTimeSupport::SqlTimestampAfterSeconds(seconds);
 }
 
-std::optional<long long> HostdHttpSupport::timestamp_age_seconds(
-    const std::string& value) const {
-  return naim::controller::ControllerTimeSupport::TimestampAgeSeconds(value);
-}
-
 const naim::controller::HostRegistryEventSink& HostdHttpSupport::host_registry_event_sink() const {
   return host_registry_event_sink_;
 }
+
+}  // namespace naim::controller

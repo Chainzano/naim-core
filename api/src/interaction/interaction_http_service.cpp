@@ -26,12 +26,9 @@
 #include "naim/control/skills/plane_tools_service.h"
 #include "naim/control/skills/skill_authoring_service.h"
 
+namespace naim::controller {
+
 using nlohmann::json;
-using naim::controller::InteractionConversationService;
-using naim::controller::InteractionRequestContext;
-using naim::controller::InteractionRequestPayloadSupport;
-using naim::controller::PlaneInteractionResolution;
-using naim::controller::ResolvedInteractionPolicy;
 
 namespace {
 
@@ -127,19 +124,17 @@ std::optional<naim::controller::InteractionValidationError>
 InteractionHttpService::ResolveRequestSkills(
     const naim::controller::PlaneInteractionResolution& resolution,
     naim::controller::InteractionRequestContext* request_context) const {
-  return naim::controller::PlaneSkillsService().ResolveInteractionSkills(
-      resolution, request_context);
+  return naim::controller::PlaneSkillsService(support_.settings().node_names)
+      .ResolveInteractionSkills(resolution, request_context);
 }
 
 std::optional<naim::controller::InteractionValidationError>
 InteractionHttpService::ResolveRequestBrowsing(
     const naim::controller::PlaneInteractionResolution& resolution,
     naim::controller::InteractionRequestContext* request_context) const {
-  return naim::controller::InteractionBrowsingService().ResolveInteractionBrowsing(
-      resolution, request_context);
+  return naim::controller::InteractionBrowsingService(support_.settings().node_names)
+      .ResolveInteractionBrowsing(resolution, request_context);
 }
-
-namespace naim::controller {
 
 KnowledgeContextRequest BuildKnowledgeContextRequest(const PlaneInteractionResolution& resolution,
                                                      const InteractionRequestContext& context) {
@@ -177,8 +172,6 @@ KnowledgeContextRequest BuildKnowledgeContextRequest(const PlaneInteractionResol
   return result;
 }
 
-}  // namespace naim::controller
-
 std::optional<naim::controller::InteractionValidationError>
 InteractionHttpService::ResolveRequestKnowledge(
     const naim::controller::PlaneInteractionResolution& resolution,
@@ -206,20 +199,22 @@ InteractionHttpService::ResolveRequestKnowledge(
       included.method = "POST";
       included.content_type = "application/json";
       included.body = nlohmann::json{{"block_ids", block_ids}, {"outcome", outcome}}.dump();
-      (void)naim::controller::KnowledgeVaultService().ProxyRetrievalRequest(resolution.db_path,
-          included, "/v1/retrieval-context-included", 250, retrieval_trace);
+      (void)naim::controller::KnowledgeVaultService(support_.settings())
+          .ProxyRetrievalRequest(resolution.db_path, included, "/v1/retrieval-context-included",
+                                 250, retrieval_trace);
     } catch (const std::exception&) {
       // Missing activity must not stop a model request.
     }
   };
   const auto knowledge_started_at = std::chrono::steady_clock::now();
-  const HttpResponse response =
-      naim::controller::KnowledgeVaultService().ProxyRetrievalRequest(
+  const auto result =
+      naim::controller::KnowledgeVaultService(support_.settings()).ProxyRetrievalRequest(
           resolution.db_path,
           proxy_request,
           "/v1/context",
           kInteractionKnowledgeContextTimeoutMs, retrieval_trace,
           context_request.protected_scopes);
+  const HttpResponse response = result.runtime.AsAnswer();
   const auto knowledge_latency_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
       std::chrono::steady_clock::now() - knowledge_started_at).count();
   const auto parsed = nlohmann::json::parse(response.body, nullptr, false);
@@ -227,9 +222,7 @@ InteractionHttpService::ResolveRequestKnowledge(
       {"status", response.status_code >= 200 && response.status_code < 300 ? "ready" : "degraded"},
       {"status_code", response.status_code},
       {"latency_ms", knowledge_latency_ms},
-      {"transport", response.headers.contains("x-naim-knowledge-transport")
-                          ? response.headers.at("x-naim-knowledge-transport")
-                          : std::string("controller-route")},
+      {"transport", result.transport.empty() ? "controller-route" : result.transport},
   };
   if (response.status_code < 200 || response.status_code >= 300 || parsed.is_discarded()) {
     finish_activity({}, "failed");
@@ -288,7 +281,7 @@ InteractionHttpService::ResolveRequestContext(
 }
 
 naim::controller::PlaneToolsBackends InteractionHttpService::MakePlaneToolsBackends() const {
-  auto backends = naim::controller::DefaultPlaneToolsBackends();
+  auto backends = naim::controller::DefaultPlaneToolsBackends(support_.settings());
   if (skills_factory_requester_) {
     backends.factory = [requester = skills_factory_requester_](
                            const std::string& db_path, const std::string& method,
@@ -533,8 +526,8 @@ void InteractionHttpService::StreamPlaneInteractionSse(
     office_turn = naim::controller::PlaneOfficeCallTurn::Take(
         request.headers, setup.request_context.owner_kind, request_id, "interaction",
         std::chrono::milliseconds(setup.request_context.dispatch_timeout_ms), [&] {
-          return std::make_unique<naim::controller::PlaneOfficeTransport>(db_path,
-                                                                         setup.plane_name);
+          return std::make_unique<naim::controller::PlaneOfficeTransport>(
+              db_path, setup.plane_name, support_.settings().node_names);
         });
   } catch (const naim::controller::OfficeTurnError& error) {
     support_.SendHttpResponse(
@@ -717,3 +710,5 @@ void InteractionHttpService::StreamPreparedInteractionSse(
 
   support_.ShutdownAndCloseSocket(client_fd);
 }
+
+}  // namespace naim::controller

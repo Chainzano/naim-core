@@ -16,8 +16,8 @@ std::unique_ptr<HostdAppObservationSupport> HostdSupportComponentFactory::Create
 }
 
 std::unique_ptr<HostdAppAssignmentSupport> HostdSupportComponentFactory::CreateAssignmentSupport(
-    const std::string_view program) const {
-  return std::make_unique<HostdAppAssignmentSupport>(program);
+    const std::string_view program, const NodeAgentSettings& settings) const {
+  return std::make_unique<HostdAppAssignmentSupport>(program, settings);
 }
 
 }  // namespace naim::hostd

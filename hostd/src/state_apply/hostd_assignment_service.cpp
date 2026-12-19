@@ -91,10 +91,12 @@ naim::HostObservation BuildAssignmentObservation(
 HostdAssignmentService::HostdAssignmentService(
     const IHostdBackendFactory& backend_factory,
     const IHostdAssignmentSupport& support,
-    const HostdObservationService& observation_service)
+    const HostdObservationService& observation_service,
+    const NodeAgentSettings& settings)
     : backend_factory_(backend_factory),
       support_(support),
-      observation_service_(observation_service) {}
+      observation_service_(observation_service),
+      settings_(settings) {}
 
 nlohmann::json HostdAssignmentService::TrimManagedDisks(
     const std::optional<std::string>& runtime_root) const {
@@ -133,7 +135,7 @@ std::string HostdAssignmentService::RenderStateCompose(
   const auto rebased =
       support_.RebaseStateForRuntimeRoot(*state, storage_root, runtime_root);
   const auto desired = naim::SliceDesiredStateForNode(rebased, node_name);
-  const auto plan = naim::FindNodeComposePlan(desired, node_name);
+  const auto plan = naim::FindNodeComposePlan(desired, node_name, settings_.compose);
   if (!plan)
     throw std::runtime_error("The requested node has no compose plan");
   return naim::RenderComposeYaml(HostdModelDeviceAdmission{}.Admit(*plan));
@@ -661,7 +663,7 @@ void HostdAssignmentService::ApplyClaimedAssignment(
         const std::string token = naim::OpenSealedWithSigningPrivateKeyBase64(
             payload.at("sealed_hugging_face_token").get<std::string>(),
             private_key);
-        naim::StoreHuggingFaceToken(token);
+        naim::StoreHuggingFaceToken(settings_.hugging_face, token);
       }
       support_.PublishAssignmentProgress(
           backend.get(),

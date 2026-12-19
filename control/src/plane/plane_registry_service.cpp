@@ -48,9 +48,11 @@ json BuildModelRefs(const std::optional<naim::DesiredState>& desired_state) {
 
 PlaneRegistryService::PlaneRegistryService(
     std::shared_ptr<const PlaneLifecycleSupport> lifecycle_support,
-    std::shared_ptr<const PlaneRegistryQuerySupport> query_support)
+    std::shared_ptr<const PlaneRegistryQuerySupport> query_support,
+    const ControlSettings& settings)
     : lifecycle_support_(std::move(lifecycle_support)),
-      query_support_(std::move(query_support)) {}
+      query_support_(std::move(query_support)),
+      settings_(settings) {}
 
 json PlaneRegistryService::BuildPlanesPayload(const std::string& db_path) const {
   if (!lifecycle_support_ || !query_support_) {
@@ -67,7 +69,7 @@ json PlaneRegistryService::BuildPlanesPayload(const std::string& db_path) const 
         !lifecycle_support_->CanFinalizeDeletedPlane(store, plane.name)) {
       continue;
     }
-    PurgePlaneSkillData(store.db_path(), plane.name);
+    PurgePlaneSkillData(settings_, store.db_path(), plane.name);
     store.DeletePlane(plane.name);
     lifecycle_support_->AppendPlaneEvent(
         store,

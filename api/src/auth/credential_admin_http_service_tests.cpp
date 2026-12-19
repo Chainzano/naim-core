@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "default_settings.h"
 #include "naim/api/auth/auth_http_service.h"
 #include "naim/api/auth/auth_http_support.h"
 #include "naim/control/auth/auth_support_service.h"
@@ -18,6 +19,10 @@
 namespace {
 
 namespace fs = std::filesystem;
+using naim::HttpRequest;
+using naim::controller::AuthHttpService;
+using naim::controller::AuthHttpSupport;
+using naim::controller::AuthSupportService;
 using naim::controller::PlaneServiceTokens;
 using nlohmann::json;
 
@@ -121,7 +126,7 @@ class Fixture final {
   std::string db_path = (folder_ / "controller.sqlite").string();
   naim::ControllerStore store{(fs::create_directories(folder_), db_path)};
   AuthSupportService auth;
-  AuthHttpService service{AuthHttpSupport(auth)};
+  AuthHttpService service{AuthHttpSupport(auth, naim::test::kDefaultSettings)};
   int admin = 0;
   int user = 0;
   std::string admin_session;

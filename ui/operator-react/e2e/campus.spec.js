@@ -2,6 +2,7 @@ import axe from "axe-core";
 import { expect, test } from "@playwright/test";
 import { installApiFixtures } from "./apiFixtures.js";
 import { buildCampus, buildInbox } from "./campusFixture.js";
+import { stopMotion } from "./stopMotion.js";
 
 // Screens of the campus for the design review, when CAMPUS_REVIEW_DIR is set.
 const reviewDir = process.env.CAMPUS_REVIEW_DIR || "";
@@ -233,6 +234,7 @@ test("a phone shows the districts as cards and a district as a list", async ({ p
 });
 
 async function seriousViolations(page) {
+  await stopMotion(page);
   return page.evaluate(async () => {
     const result = await window.axe.run(document, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa"] } });
     return result.violations
@@ -262,6 +264,40 @@ test("the campus with live data has no serious WCAG A/AA violations", async ({ p
   await page.goto("/campus?panel=inbox");
   await expect(page.getByRole("heading", { name: /^Needs me · / })).toBeVisible();
   expect(await seriousViolations(page)).toEqual([]);
+});
+
+// WCAG contrast of two colours in the form "rgb(1, 2, 3)".
+function contrast(...colors) {
+  const [dark, light] = colors.map((color) => {
+    const [red, green, blue] = color.match(/[\d.]+/g).map((value) => {
+      const part = Number(value) / 255;
+      return part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+  }).sort((left, right) => left - right);
+  return (light + 0.05) / (dark + 0.05);
+}
+
+test("a red lamp has enough contrast in each phase of its blink", async ({ page }) => {
+  await installCampus(page, []);
+  await page.goto("/campus?view=plain");
+  const lamp = page.locator(".annunciator-window.is-red").first();
+  await expect(lamp).toBeVisible();
+  const phases = await lamp.evaluate((element) => {
+    const blink = element.getAnimations().find(({ animationName }) => animationName === "annunciator-blink");
+    blink.pause();
+    const { duration } = blink.effect.getComputedTiming();
+    return [0, 0.25, 0.5, 0.75, 0.99].map((part) => {
+      blink.currentTime = part * duration;
+      const { color, backgroundColor } = getComputedStyle(element);
+      return { part, color, backgroundColor };
+    });
+  });
+  // The lamp is bright, dark, or between the two.
+  expect(new Set(phases.map(({ backgroundColor }) => backgroundColor)).size).toBe(3);
+  for (const { part, color, backgroundColor } of phases) {
+    expect(contrast(color, backgroundColor), `${color} on ${backgroundColor} at ${part}`).toBeGreaterThanOrEqual(4.5);
+  }
 });
 
 test("the campus shows an error when the API fails", async ({ page }, testInfo) => {

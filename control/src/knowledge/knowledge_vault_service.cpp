@@ -13,11 +13,11 @@
 #include <mutex>
 #include <ranges>
 #include <stdexcept>
-#include <thread>
 #include <set>
+#include <thread>
 #include <vector>
 
-#include "naim/control/infra/controller_local_node.h"
+#include "naim/control/host/runtime_proxy_queue.h"
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/control/knowledge/knowledge_vault_service_repository.h"
 #include "naim/control/model/model_library_node_placement.h"
@@ -228,28 +228,11 @@ bool IsPrivateIpv4EndpointHost(const std::string& host) {
          (first == 192 && second == 168);
 }
 
-bool IsControllerLocalRuntime(const KnowledgeVaultServiceRecord& record) {
-  return IsLoopbackEndpointHost(record.endpoint_host) &&
-         IsControllerLocalNodeName(record.node_name);
-}
-
-nlohmann::json BuildHeaderArray(const std::map<std::string, std::string>& headers) {
-  nlohmann::json result = nlohmann::json::array();
-  for (const auto& [key, value] : headers) {
-    result.push_back(nlohmann::json::array({key, value}));
-  }
-  return result;
-}
-
 void RefreshCachedStatusFromMutationResponse(
     const std::string& db_path,
     const KnowledgeVaultServiceRecord& record,
-    const std::string& method,
     const HttpResponse& response) {
   if (response.status_code < 200 || response.status_code >= 300) {
-    return;
-  }
-  if (method != "POST" && method != "PUT") {
     return;
   }
   if (response.body.empty()) {
@@ -309,7 +292,7 @@ nlohmann::json KnowledgeVaultService::BuildStatus(
       {"node_name", record->node_name},
       {"image", record->image},
       {"endpoint", "http://" + record->endpoint_host + ":" + std::to_string(record->endpoint_port)},
-      {"transport", IsControllerLocalRuntime(*record)
+      {"transport", IsOnThisComputer(*record)
                         ? "direct-loopback"
                         : (IsLoopbackEndpointHost(record->endpoint_host)
                              ? "hostd-runtime-proxy"
@@ -328,7 +311,7 @@ nlohmann::json KnowledgeVaultService::BuildStatus(
   };
 
   if (IsLoopbackEndpointHost(record->endpoint_host) &&
-      !IsControllerLocalRuntime(*record)) {
+      !IsOnThisComputer(*record)) {
     naim::ControllerStore store(db_path);
     store.Initialize();
     const auto route = EvaluateHostdRoute(store, *record);
@@ -353,10 +336,10 @@ nlohmann::json KnowledgeVaultService::BuildStatus(
   }
 
   const bool direct =
-      IsControllerLocalRuntime(*record) || !IsLoopbackEndpointHost(record->endpoint_host);
+      IsOnThisComputer(*record) || !IsLoopbackEndpointHost(record->endpoint_host);
   if (direct) {
     try {
-      (void)naim::security::OperatorServiceTokenReader{}.KnowledgeFromEnvironment();
+      (void)naim::security::OperatorServiceTokenReader{}.Knowledge(settings_.knowledge.token_file);
     } catch (const std::exception& error) {
       // This program cannot ask the runtime. It does not know the status, so it
       // does not store one: a local command has no token file.
@@ -368,9 +351,10 @@ nlohmann::json KnowledgeVaultService::BuildStatus(
 
   try {
     const auto live =
-        direct ? SendDirectRuntime(*record, "GET", "/v1/status", "", {})
-               : SendHostdRuntimeProxy(db_path, *record, "GET", "/v1/status", "", {},
-                                       kHostdRuntimeProxyTimeoutMs);
+        (direct ? SendDirectRuntime(*record, "GET", "/v1/status", "", {})
+                : SendHostdRuntimeProxy(db_path, *record, "GET", "/v1/status", "", {},
+                                        kHostdRuntimeProxyTimeoutMs))
+            .AsAnswer();
     if (live.status_code < 200 || live.status_code >= 300)
       throw std::runtime_error("knowledge vault status probe returned HTTP " +
                                std::to_string(live.status_code));
@@ -564,7 +548,7 @@ ServiceResult KnowledgeVaultService::ApplyService(
           ? ModelLibraryNodePlacement::BuildSummary(*selected_host)
           : ModelLibraryNodeSummary{};
   record.image = body.value(
-      "image", previous.has_value() ? previous->image : DefaultKnowledgeImage());
+      "image", previous.has_value() ? previous->image : settings_.knowledge.image);
   record.endpoint_host = body.value(
       "endpoint_host",
       previous.has_value() ? previous->endpoint_host : std::string("127.0.0.1"));
@@ -719,7 +703,7 @@ ServiceResult KnowledgeVaultService::AttachExternalService(
                        {"message", "external Knowledge Vault port is invalid"}}};
   }
   record.node_name = body.value("selected_node", std::string("external"));
-  record.image = body.value("image", DefaultKnowledgeImage());
+  record.image = body.value("image", settings_.knowledge.image);
   record.lineage_id = body.value("lineage_id", std::string{});
   record.head_event_hash = body.value("head_event_hash", std::string{});
   record.latest_event_sequence = body.value(
@@ -729,7 +713,7 @@ ServiceResult KnowledgeVaultService::AttachExternalService(
 
   HttpResponse live;
   try {
-    live = SendDirectRuntime(record, "GET", "/v1/status", "", {});
+    live = SendDirectRuntime(record, "GET", "/v1/status", "", {}).AsAnswer();
   } catch (const std::exception& error) {
     return ServiceResult{
         ServiceOutcome::UpstreamFailure,
@@ -828,7 +812,7 @@ ServiceResult KnowledgeVaultService::ListCandidates(
     }
   }
   const auto candidates = query.refresh
-      ? RefreshCandidates(db_path, service_id, DefaultKnowledgeImage(), checkpoint_sequence)
+      ? RefreshCandidates(db_path, service_id, settings_.knowledge.image, checkpoint_sequence)
       : KnowledgeVaultServiceRepository{}.LoadCandidates(db_path, service_id);
   return ServiceResult{
       ServiceOutcome::Ok,
@@ -1006,7 +990,7 @@ ServiceResult KnowledgeVaultService::ElectService(
         db_path, service_id, candidate.value("node_name", std::string{}), candidate);
   }
   auto candidates = reported_candidates.empty()
-      ? RefreshCandidates(db_path, service_id, body.value("image", DefaultKnowledgeImage()))
+      ? RefreshCandidates(db_path, service_id, body.value("image", settings_.knowledge.image))
       : repository.LoadCandidates(db_path, service_id);
   candidates.erase(
       std::remove_if(candidates.begin(), candidates.end(), [](const auto& candidate) {
@@ -1142,7 +1126,7 @@ ServiceResult KnowledgeVaultService::StopService(
       nlohmann::json{{"service_id", service_id}, {"status", "queued"}, {"node_name", record->node_name}}};
 }
 
-HttpResponse KnowledgeVaultService::ProxyServiceRequest(
+KnowledgeVaultResult KnowledgeVaultService::ProxyServiceRequest(
     const std::string& db_path,
     const KnowledgeVaultRequest& request,
     const std::string& upstream_path,
@@ -1150,7 +1134,7 @@ HttpResponse KnowledgeVaultService::ProxyServiceRequest(
   return ProxyServiceRequestWithAccess(db_path, request, upstream_path, timeout_ms, nullptr);
 }
 
-HttpResponse KnowledgeVaultService::ProxyServiceRequest(
+KnowledgeVaultResult KnowledgeVaultService::ProxyServiceRequest(
     const std::string& db_path, const KnowledgeVaultRequest& request,
     const std::string& upstream_path, int timeout_ms,
     const naim::knowledge::ClientSyncAccessContext& access) const {
@@ -1158,7 +1142,7 @@ HttpResponse KnowledgeVaultService::ProxyServiceRequest(
   return ProxyServiceRequestWithAccess(db_path, request, upstream_path, timeout_ms, &access);
 }
 
-HttpResponse KnowledgeVaultService::ProxyOwnerRequest(
+KnowledgeVaultResult KnowledgeVaultService::ProxyOwnerRequest(
     const std::string& db_path, const KnowledgeVaultRequest& request,
     const std::string& upstream_path, int timeout_ms,
     const std::vector<std::string>& protected_scopes) const {
@@ -1166,7 +1150,7 @@ HttpResponse KnowledgeVaultService::ProxyOwnerRequest(
                                        nullptr, &protected_scopes);
 }
 
-HttpResponse KnowledgeVaultService::ProxyRetrievalRequest(const std::string& db_path,
+KnowledgeVaultResult KnowledgeVaultService::ProxyRetrievalRequest(const std::string& db_path,
     const KnowledgeVaultRequest& request, const std::string& upstream_path, int timeout_ms,
     const naim::knowledge::KnowledgeRetrievalTrace& trace,
     const std::vector<std::string>& protected_scopes) const {
@@ -1211,7 +1195,7 @@ std::map<std::string, std::string> KnowledgeVaultService::RuntimeHeaders(
   return headers;
 }
 
-HttpResponse KnowledgeVaultService::ProxyServiceRequestWithAccess(
+KnowledgeVaultResult KnowledgeVaultService::ProxyServiceRequestWithAccess(
     const std::string& db_path, const KnowledgeVaultRequest& request,
     const std::string& upstream_path, int timeout_ms,
     const naim::knowledge::ClientSyncAccessContext* access,
@@ -1223,87 +1207,36 @@ HttpResponse KnowledgeVaultService::ProxyServiceRequestWithAccess(
       request.service_id.empty() ? std::string("kv_default") : request.service_id;
   const auto record = KnowledgeVaultServiceRepository{}.LoadService(db_path, service_id);
   if (!record.has_value()) {
-    return LocalAnswer(
-        404,
-        nlohmann::json{{"status", "not_found"},
-                       {"service_id", service_id},
-                       {"message", "knowledge vault service not configured"}});
+    return {RuntimeResult::Local(ServiceResult{
+                ServiceOutcome::NotFound,
+                nlohmann::json{{"status", "not_found"},
+                               {"service_id", service_id},
+                               {"message", "knowledge vault service not configured"}}}),
+            ""};
   }
   const auto headers =
       RuntimeHeaders(request, upstream_path, access, trace, protected_scopes);
   const std::string path = upstream_path + request.query.Encoded();
-  if (IsControllerLocalRuntime(*record)) {
-    auto response = SendDirectRuntime(
-        *record, request.method, path, request.body, headers, effective_timeout_ms);
-    response.headers["x-naim-knowledge-transport"] = "direct-loopback";
-    RefreshCachedStatusFromMutationResponse(db_path, *record, request.method, response);
-    return response;
+  const bool controller_local = IsOnThisComputer(*record);
+  const bool through_node =
+      !controller_local && IsLoopbackEndpointHost(record->endpoint_host);
+  auto result =
+      through_node
+          ? SendHostdRuntimeProxy(db_path, *record, request.method, path, request.body, headers,
+                                  effective_timeout_ms)
+          : SendDirectRuntime(*record, request.method, path, request.body, headers,
+                              effective_timeout_ms);
+  if (request.method == "POST" || request.method == "PUT") {
+    RefreshCachedStatusFromMutationResponse(db_path, *record, result.AsAnswer());
   }
-  if (IsLoopbackEndpointHost(record->endpoint_host)) {
-    auto response = SendHostdRuntimeProxy(
-        db_path,
-        *record,
-        request.method,
-        path,
-        request.body,
-        headers,
-        effective_timeout_ms);
-    response.headers["x-naim-knowledge-transport"] = "hostd-runtime-proxy";
-    RefreshCachedStatusFromMutationResponse(db_path, *record, request.method, response);
-    return response;
-  }
-  auto response = SendDirectRuntime(*record, request.method, path, request.body, headers, effective_timeout_ms);
-  response.headers["x-naim-knowledge-transport"] = "direct-http";
-  RefreshCachedStatusFromMutationResponse(db_path, *record, request.method, response);
-  return response;
+  return {std::move(result), controller_local ? "direct-loopback"
+                             : through_node   ? "hostd-runtime-proxy"
+                                              : "direct-http"};
 }
 
-HttpResponse KnowledgeVaultService::LocalAnswer(int status_code,
-                                                const nlohmann::json& payload) {
-  HttpResponse response;
-  response.status_code = status_code;
-  response.content_type = "application/json";
-  response.body = payload.dump();
-  response.headers["Cache-Control"] = "no-store";
-  return response;
-}
-
-HttpResponse KnowledgeVaultService::ParseHostdProxyResponsePayload(
-    const nlohmann::json& progress) {
-  if (!progress.is_object() || !progress.contains("response") ||
-      !progress.at("response").is_object()) {
-    return LocalAnswer(
-        502,
-        nlohmann::json{
-            {"status", "error"},
-            {"code", "knowledge_vault_proxy_response_missing"},
-            {"message", "hostd knowledge vault proxy did not return an upstream response"}});
-  }
-  const auto& response_payload = progress.at("response");
-  HttpResponse response;
-  response.status_code = response_payload.value("status_code", 502);
-  response.content_type =
-      response_payload.value("content_type", std::string("application/json"));
-  response.body = response_payload.value("body", std::string{});
-  if (response_payload.contains("headers") &&
-      response_payload.at("headers").is_object()) {
-    for (const auto& [key, value] : response_payload.at("headers").items()) {
-      if (value.is_string()) {
-        response.headers[key] = value.get<std::string>();
-      }
-    }
-  }
-  if (!response.content_type.empty()) {
-    response.headers["Content-Type"] = response.content_type;
-  }
-  return response;
-}
-
-std::string KnowledgeVaultService::DefaultKnowledgeImage() {
-  const char* image = std::getenv("NAIM_KNOWLEDGE_IMAGE");
-  return image != nullptr && *image != '\0'
-             ? std::string(image)
-             : std::string("registry.example.org/naim/knowledge-runtime:latest");
+bool KnowledgeVaultService::IsOnThisComputer(const KnowledgeVaultServiceRecord& record) const {
+  return IsLoopbackEndpointHost(record.endpoint_host) &&
+         settings_.node_names.Contains(record.node_name);
 }
 
 std::string KnowledgeVaultService::SelectStorageNode(
@@ -1351,7 +1284,7 @@ std::string KnowledgeVaultService::LoadStorageRoot(
   return {};
 }
 
-HttpResponse KnowledgeVaultService::SendDirectRuntime(
+RuntimeResult KnowledgeVaultService::SendDirectRuntime(
     const KnowledgeVaultServiceRecord& record,
     const std::string& method,
     const std::string& upstream_path,
@@ -1362,18 +1295,19 @@ HttpResponse KnowledgeVaultService::SendDirectRuntime(
     // The service credential is never inherited from a public request.
     if (key != "x-naim-knowledge-service-token") header_pairs.emplace_back(key, value);
   }
-  header_pairs.emplace_back("x-naim-knowledge-service-token",
-                           naim::security::OperatorServiceTokenReader{}.KnowledgeFromEnvironment());
-  return SendControllerHttpRequest(
+  header_pairs.emplace_back(
+      "x-naim-knowledge-service-token",
+      naim::security::OperatorServiceTokenReader{}.Knowledge(settings_.knowledge.token_file));
+  return RuntimeResult::Answer(SendControllerHttpRequest(
       ParseControllerEndpointTarget(
           record.endpoint_host + ":" + std::to_string(record.endpoint_port)),
       method,
       upstream_path,
       body,
-      header_pairs, timeout_ms);
+      header_pairs, timeout_ms));
 }
 
-HttpResponse KnowledgeVaultService::SendHostdRuntimeProxy(
+RuntimeResult KnowledgeVaultService::SendHostdRuntimeProxy(
     const std::string& db_path,
     const KnowledgeVaultServiceRecord& record,
     const std::string& method,
@@ -1382,19 +1316,13 @@ HttpResponse KnowledgeVaultService::SendHostdRuntimeProxy(
     const std::map<std::string, std::string>& headers,
     int timeout_ms) const {
   if (record.node_name.empty()) {
-    return LocalAnswer(
-        502,
+    return RuntimeResult::Local(ServiceResult{
+        ServiceOutcome::UpstreamFailure,
         nlohmann::json{
             {"status", "error"},
             {"code", "knowledge_vault_proxy_route_missing"},
-            {"message", "knowledge vault loopback endpoint has no node binding"}});
+            {"message", "knowledge vault loopback endpoint has no node binding"}}});
   }
-  const std::string request_id =
-      "kv-" + record.service_id + "-" +
-      std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-  const std::string proxy_plane_name =
-      "runtime-http-proxy:knowledge-vault:" + record.service_id + ":" + request_id;
-
   naim::ControllerStore store(db_path);
   store.Initialize();
   const auto route = EvaluateHostdRoute(store, record);
@@ -1405,95 +1333,34 @@ HttpResponse KnowledgeVaultService::SendHostdRuntimeProxy(
         "superseded because knowledge vault hostd route is unavailable");
     auto payload = route.diagnostic;
     payload["superseded_proxy_assignments"] = superseded;
-    return LocalAnswer(503, payload);
+    return RuntimeResult::Local(ServiceResult{ServiceOutcome::Unavailable, payload});
   }
 
-  naim::HostAssignment assignment;
-  assignment.node_name = record.node_name;
-  assignment.plane_name = proxy_plane_name;
-  assignment.desired_generation = 0;
-  assignment.max_attempts = 1;
-  assignment.assignment_type = "runtime-http-proxy";
-  assignment.desired_state_json =
-      nlohmann::json{
-          {"target_host", record.endpoint_host},
-          {"target_port", record.endpoint_port},
-          {"method", method},
-          {"path", upstream_path},
-          {"body", body},
-          {"headers", BuildHeaderArray(headers)},
-          {"request_id", request_id},
-          {"policy", "knowledge-vault"},
-      }
-          .dump();
-  assignment.artifacts_root = "";
-  assignment.status = naim::HostAssignmentStatus::Pending;
-  assignment.status_message = "proxy knowledge vault HTTP request";
-  store.EnqueueHostAssignments({assignment}, "superseded knowledge vault proxy request");
-
-  const auto assignments = store.LoadHostAssignments(
-      record.node_name,
-      std::nullopt,
-      proxy_plane_name);
-  if (assignments.empty()) {
-    return LocalAnswer(
-        500,
-        nlohmann::json{
-            {"status", "error"},
-            {"code", "knowledge_vault_proxy_queue_failed"},
-            {"message", "failed to queue hostd knowledge vault proxy assignment"}});
-  }
-  const int assignment_id = assignments.back().id;
-  const auto started_at = std::chrono::steady_clock::now();
-  while (std::chrono::duration_cast<std::chrono::milliseconds>(
-             std::chrono::steady_clock::now() - started_at)
-             .count() < timeout_ms) {
-    const auto current = store.LoadHostAssignment(assignment_id);
-    if (!current.has_value()) {
-      return LocalAnswer(
-          500,
-          nlohmann::json{
-              {"status", "error"},
-              {"code", "knowledge_vault_proxy_assignment_missing"},
-              {"message", "hostd knowledge vault proxy assignment disappeared"}});
-    }
-    if (current->status == naim::HostAssignmentStatus::Applied) {
-      const auto progress =
-          nlohmann::json::parse(current->progress_json, nullptr, false);
-      const auto response = ParseHostdProxyResponsePayload(progress);
-      store.CompactCompletedProxyAssignmentPayload(assignment_id);
-      return response;
-    }
-    if (current->status == naim::HostAssignmentStatus::Failed) {
-      store.CompactCompletedProxyAssignmentPayload(assignment_id);
-      return LocalAnswer(
-          502,
-          nlohmann::json{
-              {"status", "error"},
-              {"code", "knowledge_vault_proxy_failed"},
-              {"message", current->status_message.empty()
-                              ? "hostd knowledge vault proxy request failed"
-                              : current->status_message}});
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-  }
-  store.AbandonProxyAssignment(assignment_id, "superseded after knowledge vault proxy timeout");
-  return LocalAnswer(
-      504,
-      nlohmann::json{
-          {"status", "error"},
-          {"code", "knowledge_vault_proxy_timeout"},
-          {"message", "timed out waiting for hostd knowledge vault proxy response"}});
+  RuntimeProxyRequest request;
+  request.target.host = record.endpoint_host;
+  request.target.port = record.endpoint_port;
+  request.target.node_name = record.node_name;
+  request.method = method;
+  request.path = upstream_path;
+  request.body = body;
+  request.headers.assign(headers.begin(), headers.end());
+  request.policy = "knowledge-vault";
+  request.queue_name = "knowledge-vault:" + record.service_id;
+  request.request_id = RuntimeProxyRequest::MakeId("kv-" + record.service_id);
+  request.subject = "knowledge vault";
+  request.timeout = std::chrono::milliseconds(timeout_ms);
+  return RuntimeProxyQueue::Send(store, request);
 }
 
-HttpResponse KnowledgeVaultService::MaintainDefaultVault(
+RuntimeResult KnowledgeVaultService::MaintainDefaultVault(
     const std::string& db_path, const std::string& path) const {
   const auto record = KnowledgeVaultServiceRepository{}.LoadService(db_path, "kv_default");
   if (!record.has_value()) {
     // A controller may manage only plane-specific vaults. Do not select a different
     // vault implicitly, especially for the destructive cleanup operation.
-    return LocalAnswer(200, {{"status", "skipped"},
-                             {"reason", "default_vault_not_configured"}});
+    return RuntimeResult::Local(ServiceResult{
+        ServiceOutcome::Ok,
+        {{"status", "skipped"}, {"reason", "default_vault_not_configured"}}});
   }
   try {
     return IsLoopbackEndpointHost(record->endpoint_host)
@@ -1501,17 +1368,19 @@ HttpResponse KnowledgeVaultService::MaintainDefaultVault(
                                       kHostdRuntimeProxyTimeoutMs)
                : SendDirectRuntime(*record, "POST", path, {}, {});
   } catch (const std::exception&) {
-    return LocalAnswer(503, {{"status", "error"},
-                             {"code", "knowledge_vault_not_available"},
-                             {"message", "the configured knowledge service is not available"}});
+    return RuntimeResult::Local(ServiceResult{
+        ServiceOutcome::Unavailable,
+        {{"status", "error"},
+         {"code", "knowledge_vault_not_available"},
+         {"message", "the configured knowledge service is not available"}}});
   }
 }
 
-HttpResponse KnowledgeVaultService::RecalculationUsageIndexs(const std::string& db_path) const {
+RuntimeResult KnowledgeVaultService::RecalculationUsageIndexs(const std::string& db_path) const {
   return MaintainDefaultVault(db_path, "/v1/recalcUsageIdeces");
 }
 
-HttpResponse KnowledgeVaultService::CleanUnusageData(const std::string& db_path) const {
+RuntimeResult KnowledgeVaultService::CleanUnusageData(const std::string& db_path) const {
   return MaintainDefaultVault(db_path, "/v1/cleanUnusageData");
 }
 

@@ -20,9 +20,18 @@ int event_repository_tests() {
   const auto suffix = std::chrono::steady_clock::now().time_since_epoch().count();
   const auto db_path = std::filesystem::temp_directory_path() /
                        ("naim-event-retention-tests-" + std::to_string(suffix) + ".sqlite");
-  setenv("NAIM_EVENT_LOG_RETENTION_CAPACITY", "1000", 1);
   naim::ControllerStore store(db_path.string());
   store.Initialize();
+  // A local command saves its own values only when the database has none.
+  store.SaveMissingRetention({.proxy_assignments = 1, .events = 1});
+  store.SaveMissingRetention({.proxy_assignments = 500, .events = 5000});
+  Expect(store.LoadControllerSetting("retention.proxy_assignments") == "100" &&
+             store.LoadControllerSetting("retention.events") == "1000",
+         "a command replaces the saved retention");
+  store.SaveRetention({.events = 2000});
+  Expect(store.LoadControllerSetting("retention.events") == "2000",
+         "the control node does not save its retention");
+  store.SaveRetention({.events = 1000});
   for (int index = 0; index < 1088; ++index) {
     naim::EventRecord event;
     event.category = "retention-test";
@@ -43,7 +52,6 @@ int event_repository_tests() {
   Expect(events.size() >= 1000, "event retention should preserve configured capacity");
   Expect(events.size() <= 1064, "event retention should bound cleanup interval overshoot");
   Expect(events.front().id > 1, "event retention should prune the oldest events");
-  unsetenv("NAIM_EVENT_LOG_RETENTION_CAPACITY");
   std::error_code error;
   std::filesystem::remove(db_path, error);
   return 0;

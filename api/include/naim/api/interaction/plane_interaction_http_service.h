@@ -14,6 +14,7 @@
 #include "naim/control/interaction/interaction_service.h"
 #include "naim/control/interaction/interaction_request_contract_support.h"
 #include "naim/control/interaction/interaction_request_identity_support.h"
+#include "naim/control/settings/control_settings.h"
 #include "naim/http/controller_http_transport.h"
 
 namespace naim::controller {
@@ -28,6 +29,7 @@ class PlaneInteractionHttpService final {
 
   PlaneInteractionHttpService(std::string db_path, AuthSupportService& auth_support,
                               InteractionHttpService& interaction_service,
+                              const ControlSettings& settings,
                               BuildJsonResponseFn build_json_response);
 
   std::optional<HttpResponse> TryHandle(const RoutedRequest& request) const;
@@ -74,6 +76,7 @@ class PlaneInteractionHttpService final {
   std::string db_path_;
   AuthSupportService& auth_support_;
   InteractionHttpService& interaction_service_;
+  const ControlSettings& settings_;
   BuildJsonResponseFn build_json_response_;
   InteractionContractResponder interaction_responder_;
   InteractionRequestContractSupport request_contract_support_;

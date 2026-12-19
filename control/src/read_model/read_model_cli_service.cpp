@@ -59,11 +59,13 @@ ReadModelCliService::ReadModelCliService(
     const ControllerPrintService& controller_print_service,
     const StateAggregateLoader& state_aggregate_loader,
     const SchedulerViewService& scheduler_view_service,
+    const TelemetrySettings& telemetry,
     int default_stale_after_seconds,
     int verification_stable_samples_required)
     : controller_print_service_(controller_print_service),
       state_aggregate_loader_(state_aggregate_loader),
       scheduler_view_service_(scheduler_view_service),
+      telemetry_(telemetry),
       default_stale_after_seconds_(default_stale_after_seconds),
       verification_stable_samples_required_(verification_stable_samples_required) {}
 
@@ -154,9 +156,8 @@ int ReadModelCliService::ShowHostHealth(
 int ReadModelCliService::ShowTelemetryHealth(
     const std::string& db_path,
     const std::optional<std::string>& plane_name) const {
-  auto& store = TelemetryLiveStore::Instance();
-  store.ResetForTests();
-  store.ConfigureFromEnvironment(db_path);
+  TelemetryLiveStore store;
+  store.Configure(db_path, telemetry_);
   std::cout << store.BuildHealth(plane_name).dump(2) << "\n";
   return 0;
 }

@@ -16,7 +16,7 @@ using nlohmann::json;
 namespace naim::controller {
 
 InteractionHttpExecutorFactory::InteractionHttpExecutorFactory(
-    const ::InteractionHttpSupport &support, InteractionRequestClass request_class,
+    const InteractionHttpSupport &support, InteractionRequestClass request_class,
     int timeout_ms)
     : support_(support), request_class_(request_class),
       deadline_(std::chrono::steady_clock::now() +
@@ -24,7 +24,7 @@ InteractionHttpExecutorFactory::InteractionHttpExecutorFactory(
       timeout_ms_(std::clamp(timeout_ms, 1, 180000)) {}
 
 InteractionHttpExecutorFactory::InteractionHttpExecutorFactory(
-    const ::InteractionHttpSupport &support, int timeout_ms,
+    const InteractionHttpSupport &support, int timeout_ms,
     std::chrono::steady_clock::time_point job_deadline)
     : InteractionHttpExecutorFactory(support, InteractionRequestClass::Background, timeout_ms) {
   job_deadline_ = job_deadline;
@@ -113,6 +113,8 @@ InteractionHttpExecutorFactory::OpenWithDispatch(
 
 InteractionPlaneResolver InteractionHttpExecutorFactory::MakePlaneResolver() const {
   return InteractionPlaneResolver(
+      support_.settings().node_names,
+      support_.settings().direct_runtime,
       [&](const naim::DesiredState& desired_state) {
         return support_.FindInferInstanceName(desired_state);
       },
@@ -163,7 +165,7 @@ InteractionSessionExecutor InteractionHttpExecutorFactory::MakeSessionExecutor()
       [&](const PlaneInteractionResolution &resolution,
           const ControllerEndpointTarget &target, const std::string &request_id,
           const std::string &body) {
-        const ::HttpResponse response =
+        const HttpResponse response =
             SendWithDispatch(resolution, target, "POST", "/v1/chat/completions",
                              body, request_id,
                              {{"Accept", "application/json"},
@@ -232,7 +234,7 @@ InteractionHttpExecutorFactory::MakeStreamSegmentExecutor() const {
       [&](const PlaneInteractionResolution &resolution,
           const ControllerEndpointTarget &target, const std::string &request_id,
           const std::string &body) {
-        const ::HttpResponse response =
+        const HttpResponse response =
             SendWithDispatch(resolution, target, "POST", "/v1/chat/completions",
                              body, request_id,
                              {{"Accept", "application/json"},
@@ -276,7 +278,7 @@ InteractionProxyExecutor InteractionHttpExecutorFactory::MakeProxyExecutor(
           const ControllerEndpointTarget &target, const std::string &method,
           const std::string &path, const std::string &body,
           const std::string &request_id) {
-        const ::HttpResponse response =
+        const HttpResponse response =
             SendWithDispatch(resolution, target, method, path, body, request_id,
                              {{"Accept", "application/json"},
                               {"X-Naim-Request-Id", request_id}});

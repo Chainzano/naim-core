@@ -6,6 +6,7 @@
 #include <nlohmann/json.hpp>
 
 #include "naim/control/interaction/interaction_service.h"
+#include "naim/control/settings/controller_node_names.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
 
@@ -13,6 +14,8 @@ namespace naim::controller {
 
 class PlaneSkillsService final {
  public:
+  explicit PlaneSkillsService(const ControllerNodeNames& nodes) : nodes_(nodes) {}
+
   static constexpr const char* kSystemInstructionPayloadKey =
       "_naim_skills_system_instruction";
   static constexpr const char* kAppliedSkillsPayloadKey = "_naim_applied_skills";
@@ -66,6 +69,8 @@ class PlaneSkillsService final {
       const nlohmann::json& resolved_skills,
       const nlohmann::json& response_payload,
       InteractionRequestContext* context);
+
+  const ControllerNodeNames& nodes_;
 };
 
 }  // namespace naim::controller

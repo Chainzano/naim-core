@@ -3,10 +3,13 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
-#include <cstdlib>
 #include <stdexcept>
+#include <utility>
 
 namespace naim::controller::serve_support {
+
+ControllerListenerPolicy::ControllerListenerPolicy(std::string internal_host)
+    : internal_host_(std::move(internal_host)) {}
 
 std::vector<std::string> ControllerListenerPolicy::AdditionalListenHosts(
     const std::string &primary,
@@ -27,15 +30,10 @@ bool ControllerListenerPolicy::WebGatewayRoutesEnabledForListener(
   if (IsLoopbackHost(listen_host) || IsPrivateIpv4Host(listen_host)) {
     return true;
   }
-  if (const char* internal_host = std::getenv("NAIM_CONTROLLER_INTERNAL_HOST");
-      internal_host != nullptr && internal_host[0] != '\0') {
-    const std::string configured_internal_host(internal_host);
-    return listen_host == configured_internal_host ||
-           (IsWildcardHost(listen_host) &&
-            (IsLoopbackHost(configured_internal_host) ||
-             IsPrivateIpv4Host(configured_internal_host)));
-  }
-  return false;
+  return !internal_host_.empty() &&
+         (listen_host == internal_host_ ||
+          (IsWildcardHost(listen_host) &&
+           (IsLoopbackHost(internal_host_) || IsPrivateIpv4Host(internal_host_))));
 }
 
 std::string ControllerListenerPolicy::LowercaseCopy(std::string value) {

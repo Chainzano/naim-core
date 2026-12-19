@@ -131,15 +131,13 @@ std::optional<HttpResponse> ManagedOperationsHttpService::TryHandle(
     if (!desired.has_value()) return Error(404, "plane_not_found");
     if (!desired->protected_plane)
       return Error(409, "protected_managed_plane_required");
-    const char* endpoint = std::getenv("NAIM_MANAGED_OPERATIONS_URL");
-    const char* token_file = std::getenv("NAIM_MANAGED_OPERATIONS_TOKEN_FILE");
-    if (!endpoint || !*endpoint || !token_file || !*token_file)
+    if (settings_.url.empty() || settings_.token_file.empty())
       return Error(503, "managed_operations_not_configured");
     failure = "managed_proxy_key_unavailable";
     const auto token =
-        naim::security::OperatorServiceTokenReader{}.Read(token_file);
+        naim::security::OperatorServiceTokenReader{}.Read(settings_.token_file);
     failure = "managed_endpoint_invalid";
-    const auto target = ParseControllerEndpointTarget(endpoint);
+    const auto target = ParseControllerEndpointTarget(settings_.url);
     failure = "managed_operations_unavailable";
     auto response = SendControllerHttpRequest(
         target, request.method, forwarded_path, request.body,

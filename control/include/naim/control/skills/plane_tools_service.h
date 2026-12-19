@@ -18,6 +18,7 @@
 #include <nlohmann/json.hpp>
 
 #include "naim/control/interaction/interaction_types.h"
+#include "naim/control/settings/control_settings.h"
 #include "naim/http/controller_http_transport.h"
 
 namespace naim::controller {
@@ -172,12 +173,13 @@ inline constexpr int kMaxSkillDataKeys = 1000;
 // Knowledge Vault and WebGateway. A null `knowledge` sends through the
 // KnowledgeVaultService of the controller.
 PlaneToolsBackends DefaultPlaneToolsBackends(
-    PlaneKnowledgeTransport knowledge = nullptr);
+    const ControlSettings& settings, PlaneKnowledgeTransport knowledge = nullptr);
 
 // Purges all skill data blocks of a plane from its Knowledge Vault (block id
 // prefix). The controller calls it when it deletes the plane; a failure is
 // logged.
-void PurgePlaneSkillData(const std::string& db_path, const std::string& plane_name,
+void PurgePlaneSkillData(const ControlSettings& settings, const std::string& db_path,
+                         const std::string& plane_name,
                          PlaneKnowledgeTransport knowledge = nullptr);
 
 class SkillAuthoring;

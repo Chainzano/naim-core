@@ -14,10 +14,13 @@ enum class ServiceOutcome {
   NotFound,
   MethodNotAllowed,
   Conflict,
+  // The object was there and is too old.
+  Gone,
   Unprocessable,
   InternalError,
   UpstreamFailure,
   Unavailable,
+  UpstreamTimeout,
 };
 
 } // namespace naim::controller

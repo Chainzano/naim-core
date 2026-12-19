@@ -1,5 +1,5 @@
 #include "naim/connector/connector_relay.h"
-#include "naim/control/training/training_controller_transport.h"
+#include "naim/http/peer_controller_client.h"
 #include "naim/security/crypto_utils.h"
 #include <algorithm>
 #include <chrono>
@@ -31,8 +31,8 @@ ConnectorRelay::ConnectorRelay(const Json &routes, const std::string &database,
       transport_(transport ? std::move(transport)
                            : Transport([](const std::string &endpoint,
                                           const Json &envelope) {
-                               return controller::SendControllerPeerMessage(
-                                   endpoint, "/api/v1/delegation/exchange",
+                               return controller::PeerControllerClient::Send(
+                                   endpoint, controller::PeerControllerClient::kDelegationPath,
                                    envelope, 2000);
                              })) {
   if (!routes.is_array() || routes.size() > 128)
@@ -44,7 +44,7 @@ ConnectorRelay::ConnectorRelay(const Json &routes, const std::string &database,
         route.at("fingerprint") != fingerprint || routes_.contains(fingerprint))
       throw std::invalid_argument("Install distinct verified relay node keys.");
     routes_[fingerprint] = {{"public_key_base64", key},
-                            {"endpoint", controller::TrainingControllerEndpoint(
+                            {"endpoint", controller::PeerControllerClient::Endpoint(
                                              route.at("endpoint"))}};
   }
   store_.Initialize();

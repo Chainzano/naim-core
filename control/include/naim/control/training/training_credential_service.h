@@ -7,6 +7,7 @@
 
 #include "naim/control/auth/auth_credentials.h"
 #include "naim/control/infra/service_result.h"
+#include "naim/settings/hugging_face_settings.h"
 
 namespace naim::controller {
 
@@ -17,7 +18,7 @@ class TrainingCredentialService final {
   static constexpr std::string_view kList = "training.credentials.list";
   static constexpr std::string_view kSave = "training.credentials.save";
 
-  explicit TrainingCredentialService(std::string db_path);
+  TrainingCredentialService(std::string db_path, const HuggingFaceSettings& hugging_face);
 
   // training.credentials.list
   ServiceResult List(const AuthCredentials& caller) const;
@@ -28,6 +29,7 @@ class TrainingCredentialService final {
 
  private:
   std::string db_path_;
+  const HuggingFaceSettings& hugging_face_;
 };
 
 }  // namespace naim::controller

@@ -4,9 +4,12 @@
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/http/http_message_support.h"
-#include "naim/http/http_request_reader.h"
 
-AuthHttpSupport::AuthHttpSupport(AuthSupportService& auth_support) : auth_support_(auth_support) {}
+namespace naim::controller {
+
+AuthHttpSupport::AuthHttpSupport(AuthSupportService& auth_support,
+                                 const ControlNodeSettings& settings)
+    : auth_support_(auth_support), links_(settings.control.links), address_(settings.sign_in) {}
 
 HttpResponse AuthHttpSupport::BuildJsonResponse(
     int status_code,
@@ -20,16 +23,6 @@ HttpResponse AuthHttpSupport::BuildJsonResponse(
 
 nlohmann::json AuthHttpSupport::BuildUserPayload(const naim::UserRecord& user) const {
   return auth_payload_service_.BuildUserPayload(user);
-}
-
-nlohmann::json AuthHttpSupport::BuildInvitePayload(
-    const naim::RegistrationInviteRecord& invite) const {
-  return auth_payload_service_.BuildInvitePayload(invite);
-}
-
-nlohmann::json AuthHttpSupport::BuildSshKeyPayload(
-    const naim::UserSshKeyRecord& ssh_key) const {
-  return auth_payload_service_.BuildSshKeyPayload(ssh_key);
 }
 
 std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
@@ -61,11 +54,11 @@ AuthHttpSupport::AuthenticateControllerServiceAccount(
 }
 
 std::string AuthHttpSupport::ResolveWebAuthnRpId(const HttpRequest& request) const {
-  return naim::controller::HttpRequestReader::WebAuthnRpId(request);
+  return address_.WebAuthnRpId(request);
 }
 
 std::string AuthHttpSupport::ResolveWebAuthnOrigin(const HttpRequest& request) const {
-  return naim::controller::HttpRequestReader::WebAuthnOrigin(request);
+  return address_.WebAuthnOrigin(request);
 }
 
 bool AuthHttpSupport::IsSameOriginRequest(const HttpRequest& request) const {
@@ -78,10 +71,6 @@ bool AuthHttpSupport::IsSameOriginRequest(const HttpRequest& request) const {
          (type != request.headers.end() && type->second.starts_with("application/json"));
 }
 
-std::string AuthHttpSupport::ResolveWebAuthnRpName() const {
-  return auth_support_.ResolveWebAuthnRpName();
-}
-
 nlohmann::json AuthHttpSupport::RunWebAuthnHelper(
     const std::string& action,
     const nlohmann::json& payload) const {
@@ -91,24 +80,34 @@ nlohmann::json AuthHttpSupport::RunWebAuthnHelper(
 std::string AuthHttpSupport::SessionCookieHeader(
     const std::string& token,
     const HttpRequest& request) const {
-  return naim::controller::HttpRequestReader::SessionCookieHeader(token, request, auth_support_.ResolvePublicBasePath());
+  return address_.SessionCookieHeader(token, request);
 }
 
 std::string AuthHttpSupport::ClearSessionCookieHeader(const HttpRequest& request) const {
-  return naim::controller::HttpRequestReader::ClearSessionCookieHeader(request, auth_support_.ResolvePublicBasePath());
+  return address_.ClearSessionCookieHeader(request);
 }
 
 bool AuthHttpSupport::IsSecureRequestTransport(const HttpRequest& request) const {
-  return naim::controller::HttpRequestReader::IsSecureTransport(request);
+  return address_.IsSecureTransport(request);
 }
 
 std::string AuthHttpSupport::ResolveRequestRemoteAddress(
     const HttpRequest& request) const {
-  return naim::controller::HttpRequestReader::RemoteAddress(request);
+  return address_.RemoteAddress(request);
 }
 
-LoginLinkRedeemLimiter& AuthHttpSupport::LoginLinkLimiter() const {
-  return auth_support_.LoginLinkLimiter();
+AuditActor AuthHttpSupport::ActorOf(
+    const std::pair<naim::UserRecord, naim::AuthSessionRecord>& caller,
+    const HttpRequest& request) const {
+  return {caller.first.id, ResolveRequestRemoteAddress(request), caller.second.principal_id};
+}
+
+std::optional<AuditActor> AuthHttpSupport::AuthenticateAdministrator(
+    naim::ControllerStore& store, const HttpRequest& request) const {
+  const auto session = AuthenticateControllerUserSession(store, request);
+  return session.has_value() && session->first.role == "admin"
+             ? std::optional(ActorOf(*session, request))
+             : std::nullopt;
 }
 
 std::string AuthHttpSupport::CreateControllerSession(
@@ -133,37 +132,6 @@ std::string AuthHttpSupport::Trim(const std::string& value) const {
   return naim::controller::composition_support::Trim(value);
 }
 
-std::string AuthHttpSupport::BuildSshChallengeMessage(
-    const std::string& username,
-    const std::string& plane_name,
-    const std::string& challenge_token,
-    const std::string& expires_at) const {
-  return auth_support_.BuildSshChallengeMessage(
-      username,
-      plane_name,
-      challenge_token,
-      expires_at);
-}
-
-std::string AuthHttpSupport::SanitizeTokenForPath(const std::string& value) const {
-  return auth_support_.SanitizeTokenForPath(value);
-}
-
-std::string AuthHttpSupport::ComputeSshPublicKeyFingerprint(
-    const std::string& public_key) const {
-  return auth_support_.ComputeSshPublicKeyFingerprint(public_key);
-}
-
-bool AuthHttpSupport::VerifySshDetachedSignature(
-    const std::string& username,
-    const std::string& public_key,
-    const std::string& message,
-    const std::string& signature,
-    const std::string& signature_namespace) const {
-  return auth_support_.VerifySshDetachedSignature(username, public_key, message, signature,
-                                                  signature_namespace);
-}
-
 std::optional<PendingWebAuthnFlow> AuthHttpSupport::LoadPendingWebAuthnFlow(
     const std::string& flow_id) const {
   return auth_support_.LoadPendingWebAuthnFlow(flow_id);
@@ -177,20 +145,4 @@ void AuthHttpSupport::ErasePendingWebAuthnFlow(const std::string& flow_id) const
   auth_support_.ErasePendingWebAuthnFlow(flow_id);
 }
 
-std::optional<PendingSshChallenge> AuthHttpSupport::LoadPendingSshChallenge(
-    const std::string& challenge_id) const {
-  return auth_support_.LoadPendingSshChallenge(challenge_id);
-}
-
-void AuthHttpSupport::SavePendingSshChallenge(const PendingSshChallenge& challenge) const {
-  auth_support_.SavePendingSshChallenge(challenge);
-}
-
-void AuthHttpSupport::ErasePendingSshChallenge(const std::string& challenge_id) const {
-  auth_support_.ErasePendingSshChallenge(challenge_id);
-}
-
-std::optional<PendingSshChallenge> AuthHttpSupport::TakePendingCliChallenge(
-    const std::string& challenge_id) const {
-  return auth_support_.TakePendingCliChallenge(challenge_id);
-}
+}  // namespace naim::controller

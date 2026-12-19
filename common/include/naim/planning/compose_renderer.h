@@ -7,15 +7,9 @@
 
 namespace naim {
 
-struct ContainerLoggingConfig {
-  std::string driver;
-  std::string max_size;
-  std::string max_file;
-  std::string compress;
-};
-
-ContainerLoggingConfig ResolveContainerLoggingConfig();
+// The log options of one container. `overrides` are the variables of its service.
 ContainerLoggingConfig ResolveContainerLoggingConfig(
+  const ContainerLoggingConfig& defaults,
   const std::map<std::string, std::string>& overrides);
 std::string RenderContainerLoggingYaml(
   const ContainerLoggingConfig& config,

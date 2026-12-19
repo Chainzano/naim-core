@@ -24,6 +24,9 @@
 namespace {
 
 using namespace naim::controller;
+using naim::HttpRequest;
+using naim::HttpResponse;
+using naim::McpRequestIdentity;
 using naim::operations::Operation;
 using naim::operations::OperationInputSchema;
 using naim::operations::OperationRegistry;

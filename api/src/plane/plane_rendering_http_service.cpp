@@ -13,8 +13,9 @@ namespace naim::controller {
 
 using nlohmann::json;
 
-PlaneRenderingHttpService::PlaneRenderingHttpService(AuthSupportService& auth_support)
-    : support_(auth_support) {}
+PlaneRenderingHttpService::PlaneRenderingHttpService(AuthSupportService& auth_support,
+                                                     const ControlNodeSettings& settings)
+    : support_(auth_support, settings), compose_(settings.control.compose) {}
 
 std::optional<HttpResponse> PlaneRenderingHttpService::TryHandle(
     const std::string& db_path, const std::string&, const RoutedRequest& request) const {
@@ -49,7 +50,7 @@ HttpResponse PlaneRenderingHttpService::Compose(const DesiredState& state,
   const auto node = request.query_params.find("node");
   const bool one_node = node != request.query_params.end() && !node->second.empty();
   json nodes = json::array();
-  for (const auto& plan : BuildNodeComposePlans(state)) {
+  for (const auto& plan : BuildNodeComposePlans(state, compose_)) {
     if (!one_node || plan.node_name == node->second) {
       nodes.push_back({{"node_name", plan.node_name}, {"compose", RenderComposeYaml(plan)}});
     }

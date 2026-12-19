@@ -9,6 +9,7 @@
 
 #include "naim/control/auth/auth_credentials.h"
 #include "naim/control/infra/service_result.h"
+#include "naim/control/settings/control_settings.h"
 #include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
@@ -32,7 +33,7 @@ class TrainingRunStorageService final {
   static constexpr std::string_view kCleanupExecute = "training.cleanup.execute";
   static constexpr std::string_view kCleanupStatus = "training.cleanup.status";
 
-  explicit TrainingRunStorageService(std::string db_path);
+  TrainingRunStorageService(std::string db_path, TrainingSettings settings);
 
   // The error of a caller that cannot use the run, else nothing.
   std::optional<ServiceResult> CheckAccess(const AuthCredentials& caller,
@@ -94,6 +95,7 @@ class TrainingRunStorageService final {
   static ServiceResult RejectKey();
 
   std::string db_path_;
+  TrainingSettings settings_;
 };
 
 }  // namespace naim::controller

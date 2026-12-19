@@ -13,6 +13,8 @@
 #include "naim/http/interaction_streaming_upstream_connection.h"
 #include "naim/http/interaction_upstream_http_error.h"
 
+namespace naim {
+
 class ControllerTransportError final : public std::runtime_error {
 public:
   using std::runtime_error::runtime_error;
@@ -60,3 +62,5 @@ OpenInteractionStreamRequest(
     const std::string& body,
     const std::string& path_and_query = "/v1/chat/completions",
     const std::vector<std::pair<std::string, std::string>>& headers = {});
+
+}  // namespace naim

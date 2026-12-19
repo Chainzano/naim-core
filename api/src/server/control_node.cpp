@@ -4,37 +4,37 @@
 
 #include "naim/api/server/controller_component_factory.h"
 #include "naim/api/server/controller_main_includes.h"
-#include "naim/api/server/controller_read_model_support.h"
 #include "naim/api/server/controller_serve_support.h"
 
 namespace naim::controller {
 
 ControlNode::ControlNode(ControlNodeOptions options) : options_(std::move(options)) {}
 
-int ControlNode::Serve() const {
-  const ControllerComponentFactory factory;
+int ControlNode::Serve(std::stop_token stop) const {
+  const auto& settings = options_.settings;
+  {
+    ControllerStore store(options_.db_path);
+    store.Initialize();
+    store.SaveRetention(settings.control.retention);
+  }
+  const ControllerComponentFactory factory(settings);
+  TelemetryLiveStore telemetry;
   AuthSupportService auth_support;
   const auto bundle_cli_service = factory.CreateBundleCliService();
   const auto assignment_orchestration_service = factory.CreateAssignmentOrchestrationService();
-  auto connector_service =
-    factory.CreateConnectorService(options_.db_path);
-
-  connector_service.run();
-
-  auto communication_service =
-    factory.CreateCommunicationService(connector_service);
+  ControllerConnectorService connector_service(options_.db_path, settings.sign_in, telemetry);
+  CommunicationHttpService communication_service(connector_service);
 
   auto interaction_http_service = factory.CreateInteractionHttpService();
   auto auth_http_service = factory.CreateAuthHttpService(auth_support);
-  auto hostd_http_service = factory.CreateHostdHttpService();
-  auto bundle_http_service =
-      read_model_support::CreateBundleHttpService(*bundle_cli_service);
-  auto model_library_service = factory.CreateModelLibraryService(options_.conversion_tools);
+  auto hostd_http_service = factory.CreateHostdHttpService(telemetry);
+  BundleHttpService bundle_http_service(*bundle_cli_service);
+  auto model_library_service = factory.CreateModelLibraryService();
   model_library_service.EndInterruptedJobs(options_.db_path);
-  auto model_library_http_service =
-      factory.CreateModelLibraryHttpService(model_library_service);
+  ModelLibraryHttpService model_library_http_service{
+      ModelLibraryHttpSupport(model_library_service)};
   auto training_service = factory.CreateTrainingService();
-  auto knowledge_vault_http_service = KnowledgeVaultHttpService{};
+  auto knowledge_vault_http_service = factory.CreateKnowledgeVaultHttpService();
   auto plane_http_service = factory.CreatePlaneHttpService();
   plane_http_service.SetModelLibrary([&model_library_service](const std::string& db_path) {
     return model_library_service.BuildPayload(db_path).at("items");
@@ -57,7 +57,7 @@ int ControlNode::Serve() const {
       });
   auto read_model_service = factory.CreateReadModelService();
   auto read_model_http_service =
-      factory.CreateReadModelHttpService(read_model_service);
+      factory.CreateReadModelHttpService(read_model_service, telemetry);
   auto scheduler_http_service =
       factory.CreateSchedulerHttpService(read_model_service);
 
@@ -70,14 +70,16 @@ int ControlNode::Serve() const {
       hostd_http_service, bundle_http_service, model_library_http_service,
       training_service, knowledge_vault_http_service, plane_http_service,
       skills_factory_http_service, read_model_service, read_model_http_service,
-      scheduler_http_service, *assignment_orchestration_service);
+      scheduler_http_service, *assignment_orchestration_service, settings, telemetry,
+      std::move(stop));
 }
 
-int ControlNode::ServeSkillsFactory() const {
-  auto skills_factory = ControllerComponentFactory().CreateSkillsFactoryHttpService(std::nullopt);
+int ControlNode::ServeSkillsFactory(std::stop_token stop) const {
+  const ControllerComponentFactory factory(options_.settings);
+  auto skills_factory = factory.CreateSkillsFactoryHttpService(std::nullopt);
   return serve_support::ServeSkillsFactoryHttp(options_.db_path, options_.artifacts_root,
                                                options_.listen_host, options_.listen_port,
-                                               skills_factory);
+                                               skills_factory, std::move(stop));
 }
 
 }  // namespace naim::controller

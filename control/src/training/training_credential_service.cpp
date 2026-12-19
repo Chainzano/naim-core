@@ -12,8 +12,9 @@
 
 namespace naim::controller {
 
-TrainingCredentialService::TrainingCredentialService(std::string db_path)
-    : db_path_(std::move(db_path)) {}
+TrainingCredentialService::TrainingCredentialService(
+    std::string db_path, const HuggingFaceSettings& hugging_face)
+    : db_path_(std::move(db_path)), hugging_face_(hugging_face) {}
 
 ServiceResult TrainingCredentialService::List(const AuthCredentials& caller) const {
   std::lock_guard<std::recursive_mutex> lock(TrainingService::Mutex());
@@ -47,7 +48,7 @@ ServiceResult TrainingCredentialService::Save(const AuthCredentials& caller,
       throw std::invalid_argument("The profile ID must match its address.");
     }
     return ServiceResult{ServiceOutcome::Ok,
-                         {{"profile", SaveTrainingCredentialProfile(store, body)}}};
+                         {{"profile", SaveTrainingCredentialProfile(store, body, hugging_face_)}}};
   } catch (const std::exception& error) {
     return ServiceResult{ServiceOutcome::Unprocessable, {{"message", error.what()}}};
   }

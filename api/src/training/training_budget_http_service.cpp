@@ -1,14 +1,11 @@
 #include "naim/api/training/training_budget_http_service.h"
 
-#include <cstdlib>
-
 #include <nlohmann/json.hpp>
 
 #include "naim/api/auth/auth_request_credentials.h"
 #include "naim/api/http/route_actions.h"
 #include "naim/api/training/training_http_reply.h"
 #include "naim/control/training/training_budget_service.h"
-#include "naim/http/http_request_reader.h"
 
 namespace naim::controller {
 
@@ -95,7 +92,7 @@ std::optional<HttpResponse> TrainingBudgetHttpService::TryHandle(
 }
 
 std::optional<HttpResponse> TrainingBudgetHttpService::CheckTransport(
-    const HttpRequest& request) {
+    const HttpRequest& request) const {
   const auto content = request.headers.find("content-type");
   if (content == request.headers.end() || !content->second.starts_with("application/json")) {
     return TrainingHttpReply::Message(415, "Send the budget change as application/json.");
@@ -105,12 +102,11 @@ std::optional<HttpResponse> TrainingBudgetHttpService::CheckTransport(
     return std::nullopt;
   }
   const auto host = request.headers.find("host");
-  const auto configured = std::getenv("NAIM_WEBAUTHN_ORIGIN");
   const std::string expected =
-      configured && *configured ? configured
+      !address_.ConfiguredOrigin().empty() ? address_.ConfiguredOrigin()
       : host == request.headers.end()
           ? ""
-          : std::string(HttpRequestReader::IsSecureTransport(request) ? "https://" : "http://") +
+          : std::string(address_.IsSecureTransport(request) ? "https://" : "http://") +
                 host->second;
   if (origin->second != expected) {
     return TrainingHttpReply::Message(403, "Open the budget settings on this NAIM address.");

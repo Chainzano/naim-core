@@ -1,5 +1,7 @@
 #include "naim/api/auth/administrator_request.h"
 
+namespace naim::controller {
+
 AdministratorRequest::AdministratorRequest(const AuthHttpSupport& support,
                                            naim::ControllerStore& store,
                                            const HttpRequest& request,
@@ -20,7 +22,7 @@ AdministratorRequest::AdministratorRequest(const AuthHttpSupport& support,
     refusal_ = Refuse(support, 403, "same_origin_json_required",
                       "send JSON from the controller origin");
   } else {
-    actor_ = {session->first.id, support.ResolveRequestRemoteAddress(request)};
+    actor_ = support.ActorOf(*session, request);
   }
 }
 
@@ -29,3 +31,5 @@ HttpResponse AdministratorRequest::Refuse(const AuthHttpSupport& support, int st
   return support.build_json_response(status, {{"status", code}, {"message", message}},
                                      {{"Cache-Control", "no-store"}});
 }
+
+}  // namespace naim::controller

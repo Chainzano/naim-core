@@ -17,6 +17,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "default_settings.h"
 #include "naim/api/http/controller_http_route_handlers.h"
 #include "naim/api/http/controller_http_router.h"
 #include "naim/api/interaction/interaction_http_service.h"
@@ -25,7 +26,7 @@
 #include "naim/control/auth/auth_support_service.h"
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/control/knowledge/knowledge_vault_service_repository.h"
-#include "naim/api/server/controller_plane_component_factory.h"
+#include "naim/api/server/controller_component_factory.h"
 #include "naim/core/platform_compat.h"
 #include "naim/http/controller_http_server_support.h"
 #include "naim/http/controller_request_context.h"
@@ -37,8 +38,13 @@
 namespace {
 
 using nlohmann::json;
+using naim::HttpResponse;
+using naim::controller::AuthSupportService;
 using naim::controller::ControllerHttpServerSupport;
 using naim::controller::ControllerTimeSupport;
+using naim::controller::InteractionHttpService;
+using naim::controller::InteractionHttpSupport;
+using naim::controller::PlaneHttpService;
 
 constexpr const char* kNotFound = "knowledge vault route not found";
 constexpr const char* kAdministratorNeeded =
@@ -71,10 +77,11 @@ class PlaneVaultAccessSuite {
   explicit PlaneVaultAccessSuite(const std::filesystem::path& root)
       : db_path_((root / "controller.sqlite").string()),
         artifacts_root_((root / "artifacts").string()),
-        plane_(naim::controller::ControllerPlaneComponentFactory().CreatePlaneHttpService()),
-        interaction_(InteractionHttpSupport(runtime_support_, policy_, interaction_runtime_)),
+        plane_(factory_.CreatePlaneHttpService()),
+        interaction_(InteractionHttpSupport(runtime_support_, policy_, interaction_runtime_,
+                                            naim::test::kDefaultSettings.control)),
         router_(db_path_, artifacts_root_, false, auth_, interaction_, health_, {},
-                Handlers(knowledge_, plane_), Deps()) {
+                Handlers(knowledge_, plane_), naim::test::kDefaultSettings, Deps()) {
     Seed();
   }
 
@@ -512,7 +519,8 @@ class PlaneVaultAccessSuite {
   std::string db_path_;
   std::string artifacts_root_;
   AuthSupportService auth_;
-  naim::controller::KnowledgeVaultHttpService knowledge_;
+  naim::controller::KnowledgeVaultHttpService knowledge_{naim::test::kDefaultSettings.control};
+  naim::controller::ControllerComponentFactory factory_{naim::test::kDefaultSettings};
   PlaneHttpService plane_;
   naim::controller::ControllerRuntimeSupportService runtime_support_;
   naim::controller::DesiredStatePolicyService policy_;

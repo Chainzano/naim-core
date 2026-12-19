@@ -17,19 +17,21 @@
 namespace naim::hostd {
 
 HostdCompositionRoot::HostdCompositionRoot(const std::string_view program)
-    : support_factory_(std::make_unique<HostdSupportComponentFactory>()),
+    : settings_(NodeAgentSettings::Load(Environment::OfProcess())),
+      support_factory_(std::make_unique<HostdSupportComponentFactory>()),
       service_factory_(std::make_unique<HostdServiceComponentFactory>()),
       backend_support_(support_factory_->CreateBackendSupport(program)),
       backend_factory_(service_factory_->CreateBackendFactory(*backend_support_)),
       observation_support_(support_factory_->CreateObservationSupport()),
       observation_service_(
           service_factory_->CreateObservationService(*backend_factory_, *observation_support_)),
-      assignment_support_(support_factory_->CreateAssignmentSupport(program)),
+      assignment_support_(support_factory_->CreateAssignmentSupport(program, settings_)),
       assignment_service_(
           service_factory_->CreateAssignmentService(
               *backend_factory_,
               *assignment_support_,
-              *observation_service_)),
+              *observation_service_,
+              settings_)),
       cli_(service_factory_->CreateCli(*assignment_service_, *observation_service_)),
       config_loader_(service_factory_->CreateConfigLoader()) {}
 

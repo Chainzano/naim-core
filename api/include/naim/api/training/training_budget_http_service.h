@@ -6,6 +6,7 @@
 #include "naim/api/http/routed_request.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
+#include "naim/http/public_address.h"
 
 namespace naim::controller {
 
@@ -14,11 +15,15 @@ namespace naim::controller {
 // type, same origin) and calls TrainingBudgetService.
 class TrainingBudgetHttpService final {
  public:
+  explicit TrainingBudgetHttpService(const SignInSettings& sign_in) : address_(sign_in) {}
+
   std::optional<HttpResponse> TryHandle(const std::string& db_path,
                                         const RoutedRequest& request) const;
 
  private:
-  static std::optional<HttpResponse> CheckTransport(const HttpRequest& request);
+  std::optional<HttpResponse> CheckTransport(const HttpRequest& request) const;
+
+  PublicAddress address_;
 };
 
 }  // namespace naim::controller

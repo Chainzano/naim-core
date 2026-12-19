@@ -9,6 +9,7 @@
 #include "naim/control/training/training_recovery.h"
 #include "naim/control/training/training_service.h"
 #include "naim/control/training/training_workflow_catalog.h"
+#include "naim/control/training/training_workflow_templates.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
 #include <algorithm>
@@ -19,6 +20,8 @@
 #include <fstream>
 #include <sqlite3.h>
 #include <stdexcept>
+
+using naim::HttpRequest;
 
 using nlohmann::json;
 namespace {
@@ -85,7 +88,7 @@ void CheckPartialDraftUpdates(const std::filesystem::path &root) {
   naim::ControllerStore store(path);
   store.Initialize();
   naim::controller::ControllerRequestSupport support;
-  naim::controller::TrainingService service(support);
+  naim::controller::TrainingService service(support, {});
   const naim::controller::TrainingRouteTestClient client(service);
   const auto call = [&](const HttpRequest &request) {
     const auto response =
@@ -167,7 +170,7 @@ void CheckMeasuredProgress(const std::filesystem::path &root) {
   progress.Open();
   progress.Append("metric", {{"rows_done", 1}, {"ts", now - 60}});
   naim::controller::ControllerRequestSupport support;
-  naim::controller::TrainingService service(support);
+  naim::controller::TrainingService service(support, {});
   const naim::controller::TrainingRouteTestClient client(service);
   const auto observed = [&] {
     service.PumpWorkflows(path, directory.string());
@@ -234,7 +237,7 @@ void CheckSharedCompletionBudget(const std::filesystem::path &root, json executo
   store.UpsertControllerSetting("training.executors.v1", json::array({executor}).dump());
   naim::controller::TrainingBudgetLedger ledger(path);
   naim::controller::ControllerRequestSupport support;
-  naim::controller::TrainingService service(support);
+  naim::controller::TrainingService service(support, {});
   const naim::controller::TrainingRouteTestClient client(service);
   const auto call = [&](const HttpRequest &request) {
     return *client.Send(path, directory.string(), request);
@@ -300,7 +303,7 @@ void CheckStorageCapacityAdmission(const std::filesystem::path &root,
           .dump();
   store.UpsertHostObservation(observation);
   naim::controller::ControllerRequestSupport support;
-  naim::controller::TrainingService service(support);
+  naim::controller::TrainingService service(support, {});
   const naim::controller::TrainingRouteTestClient client(service);
   const auto call = [&](const HttpRequest &request) {
     const auto response =
@@ -493,7 +496,7 @@ void CheckSkippedBranchInputs(const std::filesystem::path &root, json executor) 
     trial_executor["operations"].push_back(join);
     store.UpsertControllerSetting("training.executors.v1", json::array({trial_executor}).dump());
     naim::controller::ControllerRequestSupport support;
-    naim::controller::TrainingService service(support);
+    naim::controller::TrainingService service(support, {});
     const naim::controller::TrainingRouteTestClient client(service);
     const auto call = [&](const HttpRequest &request) {
       return *client.Send(path, directory.string(), request);
@@ -557,7 +560,7 @@ void CheckSavedResultSelection(const std::filesystem::path &root,
   store.UpsertControllerSetting("training.executors.v1",
                                 json::array({executor}).dump());
   naim::controller::ControllerRequestSupport support;
-  naim::controller::TrainingService service(support);
+  naim::controller::TrainingService service(support, {});
   const naim::controller::TrainingRouteTestClient client(service);
   const auto call = [&](const HttpRequest &request) {
     const auto response =
@@ -750,7 +753,7 @@ void CheckResourceSourceNames(const std::filesystem::path &root) {
                                                 {"reused", true}}})}};
   store.UpsertModelTrainingRun({"reused-run", reused.dump()});
   naim::controller::ControllerRequestSupport support;
-  naim::controller::TrainingService service(support);
+  naim::controller::TrainingService service(support, {});
   const naim::controller::TrainingRouteTestClient client(service);
   const auto response = client.Send(path, directory.string(),
                                               Request("GET", "resources"));
@@ -803,7 +806,7 @@ void CheckStoppedFileReconciliation(const std::filesystem::path &root,
     store.UpsertControllerSetting("training.executors.v1",
                                   json::array({selected_executor}).dump());
     naim::controller::ControllerRequestSupport support;
-    naim::controller::TrainingService service(support);
+    naim::controller::TrainingService service(support, {});
     const naim::controller::TrainingRouteTestClient client(service);
     const auto call = [&](const HttpRequest &request) {
       const auto response =
@@ -1015,7 +1018,7 @@ void CheckNativePackageResources(const std::filesystem::path &root,
       R"({"storage_root":"/compute","runtime_capabilities":{"training_executor":1,"training_budget":1,"training_artifact_files":1}})";
   RegisterObservedHost(store, compute);
   naim::controller::ControllerRequestSupport support;
-  naim::controller::TrainingService service(support);
+  naim::controller::TrainingService service(support, {});
   const naim::controller::TrainingRouteTestClient client(service);
   const auto call = [&](const HttpRequest &request) {
     const auto response =
@@ -1889,6 +1892,19 @@ int training_workflow_tests() {
     Check(timer == (block.at("type") == "train"),
           "a completion action has a time limit, or training lost its limit");
   }
+  const auto templates = naim::controller::TrainingWorkflowTemplates::Of(catalog.at("blocks"));
+  Check(templates.size() == 2, "the ready workflow graphs are missing");
+  for (const auto &item : templates) {
+    const auto &graph = item.at("graph");
+    Check(graph.at("nodes")[3].at("settings").at("learning_rate") == 0.0002 &&
+              !graph.at("nodes")[2].at("settings").contains("max_minutes"),
+          "a ready workflow graph does not have the default settings");
+    // Only the inputs and the nodes that the operator selects are missing.
+    const auto validation = naim::controller::ValidateTrainingWorkflow(graph);
+    for (const auto &error : validation.at("errors"))
+      Check(!error.value("block_id", std::string{}).empty(),
+            "a ready workflow graph has a wrong structure: " + error.dump());
+  }
   const auto completion_estimate = naim::controller::TrainingWorkflowEstimate(
       {{"nodes", json::array({{{"id", "check"}, {"type", "evaluate"},
           {"settings", {{"node_name", "compute"}, {"gpu_ids", json::array({"0"})},
@@ -2027,7 +2043,7 @@ int training_workflow_tests() {
   const auto owner =
       store.CreateBootstrapAdmin("operator");
   naim::controller::ControllerRequestSupport support;
-  naim::controller::TrainingService service(support);
+  naim::controller::TrainingService service(support, {});
   const naim::controller::TrainingRouteTestClient client(service);
   const auto call = [&](const HttpRequest &r) {
     const auto response =
@@ -2420,7 +2436,7 @@ int training_workflow_tests() {
             json::parse(subscription.body).at("user_id") == owner.id,
         "notification change lost the responsible user");
   service.PumpWorkflows(path, (root / "artifacts").string());
-  naim::controller::TrainingService restarted(support);
+  naim::controller::TrainingService restarted(support, {});
   restarted.PumpWorkflows(path, (root / "artifacts").string());
   const auto result = call(Request("GET", "runs/" + run_id + "/snapshot"));
   run = json::parse(result.body).at("run");

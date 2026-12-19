@@ -3,12 +3,15 @@
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/http/http_message_support.h"
 
+namespace naim::controller {
+
 PlaneHttpSupport::PlaneHttpSupport(
     const naim::controller::ControllerRequestSupport& request_support,
     const naim::controller::PlaneMutationService& plane_mutation_service,
     const naim::controller::PlaneRegistryService& plane_registry_service,
     const naim::controller::ControllerStateService& controller_state_service,
     const naim::controller::DashboardService& dashboard_service,
+    const ControlSettings& settings,
     int stale_after_seconds,
     PlaneKnowledgeVaultRequestFn plane_knowledge_vault_request)
     : request_support_(request_support),
@@ -16,6 +19,7 @@ PlaneHttpSupport::PlaneHttpSupport(
       plane_registry_service_(plane_registry_service),
       controller_state_service_(controller_state_service),
       dashboard_service_(dashboard_service),
+      settings_(settings),
       stale_after_seconds_(stale_after_seconds),
       plane_knowledge_vault_request_(std::move(plane_knowledge_vault_request)) {}
 
@@ -136,3 +140,5 @@ std::optional<HttpResponse> PlaneHttpSupport::handle_plane_knowledge_vault_reque
   }
   return plane_knowledge_vault_request_(db_path, request, plane_name);
 }
+
+}  // namespace naim::controller

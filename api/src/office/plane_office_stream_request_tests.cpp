@@ -8,6 +8,7 @@
 
 namespace {
 
+using naim::HttpRequest;
 using naim::controller::PlaneOfficeStreamRequest;
 using naim::controller::RoutedRequest;
 

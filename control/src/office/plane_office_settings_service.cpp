@@ -16,8 +16,15 @@ namespace naim::controller {
 
 using nlohmann::json;
 
-PlaneOfficeSettingsService::PlaneOfficeSettingsService(const PlaneMutationService& planes)
-    : PlaneOfficeSettingsService(planes, &PlaneOfficeSettingsService::AskOffice) {}
+PlaneOfficeSettingsService::PlaneOfficeSettingsService(const PlaneMutationService& planes,
+                                                       const ControllerNodeNames& nodes)
+    : PlaneOfficeSettingsService(
+          planes, [&nodes](const std::string& db_path, const std::string& plane_name) {
+            PlaneOfficeRequest request;
+            request.method = "GET";
+            request.path_suffix = "/roles";
+            return PlaneOfficeService(nodes).Proxy(db_path, plane_name, request).AsAnswer();
+          }) {}
 
 PlaneOfficeSettingsService::PlaneOfficeSettingsService(const PlaneMutationService& planes,
                                                        LoadOfficeRolesFn load_office_roles)
@@ -67,14 +74,6 @@ ServiceResult PlaneOfficeSettingsService::UpdateWorkOrder(
   }
   return Change(db_path, plane_name, default_artifacts_root,
                 [&](json* office) { order.ApplyTo(office, office_roles); });
-}
-
-HttpResponse PlaneOfficeSettingsService::AskOffice(const std::string& db_path,
-                                                   const std::string& plane_name) {
-  PlaneOfficeRequest request;
-  request.method = "GET";
-  request.path_suffix = "/roles";
-  return PlaneOfficeService{}.Proxy(db_path, plane_name, request).AsAnswer();
 }
 
 ServiceResult PlaneOfficeSettingsService::Refusal(ServiceOutcome outcome, const std::string& code,

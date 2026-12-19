@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <array>
-#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -10,6 +9,7 @@
 
 #include "naim/api/http/route_actions.h"
 #include "naim/api/knowledge/knowledge_vault_http_reply.h"
+#include "naim/api/knowledge/knowledge_vault_parts.h"
 #include "naim/api/knowledge/knowledge_vault_request_reader.h"
 #include "naim/http/http_message_support.h"
 #include "naim/http/invalid_json_body.h"
@@ -212,8 +212,8 @@ std::optional<HttpResponse> KnowledgeVaultHttpService::GuardProtectedKnowledge(
   return std::nullopt;
 }
 
-KnowledgeVaultHttpService::KnowledgeVaultHttpService(KnowledgeVaultService service)
-    : service_(std::move(service)) {}
+KnowledgeVaultHttpService::KnowledgeVaultHttpService(const ControlSettings& settings)
+    : service_(settings) {}
 
 KnowledgeVaultCandidatesQuery KnowledgeVaultHttpService::CandidatesQuery(
     const HttpRequest& request) {
@@ -257,30 +257,9 @@ std::optional<HttpResponse> KnowledgeVaultHttpService::HandleRequest(
       return Control(*action, db_path, request);
     }
     const std::string suffix = ServicePath(routed);
-    if (suffix.rfind("/blocks", 0) == 0 ||
-        suffix.rfind("/heads", 0) == 0 ||
-        suffix.rfind("/relations", 0) == 0 ||
-        suffix.rfind("/search", 0) == 0 ||
-        suffix.rfind("/context", 0) == 0 ||
-        suffix.rfind("/query-route", 0) == 0 ||
-        suffix.rfind("/source-ingest", 0) == 0 ||
-        suffix.rfind("/log-segments", 0) == 0 ||
-        suffix.rfind("/capsules", 0) == 0 ||
-        suffix.rfind("/overlays", 0) == 0 ||
-        suffix.rfind("/replica-merges", 0) == 0 ||
-        suffix.rfind("/reviews", 0) == 0 ||
-        suffix.rfind("/repair", 0) == 0 ||
-        suffix.rfind("/cleanup", 0) == 0 ||
-        suffix.rfind("/sources", 0) == 0 ||
-        suffix.rfind("/markdown-export", 0) == 0 ||
-        suffix.rfind("/markdown-import", 0) == 0 ||
-        suffix.rfind("/client-sync", 0) == 0 ||
-        suffix.rfind("/graph-activity", 0) == 0 ||
-        suffix.rfind("/graph-overview", 0) == 0 ||
-        suffix.rfind("/graph-neighborhood", 0) == 0 ||
-        suffix.rfind("/catalog", 0) == 0) {
-      return service_.ProxyServiceRequest(db_path, KnowledgeVaultRequestReader::From(request),
-                                          "/v1" + suffix);
+    if (KnowledgeVaultParts::IsOpenForController(suffix)) {
+      return KnowledgeVaultHttpReply::Of(service_.ProxyServiceRequest(
+          db_path, KnowledgeVaultRequestReader::From(request), "/v1" + suffix));
     }
     return RouteNotFound();
   } catch (const InvalidJsonBody& error) {
@@ -343,20 +322,10 @@ bool KnowledgeVaultHttpService::HasExactForm(std::string_view path) {
 
 bool KnowledgeVaultHttpService::IsOpenForPlane(const std::string& method,
                                                std::string_view path) {
-  static const std::set<std::string_view> data_routes{
-      "blocks",          "capsules",       "catalog",        "client-sync",
-      "context",         "graph-activity", "graph-overview", "graph-neighborhood",
-      "heads",           "log-segments",   "markdown-export", "markdown-import",
-      "overlays",        "query-route",    "relations",      "replica-merges",
-      "reviews",         "search",         "source-ingest",  "sources"};
-  if (!path.starts_with('/')) {
-    return false;
-  }
-  path.remove_prefix(1);
-  if (path == "status") {
+  if (path == "/status") {
     return method == "GET";
   }
-  return data_routes.contains(path.substr(0, path.find('/')));
+  return KnowledgeVaultParts::IsOpenForPlane(path);
 }
 
 HttpResponse KnowledgeVaultHttpService::RouteNotFound() {

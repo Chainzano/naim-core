@@ -7,6 +7,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/control/host/runtime_proxy_request.h"
 #include "naim/control/infra/controller_language_support.h"
 #include "naim/control/infra/controller_runtime_support_service.h"
 #include "naim/control/infra/controller_time_support.h"
@@ -14,6 +15,7 @@
 #include "naim/control/interaction/interaction_types.h"
 #include "naim/control/observation/plane_observation_matcher.h"
 #include "naim/control/plane/desired_state_policy_service.h"
+#include "naim/control/settings/control_settings.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
 #include "naim/http/controller_network_manager.h"
@@ -23,12 +25,17 @@
 #include "naim/state/models.h"
 #include "naim/state/sqlite_store.h"
 
+namespace naim::controller {
+
 class InteractionHttpSupport final {
  public:
   InteractionHttpSupport(
       const naim::controller::ControllerRuntimeSupportService& runtime_support_service,
       const naim::controller::DesiredStatePolicyService& desired_state_policy_service,
-      const naim::controller::InteractionRuntimeSupportService& interaction_runtime_support_service);
+      const naim::controller::InteractionRuntimeSupportService& interaction_runtime_support_service,
+      const ControlSettings& settings);
+
+  const ControlSettings& settings() const { return settings_; }
 
   HttpResponse BuildJsonResponse(
       int status_code,
@@ -97,21 +104,24 @@ class InteractionHttpSupport final {
   bool SendAll(naim::platform::SocketHandle fd, const std::string& payload) const;
 
  private:
-  HttpResponse SendHostdRuntimeProxyRequest(
-      const std::string& db_path,
-      const std::string& node_name,
-      const std::string& plane_name,
+  static naim::controller::RuntimeProxyRequest HostdRuntimeRequest(
+      const naim::controller::PlaneInteractionResolution& resolution,
       const naim::controller::ControllerEndpointTarget& target,
       const std::string& method,
       const std::string& path,
       const std::string& body,
       const std::string& request_id,
-      const std::vector<std::pair<std::string, std::string>>& headers,
-      const std::string& policy) const;
+      const std::vector<std::pair<std::string, std::string>>& headers);
+  HttpResponse SendHostdRuntimeProxyRequest(
+      const naim::controller::PlaneInteractionResolution& resolution,
+      const naim::controller::RuntimeProxyRequest& request) const;
 
   const naim::controller::ControllerRuntimeSupportService& runtime_support_service_;
   const naim::controller::DesiredStatePolicyService& desired_state_policy_service_;
   const naim::controller::InteractionRuntimeSupportService&
       interaction_runtime_support_service_;
+  const ControlSettings& settings_;
   naim::controller::PlaneObservationMatcher plane_observation_matcher_;
 };
+
+}  // namespace naim::controller

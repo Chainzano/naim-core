@@ -1030,8 +1030,9 @@ json PrepareDataset(
 
 std::recursive_mutex& TrainingService::Mutex() { return training_run_mutex; }
 
-TrainingService::TrainingService(const ControllerRequestSupport& request_support)
-    : request_support_(request_support) {}
+TrainingService::TrainingService(const ControllerRequestSupport& request_support,
+                                 TrainingSettings settings)
+    : request_support_(request_support), settings_(settings) {}
 
 int TrainingService::EnsureHeldControllerCheck(ControllerStore &store,
                                               const ModelTrainingJobRecord &job,

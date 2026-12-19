@@ -6,6 +6,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/control/settings/control_settings.h"
+
 namespace naim::controller {
 
 // The skill runner is not configured or did not answer. The HTTP API
@@ -21,8 +23,7 @@ class SkillRunnerUnavailable final : public std::runtime_error {
 using SkillRunnerCall =
     std::function<nlohmann::json(const std::string& action, const nlohmann::json& request)>;
 
-// The service address and token come from NAIM_SKILL_RUNNER_URL and
-// NAIM_SKILL_RUNNER_TOKEN of the controller process.
-SkillRunnerCall SkillRunnerFromEnvironment();
+// The skill runner service of the settings.
+SkillRunnerCall ConfiguredSkillRunner(const SkillSettings& settings);
 
 }  // namespace naim::controller

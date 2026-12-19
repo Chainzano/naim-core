@@ -154,7 +154,7 @@ InteractionBrowsingService::ResolveInteractionBrowsing(
     throw std::invalid_argument("interaction request context is required");
   }
 
-  const PlaneBrowsingService service;
+  const PlaneBrowsingService service(nodes_);
   if (!service.IsEnabled(resolution.desired_state)) {
     ApplyWebGatewayPayload(
         context,
@@ -235,7 +235,7 @@ InteractionBrowsingService::ResolveInteractionBrowsing(
 
   std::string error_code;
   std::string error_message;
-  const auto response = service.ProxyPlaneBrowsingRequest(
+  const auto result = service.ProxyPlaneBrowsingRequest(
       resolution.db_path,
       resolution.desired_state,
       "POST",
@@ -243,7 +243,8 @@ InteractionBrowsingService::ResolveInteractionBrowsing(
       resolve_payload.dump(),
       &error_code,
       &error_message);
-  if (!response.has_value() || response->status_code != 200) {
+  const auto response = result.has_value() ? result->AsAnswer() : HttpResponse{};
+  if (!result.has_value() || response.status_code != 200) {
     const nlohmann::json context_payload =
         BuildUnavailableWebGatewayContext(
             error_code.empty() ? "webgateway_unavailable" : error_code,
@@ -258,7 +259,7 @@ InteractionBrowsingService::ResolveInteractionBrowsing(
     return std::nullopt;
   }
 
-  const nlohmann::json payload = ParseJsonBodyOrObject(response->body);
+  const nlohmann::json payload = ParseJsonBodyOrObject(response.body);
   const nlohmann::json webgateway_context =
       payload.contains("context") && payload.at("context").is_object()
           ? payload.at("context")
@@ -294,7 +295,7 @@ void InteractionBrowsingService::ReviewInteractionResponse(
       !request_context.payload.at(kWebGatewayReviewPayloadKey).is_object()) {
     return;
   }
-  if (!PlaneBrowsingService().IsEnabled(resolution.desired_state)) {
+  if (!PlaneBrowsingService(nodes_).IsEnabled(resolution.desired_state)) {
     return;
   }
 
@@ -304,7 +305,7 @@ void InteractionBrowsingService::ReviewInteractionResponse(
 
   std::string error_code;
   std::string error_message;
-  const auto review_response = PlaneBrowsingService().ProxyPlaneBrowsingRequest(
+  const auto review = PlaneBrowsingService(nodes_).ProxyPlaneBrowsingRequest(
       resolution.db_path,
       resolution.desired_state,
       "POST",
@@ -312,11 +313,15 @@ void InteractionBrowsingService::ReviewInteractionResponse(
       review_payload.dump(),
       &error_code,
       &error_message);
-  if (!review_response.has_value() || review_response->status_code != 200) {
+  if (!review.has_value()) {
+    return;
+  }
+  const auto review_response = review->AsAnswer();
+  if (review_response.status_code != 200) {
     return;
   }
 
-  const nlohmann::json payload = ParseJsonBodyOrObject(review_response->body);
+  const nlohmann::json payload = ParseJsonBodyOrObject(review_response.body);
   const auto corrected = payload.find("corrected_answer");
   if (corrected != payload.end() && corrected->is_string()) {
     result->content = corrected->get<std::string>();

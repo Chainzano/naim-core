@@ -6,10 +6,6 @@ namespace naim::controller {
 
 class TelemetryOperationalConfig final {
  public:
-  TelemetryRetentionConfig RetentionFromEnvironment(
-      TelemetryRetentionConfig retention) const;
-  TelemetryAlertThresholds ThresholdsFromEnvironment(
-      TelemetryAlertThresholds thresholds) const;
   TelemetryRetentionConfig NormalizeRetention(
       TelemetryRetentionConfig retention) const;
 };

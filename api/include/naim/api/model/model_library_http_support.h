@@ -8,6 +8,8 @@
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
 
+namespace naim::controller {
+
 class ModelLibraryService;
 
 class ModelLibraryHttpSupport final {
@@ -23,3 +25,5 @@ class ModelLibraryHttpSupport final {
  private:
   const ModelLibraryService& model_library_service_;
 };
+
+}  // namespace naim::controller

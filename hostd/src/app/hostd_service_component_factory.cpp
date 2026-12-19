@@ -23,8 +23,10 @@ std::unique_ptr<HostdObservationService> HostdServiceComponentFactory::CreateObs
 std::unique_ptr<HostdAssignmentService> HostdServiceComponentFactory::CreateAssignmentService(
     const IHostdBackendFactory& backend_factory,
     const IHostdAssignmentSupport& support,
-    const HostdObservationService& observation_service) const {
-  return std::make_unique<HostdAssignmentService>(backend_factory, support, observation_service);
+    const HostdObservationService& observation_service,
+    const NodeAgentSettings& settings) const {
+  return std::make_unique<HostdAssignmentService>(
+      backend_factory, support, observation_service, settings);
 }
 
 std::unique_ptr<HostdCli> HostdServiceComponentFactory::CreateCli(

@@ -4,13 +4,17 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stop_token>
 #include <string>
 
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
+#include "naim/api/http/client_connections.h"
+#include "naim/api/http/operator_stream_request.h"
 #include "naim/api/http/routed_request.h"
+#include "naim/control/telemetry/telemetry_live_store.h"
 #include "naim/core/platform_compat.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
@@ -53,46 +57,55 @@ class ControllerHttpServer {
     std::string listen_host;
     int listen_port = 0;
 
-    bool restore_telemetry = false;
     std::vector<std::string> additional_listen_hosts{};
     std::function<void()> on_ready{};
   };
 
-  explicit ControllerHttpServer(Deps deps);
+  ControllerHttpServer(Deps deps, TelemetryLiveStore& telemetry);
 
-  int Serve(const Config& config);
+  // Blocks until `stop` asks for a stop. Then it closes the connections without a
+  // request, gives the open requests 3 seconds and closes their connections too.
+  // It returns when no request uses the services in Deps. This can take longer if
+  // a request waits for another computer. The event streams end at the stop, and a
+  // chat stream ends when its connection closes.
+  int Serve(const Config& config, std::stop_token stop);
 
   // true: the model work of the request stops when the client disconnects.
   static bool StopsWithClient(const RoutedRequest& request);
 
  private:
+  static constexpr std::size_t kMaxConcurrentConnections = 256;
+
   enum class Stream { kTelemetry, kEvents, kLive, kInteraction };
 
   struct SharedState {
     std::atomic<bool> stop_requested{false};
-    std::atomic<std::size_t> active_connections{0};
+    ClientConnections connections{kMaxConcurrentConnections};
   };
 
-  static void InstallSignalHandlers(std::atomic<bool>* stop_requested);
   static std::string BuildSseEventName(const naim::EventRecord& event);
   static void StreamEventsSse(
       SocketHandle client_fd,
       const std::string& db_path,
-      const HttpRequest& request,
+      const OperatorStreamRequest::Events& stream_request,
       BuildEventPayloadItemFn build_event_payload_item,
       std::shared_ptr<SharedState> state);
   static void StreamTelemetrySse(
       SocketHandle client_fd,
-      const HttpRequest& request,
+      TelemetryLiveStore& telemetry,
+      const OperatorStreamRequest::Telemetry& stream_request,
       std::shared_ptr<SharedState> state);
   static void StreamLiveSse(
       SocketHandle client_fd,
+      TelemetryLiveStore& telemetry,
       const std::string& db_path,
-      const HttpRequest& request,
+      const OperatorStreamRequest::Events& event_request,
+      const OperatorStreamRequest::Telemetry& telemetry_request,
       BuildEventPayloadItemFn build_event_payload_item,
       std::shared_ptr<SharedState> state);
 
   Deps deps_;
+  TelemetryLiveStore& telemetry_;
 };
 
 }  // namespace naim::controller

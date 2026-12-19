@@ -19,8 +19,8 @@ READ = re.compile(r'(?:[Ff]ind_?[Qq]uery\w*|Query(?:Uint64|Size))\(\s*[\w.()]+,\
 # handler does not name a method.
 FUNCTIONS = {
     ("api/src/http/controller_http_router.cpp", "HandleRequest"): ["nodes.assignments.retry"],
-    ("api/src/http/controller_http_server.cpp", "ParseSseStreamRequest"): ["events.stream"],
-    ("api/src/http/controller_http_server.cpp", "ParseTelemetryStreamRequest"): [
+    ("api/src/http/operator_stream_request.cpp", "ReadEvents"): ["events.stream"],
+    ("api/src/http/operator_stream_request.cpp", "ReadTelemetry"): [
         "system.live.stream", "system.telemetry.stream"],
     ("api/src/interaction/plane_interaction_http_service.cpp", "HandleMemory"): [
         "chat.memory.list"],

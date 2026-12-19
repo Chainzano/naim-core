@@ -4,6 +4,8 @@
 
 #include "naim/core/platform_compat.h"
 
+namespace naim {
+
 // Bind the downstream connection to tokenizer and upstream reads on this
 // thread. A request without a client connection (a background job) binds a
 // stop check instead: the reads end when it returns true.
@@ -46,3 +48,5 @@ private:
   naim::platform::SocketHandle previous_;
   const std::function<bool()> *previous_stop_;
 };
+
+}  // namespace naim

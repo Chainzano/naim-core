@@ -10,6 +10,8 @@
 #include "naim/control/auth/audit_actor.h"
 #include "naim/http/controller_http_types.h"
 
+namespace naim::controller {
+
 // The service tokens of a plane, the conversations of a service account and the
 // training operators. Only an administrator with a browser session can use
 // these routes. An access key, an MCP key and a login link session cannot.
@@ -60,3 +62,5 @@ class CredentialAdminHttpService final {
 
   const AuthHttpSupport& support_;
 };
+
+}  // namespace naim::controller

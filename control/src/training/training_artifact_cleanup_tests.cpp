@@ -13,6 +13,14 @@
 #include <filesystem>
 #include <stdexcept>
 
+using naim::HttpRequest;
+using naim::HttpResponse;
+using naim::controller::AuthSupportService;
+using naim::controller::ModelLibraryHttpService;
+using naim::controller::ModelLibraryHttpSupport;
+using naim::controller::ModelLibraryService;
+using naim::controller::ModelLibrarySupport;
+
 int training_artifact_cleanup_tests() {
   using namespace naim::controller;
   using Json = nlohmann::json;
@@ -264,7 +272,7 @@ int training_artifact_cleanup_tests() {
   }
   // The route gives the state of a deletion only to its owner.
   const ControllerRequestSupport request_support;
-  const ModelLibraryService library{ModelLibrarySupport(request_support)};
+  const ModelLibraryService library{ModelLibrarySupport(request_support), {}, {}};
   const ModelLibraryHttpService models{ModelLibraryHttpSupport(library)};
   const auto status = [&](const std::string &session, const std::string &plan_id) {
     HttpRequest request;

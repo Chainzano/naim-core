@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cstdlib>
 #include <filesystem>
 #include <regex>
 #include <sstream>
@@ -192,27 +191,24 @@ std::string ResolveLoggingValue(
   if (const auto value = overrides.find(name); value != overrides.end()) {
     return value->second;
   }
-  if (const char* value = std::getenv(name); value != nullptr) {
-    return value;
-  }
   return fallback;
 }
 
 }  // namespace
 
-ContainerLoggingConfig ResolveContainerLoggingConfig() {
-  return ResolveContainerLoggingConfig({});
-}
-
 ContainerLoggingConfig ResolveContainerLoggingConfig(
+  const ContainerLoggingConfig& defaults,
   const std::map<std::string, std::string>& overrides) {
-  ContainerLoggingConfig config;
-  config.driver = ResolveLoggingValue(overrides, "NAIM_CONTAINER_LOG_DRIVER", "local");
+  ContainerLoggingConfig config{.driver = {}, .max_size = {}, .max_file = {}, .compress = {}};
+  config.driver = ResolveLoggingValue(overrides, "NAIM_CONTAINER_LOG_DRIVER", defaults.driver);
   const bool supports_file_rotation = config.driver == "local" || config.driver == "json-file";
   if (supports_file_rotation) {
-    config.max_size = ResolveLoggingValue(overrides, "NAIM_CONTAINER_LOG_MAX_SIZE", "20m");
-    config.max_file = ResolveLoggingValue(overrides, "NAIM_CONTAINER_LOG_MAX_FILE", "5");
-    config.compress = ResolveLoggingValue(overrides, "NAIM_CONTAINER_LOG_COMPRESS", "true");
+    config.max_size =
+        ResolveLoggingValue(overrides, "NAIM_CONTAINER_LOG_MAX_SIZE", defaults.max_size);
+    config.max_file =
+        ResolveLoggingValue(overrides, "NAIM_CONTAINER_LOG_MAX_FILE", defaults.max_file);
+    config.compress =
+        ResolveLoggingValue(overrides, "NAIM_CONTAINER_LOG_COMPRESS", defaults.compress);
   }
   return config;
 }
@@ -336,7 +332,7 @@ std::string RenderComposeYaml(const NodeComposePlan& plan) {
       }
     }
     out << RenderContainerLoggingYaml(
-      ResolveContainerLoggingConfig(service.environment), "    ");
+      ResolveContainerLoggingConfig(plan.logging, service.environment), "    ");
 
     if (!service.depends_on.empty()) {
       out << "    depends_on:\n";

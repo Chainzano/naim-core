@@ -140,10 +140,12 @@ int hostd_bootstrap_transfer_support_tests() {
   const naim::hostd::HostdCommandSupport command_support;
   const naim::hostd::HostdFileSupport file_support;
   const naim::hostd::HostdReportingSupport reporting_support;
+  naim::HuggingFaceSettings hugging_face;
   const naim::hostd::HostdBootstrapTransferSupport support(
     command_support,
     file_support,
-    reporting_support);
+    reporting_support,
+    hugging_face);
 
   const fs::path temp_root =
     fs::temp_directory_path() /
@@ -299,6 +301,11 @@ int hostd_bootstrap_transfer_support_tests() {
   }
 
 #if !defined(_WIN32)
+  // Without an account folder, the program uses its own default folder.
+  Expect(naim::HuggingFaceCliCommand({}, "/hf") ==
+             std::vector<std::string>{"/usr/bin/env", "-u", "HF_HOME", "/hf"},
+         "an empty account folder must not be a value");
+
   {
     const fs::path fake_client = temp_root / "hf";
     const fs::path client_log = temp_root / "hf-arguments.txt";
@@ -317,12 +324,13 @@ int hostd_bootstrap_transfer_support_tests() {
                 "done\n"
                 "mkdir -p \"$local_dir/$(dirname -- \"$relative_path\")\"\n"
                 "printf xet-model > \"$local_dir/$relative_path\"\n"
-                "printf '%s\\n%s\\n' \"$repo_id\" \"$relative_path\" > \"$NAIM_HF_TEST_LOG\"\n";
+                "printf '%s\\n%s\\n%s\\n' \"$repo_id\" \"$relative_path\" \"$HF_HOME\" "
+                "> \"$NAIM_HF_TEST_LOG\"\n";
     }
     fs::permissions(
       fake_client,
       fs::perms::owner_read | fs::perms::owner_write | fs::perms::owner_exec);
-    setenv("NAIM_HF_CLI_PATH", fake_client.c_str(), 1);
+    hugging_face = {.home = "/account", .cli = fake_client};
     setenv("NAIM_HF_TEST_LOG", client_log.c_str(), 1);
 
     RecordingHostdBackend backend;
@@ -334,14 +342,14 @@ int hostd_bootstrap_transfer_support_tests() {
       "model-library",
       "node-a");
 
-    unsetenv("NAIM_HF_CLI_PATH");
     unsetenv("NAIM_HF_TEST_LOG");
     Expect(
       ReadFile(target_file) == "xet-model",
       "DownloadFileWithProgress should use the Hugging Face client for Hub URLs");
     Expect(
-      ReadFile(client_log) == "example/model\nnested/model.safetensors\n",
-      "Hugging Face download should preserve repository and relative file path");
+      ReadFile(client_log) == "example/model\nnested/model.safetensors\n/account\n",
+      "Hugging Face download should preserve the repository, the relative file path and the "
+      "account folder");
   }
 
   {
@@ -360,7 +368,7 @@ int hostd_bootstrap_transfer_support_tests() {
     fs::permissions(
       fake_client,
       fs::perms::owner_read | fs::perms::owner_write | fs::perms::owner_exec);
-    setenv("NAIM_HF_CLI_PATH", fake_client.c_str(), 1);
+    hugging_face.cli = fake_client;
     setenv("NAIM_HF_TEST_LOG", child_log.c_str(), 1);
 
     StoppedDownloadBackend backend;
@@ -380,7 +388,6 @@ int hostd_bootstrap_transfer_support_tests() {
       true);
     const auto elapsed = std::chrono::steady_clock::now() - started;
 
-    unsetenv("NAIM_HF_CLI_PATH");
     unsetenv("NAIM_HF_TEST_LOG");
     Expect(!completed && backend.control_checks == 1,
            "a stop request did not end the download");
@@ -442,10 +449,10 @@ printf rest >> "$out"
       fake_curl,
       fs::perms::owner_read | fs::perms::owner_write | fs::perms::owner_exec);
     // The Hugging Face client must not run for the "http" transport.
-    setenv("NAIM_HF_CLI_PATH", (temp_root / "hf").c_str(), 1);
+    hugging_face.cli = temp_root / "hf";
     setenv("NAIM_CURL_PATH", fake_curl.c_str(), 1);
     setenv("NAIM_CURL_TEST_LOG", curl_log.c_str(), 1);
-    setenv("HF_HOME", hf_home.c_str(), 1);
+    hugging_face.home = hf_home;
 
     RecordingHostdBackend backend;
     const bool completed = support.DownloadFileWithProgress(
@@ -462,10 +469,9 @@ printf rest >> "$out"
       "http",
       true);
 
-    unsetenv("NAIM_HF_CLI_PATH");
     unsetenv("NAIM_CURL_PATH");
     unsetenv("NAIM_CURL_TEST_LOG");
-    unsetenv("HF_HOME");
+    hugging_face = {};
     const std::string arguments = ReadFile(curl_log);
     Expect(completed && ReadFile(target_file) == "partial-rest",
            "the http transport did not continue from the partial file");

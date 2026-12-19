@@ -38,6 +38,13 @@ class HostdDesiredStateDisplaySupport final {
       const naim::DesiredState& desired_state,
       const std::string& node_name,
       const std::string& artifacts_root);
+  // The work that "apply" does. Only the applied state has the plane token, so
+  // the comparison is without it.
+  static naim::NodeExecutionPlan PlanNodeWork(
+      std::optional<naim::DesiredState> applied_state,
+      naim::DesiredState desired_state,
+      const std::string& node_name,
+      const std::string& artifacts_root);
 
  private:
   static std::string DefaultArtifactsRoot();

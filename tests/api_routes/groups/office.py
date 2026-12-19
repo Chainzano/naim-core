@@ -15,8 +15,8 @@ def plane_steps(plane):
     root = "/api/v1/planes/" + plane
     result = []
     for path in ("", "/events", "/stream", "/state", "/roles", "/tasks", "/tasks/ghost",
-                 "/goals", "/goals/ghost", "/goals/ghost/stop", "/approvals/ghost",
-                 "/policy", "/nested//path"):
+                 "/goals", "/goals/ghost", "/goals/ghost/stop", "/goals/ghost/answer",
+                 "/goals/ghost/cancel", "/approvals/ghost", "/policy", "/nested//path"):
         result += matrix(root + "/office" + path, PLANE_CALLERS, stream=True)
     for path in ("/reflection", "/reflection/tools", "/reflection/unknown"):
         result += matrix(root + path, PLANE_CALLERS)

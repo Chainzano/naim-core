@@ -131,7 +131,7 @@ std::vector<std::string> HostdAppObservationSupport::SuperviseSkillRunnerCgroups
   };
   probe.cgroup_ready = [](int host_port) -> std::optional<bool> {
     try {
-      const auto response = HostdRuntimeHttpProxy().Send(
+      const auto response = HostdRuntimeHttpProxy("").Send(
           "127.0.0.1", host_port, "GET", "/v1/health", "", {},
           HostdRuntimeProxyPolicy::SkillRunner);
       const auto health = nlohmann::json::parse(response.body, nullptr, false);

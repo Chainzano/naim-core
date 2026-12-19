@@ -32,6 +32,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "default_settings.h"
 #include "naim/api/http/controller_http_route_handlers.h"
 #include "naim/api/http/controller_http_router.h"
 #include "naim/api/interaction/interaction_http_service.h"
@@ -41,7 +42,7 @@
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/control/knowledge/knowledge_vault_service.h"
 #include "naim/control/knowledge/knowledge_vault_service_repository.h"
-#include "naim/api/server/controller_plane_component_factory.h"
+#include "naim/api/server/controller_component_factory.h"
 #include "naim/core/platform_compat.h"
 #include "naim/http/controller_http_server_support.h"
 #include "naim/http/controller_request_context.h"
@@ -57,8 +58,14 @@ namespace fs = std::filesystem;
 namespace {
 
 using nlohmann::json;
+using naim::HttpRequest;
+using naim::HttpResponse;
+using naim::controller::AuthSupportService;
 using naim::controller::ControllerHttpServerSupport;
 using naim::controller::ControllerTimeSupport;
+using naim::controller::InteractionHttpService;
+using naim::controller::InteractionHttpSupport;
+using naim::controller::PlaneHttpService;
 
 constexpr const char* kNode = "node-a";
 constexpr const char* kForged = "forged-by-client";
@@ -256,10 +263,11 @@ class RuntimeProxyRecorder final {
   explicit RuntimeProxyRecorder(const fs::path& root)
       : db_path_((root / "controller.sqlite").string()),
         artifacts_root_((root / "artifacts").string()),
-        plane_(naim::controller::ControllerPlaneComponentFactory().CreatePlaneHttpService()),
-        interaction_(InteractionHttpSupport(runtime_support_, policy_, interaction_runtime_)),
+        plane_(factory_.CreatePlaneHttpService()),
+        interaction_(InteractionHttpSupport(runtime_support_, policy_, interaction_runtime_,
+                                            naim::test::kDefaultSettings.control)),
         router_(db_path_, artifacts_root_, false, auth_, interaction_, health_, {},
-                PostAuthHandlers(knowledge_, plane_), Deps()) {
+                PostAuthHandlers(knowledge_, plane_), naim::test::kDefaultSettings, Deps()) {
     Seed();
     hostd_ = std::make_unique<FakeHostd>(db_path_, runtime_);
     local_office_ = std::make_unique<FakeLocalOffice>(OfficePort("local"), runtime_);
@@ -496,7 +504,8 @@ class RuntimeProxyRecorder final {
   std::map<std::string, std::string> tokens_;
   FakeRuntime runtime_;
   AuthSupportService auth_;
-  naim::controller::KnowledgeVaultHttpService knowledge_;
+  naim::controller::KnowledgeVaultHttpService knowledge_{naim::test::kDefaultSettings.control};
+  naim::controller::ControllerComponentFactory factory_{naim::test::kDefaultSettings};
   PlaneHttpService plane_;
   naim::controller::ControllerRuntimeSupportService runtime_support_;
   naim::controller::DesiredStatePolicyService policy_;

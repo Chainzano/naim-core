@@ -14,17 +14,21 @@
 #include <nlohmann/json.hpp>
 
 #include "naim/control/infra/service_result.h"
-#include "naim/control/model/llama_cpp_tool_paths.h"
 #include "naim/control/model/model_conversion_service.h"
 #include "naim/control/model/model_deletion_runtime.h"
 #include "naim/control/model/model_library_support.h"
+#include "naim/control/settings/model_tool_settings.h"
+#include "naim/settings/hugging_face_settings.h"
 #include "naim/state/sqlite_store.h"
+
+namespace naim::controller {
 
 class ModelLibraryService {
  public:
-  explicit ModelLibraryService(
+  ModelLibraryService(
       ModelLibrarySupport support,
-      LlamaCppToolPaths conversion_tools = {},
+      ModelToolSettings models,
+      HuggingFaceSettings hugging_face,
       std::shared_ptr<const naim::controller::ModelDeletionRuntime> deletion_runtime =
           std::make_shared<naim::controller::ModelDeletionRuntime>());
 
@@ -255,5 +259,10 @@ class ModelLibraryService {
   ModelLibrarySupport support_;
   std::shared_ptr<State> state_;
   std::shared_ptr<ModelConversionService> conversion_service_;
+  // Copies: a background thread has its own copy of this service.
+  std::vector<std::string> library_roots_;
+  HuggingFaceSettings hugging_face_;
   std::shared_ptr<const naim::controller::ModelDeletionRuntime> deletion_runtime_;
 };
+
+}  // namespace naim::controller

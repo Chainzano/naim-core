@@ -20,9 +20,9 @@
 
 #include "naim/knowledge/knowledge_types.h"
 
-class AuthSupportService;
-
 namespace naim::controller {
+
+class AuthSupportService;
 
 // The Knowledge Vault context request of a chat request: the body with the
 // knowledge scope of the owner, the protected scopes that the controller
@@ -36,8 +36,6 @@ struct KnowledgeContextRequest {
 // Throws std::invalid_argument for an invalid knowledge_scope_id.
 KnowledgeContextRequest BuildKnowledgeContextRequest(const PlaneInteractionResolution& resolution,
                                                      const InteractionRequestContext& context);
-
-}  // namespace naim::controller
 
 class InteractionHttpService {
  public:
@@ -152,3 +150,5 @@ class InteractionHttpService {
   SkillsFactoryRequester skills_factory_requester_;
   PlaneSkillAttacher plane_skill_attacher_;
 };
+
+}  // namespace naim::controller

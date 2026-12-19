@@ -21,6 +21,13 @@
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store.h"
 
+using naim::HttpRequest;
+using naim::HttpResponse;
+using naim::controller::ModelLibraryHttpService;
+using naim::controller::ModelLibraryHttpSupport;
+using naim::controller::ModelLibraryService;
+using naim::controller::ModelLibrarySupport;
+
 namespace fs = std::filesystem;
 
 namespace {
@@ -181,7 +188,7 @@ void CheckRetainedAndReportedTrainingModels() {
   store.UpsertControllerSetting("model_library.retained_models",
                                 nlohmann::json::array({retained}).dump());
   naim::controller::ControllerRequestSupport support;
-  ModelLibraryService service{ModelLibrarySupport(support)};
+  ModelLibraryService service{ModelLibrarySupport(support), {}, {}};
   const auto payload = service.BuildPayload(db_path);
   const auto &items = payload.at("items");
   const auto found =
@@ -387,11 +394,12 @@ int model_library_service_tests() {
         "mkdir -p \"$local_dir/$(dirname -- \"$relative_path\")\"\n"
         "printf xet-model > \"$local_dir/$relative_path\"\n"
         "printf '%s\\n%s\\n' \"$repo_id\" \"$relative_path\" > \"$NAIM_HF_TEST_LOG\"\n");
-    setenv("NAIM_MODEL_LIBRARY_PYTHON", "/bin/sh", 1);
-    setenv("NAIM_MODEL_LIBRARY_CONVERT_SCRIPT", fake_convert.string().c_str(), 1);
-    setenv("NAIM_MODEL_LIBRARY_QUANTIZE_BIN", fake_quantize.string().c_str(), 1);
-    setenv("NAIM_MODEL_LIBRARY_VLLM_FP8_CALIBRATOR", fake_vllm_fp8_calibrator.string().c_str(), 1);
-    setenv("NAIM_HF_CLI_PATH", fake_hugging_face_client.string().c_str(), 1);
+    const naim::controller::ModelToolSettings tools{
+        .python = "/bin/sh",
+        .convert_script = fake_convert.string(),
+        .quantize = fake_quantize.string(),
+        .vllm_fp8_calibrator = fake_vllm_fp8_calibrator.string()};
+    const naim::HuggingFaceSettings hugging_face{.cli = fake_hugging_face_client.string()};
     setenv("NAIM_HF_TEST_LOG", fake_hugging_face_log.string().c_str(), 1);
 
     naim::ControllerStore store(db_path.string());
@@ -470,7 +478,7 @@ int model_library_service_tests() {
     });
 
     naim::controller::ControllerRequestSupport request_support;
-    ModelLibraryService service{ModelLibrarySupport(request_support)};
+    ModelLibraryService service{ModelLibrarySupport(request_support), tools, hugging_face};
     const auto payload = service.BuildPayload(db_path.string());
     Expect(payload.at("jobs").is_array(), "jobs payload should be an array");
     Expect(payload.at("jobs").size() == 2, "jobs payload should contain persisted queued jobs");
@@ -1178,10 +1186,11 @@ int model_library_service_tests() {
           {"updated_at", now},
       }.dump(2);
     }
-    setenv("NAIM_NODE_MODEL_LIBRARY_ROOTS", dst_root.string().c_str(), 1);
-    ModelLibraryService recovery_service{ModelLibrarySupport(request_support)};
+    auto tools_with_root = tools;
+    tools_with_root.library_roots = {dst_root.string()};
+    ModelLibraryService recovery_service{ModelLibrarySupport(request_support), tools_with_root,
+                                         hugging_face};
     const auto recovered_payload = recovery_service.BuildPayload(db_path.string());
-    unsetenv("NAIM_NODE_MODEL_LIBRARY_ROOTS");
     auto recovered_job = store.LoadModelLibraryDownloadJob("job-3");
     Expect(recovered_job.has_value(), "metadata-backed job should be restored into the database");
     Expect(recovered_job->status == "stopped", "restored metadata job should preserve status");
@@ -1420,8 +1429,11 @@ int model_library_service_tests() {
       std::ofstream out(safetensors_source);
       out << "safetensors-payload";
     }
-    unsetenv("NAIM_MODEL_LIBRARY_QUANTIZE_BIN");
-    const auto conversion_response = CallHttp(service,
+    auto tools_without_quantize = tools;
+    tools_without_quantize.quantize.clear();
+    const ModelLibraryService converting_service{ModelLibrarySupport(request_support),
+                                                 tools_without_quantize, hugging_face};
+    const auto conversion_response = CallHttp(converting_service,
         db_path.string(),
         JsonRequest(
             "POST",
@@ -1457,7 +1469,6 @@ int model_library_service_tests() {
         !fs::exists(completed_conversion_job.staging_directory),
         "staging directory should be removed after successful conversion");
 
-    setenv("NAIM_MODEL_LIBRARY_QUANTIZE_BIN", fake_quantize.string().c_str(), 1);
     const auto normalized_download_response = CallHttp(service,
         db_path.string(),
         JsonRequest(
@@ -1686,8 +1697,11 @@ int model_library_service_tests() {
         fs::exists(dst_root / "converted-mixed" / "gemma-4-31B-it.gguf"),
         "mixed HF metadata bundle should still produce a GGUF output");
 
-    setenv("NAIM_MODEL_LIBRARY_QUANTIZE_BIN", fake_quantize_fail.string().c_str(), 1);
-    const auto failed_quantized_response = CallHttp(service,
+    auto failing_tools = tools;
+    failing_tools.quantize = fake_quantize_fail.string();
+    const ModelLibraryService failing_service{ModelLibrarySupport(request_support), failing_tools,
+                                              hugging_face};
+    const auto failed_quantized_response = CallHttp(failing_service,
         db_path.string(),
         JsonRequest(
             "POST",
@@ -1832,8 +1846,10 @@ int model_library_service_tests() {
     fs::permissions(
         auth_home / "token", fs::perms::owner_read | fs::perms::owner_write,
         fs::perm_options::replace);
-    setenv("HF_HOME", auth_home.string().c_str(), 1);
-    const auto gated_response = CallHttp(service,
+    auto signed_in = hugging_face;
+    signed_in.home = auth_home.string();
+    const ModelLibraryService gated_service{ModelLibrarySupport(request_support), tools, signed_in};
+    const auto gated_response = CallHttp(gated_service,
         db_path.string(),
         JsonRequest(
             "POST", "/api/v1/model-library/download",
@@ -1867,32 +1883,33 @@ int model_library_service_tests() {
     Expect(naim::OpenSealedWithSigningPrivateKeyBase64(
                sealed, host_keys.private_key_base64) == test_token,
            "storage Hostd key must open the queued token");
-    unsetenv("HF_HOME");
 
     const auto protected_model = dst_root / "protected-delete.gguf";
     { std::ofstream output(protected_model); output << "GGUF-cleanup-fixture"; }
-    setenv("NAIM_NODE_MODEL_LIBRARY_ROOTS", dst_root.string().c_str(), 1);
+    const ModelLibraryService deleting_service{ModelLibrarySupport(request_support),
+                                               tools_with_root, hugging_face};
     naim::ModelTrainingJobRecord active_model_user;
     active_model_user.id = "active-library-consumer";
     active_model_user.status = "running";
     active_model_user.base_model_path = protected_model.string();
     store.UpsertModelTrainingJob(active_model_user);
     const auto delete_input = JsonRequest("DELETE", "/api/v1/model-library", {{"path", protected_model.string()}});
-    Expect(CallHttp(service, db_path.string(), delete_input).status_code == 409 && fs::exists(protected_model),
+    Expect(CallHttp(deleting_service, db_path.string(), delete_input).status_code == 409 &&
+               fs::exists(protected_model),
            "general deletion removed an active training model");
     active_model_user.base_model_path.clear();
     active_model_user.training_config_json = nlohmann::json{{"executor_inputs", {{"model", {{"path", protected_model.string()}}}}}}.dump();
     store.UpsertModelTrainingJob(active_model_user);
-    Expect(CallHttp(service, db_path.string(), delete_input).status_code == 409 && fs::exists(protected_model),
+    Expect(CallHttp(deleting_service, db_path.string(), delete_input).status_code == 409 &&
+               fs::exists(protected_model),
            "general deletion ignored a nested executor input");
     active_model_user.status = "completed"; store.UpsertModelTrainingJob(active_model_user);
-    Expect(CallHttp(service, db_path.string(), delete_input).status_code == 202,
+    Expect(CallHttp(deleting_service, db_path.string(), delete_input).status_code == 202,
            "an unused ordinary model could not be deleted");
     for (int attempt = 0; attempt < 80 && fs::exists(protected_model); ++attempt) {
       std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
     Expect(!fs::exists(protected_model), "the deletion job left the model file");
-    unsetenv("NAIM_NODE_MODEL_LIBRARY_ROOTS");
 
     // A model of a completed download on another node. The Controller host
     // has no files, so only the Hostd of that node can delete them. A local
@@ -1995,11 +2012,6 @@ int model_library_service_tests() {
     Expect(!store.LoadModelLibraryDownloadJob(failed_remote_download.id).has_value(),
            "the job record must go at once, so the list does not wait for the node");
 
-    unsetenv("NAIM_MODEL_LIBRARY_PYTHON");
-    unsetenv("NAIM_MODEL_LIBRARY_CONVERT_SCRIPT");
-    unsetenv("NAIM_MODEL_LIBRARY_QUANTIZE_BIN");
-    unsetenv("NAIM_MODEL_LIBRARY_VLLM_FP8_CALIBRATOR");
-    unsetenv("NAIM_HF_CLI_PATH");
     unsetenv("NAIM_HF_TEST_LOG");
 
     fs::remove_all(temp_root, error);

@@ -104,7 +104,8 @@ bool Expired(const json& block) {
          expiry.get<std::int64_t>() <= NowEpochMs();
 }
 
-HttpResponse SendThroughVaultService(const PlaneToolsScope& scope, const std::string& method,
+HttpResponse SendThroughVaultService(const ControlSettings& settings,
+                                     const PlaneToolsScope& scope, const std::string& method,
                                      const std::string& path, const json& body,
                                      int timeout_ms) {
   KnowledgeVaultRequest request;
@@ -116,8 +117,9 @@ HttpResponse SendThroughVaultService(const PlaneToolsScope& scope, const std::st
   // data.
   std::vector<std::string> admitted;
   if (!scope.owner_scope.empty()) admitted.push_back(scope.owner_scope);
-  return KnowledgeVaultService().ProxyOwnerRequest(scope.db_path, request, path, timeout_ms,
-                                                   admitted);
+  return KnowledgeVaultService(settings)
+      .ProxyOwnerRequest(scope.db_path, request, path, timeout_ms, admitted)
+      .runtime.AsAnswer();
 }
 
 PlaneCtxReply KnowledgeSearch(const PlaneKnowledgeTransport& send, const PlaneToolsScope& scope,
@@ -519,12 +521,12 @@ PlaneCtxReply KnowledgeDelete(const PlaneKnowledgeTransport& send, const PlaneTo
   return PlaneCtxReply{json{{"deleted", !purged.empty()}}, DataReceipt(op, item.block_id, 0)};
 }
 
-PlaneCtxReply HttpGet(const PlaneToolsScope& scope, const std::string& op, const json& args,
-                      int timeout_ms) {
+PlaneCtxReply HttpGet(const ControllerNodeNames& nodes, const PlaneToolsScope& scope,
+                      const std::string& op, const json& args, int timeout_ms) {
   const auto url = args.value("url", json()).is_string() ? args.at("url").get<std::string>()
                                                          : std::string{};
   if (url.empty() || url.size() > 4096) throw PlaneCtxError("invalid_url", Receipt(op, "", "error", 0));
-  const PlaneBrowsingService browsing;
+  const PlaneBrowsingService browsing(nodes);
   if (!browsing.IsEnabled(scope.desired_state)) {
     throw PlaneCtxError("not_supported", Receipt(op, url, "error", 0));
   }
@@ -542,7 +544,7 @@ PlaneCtxReply HttpGet(const PlaneToolsScope& scope, const std::string& op, const
                                              scope.package_sha256, NowEpochMs());
   }
   if (!grant) throw PlaneCtxError("egress_grant_required", Receipt(op, url, "error", 0));
-  const auto authorization = PlaneSkillEgressGrantService().ReadAuthorization(
+  const auto authorization = PlaneSkillEgressGrantService(nodes).ReadAuthorization(
       grant->authorization_json, scope.skill_id, scope.package_sha256);
   if (authorization.is_null()) {
     throw PlaneCtxError("egress_grant_required", Receipt(op, url, "error", 0));
@@ -550,15 +552,16 @@ PlaneCtxReply HttpGet(const PlaneToolsScope& scope, const std::string& op, const
   const json request{{"url", url}, {"egress_authorization", authorization}};
   std::string error_code;
   std::string error_message;
-  const auto response = browsing.ProxyPlaneBrowsingRequest(
+  const auto result = browsing.ProxyPlaneBrowsingRequest(
       scope.db_path, scope.desired_state, "POST", "/fetch", request.dump(), &error_code,
       &error_message, static_cast<int>(std::min<long long>(timeout_ms, limit)));
-  if (!response) {
+  if (!result) {
     throw PlaneCtxError(error_code.empty() ? "fetch_failed" : error_code,
                         Receipt(op, url, "error", 0));
   }
-  const auto parsed = json::parse(response->body, nullptr, false);
-  if (response->status_code != 200 || !parsed.is_object()) {
+  const auto response = result->AsAnswer();
+  const auto parsed = json::parse(response.body, nullptr, false);
+  if (response.status_code != 200 || !parsed.is_object()) {
     // The WebGateway sends {"error": {"code", "message"}}; older answers
     // send {"error": "<code>"}.
     const auto error = parsed.is_object() ? parsed.value("error", json()) : json();
@@ -567,7 +570,7 @@ PlaneCtxReply HttpGet(const PlaneToolsScope& scope, const std::string& op, const
                           ? error.at("code").get<std::string>()
                           : std::string{};
     throw PlaneCtxError(code.empty() ? "fetch_failed" : code,
-                        Receipt(op, url, "error", response->body.size()));
+                        Receipt(op, url, "error", response.body.size()));
   }
   const auto text = parsed.value("visible_text", json()).is_string()
                         ? parsed.at("visible_text").get<std::string>()
@@ -578,7 +581,7 @@ PlaneCtxReply HttpGet(const PlaneToolsScope& scope, const std::string& op, const
                             {"title", parsed.value("title", json(nullptr))},
                             {"text", TruncateUtf8(text, kMaxFetchTextBytes)},
                             {"truncated", text.size() > kMaxFetchTextBytes}},
-                       Receipt(op, url, "ok", response->body.size())};
+                       Receipt(op, url, "ok", response.body.size())};
 }
 
 // The JSON answer of a plane service is at most this size.
@@ -652,11 +655,12 @@ PlaneCtxReply ServiceGet(const PlaneToolsScope& scope, const std::string& op, co
   return PlaneCtxReply{std::move(body), Receipt(op, target, "ok", response.body.size())};
 }
 
-PlaneCtxReply RunControllerOperation(const PlaneKnowledgeTransport& send,
+PlaneCtxReply RunControllerOperation(const ControllerNodeNames& nodes,
+                                     const PlaneKnowledgeTransport& send,
                                      const PlaneToolsScope& scope, const std::string& op,
                                      const json& args, int timeout_ms) {
   if (!args.is_object()) throw PlaneCtxError("invalid_arguments", Receipt(op, "", "error", 0));
-  if (op == "http.get") return HttpGet(scope, op, args, timeout_ms);
+  if (op == "http.get") return HttpGet(nodes, scope, op, args, timeout_ms);
   if (op == "service.get") return ServiceGet(scope, op, args, timeout_ms);
   const bool knowledge = scope.desired_state.knowledge && scope.desired_state.knowledge->enabled;
   if (!knowledge || !op.starts_with("knowledge.")) {
@@ -675,23 +679,24 @@ PlaneCtxReply RunControllerOperation(const PlaneKnowledgeTransport& send,
   throw PlaneCtxError("not_supported", Receipt(op, "", "error", 0));
 }
 
-PlaneToolsRunnerReply RunInPlaneRunner(const std::string& db_path, const std::string& plane,
-                                       const json& request, int timeout_ms) {
-  auto response = RunPlaneSkill(db_path, plane, request, timeout_ms);
-  return PlaneToolsRunnerReply{response.status_code, std::move(response.body)};
+PlaneKnowledgeTransport VaultTransport(const ControlSettings& settings) {
+  return [&settings](const PlaneToolsScope& scope, const std::string& method,
+                     const std::string& path, const json& body, int timeout_ms) {
+    return SendThroughVaultService(settings, scope, method, path, body, timeout_ms);
+  };
 }
 
 }  // namespace
 
-void PurgePlaneSkillData(const std::string& db_path, const std::string& plane_name,
-                         PlaneKnowledgeTransport knowledge) {
+void PurgePlaneSkillData(const ControlSettings& settings, const std::string& db_path,
+                         const std::string& plane_name, PlaneKnowledgeTransport knowledge) {
   try {
     naim::ControllerStore store(db_path);
     store.Initialize();
     const auto secret = store.LoadKnowledgeOwnerSecret();
     const auto state = store.LoadDesiredState(plane_name);
     if (!secret || !state || !state->knowledge) return;
-    if (!knowledge) knowledge = SendThroughVaultService;
+    if (!knowledge) knowledge = VaultTransport(settings);
     PlaneToolsScope scope;
     scope.db_path = db_path;
     scope.desired_state = *state;
@@ -720,16 +725,21 @@ void PurgePlaneSkillData(const std::string& db_path, const std::string& plane_na
   }
 }
 
-PlaneToolsBackends DefaultPlaneToolsBackends(PlaneKnowledgeTransport knowledge) {
-  if (!knowledge) knowledge = SendThroughVaultService;
+PlaneToolsBackends DefaultPlaneToolsBackends(const ControlSettings& settings,
+                                             PlaneKnowledgeTransport knowledge) {
+  if (!knowledge) knowledge = VaultTransport(settings);
   return PlaneToolsBackends{
-      RunInPlaneRunner,
-      [knowledge = std::move(knowledge)](const PlaneToolsScope& scope, const std::string& op,
-                                         const json& args, int timeout_ms) {
-        return RunControllerOperation(knowledge, scope, op, args, timeout_ms);
+      [&settings](const std::string& db_path, const std::string& plane, const json& request,
+                  int timeout_ms) {
+        auto response =
+            RunPlaneSkill(settings.node_names, db_path, plane, request, timeout_ms);
+        return PlaneToolsRunnerReply{response.status_code, std::move(response.body)};
       },
-      nullptr,
-      nullptr};
+      [&settings, knowledge = std::move(knowledge)](
+          const PlaneToolsScope& scope, const std::string& op, const json& args, int timeout_ms) {
+        return RunControllerOperation(settings.node_names, knowledge, scope, op, args, timeout_ms);
+      },
+      nullptr, nullptr};
 }
 
 }  // namespace naim::controller

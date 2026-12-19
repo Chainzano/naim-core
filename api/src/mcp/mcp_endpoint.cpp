@@ -5,7 +5,6 @@
 #include <utility>
 
 #include "naim/api/http/route_actions.h"
-#include "naim/api/mcp/mcp_callers.h"
 #include "naim/api/mcp/mcp_key_tool_runner.h"
 #include "naim/api/mcp/mcp_protocol.h"
 #include "naim/api/mcp/mcp_tool_calls.h"
@@ -23,8 +22,9 @@ constexpr std::size_t kMaxActiveOfKey = 16;
 
 }  // namespace
 
-McpEndpoint::McpEndpoint(std::string database)
+McpEndpoint::McpEndpoint(std::string database, const ControlNodeSettings& settings)
     : database_(std::move(database)),
+      callers_(settings.mcp, settings.sign_in.origin),
       all_requests_(kMaxActive),
       key_requests_(kMaxActiveOfKey) {}
 
@@ -44,21 +44,20 @@ std::optional<HttpResponse> McpEndpoint::TryHandle(const RoutedRequest& request,
   return Answer(request.http(), dispatch);
 }
 
-std::optional<HttpResponse> McpEndpoint::CheckCaller(const HttpRequest& request) {
+std::optional<HttpResponse> McpEndpoint::CheckCaller(const HttpRequest& request) const {
   // A key in an address goes into logs.
   if (!request.query_params.empty()) {
     return Refuse(404, "not_found");
   }
-  const auto callers = McpCallers::FromEnvironment();
   const auto host = McpCallers::HostName(HttpRequestReader::Header(request, "host").value_or(""));
   if (!host) {
     return Refuse(400, "invalid_host");
   }
-  if (!callers.AllowsHost(*host)) {
+  if (!callers_.AllowsHost(*host)) {
     return Refuse(403, "host_forbidden");
   }
   const auto origin = HttpRequestReader::Header(request, "origin");
-  if (origin && !callers.AllowsOrigin(*origin)) {
+  if (origin && !callers_.AllowsOrigin(*origin)) {
     return Refuse(403, "origin_forbidden");
   }
   static const std::regex kKey("Bearer naim_(key|mcp|sa)_.*");

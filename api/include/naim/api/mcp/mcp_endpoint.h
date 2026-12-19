@@ -5,8 +5,10 @@
 #include <string>
 
 #include "naim/api/http/routed_request.h"
+#include "naim/api/mcp/mcp_callers.h"
 #include "naim/api/mcp/mcp_dispatch.h"
 #include "naim/api/mcp/mcp_request_limit.h"
+#include "naim/api/settings/control_node_settings.h"
 #include "naim/http/controller_http_transport.h"
 
 namespace naim::controller {
@@ -15,7 +17,7 @@ namespace naim::controller {
 // has its access key and gets one JSON answer, without a session or a stream.
 class McpEndpoint final {
  public:
-  explicit McpEndpoint(std::string database);
+  McpEndpoint(std::string database, const ControlNodeSettings& settings);
 
   // nullopt: the request is for another route.
   std::optional<HttpResponse> TryHandle(const RoutedRequest& request,
@@ -23,7 +25,7 @@ class McpEndpoint final {
 
  private:
   // The refusal of a request with a wrong address, origin or form of the key.
-  static std::optional<HttpResponse> CheckCaller(const HttpRequest& request);
+  std::optional<HttpResponse> CheckCaller(const HttpRequest& request) const;
   // The refusal of a request with a wrong method, type or size.
   static std::optional<HttpResponse> CheckMessage(const HttpRequest& request);
   static bool AcceptsJson(const HttpRequest& request);
@@ -35,6 +37,7 @@ class McpEndpoint final {
                             std::map<std::string, std::string> headers = {});
 
   std::string database_;
+  McpCallers callers_;
   mutable McpRequestLimit all_requests_;
   mutable McpRequestLimit key_requests_;
 };

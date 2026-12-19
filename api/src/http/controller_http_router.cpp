@@ -15,6 +15,7 @@
 #include "naim/api/auth/auth_request_credentials.h"
 #include "naim/api/interaction/managed_operations_http_service.h"
 #include "naim/api/interaction/plane_interaction_http_service.h"
+#include "naim/api/knowledge/knowledge_vault_http_reply.h"
 #include "naim/api/knowledge/knowledge_vault_http_service.h"
 #include "naim/api/office/plane_office_http_service.h"
 #include "naim/api/office/plane_office_stream_request.h"
@@ -124,15 +125,17 @@ ControllerHttpRouter::ControllerHttpRouter(
     std::vector<std::unique_ptr<IControllerHttpRouteHandler>> pre_auth_handlers,
     std::vector<std::unique_ptr<IControllerHttpRouteHandler>>
         post_auth_handlers,
-    Deps deps)
+    const ControlNodeSettings &settings, Deps deps)
     : db_path_(std::move(db_path)),
       default_artifacts_root_(std::move(default_artifacts_root)),
       webgateway_routes_enabled_(webgateway_routes_enabled),
       auth_support_(auth_support),
+      settings_(settings),
+      address_(settings.sign_in),
       plane_interaction_service_(db_path_, auth_support_, interaction_service,
-                                 deps.build_json_response),
+                                 settings.control, deps.build_json_response),
       health_service_(health_service),
-      mcp_endpoint_(db_path_),
+      mcp_endpoint_(db_path_, settings),
       pre_auth_handlers_(std::move(pre_auth_handlers)),
       post_auth_handlers_(std::move(post_auth_handlers)),
       deps_(std::move(deps)) {}
@@ -150,7 +153,7 @@ HttpResponse ControllerHttpRouter::MissingCredentialResponse(
   return deps_.build_json_response(
       401,
       json{{"status", "unauthorized"}, {"message", "authentication required"}},
-      {{"Set-Cookie", naim::controller::HttpRequestReader::ClearSessionCookieHeader(request, auth_support_.ResolvePublicBasePath())}});
+      {{"Set-Cookie", address_.ClearSessionCookieHeader(request)}});
 }
 
 std::optional<HttpResponse>
@@ -172,7 +175,7 @@ ControllerHttpRouter::AuthorizeOperatorStream(const HttpRequest &request) const 
   return deps_.build_json_response(
       401,
       json{{"status", "unauthorized"}, {"message", "authentication required"}},
-      {{"Set-Cookie", naim::controller::HttpRequestReader::ClearSessionCookieHeader(request, auth_support_.ResolvePublicBasePath())}});
+      {{"Set-Cookie", address_.ClearSessionCookieHeader(request)}});
 }
 
 bool ControllerHttpRouter::AuthenticateOfficeReader(
@@ -227,18 +230,19 @@ void ControllerHttpRouter::StreamPlaneOffice(
     refuse(500, "internal_error", "stream authentication failed");
     return;
   }
-  PlaneOfficeStreamServer::Serve(client_fd, db_path_, *plane_name, *after);
+  PlaneOfficeStreamServer::Serve(client_fd, db_path_, settings_.control.node_names,
+                                 *plane_name, *after);
 }
 
 HttpResponse
 ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
   auth_support_.CleanupExpiredPendingAuthFlows();
   const RoutedRequest routed(request);
-  if (const auto response = ManagedOperationsHttpService{}.TryHandle(
-          db_path_, auth_support_, routed))
+  if (const auto response = ManagedOperationsHttpService(settings_.managed_operations)
+                                .TryHandle(db_path_, auth_support_, routed))
     return *response;
-  if (const auto response = PlaneSkillEgressGrantHttpService{}.TryHandle(
-          db_path_, auth_support_, routed))
+  if (const auto response = PlaneSkillEgressGrantHttpService(settings_.control.node_names)
+                                .TryHandle(db_path_, auth_support_, routed))
     return *response;
   const McpDispatch dispatch = [this](const HttpRequest &operation) {
     return HandleRequest(operation);
@@ -246,7 +250,7 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
   if (const auto response = mcp_endpoint_.TryHandle(routed, dispatch))
     return *response;
   if (const auto response =
-          HandleMcpRequest(db_path_, auth_support_, routed, dispatch))
+          HandleMcpRequest(db_path_, auth_support_, settings_, routed, dispatch))
     return *response;
   static const RouteActions<bool> health_routes{{"health.check", true},
                                                 {"system.status", true}};
@@ -298,7 +302,8 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
       return *response;
     }
   }
-  if (auto response = HandleEmailRequest(db_path_, auth_support_, routed)) return *response;
+  if (auto response = HandleEmailRequest(db_path_, auth_support_, settings_, routed))
+    return *response;
   if (check != RouteAccess::Check::kNone) {
     if (check == RouteAccess::Check::kKnowledgeVault) {
       // The routes that control the service. The others read or change its data.
@@ -444,9 +449,12 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
               internal.content_type = "application/json";
               internal.service_id = desired->knowledge.has_value()
                   ? desired->knowledge->service_id : std::string{};
-              return KnowledgeVaultService{}.ProxyServiceRequest(
-                  db_path_, internal, exporting ? "/v1/client-sync/export" : "/v1/client-sync/push",
-                  10000, access);
+              return KnowledgeVaultHttpReply::Of(
+                  KnowledgeVaultService(settings_.control)
+                      .ProxyServiceRequest(
+                          db_path_, internal,
+                          exporting ? "/v1/client-sync/export" : "/v1/client-sync/push", 10000,
+                          access));
             }
             return deps_.build_json_response(
                 403,
@@ -523,7 +531,8 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
     const bool webgateway_routes_enabled =
         request.listener_host.empty()
             ? webgateway_routes_enabled_
-            : serve_support::ControllerListenerPolicy{}
+            : serve_support::ControllerListenerPolicy(
+                  settings_.control.compose.controller_internal_host)
                   .WebGatewayRoutesEnabledForListener(request.listener_host);
     if (check == RouteAccess::Check::kPlaneBrowsing &&
         !webgateway_routes_enabled) {
@@ -626,7 +635,7 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
             PlaneOfficeService::IsApprovalDecision(request.method,
                                                    office_suffix)) {
           return PlaneOfficeHttpService::Handle(
-              db_path_, plane_name, request, office_suffix,
+              db_path_, settings_.control.node_names, plane_name, request, office_suffix,
               PlaneOfficeService::DeciderOf(authenticated->first,
                                             authenticated->second));
         }

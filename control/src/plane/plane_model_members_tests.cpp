@@ -12,6 +12,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "default_settings.h"
 #include "naim/control/plane/plane_mutation_service.h"
 #include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/plane_generation_conflict.h"
@@ -86,7 +87,8 @@ naim::controller::PlaneMutationService MakeService(std::set<std::string>* staged
     throw std::runtime_error("delete member plane requested");
   };
   deps.enable_runtime_sync_after_apply = false;
-  return naim::controller::PlaneMutationService(std::move(deps));
+  return naim::controller::PlaneMutationService(std::move(deps),
+                                                naim::test::kDefaultSettings.control.node_names);
 }
 
 void TestMembersAreStagedWithTheirPlane() {
@@ -183,7 +185,8 @@ void TestExpectedGenerationReachesTheSave() {
     return 0;
   };
   deps.enable_runtime_sync_after_apply = false;
-  const naim::controller::PlaneMutationService service(std::move(deps));
+  const naim::controller::PlaneMutationService service(
+      std::move(deps), naim::test::kDefaultSettings.control.node_names);
   (void)service.ExecuteUpsertPlaneStateAction(fixture.db_path, Plane(true).dump(), "/tmp/artifacts",
                                               std::nullopt, "api/v2", 7);
   Expect(saves == std::vector<std::pair<std::string, std::optional<int>>>{
@@ -222,7 +225,8 @@ void TestCheckReadsMembersAndSavesNothing() {
       throw std::runtime_error("no place for the planner");
     }
   };
-  const naim::controller::PlaneMutationService service(std::move(deps));
+  const naim::controller::PlaneMutationService service(
+      std::move(deps), naim::test::kDefaultSettings.control.node_names);
   const auto check = [&](const json& plane, const std::optional<std::string>& expected) {
     try {
       service.CheckPlaneState(fixture.db_path, plane.dump(), "/tmp/artifacts", expected, "api/v2");
@@ -252,7 +256,8 @@ void TestWarnings() {
   naim::controller::PlaneMutationService::Deps deps;
   deps.check_desired_state = [](const std::string&, const naim::DesiredState&,
                                 const std::string&) {};
-  const naim::controller::PlaneMutationService service(std::move(deps));
+  const naim::controller::PlaneMutationService service(
+      std::move(deps), naim::test::kDefaultSettings.control.node_names);
   const auto check = [&](const json& plane) {
     return service.ValidatePlaneState(fixture.db_path, plane.dump(), "/tmp/artifacts",
                                       std::nullopt, "api/v2");

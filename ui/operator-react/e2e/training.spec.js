@@ -1,7 +1,8 @@
 import { expect, test } from "@playwright/test";
 import axe from "axe-core";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import { naimContracts } from "../naimContracts.js";
 
 function trainingRunFixture(plans = []) {
   return async (route, jobs) => {
@@ -74,10 +75,7 @@ test("run status checkboxes and name search combine while progress updates in th
     const json = (value) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(value) });
     if (name.endsWith("/stream")) return route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
     if (name.endsWith("/auth/state")) return json({ authenticated: true, setup_required: false, user: { username: "operator", role: "admin" } });
-    if (name.endsWith("/training/blocks")) {
-      const raw=await readFile(new URL("../../../control/src/training/training_workflow_catalog.inc",import.meta.url),"utf8");
-      return json(JSON.parse(raw.slice(raw.indexOf("(")+1,raw.lastIndexOf(")CATALOG"))));
-    }
+    if (name.endsWith("/training/blocks")) return json(naimContracts.training.catalogue);
     if (name.endsWith("/training/plans")) return json({plans:[]});
     if (name.endsWith("/training/resources")) return json({artifacts:[],datasets:[],models:[]});
     if (name.endsWith("/training/jobs")) return json({ jobs });
