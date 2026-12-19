@@ -22,6 +22,9 @@ struct ControllerInstallOptions {
 
   std::string compose_mode = "exec";
   std::string node_name = "local-hostd";
+  // More addresses for the MCP endpoint, with a comma between them.
+  std::string mcp_allowed_hosts;
+  std::string mcp_allowed_origins;
 };
 
 struct HostdInstallOptions {

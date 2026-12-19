@@ -11,6 +11,7 @@
 #include <thread>
 #include <utility>
 
+#include "naim/api/http/json_body_check.h"
 #include "naim/api/http/route_actions.h"
 #include "naim/api/http/route_list.h"
 #include "naim/api/interaction/managed_operations_http_service.h"
@@ -752,6 +753,11 @@ int ControllerHttpServer::Serve(const Config& config) {
       // The chat handler refuses the path when this server does not stream.
       static const RouteList<bool> chat_stream{{"chat.stream", true}};
       const RoutedRequest routed(request);
+      if (const auto refused = JsonBodyCheck::Refuse(routed)) {
+        ControllerNetworkManager::SendHttpResponse(client_fd, *refused);
+        ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
+        return;
+      }
       const auto* stream = streams.Find(routed);
       const auto opens = [stream](Stream kind) { return stream != nullptr && *stream == kind; };
       if (opens(Stream::kTelemetry) || opens(Stream::kEvents) || opens(Stream::kLive)) {

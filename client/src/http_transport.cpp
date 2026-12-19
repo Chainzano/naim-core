@@ -32,7 +32,7 @@ HttpTransport::HttpTransport(ControllerAddress address, ClientOptions options)
 
 ClientResponse HttpTransport::Send(const HttpCall& call,
                                    const ClientCredentials& credentials) const {
-  return Perform(call, credentials, {.limit = options_.max_response_bytes});
+  return Perform(call, credentials, {.limit = options_.max_response_bytes, .stop = options_.stop});
 }
 
 ClientResponse HttpTransport::Stream(const HttpCall& call, const ClientCredentials& credentials,
@@ -41,6 +41,7 @@ ClientResponse HttpTransport::Stream(const HttpCall& call, const ClientCredentia
                  {.limit = options_.max_response_bytes,
                   .handler = &handler,
                   .idle_timeout = options_.stream_idle_timeout,
+                  .stop = options_.stop,
                   .last_event = call.last_event});
 }
 
@@ -94,11 +95,10 @@ ClientResponse HttpTransport::Perform(const HttpCall& call, const ClientCredenti
   // Finds a controller that is gone while the client waits without a limit.
   set(CURLOPT_TCP_KEEPALIVE, 1L);
   set(CURLOPT_CONNECTTIMEOUT_MS, static_cast<long>(options_.connect_timeout.count()));
-  if (stream) {
-    set(CURLOPT_NOPROGRESS, 0L);
-    set(CURLOPT_XFERINFOFUNCTION, &CheckProgress);
-    set(CURLOPT_XFERINFODATA, static_cast<void*>(&transfer));
-  } else {
+  set(CURLOPT_NOPROGRESS, 0L);
+  set(CURLOPT_XFERINFOFUNCTION, &CheckProgress);
+  set(CURLOPT_XFERINFODATA, static_cast<void*>(&transfer));
+  if (!stream) {
     auto timeout = options_.timeout;
     if (call.timeout && (timeout.count() == 0 || *call.timeout < timeout)) {
       timeout = *call.timeout;
@@ -223,6 +223,12 @@ int HttpTransport::CheckProgress(void* data, std::int64_t, std::int64_t, std::in
     return 1;
   }
   try {
+    if (transfer.stop.stop_requested()) {
+      throw ClientTransportError("The program stopped the request. Its result is not known.");
+    }
+    if (transfer.handler == nullptr) {
+      return 0;
+    }
     const auto start = std::chrono::steady_clock::now();
     const auto idle = start - transfer.last_byte;
     transfer.ended = !transfer.handler->KeepWaiting();

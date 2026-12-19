@@ -28,7 +28,9 @@ this skill does not install tools, issue a key or grant access.
 
 The HTTP MCP address is shown in Settings → MCP. Connect using
 `Authorization: Bearer ${NAIM_MCP_API_KEY}` in a client that supports custom
-headers. The API-key connection does not provide OAuth sign-in.
+headers. The API-key connection does not provide OAuth sign-in. A client that
+starts a local program can run `naim-cli mcp serve --stdio` with the key in the
+variable `NAIM_CONTROLLER_BEARER_TOKEN`.
 
 ## Navigate knowledge
 

@@ -258,6 +258,11 @@ if(NAIM_ENABLE_TESTS)
           --controller $<TARGET_FILE:naim-controller>
           --connector $<TARGET_FILE:naim-server-connector>)
       set_tests_properties(task-delegation-http PROPERTIES TIMEOUT 120)
+      add_test(NAME mcp-stdio
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/mcp/stdio_tests.py"
+          --controller $<TARGET_FILE:naim-controller>
+          --cli $<TARGET_FILE:naim-cli>)
+      set_tests_properties(mcp-stdio PROPERTIES TIMEOUT 120)
       foreach(group IN ITEMS
           auth interaction keys knowledge library mesh nodes office planes system
           training)

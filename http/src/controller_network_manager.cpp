@@ -122,8 +122,12 @@ std::string ControllerNetworkManager::ReasonPhrase(const int status_code) {
       return "Unauthorized";
     case 403:
       return "Forbidden";
+    case 406:
+      return "Not Acceptable";
     case 408:
       return "Request Timeout";
+    case 415:
+      return "Unsupported Media Type";
     case 413:
       return "Content Too Large";
     case 404:
@@ -134,6 +138,8 @@ std::string ControllerNetworkManager::ReasonPhrase(const int status_code) {
       return "Conflict";
     case 422:
       return "Unprocessable Content";
+    case 429:
+      return "Too Many Requests";
     case 431:
       return "Request Header Fields Too Large";
     case 500:

@@ -128,9 +128,7 @@
 {"method":"POST","path":"/api/v1/knowledge-vault/stop","operations":["knowledge.stop"]},
 {"method":"*","path":"/api/v1/knowledge-vault/{path*}","operations":["knowledge.forward"]},
 {"method":"GET","path":"/api/v1/live/stream","operations":["system.live.stream"],"query":["plane","since_sequence"]},
-{"method":"POST","path":"/api/v1/mcp/authorize","exempt":"mcp-transport.authorize"},
 {"method":"GET","path":"/api/v1/mcp/catalog","operations":["keys.mcp.catalog"]},
-{"method":"POST","path":"/api/v1/mcp/invoke","exempt":"mcp-transport.invoke"},
 {"method":"GET","path":"/api/v1/mcp/keys","operations":["keys.mcp.list"],"query":["all"]},
 {"method":"POST","path":"/api/v1/mcp/keys","operations":["keys.mcp.create"]},
 {"method":"GET","path":"/api/v1/mcp/keys/{id}","operations":["keys.mcp.read"]},
@@ -332,5 +330,6 @@
 {"method":"GET","path":"/api/v1/user-storage/auth-log","operations":["access.connections.log"],"query":["plane_name","user_id","limit"]},
 {"method":"DELETE","path":"/api/v1/user-storage/{id}","operations":["access.connections.revoke"]},
 {"method":"PATCH","path":"/api/v1/user-storage/{id}","operations":["access.connections.update"]},
-{"method":"GET","path":"/health","exempt":"health.check"}
+{"method":"GET","path":"/health","exempt":"health.check"},
+{"method":"POST","path":"/mcp","exempt":"mcp-transport.endpoint"}
 ]

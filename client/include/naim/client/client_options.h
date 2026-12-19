@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <stop_token>
 #include <string>
 
 namespace naim::client {
@@ -17,6 +18,8 @@ struct ClientOptions {
   std::chrono::milliseconds stream_idle_timeout{0};
   // For the body of an answer, or for one event of a stream.
   std::size_t max_response_bytes = 64 * 1024 * 1024;
+  // A stop ends the active requests and refuses the next ones.
+  std::stop_token stop = {};
   // PEM file with the certificate authorities. Empty: those of the system.
   std::string ca_file = {};
 };
