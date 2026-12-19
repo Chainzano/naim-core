@@ -32,13 +32,19 @@ macro(updateGitVars)
         COMMAND git rev-list --count HEAD
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
         OUTPUT_VARIABLE GIT_COMMIT_COUNT
+        ERROR_QUIET
         )
     string(STRIP "${GIT_COMMIT_COUNT}" GIT_COMMIT_COUNT)
+    if(NOT GIT_COMMIT_COUNT)
+        # The sources are an archive without a repository.
+        set(GIT_COMMIT_COUNT 0)
+    endif()
 
     execute_process(
         COMMAND git rev-parse --short HEAD
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
         OUTPUT_VARIABLE GIT_COMMIT_HASH
+        ERROR_QUIET
         )
     string(STRIP "${GIT_COMMIT_HASH}" GIT_COMMIT_HASH)
 

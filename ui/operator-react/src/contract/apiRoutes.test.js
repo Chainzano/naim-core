@@ -1,7 +1,9 @@
-import { parseSync } from "vite";
 import { describe, expect, it } from "vitest";
 import { ANY, ApiRequests } from "./apiRequests.js";
 import { ApiRoutes } from "./apiRoutes.js";
+import {
+  ACTIONS, IMPOSSIBLE, actionsOf, known, listed, modules, parse, requests, sources,
+} from "./uiRequests.js";
 import { naimContracts } from "../../naimContracts.js";
 
 // The vault service of the controller sends only these parts to the vault. The
@@ -11,59 +13,10 @@ const table = new ApiRoutes(naimContracts.routes, {
   "/api/v1/knowledge-vault/{path*}": vaultParts,
   "/api/v1/planes/{id}/knowledge-vault/{path*}": [...planeVaultParts, "status"],
 });
-const sources = import.meta.glob(["/src/**/*.{js,jsx}", "!/src/**/*.test.*", "!/src/contract/**"], {
-  eager: true, query: "?raw", import: "default",
-});
-// The modules that build API paths. A hook module needs React and a browser.
-const loaders = import.meta.glob(["/src/**/*.js", "!/src/**/*.test.js", "!/src/**/use[A-Z]*.js"]);
-const modules = Object.fromEntries(await Promise.all(Object.entries(loaders)
-  .filter(([file]) => sources[file]?.includes("/api/v1"))
-  .map(async ([file, load]) => [file, await load()])));
-
-function parse(file, text) {
-  const { program, errors } = parseSync(file, text, { lang: "jsx", preserveParens: false });
-  if (errors.length > 0) {
-    throw new Error(`${file}: ${errors[0].message}`);
-  }
-  return program;
-}
 
 function requestsOf(text) {
   return new ApiRequests({ "/src/a.jsx": text }, modules, parse).list();
 }
-
-const requests = new ApiRequests(sources, modules, parse);
-// The Hugging Face Hub is not the controller.
-const listed = requests.list().filter(({ path }) => !path.startsWith("https://"));
-
-// Actions that come from another file or from the state of a page: the path with
-// an unknown action, the function that gets the action as an argument, and the
-// actions that the function sends to another path.
-const trainingControl = {
-  name: "control", index: 1, file: "/src/TrainingWorkspace.jsx", other: ["delete"],
-};
-const ACTIONS = {
-  [`/api/v1/planes/${ANY}/${ANY}`]: {
-    name: "executePlaneAction", index: 0, other: ["delete"],
-  },
-  [`/api/v1/mcp/keys/${ANY}/${ANY}`]: {
-    name: "askConfirmation", index: 0, file: "/src/McpSettings.jsx", other: ["save"],
-  },
-  [`/api/v1/training/runs/${ANY}/${ANY}`]: trainingControl,
-  [`/api/v1/training/jobs/${ANY}/${ANY}`]: trainingControl,
-};
-const actionsOf = (source, { other, ...use }) =>
-  source.valuesGivenTo(use).filter((action) => !other.includes(action));
-// A method and a path that the source can join, but the UI never does.
-const IMPOSSIBLE = {
-  [`DELETE /api/v1/training/runs/${ANY}`]: "only a job has the delete button",
-  "PATCH /api/v1/planes": "only the form of a stored plane makes a patch",
-};
-const known = listed.flatMap(({ path, ...request }) => Object.hasOwn(ACTIONS, path)
-  ? actionsOf(requests, ACTIONS[path])
-    .map((action) => ({ ...request, path: path.slice(0, -ANY.length) + action }))
-  : [{ ...request, path }])
-  .filter(({ methods, path }) => !Object.hasOwn(IMPOSSIBLE, `${methods} ${path}`));
 
 describe("the routes that the UI calls", () => {
   it("reads the path of each request", () => {

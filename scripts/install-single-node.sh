@@ -8,7 +8,9 @@ Usage:
 
 Builds naim-node on the current Linux host, installs controller+local-hostd as systemd services,
 and starts them. With --with-web-ui it also starts the Web UI from
-runtime/web-ui/docker-compose.yml.
+runtime/web-ui/docker-compose.yml. It builds the image naim/web-ui:dev from this repository. To use a
+published image, set NAIM_WEB_UI_IMAGE, for example to registry.example.org/naim/web-ui:latest-root. Its base
+path must be "/".
 
 By default the installer builds CUDA runtime artifacts for the local GPU architecture only.
 Set NAIM_CUDA_NATIVE=OFF and NAIM_CUDA_ARCHITECTURES=<list> before running the installer if you
@@ -369,7 +371,7 @@ run_as_invoking_user "${script_dir}/build-host.sh" "${build_type}"
 if [[ "${skip_image_build}" != "yes" ]]; then
   echo "[install-single-node] building runtime images"
   image_build_args=()
-  if [[ "${with_web_ui}" != "yes" ]]; then
+  if [[ "${with_web_ui}" != "yes" || -n "${NAIM_WEB_UI_IMAGE:-}" ]]; then
     image_build_args+=(--skip-web-ui)
   fi
   export NAIM_RUNTIME_BUILD_TYPE="${build_type}"

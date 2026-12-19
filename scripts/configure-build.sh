@@ -402,6 +402,9 @@ if [[ -n "${NAIM_CMAKE_ARGS:-}" ]]; then
   extra_cmake_args=(${NAIM_CMAKE_ARGS})
   cmake_args+=("${extra_cmake_args[@]}")
 fi
+if [[ -n "${NAIM_CLI_VERSION:-}" ]]; then
+  cmake_args+=("-DNAIM_CLI_VERSION=${NAIM_CLI_VERSION}")
+fi
 
 (
   cd "${REPO_DIR}"

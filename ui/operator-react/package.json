@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build && node scripts/check-bundle-budget.mjs",
+    "build": "vite build && node scripts/check-bundle-budget.mjs && node scripts/write-routes.mjs",
     "preview": "vite preview --host 0.0.0.0 --port 4173",
     "test": "vitest run src",
     "test:e2e": "playwright test"
