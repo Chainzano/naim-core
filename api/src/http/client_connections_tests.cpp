@@ -3,6 +3,7 @@
 #include <unistd.h>
 
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <iostream>
 #include <sstream>
@@ -10,6 +11,7 @@
 #include <string>
 
 #include "naim/api/http/client_connections.h"
+#include "naim/core/platform_compat.h"
 
 namespace {
 
@@ -55,9 +57,25 @@ void TestFailedWork(const Error& error) {
   close(sockets[1]);
 }
 
+// Only an error of the listening socket itself ends the server.
+void TestAcceptErrors() {
+  for (const int error : {EMFILE, ENFILE, ENOBUFS, ENOMEM, ECONNABORTED, EPROTO, EPERM, ENETDOWN,
+                          EHOSTUNREACH, ETIMEDOUT}) {
+    errno = error;
+    Expect(!naim::platform::LastAcceptErrorWasPermanent(),
+           "the server ends for the error " + std::to_string(error));
+  }
+  for (const int error : {EBADF, EINVAL, ENOTSOCK, EFAULT}) {
+    errno = error;
+    Expect(naim::platform::LastAcceptErrorWasPermanent(),
+           "the server goes on after the error " + std::to_string(error));
+  }
+}
+
 }  // namespace
 
 int client_connections_tests() {
+  TestAcceptErrors();
   TestFailedWork(std::runtime_error("value of the request"));
   TestFailedWork(std::string("value of the request"));
   std::cout << "client connections tests passed\n";

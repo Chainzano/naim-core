@@ -17,7 +17,10 @@ void Expect(bool condition, const std::string& message) {
 }
 
 ControlNodeSettings Load(const Environment& environment) {
-  return ControlNodeSettingsLoader(environment).Load();
+  const ControlNodeSettingsLoader loader(environment);
+  auto settings = loader.Load();
+  settings.control.telemetry = loader.Telemetry();
+  return settings;
 }
 
 void TestDefaults() {
@@ -91,9 +94,20 @@ void TestValues() {
              control.hugging_face.home == "/hf" &&
              settings.managed_operations.url == "http://127.0.0.1:1",
          "a value is lost");
+  for (const auto* too_large : {"2147483648", "99999999999999999999"}) {
+    const auto retention =
+        Load(Environment({{"NAIM_PROXY_ASSIGNMENT_RETENTION_CAPACITY", too_large},
+                          {"NAIM_EVENT_LOG_RETENTION_CAPACITY", "2147483648"}}))
+            .control.retention;
+    Expect(retention.proxy_assignments == 10000 && retention.events == 2147483648,
+           "wrong limit of the retention");
+  }
+  // A program without telemetry does not see the wrong number.
+  const Environment wrong({{"NAIM_TELEMETRY_WARM_BUCKET_MS", "wrong"}});
+  (void)ControlNodeSettingsLoader(wrong).Load();
   bool refused = false;
   try {
-    (void)Load(Environment({{"NAIM_TELEMETRY_WARM_BUCKET_MS", "wrong"}}));
+    (void)ControlNodeSettingsLoader(wrong).Telemetry();
   } catch (const std::invalid_argument& error) {
     refused = std::string(error.what()).contains("NAIM_TELEMETRY_WARM_BUCKET_MS");
   }

@@ -56,6 +56,10 @@ class AccessKeys final {
   ServiceResult Rotate(const std::string& id, const AuditActor& actor);
   ServiceResult RevokeById(const std::string& id, const AuditActor& actor);
 
+  // change: create, replace or rotate. The event has the scopes, but no secret.
+  void AuditIssue(const std::string& change, const naim::ServiceAccountRecord& account,
+                  const AuditActor& actor);
+
  private:
   static bool IsScope(const nlohmann::json& scope);
   static nlohmann::json Payload(const naim::ServiceAccountRecord& account);
@@ -63,9 +67,6 @@ class AccessKeys final {
   static nlohmann::json SecretPayload(const naim::ServiceAccountRecord& account,
                                       const std::string& secret);
   naim::ServiceAccountRecord Load(const std::string& name) const;
-  // change: create, replace or rotate. The event has the scopes, but no secret.
-  void AuditIssue(const std::string& change, const naim::ServiceAccountRecord& account,
-                  const AuditActor& actor);
   void Audit(const std::string& event, const naim::ServiceAccountRecord& account,
              const AuditActor& actor, nlohmann::json detail);
 

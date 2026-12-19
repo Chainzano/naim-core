@@ -15,6 +15,7 @@
 #include "naim/security/crypto_utils.h"
 #include "naim/state/interaction_owner_removal.h"
 #include "naim/state/sqlite_store.h"
+#include "test_folder.h"
 
 namespace {
 
@@ -162,6 +163,42 @@ void TestArchivesInactiveSessions() {
   } catch (...) {
     cleanup();
     throw;
+  }
+}
+
+void TestEachDatabaseHasItsSweep() {
+  const TestFolder folder{"archive-sweep"};
+  const naim::controller::InteractionConversationArchiveService service;
+  const auto add = [](naim::ControllerStore& store, const std::string& id) {
+    naim::InteractionSessionRecord session;
+    session.session_id = id;
+    session.plane_name = "plane-a";
+    session.owner_kind = "user";
+    session.owner_user_id = store.LoadUserByUsername("archive-user")->id;
+    session.state = "active";
+    session.last_used_at = session.created_at = session.updated_at = "2020-01-01 00:00:00";
+    store.UpsertInteractionSession(session);
+  };
+  const auto state = [](naim::ControllerStore& store, const std::string& id) {
+    return store
+        .LoadInteractionSessionForOwner("plane-a", id, "user",
+                                        store.LoadUserByUsername("archive-user")->id)
+        ->state;
+  };
+  for (const auto* name : {"first", "second"}) {
+    std::filesystem::create_directories(folder.path / name);
+    const auto db_path = (folder.path / name / "controller.sqlite").string();
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    InsertPlane(db_path, "plane-a");
+    store.CreateBootstrapAdmin("archive-user");
+    add(store, "one");
+    service.MaybeArchiveInactiveSessions(db_path);
+    Expect(state(store, "one") == "archived",
+           std::string("the sweep of another database stops the sweep of ") + name);
+    add(store, "two");
+    service.MaybeArchiveInactiveSessions(db_path);
+    Expect(state(store, "two") == "active", "a second sweep starts at once");
   }
 }
 
@@ -622,6 +659,7 @@ void TestRemovesOnlySafeArchiveFiles() {
 
 int interaction_conversation_archive_service_tests() {
   TestArchivesInactiveSessions();
+  TestEachDatabaseHasItsSweep();
   TestRestoresArchivedSession();
   TestConversationSearchRespectsOwner();
   TestExternalSubjectBindingIsScoped();

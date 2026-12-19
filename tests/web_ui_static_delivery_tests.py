@@ -11,6 +11,22 @@ import urllib.request
 import uuid
 
 
+# Takes the place of the controller: it answers with the headers that tell it who
+# the client is, and ends the connection of each other request.
+UPSTREAM = """{
+  admin off
+  auto_https off
+}
+:9000 {
+  @echo path /api/echo /api/v1/events/stream /mcp
+  route {
+    respond @echo "{header.X-Forwarded-For}|{header.X-Forwarded-Proto}|{header.X-Forwarded-Host}"
+    abort
+  }
+}
+"""
+
+
 def docker(*arguments):
     return subprocess.check_output(["docker", *arguments], text=True).strip()
 
@@ -19,7 +35,10 @@ def docker(*arguments):
 def server(image, name):
     config = Path(__file__).resolve().parents[1] / "runtime/web-ui/Caddyfile"
     with tempfile.TemporaryDirectory(prefix="naim-ui-static-") as directory:
-        root = Path(directory)
+        upstream = Path(directory) / "upstream.Caddyfile"
+        upstream.write_text(UPSTREAM)
+        root = Path(directory) / "srv"
+        root.mkdir()
         (root / "assets").mkdir()
         (root / "index.html").write_text("<!doctype html><title>Release entry</title>")
         (root / "assets/current.js").write_text("console.log('current release');")
@@ -28,12 +47,16 @@ def server(image, name):
             docker("run", "--detach", "--name", name,
                    "--publish", "127.0.0.1::8080", "--volume", f"{root}:/srv:ro",
                    "--volume", f"{config}:/etc/caddy/Caddyfile:ro",
-                   "--env", "NAIM_CONTROLLER_UPSTREAM=127.0.0.1:9", image)
+                   "--volume", f"{upstream}:/etc/caddy/upstream.Caddyfile:ro",
+                   "--env", "NAIM_CONTROLLER_UPSTREAM=127.0.0.1:9000", image)
             started = True
+            docker("exec", "--detach", name, "caddy", "run", "--adapter", "caddyfile",
+                   "--config", "/etc/caddy/upstream.Caddyfile")
             endpoint = "http://" + docker("port", name, "8080/tcp")
             for _ in range(40):
                 try:
-                    with urllib.request.urlopen(endpoint + "/health", timeout=1):
+                    with urllib.request.urlopen(endpoint + "/health", timeout=1), \
+                            urllib.request.urlopen(endpoint + "/api/echo", timeout=1):
                         break
                 except (OSError, urllib.error.URLError):
                     time.sleep(.1)
@@ -86,6 +109,24 @@ class StaticDelivery(unittest.TestCase):
         status, _, body = self.request("/api/unavailable")
         self.assertEqual(status, 502)
         self.assertNotIn("Release entry", body)
+
+    def test_controller_gets_the_client_address_of_the_last_proxy(self):
+        # This test is the proxy before the Web UI: it adds the last entry. A client
+        # can send the entries before it. A private address is one more proxy.
+        for path in ["/api/echo", "/api/v1/events/stream", "/mcp"]:
+            for entries in ["198.51.100.7", "203.0.113.9, 198.51.100.7",
+                            "203.0.113.9, 198.51.100.7, 10.0.0.3"]:
+                with self.subTest(path=path, entries=entries):
+                    status, _, body = self.request(path, {
+                        "Host": "naim.example", "X-Forwarded-For": entries,
+                        "X-Forwarded-Proto": "https"})
+                    self.assertEqual((status, body), (200, "198.51.100.7|https|naim.example"))
+
+    def test_controller_gets_one_address_without_a_proxy(self):
+        _, _, body = self.request("/api/echo")
+        address = body.split("|")[0]
+        self.assertTrue(address)
+        self.assertNotIn(",", address)
 
 
 if __name__ == "__main__":

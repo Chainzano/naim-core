@@ -14,6 +14,7 @@
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/control/infra/nullable_json.h"
 #include "naim/security/crypto_utils.h"
+#include "naim/state/store_transaction.h"
 
 namespace naim::controller {
 
@@ -141,11 +142,14 @@ ServiceResult InstallationGrants::Exchange(const naim::InstallationGrantRecord& 
     }
     return ServiceResult{ServiceOutcome::Ok, json::parse(grant.response_envelope_json)};
   }
+  const auto transaction = store_.BeginTransaction();
+  AccessKeys keys(store_);
   std::vector<naim::ServiceAccountRecord> accounts;
   auto credentials = json::array();
   for (const auto& entry : json::parse(grant.account_manifest_json)) {
     auto [account, secret] = AccessKeys::NewFor(entry.at("name").get<std::string>());
-    if (const auto existing = store_.LoadServiceAccountByName(account.name)) {
+    const auto existing = store_.LoadServiceAccountByName(account.name);
+    if (existing) {
       account.id = existing->id;
     }
     account.owner_user_id = grant.created_by_user_id;
@@ -158,6 +162,7 @@ ServiceResult InstallationGrants::Exchange(const naim::InstallationGrantRecord& 
                            {"scopes", entry.at("scopes")},
                            {"expires_at", account.expires_at},
                            {"token", secret}});
+    keys.AuditIssue(existing ? "replace" : "create", account, installer);
     accounts.push_back(std::move(account));
   }
   const auto receipt = NewSecret("naim_igr_");
@@ -191,6 +196,7 @@ ServiceResult InstallationGrants::Exchange(const naim::InstallationGrantRecord& 
   }
   Audit("installation_grant.exchange", "success", grant.id, installer,
         {{"exchange_id", exchange_id}});
+  transaction->Commit();
   return ServiceResult{ServiceOutcome::Ok, response};
 }
 
@@ -322,7 +328,7 @@ void InstallationGrants::Audit(const std::string& event, const std::string& outc
                                const std::string& grant_id, const AuditActor& actor,
                                const json& detail) {
   store_.InsertAuthAuditEvent(
-      {0, event, outcome, actor.user_id, grant_id, actor.origin, detail.dump(), ""});
+      {0, event, outcome, actor.user_id, grant_id, actor.origin, actor.Detail(detail), ""});
 }
 
 }  // namespace naim::controller

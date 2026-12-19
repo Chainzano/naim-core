@@ -1,6 +1,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <nlohmann/json.hpp>
 #include <sstream>
 #include <stdexcept>
@@ -185,6 +186,10 @@ void TestInstallationGrants() {
     ExpectStatus(grants.Create(wrong, fixture.actor), ServiceOutcome::InvalidRequest,
                  "invalid_installation_grant");
   }
+  auto old_key = AccessKeys::NewFor("runtime").account;
+  old_key.scopes_json = "[]";
+  old_key.expires_at = "2999-01-01 00:00:00";
+  fixture.store.InsertServiceAccount(old_key);
   const auto created = grants.Create(body, fixture.actor);
   Expect(created.outcome == ServiceOutcome::Created && created.payload.at("status") == "pending",
          "the grant is not made");
@@ -204,6 +209,28 @@ void TestInstallationGrants() {
   Expect(done.outcome == ServiceOutcome::Ok && !done.payload.dump().contains("naim_key_"),
          "a secret is outside the encrypted part");
   Expect(exchange(kPlan, "one").payload == done.payload, "the same exchange has a new answer");
+  std::map<std::string, json> issued;
+  for (const auto& event : fixture.store.LoadAuthAuditEvents()) {
+    Expect(!event.detail_json.contains("naim_key_"), "the audit log has a secret");
+    if (event.event_type == "access_key.issue") {
+      const auto detail = json::parse(event.detail_json);
+      Expect(issued.emplace(detail.at("name"), detail).second &&
+                 event.remote_addr == kInstaller.origin,
+             "a key has two events or a wrong address");
+    }
+  }
+  const auto issue = [&fixture](const std::string& name, const std::string& change,
+                                const json& scopes) {
+    return json{{"id", fixture.store.LoadServiceAccountByName(name)->id},
+                {"name", name},
+                {"change", change},
+                {"scopes", scopes}};
+  };
+  Expect(issued == std::map<std::string, json>{
+                       {"bootstrap", issue("bootstrap", "create",
+                                           json::array({"installation:reconcile"}))},
+                       {"runtime", issue("runtime", "replace", json::array({"plane:access"}))}},
+         "wrong events of the keys of the installation");
   ExpectStatus(exchange(kPlan, "two"), ServiceOutcome::Conflict, "grant_already_exchanged");
 
   const auto credentials = fixture.Decrypt(done.payload);

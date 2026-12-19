@@ -20,6 +20,7 @@
 
 #include <nlohmann/json.hpp>
 #include <sstream>
+#include <utility>
 
 namespace naim::controller {
 
@@ -408,12 +409,23 @@ int ControllerApp::Run() {
     }
 
     const std::string db_path = ResolveDbPath(db_arg);
+    const auto environment = naim::Environment::OfProcess();
+    const ControlNodeSettingsLoader loader(environment);
+    auto settings = loader.Load();
+    if (command == "serve" || command == "show-telemetry-health") {
+      settings.control.telemetry = loader.Telemetry();
+    }
+    if (std::filesystem::exists(db_path)) {
+      naim::ControllerStore store(db_path);
+      store.Initialize();
+      store.SaveMissingRetention(settings.control.retention);
+    }
     const ControllerRequestSupport request_support;
     ControllerCompositionRoot composition_root(
         db_path, request_support.ResolveArtifactsRoot(
                      cli_.artifacts_root(),
                      (std::filesystem::path("var") / "artifacts").string()),
-        ControlNodeSettingsLoader(naim::Environment::OfProcess()).Load());
+        std::move(settings));
     ControllerCli controller_cli = composition_root.BuildCli(cli_);
 
     if (const auto result = controller_cli.TryRun(); result.has_value()) {

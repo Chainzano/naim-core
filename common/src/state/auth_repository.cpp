@@ -831,44 +831,23 @@ bool AuthRepository::CompleteInstallationGrantExchange(
     const std::string &response_envelope_json,
     const std::string &receipt_hash, const std::string &exchanged_at,
     const std::vector<ServiceAccountRecord> &accounts) {
-  Exec(db_, "BEGIN IMMEDIATE;");
-  try {
-    Statement grant(
-        db_,
-        "SELECT exchange_id FROM installation_grants WHERE id=?1 AND "
-        "revoked_at='' AND acknowledged_at='' AND "
-        "datetime(expires_at)>=CURRENT_TIMESTAMP;");
-    grant.BindText(1, id);
-    if (!grant.StepRow() || !ToColumnText(grant.raw(), 0).empty()) {
-      Exec(db_, "ROLLBACK;");
-      return false;
-    }
-    for (const auto &account : accounts)
-      UpsertServiceAccount(account);
-    Statement update(
-        db_,
-        "UPDATE installation_grants SET exchange_id=?2,"
-        "response_envelope_json=?3,receipt_hash=?4,exchanged_at=?5 "
-        "WHERE id=?1 AND exchange_id='';");
-    update.BindText(1, id);
-    update.BindText(2, exchange_id);
-    update.BindText(3, response_envelope_json);
-    update.BindText(4, receipt_hash);
-    update.BindText(5, exchanged_at);
-    update.StepDone();
-    if (sqlite3_changes(db_) == 0) {
-      Exec(db_, "ROLLBACK;");
-      return false;
-    }
-    Exec(db_, "COMMIT;");
-    return true;
-  } catch (...) {
-    try {
-      Exec(db_, "ROLLBACK;");
-    } catch (...) {
-    }
-    throw;
-  }
+  Statement update(
+      db_,
+      "UPDATE installation_grants SET exchange_id=?2,"
+      "response_envelope_json=?3,receipt_hash=?4,exchanged_at=?5 "
+      "WHERE id=?1 AND exchange_id='' AND revoked_at='' AND "
+      "acknowledged_at='' AND datetime(expires_at)>=CURRENT_TIMESTAMP;");
+  update.BindText(1, id);
+  update.BindText(2, exchange_id);
+  update.BindText(3, response_envelope_json);
+  update.BindText(4, receipt_hash);
+  update.BindText(5, exchanged_at);
+  update.StepDone();
+  if (sqlite3_changes(db_) == 0)
+    return false;
+  for (const auto &account : accounts)
+    UpsertServiceAccount(account);
+  return true;
 }
 
 bool AuthRepository::AcknowledgeInstallationGrant(

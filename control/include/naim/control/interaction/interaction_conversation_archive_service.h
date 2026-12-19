@@ -1,6 +1,5 @@
 #pragma once
 
-#include <atomic>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -44,7 +43,8 @@ class InteractionConversationArchiveService final {
       const std::vector<naim::InteractionSessionArchivePaths>& sessions) const;
 
  private:
-  static std::atomic<long long> last_archive_sweep_epoch_ms_;
+  // True at most one time in a minute for each database.
+  static bool SweepIsDue(const std::string& db_path);
 
   nlohmann::json ReadArchivePayload(
       const std::string& path, const std::string& checksum) const;

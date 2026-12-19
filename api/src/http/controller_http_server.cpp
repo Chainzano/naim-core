@@ -566,9 +566,9 @@ int ControllerHttpServer::Serve(const Config& config, std::stop_token stop) {
           naim::platform::LastSocketErrorWasInterrupted()) {
         continue;
       }
-      const bool temporary = naim::platform::LastAcceptErrorWasTemporary();
+      const bool permanent = naim::platform::LastAcceptErrorWasPermanent();
       const std::string error = ControllerNetworkManager::SocketErrorMessage();
-      if (!temporary) {
+      if (permanent) {
         throw std::runtime_error("accept failed: " + error);
       }
       // One line for a series of failures.

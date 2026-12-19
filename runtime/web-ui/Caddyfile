@@ -1,6 +1,12 @@
 {
   auto_https off
   admin off
+  # A proxy in front of this server adds the address of its client at the end of
+  # X-Forwarded-For. So {client_ip} is the last address there that is not private.
+  servers {
+    trusted_proxies static private_ranges
+    trusted_proxies_strict
+  }
 }
 
 :8080 {
@@ -14,12 +20,14 @@
     reverse_proxy @events {$NAIM_CONTROLLER_UPSTREAM} {
       header_up X-Forwarded-Proto {http.request.header.X-Forwarded-Proto}
       header_up X-Forwarded-Host {host}
+      header_up X-Forwarded-For {client_ip}
     }
 
     @api path /api/* /mcp
     reverse_proxy @api {$NAIM_CONTROLLER_UPSTREAM} {
       header_up X-Forwarded-Proto {http.request.header.X-Forwarded-Proto}
       header_up X-Forwarded-Host {host}
+      header_up X-Forwarded-For {client_ip}
     }
 
     @assets path /assets/*

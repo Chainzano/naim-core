@@ -48,7 +48,8 @@ std::string PublicAddress::RemoteAddress(const HttpRequest& request) const {
   if (IsTrustedProxyAddress(request.remote_address)) {
     if (const auto forwarded = HttpRequestReader::Header(request, "x-forwarded-for");
         forwarded.has_value()) {
-      return HttpRequestReader::Trim(forwarded->substr(0, forwarded->find(',')));
+      // A proxy adds its entry at the end. A client can send the entries before it.
+      return HttpRequestReader::Trim(forwarded->substr(forwarded->rfind(',') + 1));
     }
     if (const auto real_ip = HttpRequestReader::Header(request, "x-real-ip");
         real_ip.has_value()) {

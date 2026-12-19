@@ -50,7 +50,7 @@ void PlaneServiceTokens::Audit(const std::string& event, const std::string& plan
                                const std::string& service, const AuditActor& actor) {
   store_.InsertAuthAuditEvent(
       {0, event, "success", actor.user_id, "", actor.origin,
-       nlohmann::json{{"plane", plane}, {"service", service}}.dump(), ""});
+       actor.Detail({{"plane", plane}, {"service", service}}), ""});
 }
 
 }  // namespace naim::controller

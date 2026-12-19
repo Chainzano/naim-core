@@ -5,6 +5,7 @@
 #include <string>
 
 #include "naim/api/auth/auth_http_service.h"
+#include "naim/control/auth/plane_service_tokens.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 #include "test_folder.h"
@@ -46,7 +47,7 @@ class Fixture final {
     request.method = method;
     request.path = "/api/v1/auth/" + path;
     request.remote_address = "127.0.0.1";
-    request.headers["x-forwarded-for"] = "198.51.100.7, 10.0.0.1";
+    request.headers["x-forwarded-for"] = forwarded_for;
     if (with_key) {
       request.headers["authorization"] = "Bearer naim_key_installer";
     } else {
@@ -67,7 +68,7 @@ class Fixture final {
     const auto events = store.LoadAuthAuditEvents();
     Expect(!events.empty() && events.front().event_type == type, "there is no event " + type);
     Expect(events.front().remote_addr == "198.51.100.7",
-           type + " has the address of the proxy: " + events.front().remote_addr);
+           type + " has a wrong address: " + events.front().remote_addr);
     return events.front();
   }
 
@@ -83,6 +84,8 @@ class Fixture final {
  public:
   naim::ControllerStore store{db_path_};
   int admin = 0;
+  // The client sends the first entry itself, and the proxy adds the last one.
+  std::string forwarded_for = "203.0.113.9, 198.51.100.7";
 };
 
 void TestAccessKeys() {
@@ -124,6 +127,24 @@ void TestUsers() {
   fixture.Call("DELETE", "users/" + std::to_string(fixture.admin) + "/sessions", false);
   Expect(fixture.Event("user.sessions.revoke").actor_user_id == fixture.admin,
          "wrong user in the event of the sessions");
+  // A proxy that sends only its own entry.
+  Fixture other;
+  other.forwarded_for = "198.51.100.7";
+  other.Call("DELETE", "users/" + std::to_string(other.admin) + "/sessions", false);
+  (void)other.Event("user.sessions.revoke");
+}
+
+void TestPlaneTokens() {
+  Fixture fixture;
+  naim::DesiredState plane;
+  plane.plane_name = "demo";
+  plane.plane_mode = naim::PlaneMode::Compute;
+  fixture.store.ReplaceDesiredState(plane, 1);
+  const naim::controller::AuditActor key{fixture.admin, "198.51.100.7", "sa-installer"};
+  naim::controller::PlaneServiceTokens(fixture.store).Save("demo", "sampleapp", "secret", key);
+  Expect(json::parse(fixture.Event("plane_service_token.issue").detail_json) ==
+             json{{"plane", "demo"}, {"service", "sampleapp"}, {"actor_key_id", "sa-installer"}},
+         "the event does not name the key that changes a plane token");
 }
 
 }  // namespace
@@ -131,6 +152,7 @@ void TestUsers() {
 int access_audit_tests() {
   TestAccessKeys();
   TestUsers();
+  TestPlaneTokens();
   std::cout << "ok: access audit\n";
   return 0;
 }
