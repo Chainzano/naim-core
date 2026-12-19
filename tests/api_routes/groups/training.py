@@ -32,6 +32,8 @@ def steps():
             "controller-links/exchange", "controller-links/" + DIGEST,
             "controller-links/" + DIGEST + "/check", "peers", "unknown", "nested/jobs"):
         result += matrix("/api/v1/training/" + path, CALLERS)
+    # An action of an upload has only POST.
+    result += matrix("/api/v1/training/uploads/ghost/complete", CALLERS, methods=("POST",))
     return result + [
         Step("query", "admin", "GET", "/api/v1/training/runs?limit=1"),
         Step("compare", "admin", "GET", "/api/v1/training/runs/compare?ids=one,two"),
