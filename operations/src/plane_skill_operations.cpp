@@ -81,6 +81,7 @@ std::vector<Operation> PlaneSkillOperations::List() {
        .method = "GET",
        .path = "/api/v1/planes/{id}/skill-authoring/jobs",
        .description = "List skill creation jobs.",
+       .query = {OperationField::Optional("limit", "integer", "1 to 100 jobs. Default: 20.")},
        .scopes = {"plane:access"},
        .mcp_exclusion = McpExclusion::kNoSchema},
       {.name = "planes.skills.jobs.read",

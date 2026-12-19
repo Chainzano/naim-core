@@ -2,6 +2,7 @@
 
 #include "naim/operations/mcp_exclusion.h"
 #include "naim/operations/operation_field_list.h"
+#include "naim/operations/query_fields.h"
 
 namespace naim::operations {
 
@@ -142,6 +143,8 @@ std::vector<Operation> TrainingOperations::List() {
        .method = "GET",
        .path = "/api/v1/training/runs",
        .description = "Your training runs and current status.",
+       .query = {OperationField::Optional("view", "string",
+                                          "summary: only the short form of each entry.")},
        .scopes = {"controller:read"}},
       {.name = "training.run.read",
        .module = "training",
@@ -323,6 +326,7 @@ std::vector<Operation> TrainingOperations::List() {
        .method = "GET",
        .path = "/api/v1/training/jobs/{id}/metrics",
        .description = "Measured training progress.",
+       .query = QueryFields::TrainingProgress(),
        .id_help = "Worker job id from run.stages[].job_ids, not the run id.",
        .scopes = {"controller:read"}},
       {.name = "training.logs",
@@ -330,6 +334,7 @@ std::vector<Operation> TrainingOperations::List() {
        .method = "GET",
        .path = "/api/v1/training/jobs/{id}/logs",
        .description = "A bounded page of job logs; use the returned cursor.",
+       .query = QueryFields::TrainingProgress(),
        .id_help = "Worker job id from run.stages[].job_ids, not the run id.",
        .scopes = {"controller:read"}},
       {.name = "training.events",
@@ -337,6 +342,7 @@ std::vector<Operation> TrainingOperations::List() {
        .method = "GET",
        .path = "/api/v1/training/jobs/{id}/events",
        .description = "Job events after a cursor.",
+       .query = QueryFields::TrainingProgress(),
        .id_help = "Worker job id from run.stages[].job_ids, not the run id.",
        .scopes = {"controller:read"}},
       {.name = "training.presets",
@@ -505,6 +511,9 @@ std::vector<Operation> TrainingOperations::List() {
        .method = "GET",
        .path = "/api/v1/training/jobs",
        .description = "List training jobs.",
+       .query = {OperationField::Optional("status", "string", "Only jobs with this status."),
+                 OperationField::Optional("view", "string",
+                                          "summary: only the short form of each entry.")},
        .scopes = {"controller:read"},
        .mcp_exclusion = McpExclusion::kNoSchema},
       {.name = "training.jobs.create",

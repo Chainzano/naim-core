@@ -31,6 +31,10 @@ struct Operation {
   // revision.
   std::optional<int> revision = std::nullopt;
   std::vector<OperationField> fields = {};
+  // The fields of the query that the handler reads. A value that the body can
+  // have is only in the fields of the body. An operation with the part
+  // "{path*}" has none here: the other service defines them.
+  std::vector<OperationField> query = {};
   // Text for the argument {id}.
   std::string id_help = {};
   // For information: the access key scopes that the handler of the route asks

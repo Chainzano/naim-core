@@ -25,6 +25,7 @@ std::vector<Operation> DelegationOperations::List() {
        .method = "GET",
        .path = "/api/v1/delegation/tasks/{id}",
        .description = "Read a delegated task.",
+       .query = {OperationField::Optional("after", "integer", "Only events after this sequence.")},
        .mcp_exclusion = McpExclusion::kNoModule},
       {.name = "delegation.tasks.cancel",
        .module = "delegation",

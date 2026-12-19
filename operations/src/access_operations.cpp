@@ -161,6 +161,9 @@ std::vector<Operation> AccessOperations::List() {
        .method = "GET",
        .path = "/api/v1/user-storage",
        .description = "List secured connection users.",
+       .query = {OperationField::Optional("search", "string", "Only connections with this text."),
+                 OperationField::Optional("include_revoked", "boolean",
+                                          "true: also the revoked connections.")},
        .mcp_exclusion = McpExclusion::kCredentials},
       {.name = "access.connections.create",
        .module = "access",
@@ -190,6 +193,9 @@ std::vector<Operation> AccessOperations::List() {
        .method = "GET",
        .path = "/api/v1/user-storage/auth-log",
        .description = "Read the sign-in log of secured connections.",
+       .query = {OperationField::Optional("plane_name", "string", "Only this plane."),
+                 OperationField::Optional("user_id", "string", "Only this user."),
+                 OperationField::Optional("limit", "integer", "The largest number of entries.")},
        .mcp_exclusion = McpExclusion::kCredentials},
   };
 }

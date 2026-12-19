@@ -21,10 +21,7 @@ nlohmann::json OperationInputSchema::Of(const Operation& operation) {
       required.push_back("body");
     }
   }
-  properties["query"] = {
-      {"type", "object"},
-      {"maxProperties", 20},
-      {"additionalProperties", {{"type", "string"}, {"maxLength", 500}}}};
+  properties["query"] = Query(operation);
   return {{"type", "object"},
           {"properties", std::move(properties)},
           {"required", std::move(required)},
@@ -57,6 +54,18 @@ nlohmann::json OperationInputSchema::Body(const Operation& operation) {
     body["required"] = std::move(required);
   }
   return body;
+}
+
+nlohmann::json OperationInputSchema::Query(const Operation& operation) {
+  const nlohmann::json text{{"type", "string"}, {"maxLength", 500}};
+  nlohmann::json query{
+      {"type", "object"}, {"maxProperties", 20}, {"additionalProperties", text}};
+  for (const auto& field : operation.query) {
+    query["properties"][field.name] = text;
+    query["properties"][field.name]["description"] =
+        (field.required ? "Necessary. " : "") + field.help;
+  }
+  return query;
 }
 
 nlohmann::json OperationInputSchema::Field(const OperationField& field) {

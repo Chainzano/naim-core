@@ -24,7 +24,7 @@ HttpCall RequestBuilder::Build(const ClientRequest& request) {
   if (!match || !std::ranges::contains(match->route->operations, operation)) {
     Refuse(*operation, "the arguments give the path of another route");
   }
-  call.target += Query(request);
+  call.target += Query(*operation, request);
   call.body = Body(*operation, call.method, request);
   call.timeout = request.timeout;
   return call;
@@ -76,7 +76,22 @@ std::string RequestBuilder::Path(const Operation& operation, const ClientRequest
   return path;
 }
 
-std::string RequestBuilder::Query(const ClientRequest& request) {
+std::string RequestBuilder::Query(const Operation& operation, const ClientRequest& request) {
+  // Another service defines the query of a forwarded path.
+  if (!operation.path.contains("{path*}")) {
+    for (const auto& [name, value] : request.query) {
+      if (!std::ranges::contains(operation.query, name, &operations::OperationField::name)) {
+        Refuse(operation, "the query has no field '" + name + "'");
+      }
+    }
+    for (const auto& field : operation.query) {
+      if (field.required &&
+          !std::ranges::contains(request.query, field.name,
+                                 &std::pair<std::string, std::string>::first)) {
+        Refuse(operation, "the query field '" + field.name + "' is missing");
+      }
+    }
+  }
   std::string query;
   for (const auto& [name, value] : request.query) {
     query += (query.empty() ? "?" : "&") + Encode(name) + "=" + Encode(value);

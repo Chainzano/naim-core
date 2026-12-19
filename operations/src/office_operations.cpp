@@ -11,6 +11,7 @@ std::vector<Operation> OfficeOperations::List() {
        .method = "GET",
        .path = "/api/v1/planes/{id}/office/stream",
        .description = "Stream the events of a plane office.",
+       .query = {OperationField::Optional("after", "integer", "Only events after this event.")},
        .scopes = {"plane:access", "agents:invoke"},
        .stream = true,
        .mcp_exclusion = McpExclusion::kStream},

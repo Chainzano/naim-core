@@ -110,23 +110,23 @@ const std::map<std::string, RemoteCommand>& RemoteControllerCliService::Commands
        {.operation = "nodes.revoke",
         .output = kAction,
         .id_option = "node",
-        .query = {{"message", "message"}},
+        .body = {{"message", "message"}},
         .required = {"node"}}},
       {"rotate-hostd-key",
        {.operation = "nodes.rotate-key",
         .output = kAction,
         .id_option = "node",
-        .query = {{"public_key_base64", "public-key"}, {"message", "message"}},
+        .body = {{"public_key_base64", "public-key"}, {"message", "message"}},
         .required = {"node", "public-key"}}},
       {"reset-hostd-onboarding",
        {.operation = "nodes.reset-onboarding",
         .id_option = "node",
-        .query = {{"message", "message"}},
+        .body = {{"message", "message"}},
         .required = {"node"}}},
       {"set-hostd-storage-role",
        {.operation = "nodes.storage-role",
         .id_option = "node",
-        .query = {{"enabled", "status"}, {"message", "message"}},
+        .body = {{"enabled", "status"}, {"message", "message"}},
         .required = {"node", "status"}}},
       {"show-host-assignments", {.operation = "nodes.assignments", .query = {{"node", "node"}}}},
       {"show-host-observations",
@@ -271,12 +271,22 @@ client::ClientRequest RemoteControllerCliService::Request(
   }
   for (const auto& [field, option] : command.query) {
     const auto found = options.find(option);
-    auto value = found == options.end() ? std::string{} : found->second;
+    request.query.emplace_back(field, found == options.end() ? std::string{} : found->second);
+  }
+  for (const auto& [field, option] : command.body) {
+    const auto found = options.find(option);
+    if (found == options.end()) {
+      continue;
+    }
+    if (!request.body) {
+      request.body = nlohmann::json::object();
+    }
     // The storage role is a status for the command and true or false in the API.
     if (field == "enabled") {
-      value = value == "enabled" ? "true" : "false";
+      (*request.body)[field] = found->second == "enabled";
+    } else {
+      (*request.body)[field] = found->second;
     }
-    request.query.emplace_back(field, value);
   }
   return request;
 }

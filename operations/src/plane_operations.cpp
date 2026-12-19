@@ -1,6 +1,7 @@
 #include "naim/operations/plane_operations.h"
 
 #include "naim/operations/mcp_exclusion.h"
+#include "naim/operations/query_fields.h"
 
 namespace naim::operations {
 
@@ -17,6 +18,7 @@ std::vector<Operation> PlaneOperations::List() {
        .method = "GET",
        .path = "/api/v1/planes/{id}/dashboard",
        .description = "Plane state and resources.",
+       .query = {QueryFields::StaleAfter()},
        .scopes = {"controller:read"}},
       {.name = "planes.get",
        .module = "planes",
@@ -38,6 +40,7 @@ std::vector<Operation> PlaneOperations::List() {
                    .help = "JSON merge patch for desired_state_v2 from planes.get. Send only "
                            "changed fields; null removes a field. Example: "
                            "{\"runtime\":{\"engine\":\"vllm\"}}."}},
+       .query = {QueryFields::ArtifactsRoot()},
        .scopes = {"planes:write"}},
       {.name = "planes.create",
        .module = "planes",
@@ -151,6 +154,7 @@ std::vector<Operation> PlaneOperations::List() {
        .method = "GET",
        .path = "/api/v1/planes/{id}/rendering/compose",
        .description = "Read the Compose files of a plane. They can contain credentials.",
+       .query = {QueryFields::Node()},
        .mcp_exclusion = McpExclusion::kCredentials},
       {.name = "planes.render.inference",
        .module = "planes",
