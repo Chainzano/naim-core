@@ -274,8 +274,8 @@ int BundleCliService::PlanBundle(
     const std::string& bundle_dir) const {
   naim::ControllerStore store(db_path);
   store.Initialize();
-  const auto current_state = store.LoadDesiredState();
   const naim::DesiredState desired_state = naim::ImportPlaneBundle(bundle_dir);
+  const auto current_state = store.LoadDesiredState(desired_state.plane_name);
   const auto availability_overrides = store.LoadNodeAvailabilityOverrides();
   const auto observations = store.LoadHostObservations();
   const naim::ReconcilePlan plan =
@@ -305,8 +305,8 @@ int BundleCliService::PlanHostOps(
     const std::optional<std::string>& node_name) const {
   naim::ControllerStore store(db_path);
   store.Initialize();
-  const auto current_state = store.LoadDesiredState();
   const naim::DesiredState desired_state = naim::ImportPlaneBundle(bundle_dir);
+  const auto current_state = store.LoadDesiredState(desired_state.plane_name);
   const auto host_plans =
       FilterNodeExecutionPlans(
           naim::BuildNodeExecutionPlans(current_state, desired_state, artifacts_root),
@@ -631,6 +631,23 @@ ControllerActionResult BundleCliService::ExecutePreviewBundleAction(
   return RunControllerActionResult(
       "preview-bundle",
       [&]() { return PreviewBundle(bundle_dir, node_name); });
+}
+
+ControllerActionResult BundleCliService::ExecutePlanBundleAction(
+    const std::string& db_path,
+    const std::string& bundle_dir) const {
+  return RunControllerActionResult("plan-bundle",
+                                   [&]() { return PlanBundle(db_path, bundle_dir); });
+}
+
+ControllerActionResult BundleCliService::ExecutePlanHostOpsAction(
+    const std::string& db_path,
+    const std::string& bundle_dir,
+    const std::string& artifacts_root,
+    const std::optional<std::string>& node_name) const {
+  return RunControllerActionResult("plan-host-ops", [&]() {
+    return PlanHostOps(db_path, bundle_dir, artifacts_root, node_name);
+  });
 }
 
 ControllerActionResult BundleCliService::ExecuteImportBundleAction(

@@ -36,6 +36,8 @@ std::optional<HttpResponse> BundleHttpService::HandleRequest(
   static const naim::controller::RouteActions<Action> actions{
       {"bundles.validate", &BundleHttpService::Validate},
       {"bundles.preview", &BundleHttpService::Preview},
+      {"bundles.plan", &BundleHttpService::Plan},
+      {"bundles.host-plan", &BundleHttpService::PlanHostOps},
       {"bundles.import", &BundleHttpService::Import},
       {"bundles.apply", &BundleHttpService::Apply},
   };
@@ -79,6 +81,27 @@ naim::controller::ControllerActionResult BundleHttpService::Preview(
     const HttpRequest& request) const {
   return bundle_cli_service_.ExecutePreviewBundleAction(bundle_dir,
                                                         FindQueryString(request, "node"));
+}
+
+naim::controller::ControllerActionResult BundleHttpService::Plan(
+    const std::string& db_path,
+    const std::string&,
+    const std::string& bundle_dir,
+    const HttpRequest&) const {
+  return bundle_cli_service_.ExecutePlanBundleAction(db_path, bundle_dir);
+}
+
+naim::controller::ControllerActionResult BundleHttpService::PlanHostOps(
+    const std::string& db_path,
+    const std::string& default_artifacts_root,
+    const std::string& bundle_dir,
+    const HttpRequest& request) const {
+  return bundle_cli_service_.ExecutePlanHostOpsAction(
+      db_path,
+      bundle_dir,
+      request_support_.ResolveArtifactsRoot(FindQueryString(request, "artifacts_root"),
+                                            default_artifacts_root),
+      FindQueryString(request, "node"));
 }
 
 naim::controller::ControllerActionResult BundleHttpService::Import(

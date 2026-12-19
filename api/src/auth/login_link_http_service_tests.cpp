@@ -276,6 +276,8 @@ void TestEveryCredentialRouteIsClosed() {
       "/api/v1/planes/{id}/service-tokens",
       "/api/v1/planes/{id}/service-conversations",
       "/api/v1/training/operators",
+      "/api/v1/hostd/release-rollouts",
+      "/api/v1/planes/{id}/rendering",
       "/api/v1/training/controller-links"};
   for (const auto &route : naim::operations::RouteTable::Instance().Routes()) {
     // A redeem needs no session, and a controller signs an exchange.

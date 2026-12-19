@@ -35,8 +35,9 @@ class LoginLinkHttpService final {
                                             const naim::controller::RoutedRequest &request) const;
 
   // Returns a 403 answer when a login link session changes credentials, keys,
-  // users, training operators or controller links, or reads login links or the
-  // conversations of a service account. Otherwise returns nothing.
+  // users, training operators or controller links, or starts a release, or reads
+  // login links, the conversations of a service account or the rendered files of
+  // a plane. Otherwise returns nothing.
   std::optional<HttpResponse> RestrictLinkSession(
       const std::string &db_path, const naim::controller::RoutedRequest &request) const;
 

@@ -8,8 +8,10 @@
 #include <chrono>
 
 #include "naim/api/http/controller_listener_policy.h"
+#include "naim/api/host/release_rollout_http_service.h"
 #include "naim/api/http/route_list.h"
 #include "naim/api/interaction/interaction_http_executor_factory.h"
+#include "naim/api/plane/plane_rendering_http_service.h"
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/interaction/interaction_conversation_service.h"
 #include "naim/control/interaction/interaction_request_identity_support.h"
@@ -117,6 +119,8 @@ int ServeControllerHttp(
 
   std::vector<std::unique_ptr<IControllerHttpRouteHandler>> pre_auth_handlers;
   pre_auth_handlers.push_back(std::make_unique<AuthHttpRouteHandler>(auth_http_service));
+  pre_auth_handlers.push_back(std::make_unique<ReleaseRolloutHttpService>(auth_support));
+  pre_auth_handlers.push_back(std::make_unique<PlaneRenderingHttpService>(auth_support));
   pre_auth_handlers.push_back(std::make_unique<HostdHttpRouteHandler>(hostd_http_service));
   pre_auth_handlers.push_back(std::make_unique<TrainingControllerExchangeRouteHandler>());
 

@@ -50,6 +50,8 @@ void TestWritesAreMarked() {
       "training.runs.compare",
       "bundles.validate",
       "bundles.preview",
+      "bundles.plan",
+      "bundles.host-plan",
       "chat.prepare",
       "chat.memory.search",
   };

@@ -116,6 +116,14 @@ std::vector<Operation> NodeOperations::List() {
        .description = "Read the disk state of the nodes.",
        .scopes = {"controller:read"},
        .mcp_exclusion = McpExclusion::kNoModule},
+      {.name = "nodes.release.rollout",
+       .module = "nodes",
+       .method = "POST",
+       .path = "/api/v1/hostd/release-rollouts",
+       .description = "Update the connected nodes and their Knowledge Vaults to a release.",
+       .apply = true,
+       .body = true,
+       .mcp_exclusion = McpExclusion::kNoModule},
   };
 }
 

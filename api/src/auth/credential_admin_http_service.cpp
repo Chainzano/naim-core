@@ -3,6 +3,7 @@
 #include <charconv>
 #include <limits>
 
+#include "naim/api/auth/administrator_request.h"
 #include "naim/api/http/route_actions.h"
 #include "naim/control/auth/plane_service_tokens.h"
 #include "naim/control/auth/training_operators.h"
@@ -34,27 +35,15 @@ std::optional<HttpResponse> CredentialAdminHttpService::HandleRequest(
   if (!actions.HasPath(routed)) {
     return std::nullopt;
   }
-  const HttpRequest& request = routed.http();
   try {
     naim::ControllerStore store(db_path);
     store.Initialize();
-    const auto session = support_.authenticate_controller_user_session(store, request);
-    if (!session) {
-      return Refuse(401, "unauthorized", "authentication required");
-    }
-    if (session->second.session_kind != "web" || session->first.role != "admin") {
-      return Refuse(403, "forbidden", "administrator browser session required");
-    }
     const auto* action = actions.Find(routed);
-    if (action == nullptr) {
-      return Refuse(405, "method_not_allowed", "the route does not have this method");
+    const AdministratorRequest administrator(support_, store, routed.http(), action != nullptr);
+    if (administrator.refusal()) {
+      return administrator.refusal();
     }
-    if (!support_.IsSameOriginRequest(request)) {
-      return Refuse(403, "same_origin_json_required", "send JSON from the controller origin");
-    }
-    return (this->**action)(store, routed,
-                            AuditActor{session->first.id,
-                                       support_.ResolveRequestRemoteAddress(request)});
+    return (this->**action)(store, routed, administrator.actor());
   } catch (const std::exception& error) {
     return Refuse(500, "internal_error", error.what());
   }

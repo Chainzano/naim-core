@@ -40,6 +40,16 @@ class BundleHttpService {
       const std::string& default_artifacts_root,
       const std::string& bundle_dir,
       const HttpRequest& request) const;
+  naim::controller::ControllerActionResult Plan(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const std::string& bundle_dir,
+      const HttpRequest& request) const;
+  naim::controller::ControllerActionResult PlanHostOps(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const std::string& bundle_dir,
+      const HttpRequest& request) const;
   naim::controller::ControllerActionResult Import(
       const std::string& db_path,
       const std::string& default_artifacts_root,

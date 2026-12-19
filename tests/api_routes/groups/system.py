@@ -18,7 +18,8 @@ def steps():
                  "reconcile-rollout-actions", "apply-rebalance-proposal",
                  "set-rollout-action-status", "enqueue-rollout-eviction",
                  "apply-ready-rollout-action", "retry-host-assignment", "bundles/validate",
-                 "bundles/preview", "bundles/import", "bundles/apply", "campus",
+                 "bundles/preview", "bundles/plan", "bundles/host-plan",
+                 "bundles/import", "bundles/apply", "campus",
                  "campus/inbox", "campus/inbox/approvals", "campus/inbox/answers",
                  "campus/inbox/unknown", "campus/rollouts", "campus/rollouts/ghost",
                  "campus/rollouts/ghost/pause", "campus/rollouts/ghost/resume",
@@ -52,6 +53,8 @@ def steps():
         Step("id is not a number", "admin", "POST", "/api/v1/apply-ready-rollout-action?id=abc"),
         Step("missing bundle", "admin", "POST", "/api/v1/bundles/validate?" + bundle),
         Step("missing bundle", "admin", "POST", "/api/v1/bundles/preview?" + bundle),
+        Step("missing bundle", "admin", "POST", "/api/v1/bundles/plan?" + bundle),
+        Step("missing bundle", "admin", "POST", "/api/v1/bundles/host-plan?" + bundle),
         Step("missing bundle", "admin", "POST", "/api/v1/bundles/import?" + bundle),
         Step("missing bundle", "admin", "POST", "/api/v1/bundles/apply?" + bundle),
         Step("rollout to an unknown plane", "admin", "POST", "/api/v1/campus/rollouts",
@@ -66,5 +69,5 @@ def steps():
                             "reconcile-rollout-actions")]
     result += [Step("bundle without GPU placement", "admin", "POST", "/api/v1/bundles/" + action +
                     "?bundle={repo}/config/v2-llm-backend-only")
-               for action in ("validate", "preview", "import", "apply")]
+               for action in ("validate", "preview", "plan", "host-plan", "import", "apply")]
     return result
