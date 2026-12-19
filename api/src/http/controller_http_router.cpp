@@ -1666,9 +1666,11 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
                      {"message", required_scope + " scope is required"}},
                 {});
           }
-        } else if (!plane_name.has_value() &&
-                   !KnowledgeVaultHttpService::IsReadOnlyRequest(request) &&
-                   authenticated->first.role != "admin") {
+        } else if (authenticated->first.role != "admin" &&
+                   // A name with more than one segment is a route of another
+                   // handler, for example a skill with the id knowledge-vault.
+                   !(plane_name.has_value() && plane_name->contains('/')) &&
+                   !KnowledgeVaultHttpService::IsOpenForUser(request)) {
           return deps_.build_json_response(
               403,
               json{{"status", "forbidden"},
@@ -1690,6 +1692,7 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
         if (auto refused = KnowledgeVaultHttpService::GuardProtectedKnowledge(&guarded)) {
           return *refused;
         }
+        KnowledgeVaultHttpService::LimitExportToPlane(&guarded);
       }
       const RoutedRequest guarded_routed(guarded);
       for (const auto &handler : post_auth_handlers_) {

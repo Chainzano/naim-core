@@ -617,6 +617,15 @@ data of one owner (subject memory, skill data).
   `block_ids`, `knowledge_ids`, `center_ids`) and a `block_id_prefix` that can select such ids.
   An administrator keeps the raw routes, but the runtime still shows private blocks only for
   admitted scopes; the owner routes are the only read path of private data.
+- Rights on `/api/v1/planes/<plane>/knowledge-vault/*`: a session of a user who is not an
+  administrator (web, SSH, secured SSH, MCP) can read, and can use `search`, `context`,
+  `query-route`, `graph-activity`, `graph-overview`, `graph-neighborhood`, `client-sync/export` and
+  `client-sync/push`. Other requests give 403. An access key needs the scope of the operation.
+- `client-sync/export` on the path of a plane, for each caller that is not an administrator
+  session: the records of the plane, its `selected_knowledge_ids` and the records without a plane.
+  The cursors are opaque and are valid for one plane.
+- Only the exact form of a Knowledge Vault path is accepted, with and without a plane. Another form
+  gives 404.
 
 ### Continuation messages
 

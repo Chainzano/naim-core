@@ -15,6 +15,9 @@ class KnowledgeVaultHttpService final {
  public:
   explicit KnowledgeVaultHttpService(KnowledgeVaultService service = {});
   static bool IsReadOnlyRequest(const HttpRequest& request);
+  // The requests of a session of a user who is not an administrator: reads, and
+  // on the path of a plane also the client sync. All other requests are closed.
+  static bool IsOpenForUser(const HttpRequest& request);
 
   std::optional<HttpResponse> HandleRequest(
       const std::string& db_path,
@@ -32,6 +35,9 @@ class KnowledgeVaultHttpService final {
   // `scope_ids` / `scope_id` or a subject memory or skill data id (path or
   // body) is refused. Returns the refusal, else changes `request` in place.
   static std::optional<HttpResponse> GuardProtectedKnowledge(HttpRequest* request);
+  // Limits a client sync export on the path of a plane to the records of the
+  // plane. For a caller that is not an administrator.
+  static void LimitExportToPlane(HttpRequest* request);
   // The vault of the plane. The caller cannot select it.
   static std::string PlaneServiceId(const naim::DesiredState& desired_state);
   static HttpRequest BuildPlaneScopedRequest(
@@ -40,6 +46,12 @@ class KnowledgeVaultHttpService final {
       const std::string& plane_name);
 
  private:
+  // The path without the part of the plane. Empty if it names no plane route.
+  static std::string VaultPath(const std::string& path);
+  static bool IsPlanePath(const std::string& path);
+  // The runtime drops empty path segments, the access checks do not. A path
+  // that is not in its exact form is refused, so both read the same path.
+  static bool HasExactForm(std::string_view path);
   // `path` is the path of the request without the part of the plane.
   static bool IsOpenForPlane(const std::string& method, std::string_view path);
   static HttpResponse RouteNotFound();

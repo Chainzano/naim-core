@@ -12,6 +12,12 @@
 #include "naim/api/knowledge/knowledge_vault_request_reader.h"
 
 namespace naim::controller {
+namespace {
+
+constexpr std::string_view kPlanePrefix = "/api/v1/planes/";
+
+}  // namespace
+
 bool KnowledgeVaultHttpService::IsReadOnlyRequest(const HttpRequest& request) {
   if (request.method == "GET") {
     return true;
@@ -19,21 +25,54 @@ bool KnowledgeVaultHttpService::IsReadOnlyRequest(const HttpRequest& request) {
   if (request.method != "POST") {
     return false;
   }
-  std::string path = request.path;
-  constexpr std::string_view planes = "/api/v1/planes/";
-  if (path.starts_with(planes)) {
-    const auto end = path.find('/', planes.size());
-    if (end == std::string::npos || end == planes.size()) {
-      return false;
-    }
-    path = "/api/v1" + path.substr(end);
-  }
+  const auto path = VaultPath(request.path);
   return path == "/api/v1/knowledge-vault/graph-activity" ||
          path == "/api/v1/knowledge-vault/graph-overview" ||
          path == "/api/v1/knowledge-vault/graph-neighborhood" ||
          path == "/api/v1/knowledge-vault/search" ||
          path == "/api/v1/knowledge-vault/context" ||
          path == "/api/v1/knowledge-vault/query-route";
+}
+
+bool KnowledgeVaultHttpService::IsOpenForUser(const HttpRequest& request) {
+  if (IsReadOnlyRequest(request)) {
+    return true;
+  }
+  if (request.method != "POST" || !IsPlanePath(request.path)) {
+    return false;
+  }
+  const auto path = VaultPath(request.path);
+  return path == "/api/v1/knowledge-vault/client-sync/export" ||
+         path == "/api/v1/knowledge-vault/client-sync/push";
+}
+
+bool KnowledgeVaultHttpService::IsPlanePath(const std::string& path) {
+  return path.starts_with(kPlanePrefix);
+}
+
+std::string KnowledgeVaultHttpService::VaultPath(const std::string& path) {
+  if (!IsPlanePath(path)) {
+    return path;
+  }
+  const auto end = path.find('/', kPlanePrefix.size());
+  if (end == std::string::npos || end == kPlanePrefix.size()) {
+    return {};
+  }
+  return "/api/v1" + path.substr(end);
+}
+
+void KnowledgeVaultHttpService::LimitExportToPlane(HttpRequest* request) {
+  if (!IsPlanePath(request->path) ||
+      VaultPath(request->path) != "/api/v1/knowledge-vault/client-sync/export") {
+    return;
+  }
+  auto body = request->body.empty() ? nlohmann::json::object()
+                                    : nlohmann::json::parse(request->body, nullptr, false);
+  // The runtime refuses a body that is not an object.
+  if (body.is_object()) {
+    body["plane_only"] = true;
+    request->body = body.dump();
+  }
 }
 
 namespace {
@@ -131,12 +170,7 @@ std::optional<HttpResponse> KnowledgeVaultHttpService::GuardProtectedKnowledge(
                             {"code", "protected_knowledge"},
                             {"message", message}});
   };
-  std::string path = request->path;
-  constexpr std::string_view planes = "/api/v1/planes/";
-  if (path.starts_with(planes)) {
-    const auto end = path.find('/', planes.size());
-    if (end != std::string::npos) path = "/api/v1" + path.substr(end);
-  }
+  const auto path = VaultPath(request->path);
   constexpr std::string_view prefix = "/api/v1/knowledge-vault/";
   if (path.starts_with(prefix)) {
     const auto suffix = path.substr(prefix.size());
@@ -197,6 +231,9 @@ std::optional<HttpResponse> KnowledgeVaultHttpService::HandleRequest(
   constexpr const char* kPrefix = "/api/v1/knowledge-vault";
   if (!StartsWith(request.path, kPrefix)) {
     return std::nullopt;
+  }
+  if (!HasExactForm(request.path)) {
+    return RouteNotFound();
   }
   try {
     if (request.path == std::string(kPrefix) + "/status" && request.method == "GET") {
@@ -270,8 +307,11 @@ std::optional<HttpResponse> KnowledgeVaultHttpService::HandlePlaneRequest(
   return HandleRequest(db_path, scoped);
 }
 
-// The runtime drops empty path segments, the access checks do not. A path
-// that is not in its exact form is refused, so both read the same path.
+bool KnowledgeVaultHttpService::HasExactForm(std::string_view path) {
+  const auto closed = std::string(path) + "/";
+  return !closed.contains("//") && !closed.contains("/./") && !closed.contains("/../");
+}
+
 bool KnowledgeVaultHttpService::IsOpenForPlane(const std::string& method,
                                                std::string_view path) {
   static const std::set<std::string_view> data_routes{
@@ -289,11 +329,7 @@ bool KnowledgeVaultHttpService::IsOpenForPlane(const std::string& method,
   if (path == "status") {
     return method == "GET";
   }
-  if (!data_routes.contains(path.substr(0, path.find('/')))) {
-    return false;
-  }
-  const auto closed = std::string(path) + "/";
-  return !closed.contains("//") && !closed.contains("/./") && !closed.contains("/../");
+  return data_routes.contains(path.substr(0, path.find('/')));
 }
 
 HttpResponse KnowledgeVaultHttpService::RouteNotFound() {
@@ -313,17 +349,11 @@ HttpRequest KnowledgeVaultHttpService::BuildPlaneScopedRequest(
     const naim::DesiredState& desired_state,
     const std::string& plane_name) {
   HttpRequest rewritten = request;
-  constexpr const char* kPlanePrefix = "/api/v1/planes/";
-  if (request.path.rfind(kPlanePrefix, 0) != 0) {
+  const auto vault_path = VaultPath(request.path);
+  if (!IsPlanePath(request.path) || vault_path.empty()) {
     return rewritten;
   }
-  const std::string remainder = request.path.substr(std::string(kPlanePrefix).size());
-  const auto separator = remainder.find('/');
-  if (separator == std::string::npos) {
-    return rewritten;
-  }
-  const std::string suffix = remainder.substr(separator);
-  rewritten.path = "/api/v1" + suffix;
+  rewritten.path = vault_path;
   rewritten.query_params["service_id"] = PlaneServiceId(desired_state);
   if (rewritten.path == "/api/v1/knowledge-vault/replica-merges/status") {
     rewritten.query_params["plane_id"] = plane_name;
@@ -347,7 +377,8 @@ HttpRequest KnowledgeVaultHttpService::BuildPlaneScopedRequest(
   const auto selected_ids = SelectedKnowledgeIds(desired_state);
   if (rewritten.path == "/api/v1/knowledge-vault/graph-activity" ||
       rewritten.path == "/api/v1/knowledge-vault/graph-overview" ||
-      rewritten.path == "/api/v1/knowledge-vault/graph-neighborhood") {
+      rewritten.path == "/api/v1/knowledge-vault/graph-neighborhood" ||
+      rewritten.path == "/api/v1/knowledge-vault/client-sync/export") {
     body["selected_knowledge_ids"] = selected_ids;
   }
   if (rewritten.path == "/api/v1/knowledge-vault/context" &&

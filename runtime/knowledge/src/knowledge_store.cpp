@@ -3,6 +3,7 @@
 #include "naim/runtime/knowledge/knowledge_index_links.h"
 
 #include "naim/knowledge/client_sync_access_codec.h"
+#include "naim/runtime/knowledge/client_sync_plane_filter.h"
 
 #include <algorithm>
 #include <chrono>
@@ -3451,16 +3452,26 @@ nlohmann::json KnowledgeStore::ClientSyncExport(const nlohmann::json& payload) c
   const bool include_relations = payload.value("include_relations", true);
   const auto limit = std::clamp<std::size_t>(
       payload.value("limit", std::size_t{500}), 1, 1000);
-  const auto block_start_after = payload.value("block_start_after", std::string{});
-  const auto relation_start_after = payload.value("relation_start_after", std::string{});
+  ClientSyncPlaneFilter plane_filter(*repository_, payload);
+  // The key of a row names a record. The cursor of a limited export is
+  // encrypted, because the last row of a page can be a hidden record.
+  const auto start_after = [&](const char* field, const std::string& kind) {
+    const auto cursor = payload.value(field, std::string{});
+    return plane_filter.active()
+               ? ClientSyncDecodeCursor(cursor, plane_filter.CursorScope(), kind)
+                     .value("after", std::string{})
+               : cursor;
+  };
 
   nlohmann::json blocks = nlohmann::json::array();
   std::vector<std::pair<std::string, nlohmann::json>> block_rows;
   if (include_blocks) {
-    block_rows = repository_->ScanJsonPage("blocks:", block_start_after, limit);
+    block_rows = repository_->ScanJsonPage(
+        "blocks:", start_after("block_start_after", "blocks"), limit);
     for (const auto& [key, block] : block_rows) {
       (void)key;
-      if (!ScopeAllowed(block.value("scope_ids", nlohmann::json::array()), requested_scopes)) {
+      if (!ScopeAllowed(block.value("scope_ids", nlohmann::json::array()), requested_scopes) ||
+          !plane_filter.BlockVisible(block)) {
         continue;
       }
       nlohmann::json item = block;
@@ -3472,17 +3483,25 @@ nlohmann::json KnowledgeStore::ClientSyncExport(const nlohmann::json& payload) c
   nlohmann::json relations = nlohmann::json::array();
   std::vector<std::pair<std::string, nlohmann::json>> relation_rows;
   if (include_relations) {
-    relation_rows = repository_->ScanJsonPage("edges_out:", relation_start_after, limit);
+    relation_rows = repository_->ScanJsonPage(
+        "edges_out:", start_after("relation_start_after", "relations"), limit);
     for (const auto& [key, relation] : relation_rows) {
       (void)key;
+      if (!plane_filter.RelationVisible(relation)) {
+        continue;
+      }
       nlohmann::json item = relation;
       item["_sync_hash"] = JsonPayloadHash(relation);
       relations.push_back(item);
     }
   }
 
-  const auto next_cursor = [](const auto& rows) {
-    return rows.empty() ? std::string{} : rows.back().first;
+  const auto next_cursor = [&](const auto& rows, const std::string& kind) {
+    if (rows.empty() || !plane_filter.active()) {
+      return rows.empty() ? std::string{} : rows.back().first;
+    }
+    return ClientSyncEncodeCursor({{"after", rows.back().first}}, plane_filter.CursorScope(),
+                                  kind);
   };
 
   return nlohmann::json{
@@ -3491,8 +3510,8 @@ nlohmann::json KnowledgeStore::ClientSyncExport(const nlohmann::json& payload) c
                         {"limit", limit},
                         {"blocks", blocks},
                         {"relations", relations},
-                        {"block_next_cursor", next_cursor(block_rows)},
-                        {"relation_next_cursor", next_cursor(relation_rows)},
+                        {"block_next_cursor", next_cursor(block_rows, "blocks")},
+                        {"relation_next_cursor", next_cursor(relation_rows, "relations")},
                         {"blocks_complete", !include_blocks || block_rows.size() < limit},
                         {"relations_complete", !include_relations || relation_rows.size() < limit},
                         };

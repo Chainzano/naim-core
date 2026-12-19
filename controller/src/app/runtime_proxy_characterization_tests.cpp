@@ -340,6 +340,11 @@ class RuntimeProxyRecorder final {
     session.session_kind = "web";
     session.expires_at = "2099-01-01 00:00:00";
     store.InsertAuthSession(session);
+    const auto invite = naim::ComputeSha256Hex("invite");
+    store.CreateRegistrationInvite(admin.id, invite, session.expires_at);
+    session.token_hash = naim::ComputeSha256Hex("runtime-proxy-viewer");
+    session.user_id = store.CreateInvitedUser(invite, "viewer").id;
+    store.InsertAuthSession(session);
     AddKey(store, "writer",
            {"plane:access", "controller:read", "knowledge:read", "knowledge:write",
             "knowledge:delete"});
@@ -417,8 +422,8 @@ class RuntimeProxyRecorder final {
         {"x-naim-knowledge-service-token", kForged},
         {"x-naim-custom", kForged},
     };
-    if (step.caller == "admin") {
-      request.headers["cookie"] = "naim.sid=runtime-proxy-admin";
+    if (step.caller == "admin" || step.caller == "viewer") {
+      request.headers["cookie"] = "naim.sid=runtime-proxy-" + step.caller;
     } else if (step.caller == "office") {
       naim::ControllerStore store(db_path_);
       store.Initialize();
@@ -552,6 +557,13 @@ std::vector<Step> KnowledgeSteps() {
       {"plane search", "writer", "POST", plane + "/search", R"({"query":"alpha"})"},
       {"plane context", "writer", "POST", plane + "/context", R"({"query":"alpha"})"},
       {"plane service override", "admin", "POST", plane + "/search?service_id=kv_missing", "{}"},
+      {"plane export operator", "admin", "POST", plane + "/client-sync/export",
+       R"({"limit":5})"},
+      {"plane export", "writer", "POST", plane + "/client-sync/export",
+       R"({"limit":5,"plane_only":false,"plane_id":"beta","selected_knowledge_ids":["other"]})"},
+      {"plane export empty body", "writer", "POST", plane + "/client-sync/export", ""},
+      {"plane export viewer", "viewer", "POST", plane + "/client-sync/export",
+       R"({"plane_only":false})"},
       {"subject export", "subject", "POST", plane + "/client-sync/export", SyncBody()},
       {"subject push", "subject", "POST", plane + "/client-sync/push", SyncBody()},
       {"subject export identity changed", "subject", "POST", plane + "/client-sync/export",
@@ -609,9 +621,12 @@ void CheckHeaders(const json& records) {
                                              "subject memory delete"};
   const std::set<std::string> subject_sync{"subject export", "subject push"};
   const std::set<std::string> operator_sync{"knowledge export operator",
-                                            "knowledge push operator"};
+                                            "knowledge push operator",
+                                            "plane export operator", "plane export",
+                                            "plane export empty body", "plane export viewer"};
   int memory_requests = 0;
   int sync_requests = 0;
+  int plane_exports = 0;
   for (const auto& record : records) {
     const auto step = record.at("step").get<std::string>();
     for (const auto& request : record.at("upstream")) {
@@ -641,13 +656,22 @@ void CheckHeaders(const json& records) {
                    access.at("plane_id") == "alpha",
                step + ": the sync context is the checked subject");
       }
+      if (request.at("path") == "/v1/client-sync/export" && step.starts_with("plane export")) {
+        ++plane_exports;
+        Expect(request.at("body").value("plane_only", false) == (step != "plane export operator"),
+               step + ": only the export of an administrator has all planes");
+        Expect(request.at("body").at("plane_id") == "alpha" &&
+                   request.at("body").at("selected_knowledge_ids") ==
+                       json::array({"knowledge.alpha"}),
+               step + ": the controller selects the plane");
+      }
       if (step.starts_with("local office")) {
         Expect(headers.at("authorization") == "Bearer <token of local>",
                step + ": the office gets only the plane runtime token");
       }
     }
   }
-  Expect(memory_requests == 5 && sync_requests == 2,
+  Expect(memory_requests == 5 && sync_requests == 2 && plane_exports == 4,
          "each owner step and each subject sync step must reach the runtime");
 }
 

@@ -2128,6 +2128,78 @@ void ProtectedReadRoutesTest() {
   std::cout << "ok: knowledge-store-protected-read-routes\n";
 }
 
+// A vault can serve more than one plane. A record with no plane is shared: the
+// client sync writes its shared records without one.
+void PlaneClientSyncExportTest() {
+  using nlohmann::json;
+  const TempStoreDirectory temp_store;
+  naim::knowledge_runtime::KnowledgeStore store(temp_store.StorePath());
+  store.Open();
+  for (const auto& [id, plane] : std::vector<std::pair<std::string, std::string>>{
+           {"a-own", "alpha"}, {"b-other", "beta"}, {"c-selected", "beta"}, {"d-shared", ""}}) {
+    store.WriteBlock({{"block_id", id}, {"knowledge_id", "knowledge." + id},
+                      {"owner_plane_id", plane}, {"title", id}, {"body", "record " + id}});
+  }
+  for (const auto& [from, to] : std::vector<std::pair<std::string, std::string>>{
+           {"a-own", "d-shared"}, {"a-own", "c-selected"}, {"a-own", "b-other"},
+           {"b-other", "d-shared"}, {"a-own", "not-yet"}}) {
+    store.WriteRelation({{"relation_id", from + "." + to}, {"from_block_id", from},
+                         {"to_block_id", to}, {"type", "relates_to"}});
+  }
+  std::string pages;
+  // Reads all pages, as a client does.
+  const auto read = [&](json request) {
+    std::pair<std::set<std::string>, std::set<std::string>> ids;
+    request["limit"] = 1;
+    for (bool blocks = true, relations = true; blocks || relations;) {
+      request["include_blocks"] = blocks;
+      request["include_relations"] = relations;
+      const auto page = store.ClientSyncExport(request);
+      pages += page.dump();
+      for (const auto& block : page.at("blocks")) {
+        ids.first.insert(block.at("block_id").get<std::string>());
+      }
+      for (const auto& relation : page.at("relations")) {
+        ids.second.insert(relation.at("relation_id").get<std::string>());
+      }
+      blocks = !page.at("blocks_complete").get<bool>();
+      relations = !page.at("relations_complete").get<bool>();
+      request["block_start_after"] = page.at("block_next_cursor");
+      request["relation_start_after"] = page.at("relation_next_cursor");
+    }
+    return ids;
+  };
+  const json plane{{"plane_only", true}, {"plane_id", "alpha"},
+                   {"selected_knowledge_ids", json::array({"knowledge.c-selected"})}};
+  const auto limited = read(plane);
+  Expect(limited.first == std::set<std::string>{"a-own", "c-selected", "d-shared"},
+         "an export of a plane has its records, its selected records and the shared records");
+  Expect(limited.second ==
+             std::set<std::string>{"a-own.c-selected", "a-own.d-shared", "a-own.not-yet"},
+         "an export of a plane has no relation of a record of another plane");
+  Expect(pages.find("b-other") == std::string::npos,
+         "no page of an export of a plane, also no cursor, names a record of another plane");
+  auto beta = plane;
+  beta["plane_id"] = "beta";
+  beta["block_start_after"] = store.ClientSyncExport({{"plane_only", true}, {"plane_id", "alpha"},
+                                                      {"limit", 1}}).at("block_next_cursor");
+  bool refused = false;
+  try {
+    store.ClientSyncExport(beta);
+  } catch (const std::invalid_argument&) {
+    refused = true;
+  }
+  Expect(refused, "a cursor of one plane must not be valid for another plane");
+  store.DeleteBlock("b-other", {{"reason", "test"}});
+  Expect(!read(plane).first.contains("b-other"),
+         "an export of a plane has no deleted record of another plane");
+  Expect(read({{"plane_only", true}}).first == std::set<std::string>{"d-shared"},
+         "an export without the name of the plane has the shared records only");
+  Expect(read({{"plane_id", "alpha"}, {"plane_only", "yes"}}).first.size() == 4,
+         "an export of an administrator has all records");
+  std::cout << "ok: knowledge-store-plane-client-sync-export\n";
+}
+
 void OwnerCandidateBudgetTest() {
   const TempStoreDirectory temp_store;
   naim::knowledge_runtime::KnowledgeStore store(temp_store.StorePath());
@@ -2909,6 +2981,7 @@ int knowledge_store_tests() {
   SubjectMemoryVersionTest();
   OwnerScopeIsolationTest();
   ProtectedReadRoutesTest();
+  PlaneClientSyncExportTest();
   OwnerCandidateBudgetTest();
   ReadOnlyArchiveTest();
 
