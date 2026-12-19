@@ -16,13 +16,16 @@
 #include "naim/control/infra/service_result.h"
 #include "naim/control/model/llama_cpp_tool_paths.h"
 #include "naim/control/model/model_conversion_service.h"
+#include "naim/control/model/model_deletion_runtime.h"
 #include "naim/control/model/model_library_support.h"
 #include "naim/state/sqlite_store.h"
 
 class ModelLibraryService {
  public:
-  explicit ModelLibraryService(ModelLibrarySupport support,
-                               LlamaCppToolPaths conversion_tools = {});
+  explicit ModelLibraryService(
+      ModelLibrarySupport support,
+      LlamaCppToolPaths conversion_tools = {},
+      naim::controller::ModelDeletionRuntime deletion_runtime = {});
 
   nlohmann::json BuildPayload(const std::string& db_path) const;
   nlohmann::json BuildJobsPayload(const std::string& db_path) const;
@@ -30,7 +33,9 @@ class ModelLibraryService {
   naim::controller::ServiceResult SetHuggingFaceAuth(const nlohmann::json& body) const;
   naim::controller::ServiceResult UpdateMetadata(const std::string& db_path,
                                                  const nlohmann::json& body) const;
-  // `path` is the absolute host path of the model entry.
+  // `path` is the absolute host path of the model entry. An accepted deletion
+  // is a job (Accepted). A second request for the path of a job that is not
+  // finished gives the same job.
   naim::controller::ServiceResult DeleteEntryByPath(
       const std::string& db_path,
       const std::string& path) const;
@@ -54,10 +59,21 @@ class ModelLibraryService {
       const std::string& db_path,
       const std::optional<std::string>& job_id) const;
 
-  // Applies the result of a Hostd "model-library-delete" assignment. When the
-  // node removed the files, the download job records of the item are removed,
-  // so the catalog no longer shows it. When it failed, the records stay and
-  // keep the error.
+  // Call it once, before the Controller serves requests. A deletion of the
+  // previous process becomes failed and does not start again. Only a deletion
+  // that a node has already started stays, until the node gives the result or
+  // the time limit is over.
+  void FailInterruptedDeletions(const std::string& db_path) const;
+
+  // Call it when a node gets a Hostd "model-library-delete" assignment, the
+  // last moment before the files go. Gives the reason if the node must not
+  // delete them now. Otherwise the job is running.
+  static std::optional<std::string> BeginRemoteDelete(
+      naim::ControllerStore& store,
+      const naim::HostAssignment& assignment);
+  // Applies the result of a Hostd "model-library-delete" assignment to the
+  // deletion job. When the node removed the files, the download job records of
+  // the item are removed, so the catalog no longer shows it.
   static void ApplyRemoteDeleteResult(
       naim::ControllerStore& store,
       const naim::HostAssignment& assignment,
@@ -90,6 +106,9 @@ class ModelLibraryService {
 
   struct State {
     std::mutex jobs_mutex;
+    // A job that uses paths is checked and stored under this lock, so a
+    // deletion and a download or a quantization exclude each other.
+    std::mutex paths_mutex;
     std::set<std::string> active_job_ids;
     std::set<std::string> stop_requested_job_ids;
     std::map<std::string, int> active_job_pids;
@@ -128,8 +147,6 @@ class ModelLibraryService {
       std::string* prefix,
       int* part_index,
       int* part_total);
-  static std::string NormalizeJobKind(const std::string& value);
-  static bool IsQuantizationJob(const ModelLibraryDownloadJob& job);
   static bool IsVllmFp8ScaleQuantization(const std::string& quantization);
   static bool IsVllmFp8ScaleJob(const ModelLibraryDownloadJob& job);
   static std::string DetectEntryQuantization(const std::string& stem_or_prefix);
@@ -145,8 +162,6 @@ class ModelLibraryService {
   void RemoveDownloadJobMetadata(const ModelLibraryDownloadJob& job) const;
   void RecoverPersistentJobsFromMetadata(const std::string& db_path) const;
   std::vector<std::string> DiscoverRoots(const std::string& db_path) const;
-  std::map<std::string, std::vector<std::string>> BuildReferenceMap(
-      const std::string& db_path) const;
   nlohmann::json BuildJobPayload(const ModelLibraryDownloadJob& job) const;
   void ReconcileRemoteDownloadStorageFailover(const std::string& db_path) const;
   void ResumePersistentJobs(const std::string& db_path) const;
@@ -176,15 +191,55 @@ class ModelLibraryService {
       const std::string& db_path,
       const ModelLibraryDownloadJob& job) const;
   // Queues the delete of files on another node to the Hostd of that node.
+  // `deletion_job_id` is empty for the partial files of a download.
   naim::controller::ServiceResult QueueRemoteDelete(
       naim::ControllerStore& store,
       const std::string& node_name,
       const std::string& item_path,
       const std::vector<std::string>& paths,
-      const std::vector<std::string>& job_ids) const;
+      const std::vector<std::string>& job_ids,
+      const std::string& deletion_job_id) const;
+  // The refusal if an unfinished deletion has a path of the download or
+  // quantization `job`. The caller holds `paths_mutex`.
+  std::optional<naim::controller::ServiceResult> RefuseDuringDeletion(
+      const naim::ControllerStore& store,
+      const ModelLibraryDownloadJob& job) const;
+  // Stores a new download or quantization, or gives the refusal.
+  std::optional<naim::controller::ServiceResult> StoreNewJob(
+      naim::ControllerStore& store,
+      const ModelLibraryDownloadJob& job) const;
+  naim::controller::ServiceResult RefuseJobAction(
+      const ModelLibraryDownloadJob& job,
+      const std::string& action) const;
+  // Runs an accepted deletion on the Controller host. `resolved_paths` are the
+  // real paths at the time of the request.
+  void RunLocalDeletion(
+      const std::string& db_path,
+      const std::string& job_id,
+      const std::vector<std::string>& resolved_paths) const;
+  void RemoveEmptyFolders(const std::filesystem::path& root) const;
+  // Ends a deletion on the Controller host and removes the download records
+  // of files that are gone. An empty reason is a success.
+  void FinishLocalDeletion(
+      naim::ControllerStore& store,
+      ModelLibraryDownloadJob job,
+      const std::string& failure) const;
+  // Ends the deletions whose node assignment ended without a result, for
+  // example because the lease expired, or that a node did not finish in time.
+  void SettleRemoteDeletions(naim::ControllerStore& store) const;
+  static std::optional<naim::HostAssignment> LoadDeletionAssignment(
+      const naim::ControllerStore& store,
+      const ModelLibraryDownloadJob& job);
+  static std::string DeletionAssignmentPlane(const std::string& item_path);
+  static std::vector<std::string> ResolvePaths(const std::vector<std::string>& paths);
+  // The files that a failed deletion left and that are not a complete model.
+  void AddIncompleteEntries(
+      const std::vector<ModelLibraryDownloadJob>& jobs,
+      std::vector<ModelLibraryEntry>& entries) const;
   void StartDownloadJob(const std::string& db_path, const std::string& job_id) const;
 
   ModelLibrarySupport support_;
   std::shared_ptr<State> state_;
   std::shared_ptr<ModelConversionService> conversion_service_;
+  naim::controller::ModelDeletionRuntime deletion_runtime_;
 };

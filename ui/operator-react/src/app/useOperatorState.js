@@ -16,9 +16,9 @@ import { hostObservationItemsFromPayload, mergeTelemetryIntoObservationPayload }
 import { applyTelemetrySnapshotMetadata, createTelemetryStore, enrichTelemetryFrames, reduceTelemetryStore, selectTelemetryFrames, updateTelemetryBrowserLatency } from "../telemetryStore.js";
 import { buildTelemetryBrowserLatency, latestTelemetryFramesByNode, maxTelemetryReceiveDelayMs, parseTelemetryEventPayload, telemetryFramesFromSnapshot } from "../telemetryStreamClient.js";
 import { consumeEventStream, fetchJson, hostdHostsPath, interactionPath, knowledgeVaultPath, modelLibraryJobsPath, modelLibraryPath, onUnauthorized, planeKnowledgeVaultPath, planePath, queryPath, reportUnauthorized, skillsFactoryPath, skillsPath, trainingPath, userStoragePath } from "./api.js";
-import { AUTO_REFRESH_MS, EMPTY_PLANE_DIALOG, EVENT_LIMIT, FLEET_REFRESH_MS, MODEL_LIBRARY_ACTIVE_POLL_MS, MODEL_LIBRARY_BACKGROUND_POLL_MS, MODEL_LIBRARY_DELETE_POLL_ATTEMPTS, MODEL_LIBRARY_DELETE_POLL_MS, MODEL_LIBRARY_JOB_PAGE_SIZE, MODEL_LIBRARY_PAGE_SIZE, REFRESH_DEBOUNCE_MS, REFRESH_EVENT_NAMES } from "./constants.js";
+import { AUTO_REFRESH_MS, EMPTY_PLANE_DIALOG, EVENT_LIMIT, FLEET_REFRESH_MS, MODEL_LIBRARY_ACTIVE_POLL_MS, MODEL_LIBRARY_BACKGROUND_POLL_MS, MODEL_LIBRARY_JOB_PAGE_SIZE, MODEL_LIBRARY_PAGE_SIZE, REFRESH_DEBOUNCE_MS, REFRESH_EVENT_NAMES } from "./constants.js";
 import { parseLineSeparatedValues, renderLineSeparatedValues } from "./format.js";
-import { isModelLibraryBaseGguf, isModelLibraryVllmModelDirectory, modelLibraryQuantizationOptionsForItem } from "./modelLibraryView.js";
+import { isActiveModelDeletion, isModelLibraryBaseGguf, isModelLibraryVllmModelDirectory, modelLibraryQuantizationOptionsForItem } from "./modelLibraryView.js";
 import { buildPeerLinksFromHostRegistry, hostRegistryNodeName, peerLinkState, splitPeerLinksByRegisteredHosts, summarizePeerLinks, uniquePeerLinks } from "./nodesView.js";
 import { buildChatEnrichmentMeta, buildEmptySkillBindingForm, buildOperationProgressModel, normalizeAllowedEffects, deriveObservedRuntime, formatInstanceRoleSummary, isRoutineEvent, knowledgeContextPolicyFromDesiredState, normalizeChatLanguage, observedInstancesForObservation, planeDisplayState, planeDisplayStateClass, planeLinksFromDesiredState, selectedKnowledgeIdsFromDesiredState, sortInstances, supportedChatLanguageOptions } from "./planeView.js";
 import { MODELS_TABS, nodeNameFromPath, pageKeyFromPath, pagePath, planeEditorPath, planeNameFromPath, planePagePath, settingsSectionFromPath } from "./routes.js";
@@ -37,7 +37,7 @@ export function useOperatorState() {
   }, [navigationCollapsed]);
   const location = useLocation();
   const navigate = useNavigate();
-  const { act, confirm, prompt, showSuccess } = useFeedback();
+  const { act, confirm, prompt, showSuccess, showError } = useFeedback();
   const appPathname = location.pathname;
   const routeSearch = new URLSearchParams(location.search);
   const routePlane = planeNameFromPath(location.pathname);
@@ -272,7 +272,8 @@ export function useOperatorState() {
     error: "",
   });
   const refreshTimerRef = useRef(null);
-  const modelDeletePollRef = useRef(null);
+  // The ids of the model deletions whose result this page has not shown.
+  const openModelDeletions = useRef(new Set());
   const refreshSequenceRef = useRef(0);
   const liveRefreshSequenceRef = useRef(0);
   const fullRefreshInFlightRef = useRef(false);
@@ -477,23 +478,6 @@ export function useOperatorState() {
         return undefined;
       }
       throw error;
-    }
-  }
-  // A node deletes the files of a queued delete some seconds later. Refresh the
-  // catalog until the item goes, so the operator does not reload the page.
-  async function refreshModelLibraryUntilRemoved(path) {
-    // A newer delete replaces this loop.
-    const token = {};
-    modelDeletePollRef.current = token;
-    for (let attempt = 0; attempt < MODEL_LIBRARY_DELETE_POLL_ATTEMPTS; attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, MODEL_LIBRARY_DELETE_POLL_MS));
-      if (modelDeletePollRef.current !== token) {
-        return;
-      }
-      const payload = await refreshModelLibrary();
-      if (!payload || !(payload.items || []).some((item) => item.path === path)) {
-        return;
-      }
     }
   }
   async function refreshHuggingFaceAuth() {
@@ -1145,12 +1129,8 @@ export function useOperatorState() {
           },
           body: JSON.stringify({ path: entry.path }),
         });
-        // Files on another node: its Hostd deletes them, and the item stays in
-        // the catalog until the node reports the result.
-        if (result?.status === "queued") {
-          showSuccess(result.message || "The node deletes the model files.");
-          refreshModelLibraryUntilRemoved(entry.path).catch(() => {});
-        }
+        openModelDeletions.current.add(result.job.id);
+        showSuccess(result.message);
         await refreshModelLibrary();
         await refreshAll(selectedPlane);
       } finally {
@@ -1369,7 +1349,9 @@ export function useOperatorState() {
         return;
       }
       const confirmed = await confirm(
-        `Delete download job ${job.model_id || job.id}? This removes the job record and its partial files. Complete model files stay in the Model Library.`,
+        normalizeModelLibraryJobKind(job.job_kind) === "deletion"
+          ? `Remove the record of the deletion of ${job.model_id}? This does not change model files.`
+          : `Delete download job ${job.model_id || job.id}? This removes the job record and its partial files. Complete model files stay in the Model Library.`,
       );
       if (!confirmed) {
         return;
@@ -1976,6 +1958,22 @@ export function useOperatorState() {
     }
     refreshPlaneKnowledge();
   }, [authState.authenticated, selectedPlane, selectedTab, planeDetail]);
+  // A finished deletion changes the catalog. A failed one also shows its reason.
+  useEffect(() => {
+    const open = openModelDeletions.current;
+    const jobs = modelLibrary.jobs || [];
+    jobs.filter(isActiveModelDeletion).forEach((job) => open.add(job.id));
+    const ended = jobs.filter((job) => open.has(job.id) && !isActiveModelDeletion(job));
+    if (ended.length === 0) {
+      return;
+    }
+    ended.forEach((job) => open.delete(job.id));
+    const failed = ended.find((job) => job.status === "failed");
+    if (failed) {
+      showError(`The deletion of ${failed.model_id} failed. ${failed.error_message}`);
+    }
+    refreshModelLibrary().catch(() => {});
+  }, [modelLibrary.jobs]);
   const hasActiveModelJobsForPolling = Array.isArray(modelLibrary.jobs)
     ? modelLibrary.jobs.some((job) => {
         const status = String(job?.status || "").toLowerCase();
@@ -2528,6 +2526,9 @@ export function useOperatorState() {
   const modelLibraryJobs = Array.isArray(modelLibrary.jobs) ? modelLibrary.jobs : [];
   const downloadModelJobs = modelLibraryJobs.filter(
     (job) => normalizeModelLibraryJobKind(job?.job_kind) === "download",
+  );
+  const deletionModelJobs = modelLibraryJobs.filter(
+    (job) => normalizeModelLibraryJobKind(job?.job_kind) === "deletion",
   );
   const quantizationModelJobs = modelLibraryJobs.filter(
     (job) => normalizeModelLibraryJobKind(job?.job_kind) === "quantization",
@@ -3217,6 +3218,7 @@ export function useOperatorState() {
     diskItems,
     displayedInstanceCount,
     displayedInstances,
+    deletionModelJobs,
     downloadModelJobs,
     draggingDivider,
     enqueueModelLibraryDownload,

@@ -1030,35 +1030,72 @@ test("a failed action asks in an app dialog and reports the error in the banner"
   expect(dialogs).toBe(0);
 });
 
-test("a queued model delete leaves the catalog without a page reload", async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 800 });
-  let deleteQueued = false;
-  let catalogReadsAfterDelete = 0;
-  await mockApi(page, {
-    handle: (route, path, json) => {
-      const method = route.request().method();
-      if (path === "/api/v1/model-library" && method === "DELETE") {
-        deleteQueued = true;
-        return route.fulfill({ status: 202, contentType: "application/json",
-          body: JSON.stringify({ status: "queued", message: "The node store01 deletes the model files." }) });
-      }
-      if (path === "/api/v1/model-library" && method === "GET" && deleteQueued) {
-        // The node reports the delete after the second read.
-        catalogReadsAfterDelete += 1;
-        const items = catalogReadsAfterDelete > 2 ? [] : [modelLibraryItem];
-        return json({ items, roots: [], nodes: ["store01"], jobs: [] });
-      }
-      return undefined;
-    },
+const deletionJob = {
+  id: "job-deletion", job_kind: "deletion", model_id: modelLibraryItem.name, path: modelLibraryItem.path,
+  node_name: "", status: "queued", phase: "queued", error_message: "", deleted_paths: [], remaining_paths: [],
+  can_stop: false, can_resume: false, can_delete: false, can_hide: false,
+};
+
+for (const result of ["completed", "failed"]) {
+  test(`the models page follows a model deletion until it is ${result}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    let job = null;
+    let jobReads = 0;
+    let stopRequests = 0;
+    await mockApi(page, {
+      handle: (route, path, json) => {
+        const method = route.request().method();
+        if (path.endsWith("/jobs/stop") || path.endsWith("/jobs/resume")) stopRequests += 1;
+        if (path === "/api/v1/model-library" && method === "DELETE") {
+          job = { ...deletionJob };
+          return route.fulfill({ status: 202, contentType: "application/json",
+            body: JSON.stringify({ status: "queued", message: "The Controller deletes the model files.", path: job.path, job }) });
+        }
+        if (path === "/api/v1/model-library/jobs" && method === "GET" && job) {
+          jobReads += 1;
+          if (jobReads === 1) job = { ...job, status: "running", phase: "running" };
+          if (jobReads === 3) {
+            job = { ...job, status: result, phase: result, can_delete: true, can_hide: true,
+              deleted_paths: [`${job.path}/config.json`],
+              ...(result === "failed" ? {
+                error_message: `Could not delete ${job.path}/model.safetensors: Permission denied`,
+                remaining_paths: [`${job.path}/model.safetensors`],
+              } : {}) };
+          }
+          return json({ jobs: [job] });
+        }
+        if (path === "/api/v1/model-library" && method === "GET" && job) {
+          const items = job.status === "completed" ? [] : [modelLibraryItem];
+          return json({ items, roots: [], nodes: ["store01"], jobs: [job] });
+        }
+        return undefined;
+      },
+    });
+    await page.goto("/models");
+    const card = page.locator(".models-catalog-panel .list-card").filter({ hasText: modelLibraryItem.name });
+    await card.getByRole("button", { name: "Delete", exact: true }).click();
+    await page.getByRole("dialog", { name: "Confirm action" }).getByRole("button", { name: "Confirm", exact: true }).click();
+    const deletion = page.locator(".model-deletions-panel .list-card");
+    await expect(card.getByRole("button", { name: "Deleting", exact: true })).toBeDisabled();
+    await expect(deletion.getByRole("button", { name: "Remove record" })).toBeDisabled();
+    await expect(deletion.getByRole("button", { name: /stop|resume/i })).toHaveCount(0);
+    if (result === "completed") await capturePrism(page, "model-deletion-running");
+    await expect(deletion.locator(".tag")).toHaveText(result);
+    if (result === "completed") {
+      await expect(card).toHaveCount(0);
+    } else {
+      await expect(page.getByRole("alert").filter({ hasText: "Permission denied" })).toBeVisible();
+      await expect(card.getByRole("button", { name: "Delete", exact: true })).toBeEnabled();
+      await deletion.getByText("Files that were not deleted (1)").click();
+      await expect(deletion.getByText(`${modelLibraryItem.path}/model.safetensors`, { exact: true })).toBeVisible();
+    }
+    await capturePrism(page, `model-deletion-${result}`);
+    expect(stopRequests).toBe(0);
+    // A deletion is not a download.
+    await page.getByRole("tab", { name: /Downloads/ }).click();
+    await expect(page.getByText("No queued downloads")).toBeVisible();
   });
-  await page.goto("/models");
-  const card = page.locator(".models-catalog-panel .list-card").filter({ hasText: modelLibraryItem.name });
-  await expect(card).toHaveCount(1);
-  await card.getByRole("button", { name: "Delete", exact: true }).click();
-  await page.getByRole("dialog", { name: "Confirm action" }).getByRole("button", { name: "Confirm", exact: true }).click();
-  await expect(card).toHaveCount(0, { timeout: 15_000 });
-  expect(catalogReadsAfterDelete).toBeGreaterThan(2);
-});
+}
 
 test("administrators reset node onboarding from the node page", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });

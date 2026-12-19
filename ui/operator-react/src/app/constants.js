@@ -7,9 +7,6 @@ export const AUTO_REFRESH_MS = 5000;
 export const FLEET_REFRESH_MS = 2000;
 
 export const MODEL_LIBRARY_ACTIVE_POLL_MS = 1000;
-// A node reports a queued model delete in some seconds.
-export const MODEL_LIBRARY_DELETE_POLL_MS = 2000;
-export const MODEL_LIBRARY_DELETE_POLL_ATTEMPTS = 15;
 
 export const MODEL_LIBRARY_BACKGROUND_POLL_MS = 10000;
 
