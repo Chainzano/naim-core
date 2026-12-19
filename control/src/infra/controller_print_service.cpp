@@ -50,18 +50,18 @@ void ControllerPrintService::PrintStateSummary(
   out << "control_root: " << state.control_root << "\n";
   out << "inference:\n";
   out << "  primary_infer_node=" << state.inference.primary_infer_node
-            << " net_if=" << state.inference.net_if
-            << " llama_port=" << state.inference.llama_port
-            << " context_window_tokens=" << state.inference.max_model_len
-            << " llama_context_tokens=" << state.inference.llama_ctx_size
-            << " concurrent_sequences=" << state.inference.max_num_seqs
-            << " scheduler_batch_token_budget="
-            << state.inference.max_num_batched_tokens
-            << " gpu_memory_utilization=" << state.inference.gpu_memory_utilization
-            << "\n";
+      << " net_if=" << state.inference.net_if
+      << " llama_port=" << state.inference.llama_port
+      << " context_window_tokens=" << state.inference.max_model_len
+      << " llama_context_tokens=" << state.inference.llama_ctx_size
+      << " concurrent_sequences=" << state.inference.max_num_seqs
+      << " scheduler_batch_token_budget="
+      << state.inference.max_num_batched_tokens
+      << " gpu_memory_utilization=" << state.inference.gpu_memory_utilization
+      << "\n";
   out << "gateway:\n";
   out << "  listen=" << state.gateway.listen_host << ":" << state.gateway.listen_port
-            << " server_name=" << state.gateway.server_name << "\n";
+      << " server_name=" << state.gateway.server_name << "\n";
   out << "nodes:\n";
   for (const auto& node : state.nodes) {
     out << "  - " << node.name << " (" << node.platform << "), gpus=";
@@ -81,26 +81,26 @@ void ControllerPrintService::PrintStateSummary(
   out << "disks:\n";
   for (const auto& disk : state.disks) {
     out << "  - " << disk.name
-              << " kind=" << naim::ToString(disk.kind)
-              << " node=" << disk.node_name
-              << " host_path=" << disk.host_path
-              << " container_path=" << disk.container_path
-              << " size_gb=" << disk.size_gb
-              << "\n";
+        << " kind=" << naim::ToString(disk.kind)
+        << " node=" << disk.node_name
+        << " host_path=" << disk.host_path
+        << " container_path=" << disk.container_path
+        << " size_gb=" << disk.size_gb
+        << "\n";
   }
 
   out << "instances:\n";
   for (const auto& instance : state.instances) {
     out << "  - " << instance.name
-              << " role=" << naim::ToString(instance.role)
-              << " node=" << instance.node_name;
+        << " role=" << naim::ToString(instance.role)
+        << " node=" << instance.node_name;
     if (instance.gpu_device.has_value()) {
       out << " gpu=" << *instance.gpu_device
-                << " fraction=" << instance.gpu_fraction
-                << " placement_mode=" << naim::ToString(instance.placement_mode)
-                << " share_mode=" << naim::ToString(instance.share_mode)
-                << " priority=" << instance.priority
-                << " preemptible=" << (instance.preemptible ? "true" : "false");
+          << " fraction=" << instance.gpu_fraction
+          << " placement_mode=" << naim::ToString(instance.placement_mode)
+          << " share_mode=" << naim::ToString(instance.share_mode)
+          << " priority=" << instance.priority
+          << " preemptible=" << (instance.preemptible ? "true" : "false");
       if (instance.memory_cap_mb.has_value()) {
         out << " memory_cap_mb=" << *instance.memory_cap_mb;
       }
@@ -151,9 +151,9 @@ void ControllerPrintService::PrintDiskRuntimeStates(
   }
   for (const auto& runtime_state : runtime_states) {
     out << "  - disk=" << runtime_state.disk_name
-              << " node=" << runtime_state.node_name
-              << " state="
-              << (runtime_state.runtime_state.empty() ? "(empty)" : runtime_state.runtime_state);
+        << " node=" << runtime_state.node_name
+        << " state="
+        << (runtime_state.runtime_state.empty() ? "(empty)" : runtime_state.runtime_state);
     if (!runtime_state.mount_point.empty()) {
       out << " mount_point=" << runtime_state.mount_point;
     }
@@ -207,18 +207,18 @@ void ControllerPrintService::PrintDetailedDiskState(
     const std::string key = disk.name + "@" + disk.node_name;
     const auto runtime_it = runtime_by_key.find(key);
     out << "  - disk=" << disk.name
-              << " kind=" << naim::ToString(disk.kind)
-              << " node=" << disk.node_name
-              << " size_gb=" << disk.size_gb
-              << " desired_host_path=" << disk.host_path
-              << " desired_container_path=" << disk.container_path;
+        << " kind=" << naim::ToString(disk.kind)
+        << " node=" << disk.node_name
+        << " size_gb=" << disk.size_gb
+        << " desired_host_path=" << disk.host_path
+        << " desired_container_path=" << disk.container_path;
     if (runtime_it == runtime_by_key.end()) {
       out << " realized_state=missing-runtime-state\n";
       continue;
     }
     const auto& runtime_state = runtime_it->second;
     out << " realized_state="
-              << (runtime_state.runtime_state.empty() ? "(empty)" : runtime_state.runtime_state);
+        << (runtime_state.runtime_state.empty() ? "(empty)" : runtime_state.runtime_state);
     if (!runtime_state.mount_point.empty()) {
       out << " mount_point=" << runtime_state.mount_point;
     }
@@ -237,21 +237,21 @@ void ControllerPrintService::PrintDetailedDiskState(
     const auto telemetry_it = telemetry_by_key.find(key);
     if (telemetry_it != telemetry_by_key.end()) {
       out << " usage_bytes=" << telemetry_it->second.used_bytes
-                << "/" << telemetry_it->second.total_bytes
-                << " free_bytes=" << telemetry_it->second.free_bytes
-                << " read_bytes=" << telemetry_it->second.read_bytes
-                << " write_bytes=" << telemetry_it->second.write_bytes
-                << " read_ios=" << telemetry_it->second.read_ios
-                << " write_ios=" << telemetry_it->second.write_ios
-                << " io_time_ms=" << telemetry_it->second.io_time_ms
-                << " fault_count=" << telemetry_it->second.fault_count
-                << " warning_count=" << telemetry_it->second.warning_count
-                << " perf_counters="
-                << (telemetry_it->second.perf_counters_available ? "yes" : "no")
-                << " io_error_counters="
-                << (telemetry_it->second.io_error_counters_available ? "yes" : "no")
-                << " mount_health="
-                << (telemetry_it->second.health.empty() ? "(empty)" : telemetry_it->second.health);
+          << "/" << telemetry_it->second.total_bytes
+          << " free_bytes=" << telemetry_it->second.free_bytes
+          << " read_bytes=" << telemetry_it->second.read_bytes
+          << " write_bytes=" << telemetry_it->second.write_bytes
+          << " read_ios=" << telemetry_it->second.read_ios
+          << " write_ios=" << telemetry_it->second.write_ios
+          << " io_time_ms=" << telemetry_it->second.io_time_ms
+          << " fault_count=" << telemetry_it->second.fault_count
+          << " warning_count=" << telemetry_it->second.warning_count
+          << " perf_counters="
+          << (telemetry_it->second.perf_counters_available ? "yes" : "no")
+          << " io_error_counters="
+          << (telemetry_it->second.io_error_counters_available ? "yes" : "no")
+          << " mount_health="
+          << (telemetry_it->second.health.empty() ? "(empty)" : telemetry_it->second.health);
     }
     out << "\n";
     if (!runtime_state.status_message.empty()) {
@@ -276,10 +276,10 @@ void ControllerPrintService::PrintDetailedDiskState(
     }
     printed = true;
     out << "  - disk=" << runtime_state.disk_name
-              << " node=" << runtime_state.node_name
-              << " realized_state="
-              << (runtime_state.runtime_state.empty() ? "(empty)" : runtime_state.runtime_state)
-              << " desired_state=(orphan-runtime-state)";
+        << " node=" << runtime_state.node_name
+        << " realized_state="
+        << (runtime_state.runtime_state.empty() ? "(empty)" : runtime_state.runtime_state)
+        << " desired_state=(orphan-runtime-state)";
     if (!runtime_state.mount_point.empty()) {
       out << " mount_point=" << runtime_state.mount_point;
     }
@@ -292,21 +292,21 @@ void ControllerPrintService::PrintDetailedDiskState(
     const auto telemetry_it = telemetry_by_key.find(key);
     if (telemetry_it != telemetry_by_key.end()) {
       out << " usage_bytes=" << telemetry_it->second.used_bytes
-                << "/" << telemetry_it->second.total_bytes
-                << " free_bytes=" << telemetry_it->second.free_bytes
-                << " read_bytes=" << telemetry_it->second.read_bytes
-                << " write_bytes=" << telemetry_it->second.write_bytes
-                << " read_ios=" << telemetry_it->second.read_ios
-                << " write_ios=" << telemetry_it->second.write_ios
-                << " io_time_ms=" << telemetry_it->second.io_time_ms
-                << " fault_count=" << telemetry_it->second.fault_count
-                << " warning_count=" << telemetry_it->second.warning_count
-                << " perf_counters="
-                << (telemetry_it->second.perf_counters_available ? "yes" : "no")
-                << " io_error_counters="
-                << (telemetry_it->second.io_error_counters_available ? "yes" : "no")
-                << " mount_health="
-                << (telemetry_it->second.health.empty() ? "(empty)" : telemetry_it->second.health);
+          << "/" << telemetry_it->second.total_bytes
+          << " free_bytes=" << telemetry_it->second.free_bytes
+          << " read_bytes=" << telemetry_it->second.read_bytes
+          << " write_bytes=" << telemetry_it->second.write_bytes
+          << " read_ios=" << telemetry_it->second.read_ios
+          << " write_ios=" << telemetry_it->second.write_ios
+          << " io_time_ms=" << telemetry_it->second.io_time_ms
+          << " fault_count=" << telemetry_it->second.fault_count
+          << " warning_count=" << telemetry_it->second.warning_count
+          << " perf_counters="
+          << (telemetry_it->second.perf_counters_available ? "yes" : "no")
+          << " io_error_counters="
+          << (telemetry_it->second.io_error_counters_available ? "yes" : "no")
+          << " mount_health="
+          << (telemetry_it->second.health.empty() ? "(empty)" : telemetry_it->second.health);
     }
     out << "\n";
     if (!runtime_state.status_message.empty()) {
@@ -376,8 +376,8 @@ void ControllerPrintService::PrintRolloutGateSummary(
   }
   out << "rollout-gates:\n";
   out << "  gated_workers=" << worker_names.size()
-            << " gated_nodes=" << node_names.size()
-            << " deferred_actions=" << scheduling_report.rollout_actions.size() << "\n";
+      << " gated_nodes=" << node_names.size()
+      << " deferred_actions=" << scheduling_report.rollout_actions.size() << "\n";
 }
 
 void ControllerPrintService::PrintPersistedRolloutActions(
@@ -390,12 +390,12 @@ void ControllerPrintService::PrintPersistedRolloutActions(
   }
   for (const auto& action : actions) {
     out << "  - id=" << action.id
-              << " generation=" << action.desired_generation
-              << " step=" << action.step
-              << " worker=" << action.worker_name
-              << " action=" << action.action
-              << " target=" << action.target_node_name << ":" << action.target_gpu_device
-              << " status=" << naim::ToString(action.status);
+        << " generation=" << action.desired_generation
+        << " step=" << action.step
+        << " worker=" << action.worker_name
+        << " action=" << action.action
+        << " target=" << action.target_node_name << ":" << action.target_gpu_device
+        << " status=" << naim::ToString(action.status);
     if (!action.victim_worker_names.empty()) {
       out << " victims=";
       for (std::size_t index = 0; index < action.victim_worker_names.size(); ++index) {
@@ -425,10 +425,10 @@ void ControllerPrintService::PrintNodeAvailabilityOverrides(
   }
   for (const auto& availability_override : availability_overrides) {
     out << "  - node=" << availability_override.node_name
-              << " availability=" << naim::ToString(availability_override.availability)
-              << " updated_at="
-              << FormatDisplayTimestamp(availability_override.updated_at)
-              << "\n";
+        << " availability=" << naim::ToString(availability_override.availability)
+        << " updated_at="
+        << FormatDisplayTimestamp(availability_override.updated_at)
+        << "\n";
     if (!availability_override.status_message.empty()) {
       out << "    message=" << availability_override.status_message << "\n";
     }
@@ -460,7 +460,7 @@ void ControllerPrintService::PrintAssignmentDispatchSummary(
   }
   out << "assignment-dispatch:\n";
   out << "  schedulable_nodes=" << schedulable_nodes << "/"
-            << desired_state.nodes.size() << "\n";
+      << desired_state.nodes.size() << "\n";
   if (!skipped_nodes.empty()) {
     out << "  skipped_nodes=";
     for (std::size_t index = 0; index < skipped_nodes.size(); ++index) {
@@ -491,14 +491,14 @@ void ControllerPrintService::PrintHostAssignments(
       instance_count = 0;
     }
     out << "  - id=" << assignment.id
-              << " node=" << assignment.node_name
-              << " plane=" << assignment.plane_name
-              << " generation=" << assignment.desired_generation
-              << " attempts=" << assignment.attempt_count << "/" << assignment.max_attempts
-              << " type=" << assignment.assignment_type
-              << " status=" << naim::ToString(assignment.status)
-              << " instances=" << instance_count
-              << " artifacts_root=" << assignment.artifacts_root << "\n";
+        << " node=" << assignment.node_name
+        << " plane=" << assignment.plane_name
+        << " generation=" << assignment.desired_generation
+        << " attempts=" << assignment.attempt_count << "/" << assignment.max_attempts
+        << " type=" << assignment.assignment_type
+        << " status=" << naim::ToString(assignment.status)
+        << " instances=" << instance_count
+        << " artifacts_root=" << assignment.artifacts_root << "\n";
     if (!assignment.status_message.empty()) {
       out << "    message=" << assignment.status_message << "\n";
     }
@@ -533,8 +533,8 @@ void ControllerPrintService::PrintHostObservations(
     const auto age_seconds = runtime_support_service_.HeartbeatAgeSeconds(observation.heartbeat_at);
 
     out << "  - node=" << observation.node_name
-              << " plane=" << (observation.plane_name.empty() ? "(none)" : observation.plane_name)
-              << " status=" << naim::ToString(observation.status);
+        << " plane=" << (observation.plane_name.empty() ? "(none)" : observation.plane_name)
+        << " status=" << naim::ToString(observation.status);
     if (observation.applied_generation.has_value()) {
       out << " applied_generation=" << *observation.applied_generation;
     }
@@ -542,44 +542,44 @@ void ControllerPrintService::PrintHostObservations(
       out << " last_assignment_id=" << *observation.last_assignment_id;
     }
     out << " disks=" << disk_count
-              << " instances=" << instance_count
-              << " heartbeat_at="
-              << FormatDisplayTimestamp(observation.heartbeat_at);
+        << " instances=" << instance_count
+        << " heartbeat_at="
+        << FormatDisplayTimestamp(observation.heartbeat_at);
     if (age_seconds.has_value()) {
       out << " age_seconds=" << *age_seconds
-                << " health="
-                << runtime_support_service_.HealthFromAge(age_seconds, stale_after_seconds);
+          << " health="
+          << runtime_support_service_.HealthFromAge(age_seconds, stale_after_seconds);
     }
     if (runtime_status.has_value()) {
       out << " runtime_backend="
-                << (runtime_status->runtime_backend.empty()
+          << (runtime_status->runtime_backend.empty()
                         ? "(empty)"
                         : runtime_status->runtime_backend)
-                << " runtime_phase="
-                << (runtime_status->runtime_phase.empty()
+          << " runtime_phase="
+          << (runtime_status->runtime_phase.empty()
                         ? "(empty)"
                         : runtime_status->runtime_phase)
-                << " runtime_launch_ready="
-                << (runtime_status->launch_ready ? "yes" : "no")
-                << " runtime_model="
-                << (runtime_status->active_model_id.empty()
+          << " runtime_launch_ready="
+          << (runtime_status->launch_ready ? "yes" : "no")
+          << " runtime_model="
+          << (runtime_status->active_model_id.empty()
                         ? "(empty)"
                         : runtime_status->active_model_id)
-                << " gateway="
-                << (runtime_status->gateway_listen.empty()
+          << " gateway="
+          << (runtime_status->gateway_listen.empty()
                         ? "(empty)"
                         : runtime_status->gateway_listen);
     }
     if (gpu_telemetry.has_value()) {
       out << " telemetry_source="
-                << (gpu_telemetry->source.empty() ? "(empty)" : gpu_telemetry->source)
-                << " telemetry_degraded=" << (gpu_telemetry->degraded ? "yes" : "no")
-                << " gpu_devices=" << gpu_telemetry->devices.size();
+          << (gpu_telemetry->source.empty() ? "(empty)" : gpu_telemetry->source)
+          << " telemetry_degraded=" << (gpu_telemetry->degraded ? "yes" : "no")
+          << " gpu_devices=" << gpu_telemetry->devices.size();
     }
     if (disk_telemetry.has_value()) {
       out << " disk_telemetry_source="
-                << (disk_telemetry->source.empty() ? "(empty)" : disk_telemetry->source)
-                << " disk_count=" << disk_telemetry->items.size();
+          << (disk_telemetry->source.empty() ? "(empty)" : disk_telemetry->source)
+          << " disk_count=" << disk_telemetry->items.size();
       std::uint64_t total_read_bytes = 0;
       std::uint64_t total_write_bytes = 0;
       int total_fault_count = 0;
@@ -591,20 +591,20 @@ void ControllerPrintService::PrintHostObservations(
         total_warning_count += disk.warning_count;
       }
       out << " disk_read_bytes=" << total_read_bytes
-                << " disk_write_bytes=" << total_write_bytes
-                << " disk_faults=" << total_fault_count
-                << " disk_warnings=" << total_warning_count;
+          << " disk_write_bytes=" << total_write_bytes
+          << " disk_faults=" << total_fault_count
+          << " disk_warnings=" << total_warning_count;
     }
     if (network_telemetry.has_value()) {
       out << " network_telemetry_source="
-                << (network_telemetry->source.empty() ? "(empty)" : network_telemetry->source)
-                << " net_ifaces=" << network_telemetry->interfaces.size();
+          << (network_telemetry->source.empty() ? "(empty)" : network_telemetry->source)
+          << " net_ifaces=" << network_telemetry->interfaces.size();
     }
     if (cpu_telemetry.has_value()) {
       out << " cpu_telemetry_source="
-                << (cpu_telemetry->source.empty() ? "(empty)" : cpu_telemetry->source)
-                << " cpu_utilization_pct=" << static_cast<int>(cpu_telemetry->utilization_pct)
-                << " cpu_cores=" << cpu_telemetry->core_count;
+          << (cpu_telemetry->source.empty() ? "(empty)" : cpu_telemetry->source)
+          << " cpu_utilization_pct=" << static_cast<int>(cpu_telemetry->utilization_pct)
+          << " cpu_cores=" << cpu_telemetry->core_count;
     }
     if (!instance_statuses.empty()) {
       out << " instance_runtimes=" << instance_statuses.size();
@@ -626,20 +626,20 @@ void ControllerPrintService::PrintHostObservations(
         }
       }
       out << " runtime_profile="
-                << (runtime_status->active_runtime_profile.empty()
+          << (runtime_status->active_runtime_profile.empty()
                         ? "(empty)"
                         : runtime_status->active_runtime_profile)
-                << " inference_ready=" << (runtime_status->inference_ready ? "yes" : "no")
-                << " gateway_ready=" << (runtime_status->gateway_ready ? "yes" : "no")
-                << "\n";
+          << " inference_ready=" << (runtime_status->inference_ready ? "yes" : "no")
+          << " gateway_ready=" << (runtime_status->gateway_ready ? "yes" : "no")
+          << "\n";
     }
     if (gpu_telemetry.has_value()) {
       for (const auto& device : gpu_telemetry->devices) {
         out << "    gpu device=" << device.gpu_device
-                  << " used_vram_mb=" << device.used_vram_mb
-                  << "/" << device.total_vram_mb
-                  << " free_vram_mb=" << device.free_vram_mb
-                  << " util_pct=" << device.gpu_utilization_pct;
+            << " used_vram_mb=" << device.used_vram_mb
+            << "/" << device.total_vram_mb
+            << " free_vram_mb=" << device.free_vram_mb
+            << " util_pct=" << device.gpu_utilization_pct;
         if (!device.processes.empty()) {
           out << " processes=";
           for (std::size_t index = 0; index < device.processes.size(); ++index) {
@@ -647,8 +647,8 @@ void ControllerPrintService::PrintHostObservations(
               out << ",";
             }
             out << device.processes[index].instance_name
-                      << ":" << device.processes[index].pid
-                      << ":" << device.processes[index].used_vram_mb << "MB";
+                << ":" << device.processes[index].pid
+                << ":" << device.processes[index].used_vram_mb << "MB";
           }
         }
         out << "\n";
@@ -657,24 +657,24 @@ void ControllerPrintService::PrintHostObservations(
     if (disk_telemetry.has_value()) {
       for (const auto& disk : disk_telemetry->items) {
         out << "    disk name=" << disk.disk_name
-                  << " phase="
-                  << (disk.runtime_state.empty() ? "(empty)" : disk.runtime_state)
-                  << " mounted=" << (disk.mounted ? "yes" : "no")
-                  << " health=" << (disk.health.empty() ? "(empty)" : disk.health)
-                  << " used_bytes=" << disk.used_bytes
-                  << " free_bytes=" << disk.free_bytes
-                  << " read_bytes=" << disk.read_bytes
-                  << " write_bytes=" << disk.write_bytes
-                  << " read_ios=" << disk.read_ios
-                  << " write_ios=" << disk.write_ios
-                  << " io_time_ms=" << disk.io_time_ms
-                  << " io_in_progress=" << disk.io_in_progress
-                  << " fault_count=" << disk.fault_count
-                  << " warning_count=" << disk.warning_count
-                  << " perf_counters=" << (disk.perf_counters_available ? "yes" : "no")
-                  << " io_error_counters="
-                  << (disk.io_error_counters_available ? "yes" : "no")
-                  << " read_only=" << (disk.read_only ? "yes" : "no");
+            << " phase="
+            << (disk.runtime_state.empty() ? "(empty)" : disk.runtime_state)
+            << " mounted=" << (disk.mounted ? "yes" : "no")
+            << " health=" << (disk.health.empty() ? "(empty)" : disk.health)
+            << " used_bytes=" << disk.used_bytes
+            << " free_bytes=" << disk.free_bytes
+            << " read_bytes=" << disk.read_bytes
+            << " write_bytes=" << disk.write_bytes
+            << " read_ios=" << disk.read_ios
+            << " write_ios=" << disk.write_ios
+            << " io_time_ms=" << disk.io_time_ms
+            << " io_in_progress=" << disk.io_in_progress
+            << " fault_count=" << disk.fault_count
+            << " warning_count=" << disk.warning_count
+            << " perf_counters=" << (disk.perf_counters_available ? "yes" : "no")
+            << " io_error_counters="
+            << (disk.io_error_counters_available ? "yes" : "no")
+            << " read_only=" << (disk.read_only ? "yes" : "no");
         if (!disk.mount_point.empty()) {
           out << " mount_point=" << disk.mount_point;
         }
@@ -699,35 +699,35 @@ void ControllerPrintService::PrintHostObservations(
     if (network_telemetry.has_value()) {
       for (const auto& interface : network_telemetry->interfaces) {
         out << "    net iface=" << interface.interface_name
-                  << " oper_state="
-                  << (interface.oper_state.empty() ? "(empty)" : interface.oper_state)
-                  << " link_state="
-                  << (interface.link_state.empty() ? "(empty)" : interface.link_state)
-                  << " rx_bytes=" << interface.rx_bytes
-                  << " tx_bytes=" << interface.tx_bytes
-                  << " loopback=" << (interface.loopback ? "yes" : "no")
-                  << "\n";
+            << " oper_state="
+            << (interface.oper_state.empty() ? "(empty)" : interface.oper_state)
+            << " link_state="
+            << (interface.link_state.empty() ? "(empty)" : interface.link_state)
+            << " rx_bytes=" << interface.rx_bytes
+            << " tx_bytes=" << interface.tx_bytes
+            << " loopback=" << (interface.loopback ? "yes" : "no")
+            << "\n";
       }
     }
     if (cpu_telemetry.has_value()) {
       out << "    cpu loadavg="
-                << cpu_telemetry->loadavg_1m << ","
-                << cpu_telemetry->loadavg_5m << ","
-                << cpu_telemetry->loadavg_15m
-                << " mem_used_bytes=" << cpu_telemetry->used_memory_bytes
-                << " mem_total_bytes=" << cpu_telemetry->total_memory_bytes
-                << " degraded=" << (cpu_telemetry->degraded ? "yes" : "no")
-                << "\n";
+          << cpu_telemetry->loadavg_1m << ","
+          << cpu_telemetry->loadavg_5m << ","
+          << cpu_telemetry->loadavg_15m
+          << " mem_used_bytes=" << cpu_telemetry->used_memory_bytes
+          << " mem_total_bytes=" << cpu_telemetry->total_memory_bytes
+          << " degraded=" << (cpu_telemetry->degraded ? "yes" : "no")
+          << "\n";
     }
     if (!instance_statuses.empty()) {
       for (const auto& instance_status : instance_statuses) {
         out << "    instance name=" << instance_status.instance_name
-                  << " role=" << instance_status.instance_role
-                  << " phase=" << instance_status.runtime_phase
-                  << " ready=" << (instance_status.ready ? "yes" : "no")
-                  << " pid=" << instance_status.runtime_pid
-                  << " gpu="
-                  << (instance_status.gpu_device.empty() ? "(empty)" : instance_status.gpu_device);
+            << " role=" << instance_status.instance_role
+            << " phase=" << instance_status.runtime_phase
+            << " ready=" << (instance_status.ready ? "yes" : "no")
+            << " pid=" << instance_status.runtime_pid
+            << " gpu="
+            << (instance_status.gpu_device.empty() ? "(empty)" : instance_status.gpu_device);
         if (!instance_status.model_path.empty()) {
           out << " model_path=" << instance_status.model_path;
         }
@@ -783,11 +783,11 @@ void ControllerPrintService::PrintHostHealth(
     const auto observation_it = observation_by_node.find(current_node_name);
     if (observation_it == observation_by_node.end()) {
       out << "  - node=" << current_node_name
-                << " availability="
-                << naim::ToString(
+          << " availability="
+          << naim::ToString(
                        runtime_support_service_.ResolveNodeAvailability(
                            availability_override_map, current_node_name))
-                << " health=unknown status=(none)\n";
+          << " health=unknown status=(none)\n";
       ++unknown_count;
       continue;
     }
@@ -809,12 +809,12 @@ void ControllerPrintService::PrintHostHealth(
     }
 
     out << "  - node=" << current_node_name
-              << " availability="
-              << naim::ToString(
+        << " availability="
+        << naim::ToString(
                      runtime_support_service_.ResolveNodeAvailability(
                          availability_override_map, current_node_name))
-              << " health=" << health
-              << " status=" << naim::ToString(observation_it->second.status);
+        << " health=" << health
+        << " status=" << naim::ToString(observation_it->second.status);
     if (observation_it->second.applied_generation.has_value()) {
       out << " applied_generation=" << *observation_it->second.applied_generation;
     }
@@ -826,24 +826,24 @@ void ControllerPrintService::PrintHostHealth(
     }
     if (runtime_status.has_value()) {
       out << " runtime_backend="
-                << (runtime_status->runtime_backend.empty()
+          << (runtime_status->runtime_backend.empty()
                         ? "(empty)"
                         : runtime_status->runtime_backend)
-                << " runtime_phase="
-                << (runtime_status->runtime_phase.empty()
+          << " runtime_phase="
+          << (runtime_status->runtime_phase.empty()
                         ? "(empty)"
                         : runtime_status->runtime_phase)
-                << " runtime_launch_ready="
-                << (runtime_status->launch_ready ? "yes" : "no")
-                << " runtime_model="
-                << (runtime_status->active_model_id.empty()
+          << " runtime_launch_ready="
+          << (runtime_status->launch_ready ? "yes" : "no")
+          << " runtime_model="
+          << (runtime_status->active_model_id.empty()
                         ? "(empty)"
                         : runtime_status->active_model_id);
     }
     if (gpu_telemetry.has_value()) {
       out << " telemetry="
-                << (gpu_telemetry->degraded ? "degraded" : "ok")
-                << ":" << (gpu_telemetry->source.empty() ? "unknown" : gpu_telemetry->source);
+          << (gpu_telemetry->degraded ? "degraded" : "ok")
+          << ":" << (gpu_telemetry->source.empty() ? "unknown" : gpu_telemetry->source);
     }
     out << "\n";
     if (!observation_it->second.status_message.empty()) {
@@ -852,8 +852,8 @@ void ControllerPrintService::PrintHostHealth(
   }
 
   out << "summary: online=" << online_count
-            << " stale=" << stale_count
-            << " unknown=" << unknown_count << "\n";
+      << " stale=" << stale_count
+      << " unknown=" << unknown_count << "\n";
 }
 
 void ControllerPrintService::PrintEvents(
@@ -866,9 +866,9 @@ void ControllerPrintService::PrintEvents(
   }
   for (const auto& event : events) {
     out << "  - id=" << event.id
-              << " category=" << event.category
-              << " type=" << event.event_type
-              << " severity=" << event.severity;
+        << " category=" << event.category
+        << " type=" << event.event_type
+        << " severity=" << event.severity;
     if (!event.plane_name.empty()) {
       out << " plane=" << event.plane_name;
     }
@@ -885,9 +885,9 @@ void ControllerPrintService::PrintEvents(
       out << " rollout_action_id=" << *event.rollout_action_id;
     }
     out << " at=" << FormatDisplayTimestamp(event.created_at)
-              << " message="
-              << (event.message.empty() ? "(empty)" : event.message)
-              << "\n";
+        << " message="
+        << (event.message.empty() ? "(empty)" : event.message)
+        << "\n";
   }
 }
 

@@ -110,6 +110,8 @@ export function PlaneEditor({
   async function chooseModel(parameter, model, place, field = parameter) {
     const request = {};
     modelRequests.current[field] = request;
+    // A save must not go before the answer.
+    setDialog((current) => ({ ...current, busy: true }));
     let change;
     try {
       const template = await modelTemplate(parameter, model);
@@ -119,7 +121,9 @@ export function PlaneEditor({
       change = (current) => ({ ...current, error: error.message || String(error) });
     }
     if (modelRequests.current[field] === request) {
-      setDialog(change);
+      delete modelRequests.current[field];
+      const busy = Object.keys(modelRequests.current).length > 0;
+      setDialog((current) => ({ ...change(current), busy }));
     }
   }
   useEffect(() => {

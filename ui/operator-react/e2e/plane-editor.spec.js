@@ -983,6 +983,14 @@ test("Add model checks a repository and queues the selected quantization", async
   await expect(page.getByText(/Gated repository/)).toBeVisible();
   await expect(page.getByLabel("Model id")).toHaveValue("whole");
   await capturePrism(page, "add-model");
+  // The names of the repository before do not stay until the next answer.
+  await page.clock.install();
+  await page.clock.pauseAt(Date.now() + 60_000);
+  await repository.fill("fixture/Offline");
+  await expect(page.getByLabel("Model id")).toHaveValue("");
+  await repository.fill("fixture/Fixture-8B-GGUF");
+  await page.clock.resume();
+  await expect(page.getByLabel("Model id")).toHaveValue("whole");
   await page.getByRole("radio", { name: /Q4_K_M/ }).check();
   await expect(page.getByLabel("Model id")).toHaveValue("name-of-Q4_K_M");
   await expect(page.getByLabel("Folder in the Model Library")).toHaveValue("folder/Q4_K_M");
@@ -1468,6 +1476,24 @@ test("an error opens a closed field of another step", async ({ page }) => {
   await page.getByRole("button", { name: /Llama\.cpp ctx size$/ }).click();
   await expect(planeField(page, "runtime.llama_ctx_size")).toBeFocused();
   await expect(planeField(page, "runtime.llama_ctx_size")).toHaveAttribute("aria-invalid", "true");
+
+  // A new plane does not replace a plane with the same name.
+  await page.route("**/api/v1/plane-editor/validation", (route) => route.fulfill({
+    contentType: "application/json",
+    body: JSON.stringify({ status: "ok", valid: true, errors: [], warnings: [] }),
+  }));
+  let created = null;
+  await page.route("**/api/v1/planes", (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    created = route.request().postDataJSON();
+    return route.fulfill({
+      status: 409, contentType: "application/json",
+      body: JSON.stringify({ status: "error", error: { code: "generation_conflict", message: "generation 2" } }),
+    });
+  });
+  await page.getByRole("button", { name: "Create plane" }).click();
+  await expect(page.locator(".error-banner")).toContainText("A plane with this name already exists.");
+  expect(created.expected_generation).toBe(0);
 });
 
 test("a new office tool keeps its JSON parameters", async ({ page }) => {
@@ -1733,11 +1759,11 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024
 }
 
 for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
-  test(`a plane save asks before it removes data and shows a conflict at ${viewport.width}px`, async ({ page }) => {
+  test(`a plane save asks before a service loses its data and shows a conflict at ${viewport.width}px`, async ({ page }) => {
     await page.setViewportSize(viewport);
     const name = "keep-fields-demo";
     const writes = [];
-    const loss = "Skills are turned off. The stored data goes away at the next start of the plane.";
+    const loss = "The Skills service will not run. The plane does not use its stored data after the next start. The disk stays on the node buildhost.";
     const advice = "Knowledge is on, but no record is selected.";
     let conflict = true;
     await mockApi(page, {
@@ -1747,8 +1773,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
           return json({
             status: "ok", valid: true, errors: [],
             warnings: [
-              { code: "skills_turned_off", message: loss, removes_data: true },
-              { code: "no_knowledge_selected", message: advice, removes_data: false },
+              { code: "data_not_used", message: loss, detaches_data: true },
+              { code: "no_knowledge_selected", message: advice, detaches_data: false },
             ],
           });
         }
@@ -1771,14 +1797,14 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await save.click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toContainText(loss);
-    await capturePrism(page, "plane-edit-remove-data");
+    await capturePrism(page, "plane-edit-detach-data");
     await dialog.getByRole("button", { name: "Cancel" }).click();
     expect(writes).toEqual([]);
     await expect(page.getByText(advice)).toBeVisible();
     await capturePrism(page, "plane-edit-warnings");
 
     await save.click();
-    await dialog.getByRole("button", { name: "Save and remove data" }).click();
+    await dialog.getByRole("button", { name: "Save the change" }).click();
     await expect(page.locator(".error-banner")).toContainText("Nothing of your change is saved");
     expect(writes.at(-1).expected_generation).toBe(3);
     await expectNoHorizontalOverflow(page);
@@ -1786,7 +1812,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
 
     conflict = false;
     await save.click();
-    await dialog.getByRole("button", { name: "Save and remove data" }).click();
+    await dialog.getByRole("button", { name: "Save the change" }).click();
     await expect(dialog).toContainText("requires a restart to take effect");
     await dialog.getByRole("button", { name: "Restart later" }).click();
     await expect(page).toHaveURL(new RegExp(`/planes/${name}$`));

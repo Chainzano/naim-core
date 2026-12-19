@@ -326,9 +326,8 @@ int PlaneService::StartSinglePlane(std::ostream& out, const std::string& plane_n
       },
       plane_name);
   out << (stale_running_plane ? "plane rollout queued: " : "plane started: ")
-            << plane_name
-            << " desired_generation=" << plane->generation << "\n";
-  out.flush();
+      << plane_name
+      << " desired_generation=" << plane->generation << "\n";
   return 0;
 }
 
@@ -378,8 +377,8 @@ int PlaneService::StopSinglePlane(std::ostream& out, const std::string& plane_na
       },
       plane_name);
   out << "plane stopped: " << plane_name
-            << " superseded_assignments=" << superseded
-            << " desired_generation=" << plane->generation << "\n";
+      << " superseded_assignments=" << superseded
+      << " desired_generation=" << plane->generation << "\n";
   return 0;
 }
 
@@ -398,7 +397,7 @@ int PlaneService::DeleteSinglePlane(std::ostream& out, const std::string& plane_
 
   if (plane->state == "deleting" && FinalizeDeletedPlaneIfReady(store, plane_name)) {
     out << "plane deleted: " << plane_name
-              << " desired_generation=" << plane->generation << "\n";
+        << " desired_generation=" << plane->generation << "\n";
     return 0;
   }
 
@@ -448,7 +447,7 @@ int PlaneService::DeleteSinglePlane(std::ostream& out, const std::string& plane_
       },
       plane_name);
   out << "plane delete started: " << plane_name
-            << " desired_generation=" << plane->generation << "\n";
+      << " desired_generation=" << plane->generation << "\n";
   return 0;
 }
 

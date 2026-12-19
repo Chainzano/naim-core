@@ -253,7 +253,7 @@ int SchedulerService::ApplyRebalanceProposal(
   out << "applied rebalance proposal for worker '" << worker_name << "'\n";
   out << "desired generation: " << next_generation << "\n";
   out << "target=" << rebalance_it->target_node_name << ":"
-            << rebalance_it->target_gpu_device << "\n";
+      << rebalance_it->target_gpu_device << "\n";
   controller_print_service_.PrintStateSummary(out, updated_state);
   out << naim::RenderSchedulingPolicyReport(updated_scheduling_report);
   controller_print_service_.PrintSchedulerDecisionSummary(out, updated_state);
@@ -333,9 +333,9 @@ int SchedulerService::ReconcileRebalanceProposals(std::ostream& out) const {
       });
 
   out << "selected rebalance proposal: worker=" << rebalance_entries.front().worker_name
-            << " target=" << rebalance_entries.front().target_node_name << ":"
-            << rebalance_entries.front().target_gpu_device
-            << " score=" << rebalance_entries.front().score << "\n";
+      << " target=" << rebalance_entries.front().target_node_name << ":"
+      << rebalance_entries.front().target_gpu_device
+      << " score=" << rebalance_entries.front().score << "\n";
   return ApplyRebalanceProposal(out, rebalance_entries.front().worker_name);
 }
 
@@ -412,7 +412,7 @@ int SchedulerService::SetRolloutActionStatus(
         "info");
   }
   out << "updated rollout action id=" << action_id
-            << " status=" << naim::ToString(status) << "\n";
+      << " status=" << naim::ToString(status) << "\n";
   if (updated_action.has_value()) {
     controller_print_service_.PrintPersistedRolloutActions(
         out,
@@ -574,7 +574,7 @@ int SchedulerService::ReconcileRolloutActions(std::ostream& out) const {
             desired_state->plane_name,
             action.victim_worker_names);
         out << "rollout reconcile: eviction action id=" << action.id
-                  << " is ready-to-retry\n";
+            << " is ready-to-retry\n";
         changed = true;
       }
       continue;
@@ -603,7 +603,7 @@ int SchedulerService::ReconcileRolloutActions(std::ostream& out) const {
           naim::RolloutActionStatus::ReadyToRetry,
           "preceding eviction completed");
       out << "rollout reconcile: retry action id=" << current_action->id
-                << " is ready-to-retry\n";
+          << " is ready-to-retry\n";
       changed = true;
       current_action = FindRolloutActionById(
           store.LoadRolloutActions(desired_state->plane_name),
@@ -613,7 +613,7 @@ int SchedulerService::ReconcileRolloutActions(std::ostream& out) const {
     if (current_action.has_value() &&
         current_action->status == naim::RolloutActionStatus::ReadyToRetry) {
       out << "rollout reconcile: materializing retry action id="
-                << current_action->id << "\n";
+          << current_action->id << "\n";
       return ApplyReadyRolloutAction(out, current_action->id);
     }
   }
@@ -799,8 +799,8 @@ int SchedulerService::AdvanceActiveSchedulerAction(std::ostream& out) const {
         std::nullopt,
         "info");
     out << "scheduler active-action: rollback-applied worker="
-              << updated_runtime.active_worker_name
-              << " generation=" << rollback_generation << "\n";
+        << updated_runtime.active_worker_name
+        << " generation=" << rollback_generation << "\n";
     return 0;
   }
 
@@ -833,19 +833,19 @@ int SchedulerService::AdvanceActiveSchedulerAction(std::ostream& out) const {
         "info");
     store.ClearSchedulerPlaneRuntime(updated_runtime.plane_name);
     out << "scheduler active-action: verified worker="
-              << updated_runtime.active_worker_name
-              << " phase=" << updated_runtime.phase << "\n";
+        << updated_runtime.active_worker_name
+        << " phase=" << updated_runtime.phase << "\n";
     return 0;
   }
 
   if (!verification.timed_out) {
     store.UpsertSchedulerPlaneRuntime(updated_runtime);
     out << "scheduler active-action: waiting worker="
-              << updated_runtime.active_worker_name
-              << " phase=" << updated_runtime.phase
-              << " stable_samples=" << updated_runtime.stable_samples << "/"
-              << verification_stable_samples_required_
-              << " detail=" << verification.detail << "\n";
+        << updated_runtime.active_worker_name
+        << " phase=" << updated_runtime.phase
+        << " stable_samples=" << updated_runtime.stable_samples << "/"
+        << verification_stable_samples_required_
+        << " detail=" << verification.detail << "\n";
     return 0;
   }
 
@@ -884,8 +884,8 @@ int SchedulerService::AdvanceActiveSchedulerAction(std::ostream& out) const {
         std::nullopt,
         "warning");
     out << "scheduler active-action: rollback-planned worker="
-              << updated_runtime.active_worker_name
-              << " generation=" << updated_runtime.action_generation << "\n";
+        << updated_runtime.active_worker_name
+        << " generation=" << updated_runtime.action_generation << "\n";
     return 0;
   }
 
@@ -918,8 +918,8 @@ int SchedulerService::AdvanceActiveSchedulerAction(std::ostream& out) const {
       "error");
   store.ClearSchedulerPlaneRuntime(updated_runtime.plane_name);
   out << "scheduler active-action: manual-intervention-required worker="
-            << updated_runtime.active_worker_name
-            << " detail=" << verification.detail << "\n";
+      << updated_runtime.active_worker_name
+      << " detail=" << verification.detail << "\n";
   return 0;
 }
 

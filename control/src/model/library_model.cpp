@@ -53,10 +53,9 @@ std::string LibraryModel::Name() const {
 }
 
 std::string LibraryModel::ServedName() const {
-  auto name = Lowercase(std::filesystem::path(Name()).filename().string());
-  std::ranges::replace_if(
-      name, [](unsigned char letter) { return std::isspace(letter); }, '-');
-  return name;
+  const auto name = Lowercase(std::filesystem::path(Name()).filename().string());
+  static const std::regex spaces(R"(\s+)");
+  return std::regex_replace(name, spaces, "-");
 }
 
 std::optional<std::string> LibraryModel::Node() const {

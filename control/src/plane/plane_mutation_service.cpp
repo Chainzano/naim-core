@@ -111,7 +111,13 @@ void PlaneMutationService::CheckPlaneState(
     const std::string& artifacts_root,
     const std::optional<std::string>& expected_plane_name,
     const std::string& source_label) const {
-  const auto update = ReadPlaneState(desired_state_json, expected_plane_name, source_label);
+  CheckPlaneState(db_path, ReadPlaneState(desired_state_json, expected_plane_name, source_label),
+                  artifacts_root);
+}
+
+void PlaneMutationService::CheckPlaneState(const std::string& db_path,
+                                           const PlaneStateUpdate& update,
+                                           const std::string& artifacts_root) const {
   deps_.check_desired_state(db_path, update.state, artifacts_root);
   for (const auto& member : ModelMembers(update.state_v2)) {
     if (!IsStored(db_path, member)) {
@@ -134,8 +140,7 @@ nlohmann::json PlaneMutationService::ValidatePlaneState(
     store.Initialize();
     warnings = PlaneWarnings::Of(
         store.LoadDesiredState(update.state.plane_name), update.state, update.state_v2);
-    CheckPlaneState(
-        db_path, desired_state_json, artifacts_root, expected_plane_name, source_label);
+    CheckPlaneState(db_path, update, artifacts_root);
   } catch (const std::exception& error) {
     errors.push_back(error.what());
   }

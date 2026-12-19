@@ -94,7 +94,7 @@ of `desired_state_v2` to `planes.update` as a JSON merge patch. Hidden
 credentials stay unchanged. Send `desired_generation` from `planes.get` as
 `expected_generation`, so that your change does not overwrite a change of another
 user. Check the change with `planes.validate` first. If a warning has
-`removes_data`, ask the user before you save.
+`detaches_data`, ask the user before you save.
 
 For a new plane or another model, get the values from `planes.template` with
 the model from `models.list`. It gives the engine, the format and the files.

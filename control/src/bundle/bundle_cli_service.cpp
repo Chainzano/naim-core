@@ -35,8 +35,8 @@ void PrintPreviewSummary(std::ostream& out, const naim::DesiredState& state) {
   const auto node_plans = naim::BuildNodeComposePlans(state);
   for (const auto& plan : node_plans) {
     out << "  node " << plan.node_name
-              << ": services=" << plan.services.size()
-              << " disks=" << plan.disks.size() << "\n";
+        << ": services=" << plan.services.size()
+        << " disks=" << plan.disks.size() << "\n";
   }
 }
 
@@ -570,15 +570,15 @@ int BundleCliService::ApplyDesiredState(
       std::nullopt,
       "info");
   out << (existed ? "staged update for" : "created") << " plane '"
-            << effective_desired_state.plane_name
-            << "' in: " << db_path << "\n";
+      << effective_desired_state.plane_name
+      << "' in: " << db_path << "\n";
   out << "desired generation: " << desired_generation << "\n";
   const auto plane = store.LoadPlane(effective_desired_state.plane_name);
   if (plane.has_value()) {
     out << "applied generation: " << plane->applied_generation << "\n";
   }
   out << "runtime limits: "
-            << RenderInferenceKnobs(effective_desired_state.inference) << "\n";
+      << RenderInferenceKnobs(effective_desired_state.inference) << "\n";
   out << "runtime rollout is staged; use start-plane to enqueue host assignments\n";
   if (!materialize_artifacts) {
     out << "managed rollout: artifacts will be materialized by hostd\n";

@@ -75,9 +75,10 @@ export function AddModelPage() {
       setCheck({ state: "idle", result: null, error: "" });
       return undefined;
     }
+    // The answer for the repository before must not go into this download.
+    setCheck({ state: "checking", result: null, error: "" });
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
-      setCheck({ state: "checking", result: null, error: "" });
       try {
         const result = await inspectHuggingFaceRepo(repo, revision, { signal: controller.signal });
         setCheck({ state: "done", result, error: "" });

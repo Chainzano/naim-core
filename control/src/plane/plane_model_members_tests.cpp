@@ -269,9 +269,19 @@ void TestWarnings() {
   Expect(check(with_skills).at("warnings").empty(), "an equal plane has a warning");
   answer = check(Plane(false));
   Expect(answer.at("valid") == true && answer.at("warnings").size() == 1 &&
-             answer.at("warnings").at(0).at("code") == "skills_turned_off" &&
-             answer.at("warnings").at(0).at("removes_data") == true,
+             answer.at("warnings").at(0).at("code") == "data_not_used" &&
+             answer.at("warnings").at(0).at("detaches_data") == true,
          "the loss of the data is not shown: " + answer.dump());
+  auto moved = with_skills;
+  moved["placement"]["execution_node"] = "node-b";
+  answer = check(moved);
+  Expect(answer.at("warnings").size() == 1 &&
+             answer.at("warnings").at(0).at("code") == "data_stays_on_node" &&
+             answer.at("warnings").at(0).at("message").get<std::string>().contains("node-b"),
+         "the move away from the data is not shown: " + answer.dump());
+  auto no_value = Plane(false);
+  no_value["runtime"]["quantization"] = nullptr;
+  Expect(check(no_value).at("valid") == true, "a field with null is refused");
 
   auto advice = Plane(false);
   advice["apps"] = {{{"name", "one"}, {"image", "example"}}};
@@ -279,7 +289,7 @@ void TestWarnings() {
   bool command = false;
   for (const auto& warning : answer.at("warnings")) {
     command = command || (warning.at("code") == "no_start_command" &&
-                          warning.at("removes_data") == false);
+                          warning.at("detaches_data") == false);
   }
   Expect(command, "the advice is not shown: " + answer.dump());
   Expect(check({{"plane_name", 1}}).at("valid") == false, "a wrong plane is valid");

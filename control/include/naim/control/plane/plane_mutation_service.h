@@ -102,6 +102,8 @@ class PlaneMutationService {
       const std::string& desired_state_json,
       const std::optional<std::string>& expected_plane_name,
       const std::string& source_label);
+  void CheckPlaneState(const std::string& db_path, const PlaneStateUpdate& update,
+                       const std::string& artifacts_root) const;
   static std::vector<naim::DesiredState> ModelMembers(const nlohmann::json& parent_v2);
   static bool IsStored(const std::string& db_path, const naim::DesiredState& desired_state);
 

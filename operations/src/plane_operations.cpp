@@ -18,7 +18,8 @@ OperationField PlaneOperations::ExpectedGeneration() {
   return OperationField::Optional(
       "expected_generation", "integer",
       "desired_generation from planes.get, or 0 if the plane does not exist. If the plane has "
-      "another generation, nothing is saved and the answer is 409 generation_conflict.");
+      "another generation, nothing is saved and the answer is 409 generation_conflict. A change "
+      "of only the selected Skills keeps the generation.");
 }
 
 std::vector<Operation> PlaneOperations::List() {
@@ -98,8 +99,8 @@ std::vector<Operation> PlaneOperations::List() {
        .path = "/api/v1/plane-editor/validation",
        .description = "Check a plane before planes.create or planes.update. Saves nothing. Send "
                       "plane_name with patch for a change, or desired_state_v2 for a new plane. "
-                      "The warnings do not refuse a save. removes_data in a warning: the change "
-                      "removes stored data.",
+                      "The warnings do not refuse a save. detaches_data in a warning: after the "
+                      "change, a service does not use its stored data.",
        .apply = true,
        .body = true,
        .fields = {{.name = "plane_name",

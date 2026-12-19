@@ -276,7 +276,7 @@ int AssignmentOrchestrationService::SetNodeAvailability(
             drain_assignments,
             "superseded by node drain for availability transition");
         out << "queued drain assignment for " << node_name
-                  << " planes=" << drain_assignments.size() << "\n";
+            << " planes=" << drain_assignments.size() << "\n";
         controller_print_service_.PrintHostAssignments(out, store.LoadHostAssignments(node_name));
       }
     }
@@ -308,7 +308,7 @@ int AssignmentOrchestrationService::SetNodeAvailability(
             resync_assignments,
             "superseded by node reactivation for availability transition");
         out << "queued resync assignment for " << node_name
-                  << " planes=" << resync_assignments.size() << "\n";
+            << " planes=" << resync_assignments.size() << "\n";
         controller_print_service_.PrintHostAssignments(out, store.LoadHostAssignments(node_name));
       } else {
         out << "no resync assignment needed for " << node_name << "\n";

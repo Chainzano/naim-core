@@ -294,7 +294,7 @@ int HostRegistryService::RevokeHost(
       "warning");
 
   out << "host revoked: " << node_name
-            << " previous_registration_state=" << previous_state << "\n";
+      << " previous_registration_state=" << previous_state << "\n";
   return 0;
 }
 
@@ -337,8 +337,8 @@ int HostRegistryService::RotateHostKey(
       "info");
 
   out << "host key rotated: " << node_name
-            << " fingerprint=" << naim::ComputeKeyFingerprintHex(host->public_key_base64)
-            << "\n";
+      << " fingerprint=" << naim::ComputeKeyFingerprintHex(host->public_key_base64)
+      << "\n";
   return 0;
 }
 

@@ -10,38 +10,58 @@ json PlaneWarnings::Of(const std::optional<naim::DesiredState>& stored,
                        const naim::DesiredState& next, const json& next_v2) {
   json warnings = json::array();
   if (stored.has_value()) {
-    AddRemovedData(&warnings, *stored, next);
+    AddDetachedData(&warnings, *stored, next);
   }
-  AddRuntimeAdvice(&warnings, next_v2);
-  AddApplicationAdvice(&warnings, next_v2);
+  // A field with null has no value. A merge patch leaves such fields out.
+  auto fields = json::object();
+  fields.merge_patch(next_v2);
+  AddRuntimeAdvice(&warnings, fields);
+  AddApplicationAdvice(&warnings, fields);
   return warnings;
 }
 
-void PlaneWarnings::AddRemovedData(json* warnings, const naim::DesiredState& stored,
-                                   const naim::DesiredState& next) {
-  const std::string loss = " The stored data goes away at the next start of the plane.";
+void PlaneWarnings::AddDetachedData(json* warnings, const naim::DesiredState& stored,
+                                    const naim::DesiredState& next) {
   for (const auto& disk : stored.disks) {
-    if (std::ranges::contains(next.disks, disk.name, &naim::DiskSpec::name)) {
+    const auto owner = DataOwner(stored, disk);
+    if (owner.empty() ||
+        std::ranges::any_of(next.disks, [&](const naim::DiskSpec& other) {
+          return other.name == disk.name && other.node_name == disk.node_name;
+        })) {
       continue;
     }
-    switch (disk.kind) {
-      case naim::DiskKind::SkillsPrivate:
-        Add(warnings, "skills_turned_off", "Skills are turned off." + loss, true);
-        break;
-      case naim::DiskKind::OfficePrivate:
-        Add(warnings, "office_turned_off", "The office is turned off." + loss, true);
-        break;
-      case naim::DiskKind::BrowsingPrivate:
-        Add(warnings, "webgateway_turned_off", "The web gateway is turned off." + loss, true);
-        break;
-      case naim::DiskKind::AppPrivate:
-        Add(warnings, "application_removed",
-            "Application " + disk.owner_name + " is removed or turned off." + loss, true);
-        break;
-      default:
-        // The other disks have caches and files that the plane makes again.
-        break;
+    const auto moved = std::ranges::find(next.disks, disk.name, &naim::DiskSpec::name);
+    if (moved == next.disks.end()) {
+      Add(warnings, "data_not_used",
+          owner + " will not run. The plane does not use its stored data after the next start. "
+                  "The disk stays on the node " + disk.node_name + ".",
+          true);
+    } else {
+      Add(warnings, "data_stays_on_node",
+          owner + " moves from the node " + disk.node_name + " to the node " + moved->node_name +
+              ". It starts there without its stored data. The old disk stays on the node " +
+              disk.node_name + ".",
+          true);
     }
+  }
+}
+
+std::string PlaneWarnings::DataOwner(const naim::DesiredState& state,
+                                     const naim::DiskSpec& disk) {
+  switch (disk.kind) {
+    case naim::DiskKind::SkillsPrivate:
+      return "The Skills service";
+    case naim::DiskKind::OfficePrivate:
+      return "The office";
+    case naim::DiskKind::BrowsingPrivate:
+      return "The web gateway";
+    case naim::DiskKind::AppPrivate:
+      return "The application " + disk.owner_name;
+    case naim::DiskKind::WorkerPrivate:
+      // The worker of an llm plane has only files that it makes again.
+      return state.plane_mode == naim::PlaneMode::Compute ? "The worker " + disk.owner_name : "";
+    default:
+      return "";
   }
 }
 
@@ -90,8 +110,8 @@ void PlaneWarnings::AddApplicationAdvice(json* warnings, const json& next_v2) {
 }
 
 void PlaneWarnings::Add(json* warnings, const std::string& code, const std::string& message,
-                        bool removes_data) {
-  warnings->push_back({{"code", code}, {"message", message}, {"removes_data", removes_data}});
+                        bool detaches_data) {
+  warnings->push_back({{"code", code}, {"message", message}, {"detaches_data", detaches_data}});
 }
 
 }  // namespace naim::controller

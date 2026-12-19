@@ -1582,13 +1582,13 @@ export function useOperatorState() {
         }));
         return;
       }
-      const losses = check.warnings.filter((warning) => warning.removes_data);
-      const advice = check.warnings.filter((warning) => !warning.removes_data);
+      const losses = check.warnings.filter((warning) => warning.detaches_data);
+      const advice = check.warnings.filter((warning) => !warning.detaches_data);
       if (losses.length > 0) {
         const confirmed = await confirm({
-          title: "Remove stored data",
+          title: "Stored data is not used",
           message: `${losses.map(({ message }) => message).join(" ")} Save the change?`,
-          confirmLabel: "Save and remove data",
+          confirmLabel: "Save the change",
           danger: true,
         });
         if (!confirmed) {
@@ -1608,7 +1608,8 @@ export function useOperatorState() {
         },
         body: JSON.stringify({
           ...requestBody,
-          ...(planeDialog.mode === "edit" ? { expected_generation: planeDialog.generation } : {}),
+          // 0: a new plane does not replace a plane with the same name.
+          expected_generation: planeDialog.mode === "edit" ? planeDialog.generation : 0,
         }),
       });
       await refreshSkillsFactory();
@@ -1634,7 +1635,9 @@ export function useOperatorState() {
         ...current,
         busy: false,
         error: error.payload?.error?.code === "generation_conflict"
-          ? "Another change of this plane was saved after you opened the editor. Nothing of your change is saved. Open the editor again to see the present plane."
+          ? planeDialog.mode === "edit"
+            ? "Another change of this plane was saved after you opened the editor. Nothing of your change is saved. Open the editor again to see the present plane."
+            : "A plane with this name already exists. Nothing is saved. Select another name."
           : error.message || String(error),
       }));
     }
