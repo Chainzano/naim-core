@@ -506,12 +506,8 @@ int ControllerApp::Run() {
     if (command == "service-conversations") {
       return RunServiceConversationsCommand();
     }
-    const auto controller_target =
-        ResolveControllerTarget(cli_.controller(), db_arg);
-    RemoteControllerCliService remote_controller_cli_service;
-    if (controller_target.has_value()) {
-      return remote_controller_cli_service.ExecuteCommand(
-          ParseControllerEndpointTarget(*controller_target), command, cli_);
+    if (const auto address = RemoteControllerCliService::FindAddress(cli_)) {
+      return RemoteControllerCliService(*address).ExecuteCommand(command, cli_);
     }
 
     const std::string db_path = ResolveDbPath(db_arg);

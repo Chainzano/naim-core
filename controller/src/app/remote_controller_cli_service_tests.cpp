@@ -1,9 +1,16 @@
 #include <httplib.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
+#include <chrono>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <future>
 #include <iostream>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -14,7 +21,6 @@
 
 #include "naim/controller/app/controller_command_line.h"
 #include "naim/controller/app/remote_controller_cli_service.h"
-#include "naim/http/controller_http_transport.h"
 
 namespace {
 
@@ -50,6 +56,48 @@ class Capture final {
   std::ostringstream text_;
   std::ostream& stream_;
   std::streambuf* before_;
+};
+
+// Sets a variable of the environment and restores it.
+class Variable final {
+ public:
+  Variable(std::string name, const std::string& value) : name_(std::move(name)) {
+    if (const char* before = std::getenv(name_.c_str()); before != nullptr) {
+      before_ = before;
+    }
+    setenv(name_.c_str(), value.c_str(), 1);
+  }
+  ~Variable() {
+    if (before_) {
+      setenv(name_.c_str(), before_->c_str(), 1);
+    } else {
+      unsetenv(name_.c_str());
+    }
+  }
+  Variable(const Variable&) = delete;
+  Variable& operator=(const Variable&) = delete;
+
+ private:
+  std::string name_;
+  std::optional<std::string> before_;
+};
+
+// A folder for the files of a test.
+class Folder final {
+ public:
+  Folder() {
+    std::filesystem::remove_all(path);
+    std::filesystem::create_directories(path / "naim");
+  }
+  ~Folder() {
+    std::error_code error;
+    std::filesystem::remove_all(path, error);
+  }
+  Folder(const Folder&) = delete;
+  Folder& operator=(const Folder&) = delete;
+
+  const std::filesystem::path path =
+      std::filesystem::temp_directory_path() / ("naim-remote-" + std::to_string(getpid()));
 };
 
 class Controller final {
@@ -88,9 +136,8 @@ class Controller final {
     const Capture output(std::cout);
     const Capture errors(std::cerr);
     try {
-      result.exit_code = RemoteControllerCliService().ExecuteCommand(
-          ParseControllerEndpointTarget("127.0.0.1:" + std::to_string(port_)),
-          arguments.front(), cli);
+      result.exit_code = RemoteControllerCliService("127.0.0.1:" + std::to_string(port_))
+                             .ExecuteCommand(arguments.front(), cli);
     } catch (const std::exception& error) {
       std::cerr << "error: " << error.what() << "\n";
       result.exit_code = 1;
@@ -297,20 +344,124 @@ void TestMissingOptions(Controller& controller) {
 void TestCredential(Controller& controller) {
   controller.status = 200;
   controller.answer = "{}";
-  setenv("NAIM_CONTROLLER_SESSION_TOKEN", "secret", 1);
-  controller.Run({"show-state"});
-  unsetenv("NAIM_CONTROLLER_SESSION_TOKEN");
+  {
+    const Variable token("NAIM_CONTROLLER_SESSION_TOKEN", "secret\r\n");
+    controller.Run({"show-state"});
+  }
   Expect(controller.Header("X-Naim-Session-Token") == "secret",
          "the request has no credential of the environment");
+  // The options come before the credential.
+  const Variable wrong("NAIM_CONTROLLER_SESSION_TOKEN", "a\nb");
+  Expect(controller.Run({"show-plane"}).errors.contains("--plane"),
+         "a wrong credential hides a missing option");
+  const auto refused = controller.Run({"show-state"});
+  Expect(refused.exit_code == 1 && refused.request.empty() &&
+             refused.errors.contains("credential"),
+         "the command sends a wrong credential");
+}
+
+// Values with special letters, and answers that are not an object.
+void TestValues(Controller& controller) {
+  controller.status = 200;
+  controller.answer = "{}";
+  const auto result =
+      controller.Run({"revoke-hostd", "--node", "a/b", "--message", "stop now & wait=1"});
+  Expect(result.request ==
+             "POST /api/v1/hostd/hosts/a%2Fb/revoke?message=stop%20now%20%26%20wait%3D1",
+         "the values are not encoded: " + result.request);
+  Expect(controller.Run({"show-plane", "--plane", ""}).request.empty(),
+         "the command sends an empty name");
+
+  // A wrong number is an error, also if the command does not use it.
+  const auto number = controller.Run({"start-plane", "--plane", "a", "--id", "b"});
+  Expect(number.exit_code == 1 && number.request.empty(), "a wrong number is not an error");
+
+  // Each option is read only once.
+  const Folder folder;
+  const auto pipe = folder.path / "key";
+  Expect(mkfifo(pipe.c_str(), 0600) == 0, "cannot make a pipe");
+  // It has no writer, so a command that reads it would wait.
+  const auto missing = controller.Run({"rotate-hostd-key", "--public-key", pipe});
+  Expect(missing.errors == "error: --node is required\n", "another error: " + missing.errors);
+  Expect(!controller.Run({"show-state", "--public-key", pipe}).request.empty(),
+         "a command does not ignore the key");
+  std::promise<Result> promise;
+  auto finished = promise.get_future();
+  std::thread command([&] {
+    promise.set_value(
+        controller.Run({"rotate-hostd-key", "--node", "a", "--public-key", pipe}));
+  });
+  std::ofstream(pipe) << "abc\n";
+  const bool once = finished.wait_for(std::chrono::seconds(20)) == std::future_status::ready;
+  if (!once) {
+    // Ends a second read.
+    std::ofstream(pipe) << "";
+  }
+  command.join();
+  Expect(once, "the key is read two times");
+  const auto key = finished.get();
+  Expect(key.request.contains("public_key_base64=abc"), "the key is not read: " + key.request);
+
+  controller.answer = "[1]";
+  for (const auto* command : {"list-planes", "show-state", "scheduler-tick"}) {
+    const auto list = controller.Run({command});
+    Expect(list.exit_code == 0 && list.output == "[\n  1\n]\n" && list.errors.empty(),
+           std::string(command) + " does not print a list: " + list.output + list.errors);
+  }
+}
+
+std::optional<std::string> Address(std::vector<std::string> arguments) {
+  arguments.insert(arguments.begin(), {"naim-controller", "show-state"});
+  std::vector<char*> values;
+  for (auto& argument : arguments) {
+    values.push_back(argument.data());
+  }
+  return RemoteControllerCliService::FindAddress(
+      ControllerCommandLine(static_cast<int>(values.size()), values.data()));
+}
+
+void TestAddress() {
+  const Folder folder;
+  const auto file = folder.path / "naim" / "controller";
+  {
+    const Variable config("XDG_CONFIG_HOME", folder.path.string());
+    const Variable none("NAIM_CONTROLLER", "");
+    Expect(!Address({}), "an address comes from nowhere");
+    std::ofstream(file) << "\n";
+    Expect(!Address({}), "an empty file gives an address");
+    std::ofstream(file) << " http://file:1 \n";
+    Expect(Address({}) == "http://file:1", "the file gives no address");
+    const Variable variable("NAIM_CONTROLLER", "http://variable:1");
+    Expect(Address({}) == "http://variable:1", "the variable does not come before the file");
+    Expect(Address({"--controller", "http://option:1"}) == "http://option:1",
+           "the option does not come first");
+    Expect(!Address({"--controller", "http://option:1", "--db", "a.sqlite"}),
+           "a local database has an address");
+  }
+  {
+    const Variable none("NAIM_CONTROLLER", "");
+    const Variable config("XDG_CONFIG_HOME", "");
+    const Variable home("HOME", folder.path.string());
+    std::filesystem::create_directory(folder.path / ".config");
+    std::filesystem::rename(folder.path / "naim", folder.path / ".config" / "naim");
+    Expect(Address({}) == "http://file:1", "the home folder gives no address");
+  }
 }
 
 }  // namespace
 
 int remote_controller_cli_service_tests() {
+  // The credential of the computer is not for the tests.
+  const Variable session("NAIM_CONTROLLER_SESSION_TOKEN", "");
+  const Variable token("NAIM_CONTROLLER_TOKEN", "");
+  const Variable key("NAIM_CONTROLLER_BEARER_TOKEN", "");
+  const Variable cookie("NAIM_CONTROLLER_COOKIE", "");
   Controller controller;
   TestCommands(controller);
   TestAnswers(controller);
   TestMissingOptions(controller);
   TestCredential(controller);
+  TestValues(controller);
+  TestAddress();
   return 0;
 }
