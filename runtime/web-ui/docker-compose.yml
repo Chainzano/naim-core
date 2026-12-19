@@ -1,0 +1,62 @@
+# Runs the Web UI and the MCP adapter next to a NAIM controller. The adapter
+# always runs, and its port 18085 is open only for this host.
+#
+#   docker compose --env-file web-ui.env -f docker-compose.yml up -d
+#
+# The file web-ui.env sets the values that differ from the defaults. Example for a
+# controller that runs as a container in the Docker network naim-control:
+#
+#   NAIM_WEB_UI_IMAGE=registry.example.org/naim/web-ui@sha256:...
+#   NAIM_MCP_IMAGE=registry.example.org/naim/mcp@sha256:...
+#   NAIM_CONTROLLER_UPSTREAM=http://naim-controller:18080
+#   NAIM_WEB_UI_LISTEN=127.0.0.1:18083
+#   NAIM_MCP_ALLOWED_HOSTS=example.com,localhost,127.0.0.1
+#   NAIM_MCP_ALLOWED_ORIGINS=https://example.com
+#   NAIM_WEB_UI_NETWORK=naim-control
+#   NAIM_WEB_UI_NETWORK_EXTERNAL=true
+name: naim-web-ui
+
+x-service: &service
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  logging:
+    driver: local
+    options:
+      max-size: 20m
+      max-file: "5"
+      compress: "true"
+
+services:
+  naim-web-ui:
+    <<: *service
+    image: ${NAIM_WEB_UI_IMAGE:-registry.example.org/naim/web-ui:latest}
+    container_name: naim-web-ui
+    environment:
+      NAIM_CONTROLLER_UPSTREAM: ${NAIM_CONTROLLER_UPSTREAM:-http://host.docker.internal:18080}
+      NAIM_MCP_UPSTREAM: naim-mcp:18085
+    ports:
+      - "${NAIM_WEB_UI_LISTEN:-18081}:8080"
+
+  naim-mcp:
+    <<: *service
+    image: ${NAIM_MCP_IMAGE:-registry.example.org/naim/mcp:latest}
+    container_name: naim-mcp
+    environment:
+      NAIM_CONTROLLER_UPSTREAM: ${NAIM_CONTROLLER_UPSTREAM:-http://host.docker.internal:18080}
+      # The hosts and origins of the address that the clients use.
+      NAIM_MCP_ALLOWED_HOSTS: ${NAIM_MCP_ALLOWED_HOSTS:-localhost,127.0.0.1}
+      NAIM_MCP_ALLOWED_ORIGINS: ${NAIM_MCP_ALLOWED_ORIGINS:-}
+    read_only: true
+    cap_drop:
+      - ALL
+    # Loopback only: local clients and SSH tunnels on this host.
+    ports:
+      - "${NAIM_MCP_LISTEN:-127.0.0.1:18085}:18085"
+
+networks:
+  default:
+    name: ${NAIM_WEB_UI_NETWORK:-naim-web-ui}
+    external: ${NAIM_WEB_UI_NETWORK_EXTERNAL:-false}
