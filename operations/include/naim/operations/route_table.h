@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <map>
 #include <optional>
 #include <string>
@@ -30,14 +31,20 @@ class RouteTable final {
   Route& RouteOf(const std::string& method, const std::string& path);
   // The routes with the most exact path, then those of a forwarded prefix.
   std::vector<const Route*> Candidates(std::string_view path) const;
-  static std::vector<std::string_view> Split(std::string_view path);
+  // The parts of a path, but not more than the limit: a request can have a path
+  // with many thousand parts.
+  static std::vector<std::string_view> Split(std::string_view path, std::size_t limit);
   // How exact the pattern matches, one digit for each part of the path: 3 for
   // a fixed part, 2 for an argument, 1 for the rest. nullopt: no match.
-  static std::optional<std::string> Rank(std::string_view pattern, std::string_view path);
+  static std::optional<std::string> Rank(const std::vector<std::string>& pattern,
+                                         const std::vector<std::string_view>& path);
   static std::map<std::string, std::string> Arguments(std::string_view pattern,
                                                       std::string_view path);
 
   std::vector<Route> routes_;
+  // The parts of the path of each route in routes_.
+  std::vector<std::vector<std::string>> patterns_;
+  std::size_t longest_pattern_ = 0;
 };
 
 }  // namespace naim::operations

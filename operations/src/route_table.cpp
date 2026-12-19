@@ -26,6 +26,11 @@ RouteTable::RouteTable() {
   for (const auto& exempt : ExemptRoutes::All()) {
     RouteOf(exempt.method, exempt.path).exempt = &exempt;
   }
+  for (const auto& route : routes_) {
+    const auto parts = Split(route.path, route.path.size());
+    patterns_.emplace_back(parts.begin(), parts.end());
+    longest_pattern_ = std::max(longest_pattern_, parts.size());
+  }
 }
 
 const std::vector<Route>& RouteTable::Routes() const { return routes_; }
@@ -53,8 +58,13 @@ std::vector<const Route*> RouteTable::Candidates(std::string_view path) const {
   std::vector<const Route*> forwarded;
   std::string exact_rank;
   std::string forwarded_rank;
-  for (const auto& route : routes_) {
-    const auto rank = Rank(route.path, path);
+  if (!path.starts_with('/')) {
+    return exact;
+  }
+  const auto parts = Split(path, longest_pattern_ + 1);
+  for (std::size_t index = 0; index < routes_.size(); ++index) {
+    const auto& route = routes_[index];
+    const auto rank = Rank(patterns_[index], parts);
     if (!rank) {
       continue;
     }
@@ -81,9 +91,9 @@ Route& RouteTable::RouteOf(const std::string& method, const std::string& path) {
                                 : routes_.emplace_back(Route{.method = method, .path = path});
 }
 
-std::vector<std::string_view> RouteTable::Split(std::string_view path) {
+std::vector<std::string_view> RouteTable::Split(std::string_view path, std::size_t limit) {
   std::vector<std::string_view> parts;
-  for (std::size_t start = 1; start <= path.size();) {
+  for (std::size_t start = 1; start <= path.size() && parts.size() < limit;) {
     const auto end = std::min(path.find('/', start), path.size());
     parts.push_back(path.substr(start, end - start));
     start = end + 1;
@@ -91,12 +101,8 @@ std::vector<std::string_view> RouteTable::Split(std::string_view path) {
   return parts;
 }
 
-std::optional<std::string> RouteTable::Rank(std::string_view pattern, std::string_view path) {
-  if (!path.starts_with('/')) {
-    return std::nullopt;
-  }
-  const auto expected = Split(pattern);
-  const auto parts = Split(path);
+std::optional<std::string> RouteTable::Rank(const std::vector<std::string>& expected,
+                                            const std::vector<std::string_view>& parts) {
   std::string rank;
   for (std::size_t index = 0; index < expected.size(); ++index) {
     if (expected[index] == kRest) {
@@ -122,8 +128,8 @@ std::optional<std::string> RouteTable::Rank(std::string_view pattern, std::strin
 std::map<std::string, std::string> RouteTable::Arguments(std::string_view pattern,
                                                          std::string_view path) {
   std::map<std::string, std::string> arguments;
-  const auto expected = Split(pattern);
-  const auto parts = Split(path);
+  const auto expected = Split(pattern, pattern.size());
+  const auto parts = Split(path, expected.size());
   for (std::size_t index = 0; index < expected.size(); ++index) {
     if (expected[index] == kRest) {
       arguments["path"] =

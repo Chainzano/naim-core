@@ -73,6 +73,15 @@ void TestMatch() {
          "an unknown path has no methods");
 }
 
+// The table finds the route before the API checks the caller.
+void TestLongPath() {
+  const std::string slashes(60000, '/');
+  ExpectRoute("GET", slashes, "");
+  ExpectRoute("GET", "/api/v1/planes/a" + slashes, "");
+  ExpectRoute("GET", "/api/v1/planes/a/office" + slashes, "/api/v1/planes/{id}/office/{path*}",
+              {{"id", "a"}, {"path", slashes}});
+}
+
 void TestForwardedPrefix() {
   const std::string office = "/api/v1/planes/{id}/office/{path*}";
   ExpectRoute("GET", "/api/v1/planes/a/office", office, {{"id", "a"}, {"path", ""}});
@@ -175,6 +184,7 @@ int route_table_tests() {
   TestEachRouteHasOneOwner();
   TestMatch();
   TestForwardedPrefix();
+  TestLongPath();
   TestRecordedAnswers();
   TestRecordedKeyAccess();
   std::cout << "route_table_tests passed\n";
