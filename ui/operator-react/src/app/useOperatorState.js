@@ -5,11 +5,9 @@ import { DELEGATION_DISABLED_REPROBE_MS, DELEGATION_TASKS_PATH, delegationPollMs
 import { areKnowledgeGraphsEqual, normalizeKnowledgeResults, summarizeKnowledgeGraph } from "../knowledgeVault.js";
 import { MODEL_LIBRARY_GGUF_QUANTIZATIONS, countModelsUsedByRunningPlanes, defaultModelDownloadTarget, detectModelSourceFormat, eligibleModelStorageNodes, formatModelLibraryDisplayName, normalizeModelDownloadSourceUrls, normalizeModelLibraryItemQuantization, normalizeModelLibraryJobKind } from "../modelLibrary.js";
 import { formatPlaneDashboardSkillsSummary } from "../planeSkills.js";
-import { buildDesiredStateV2FromForm } from "../planeEditor/desiredState.js";
-import { buildHostNodeOptions } from "../planeEditor/formHelpers.js";
-import { buildPlaneFormPatch, buildStoredPlaneDialogFields, hasStoredPlaneBase } from "../planeEditor/formPatch.js";
-import { buildNewPlaneFormStateWithNodes, buildPlaneFormStateFromDesiredStateV2, isDesiredStateV2 } from "../planeEditor/formState.js";
-import { validatePlaneV2Form } from "../planeEditor/validation.js";
+import { buildHostNodeOptions, chooseDefaultPlaneNode } from "../planeEditor/formHelpers.js";
+import { buildMergePatch, toRequestJson } from "../planeEditor/formPatch.js";
+import { isDesiredStateV2, newPlaneState } from "../planeEditor/planeState.js";
 import { publicPath } from "../publicPath.js";
 import { buildSkillsFactoryGroupTree, collectSkillsFactoryTreePaths, formatSkillGroupPath, isBuiltinSkillsFactoryGroupPath } from "../skillsFactory.js";
 import { hostObservationItemsFromPayload, mergeTelemetryIntoObservationPayload } from "../telemetryHostObservations.js";
@@ -1436,39 +1434,49 @@ export function useOperatorState() {
     setPlaneDialog(EMPTY_PLANE_DIALOG);
     navigate(target);
   }
+  async function loadPlaneSchema() {
+    try {
+      const [schema, llm, compute] = await Promise.all([
+        fetchJson("/api/v1/plane-editor/schema"),
+        fetchJson("/api/v1/plane-editor/templates/llm"),
+        fetchJson("/api/v1/plane-editor/templates/compute"),
+      ]);
+      return { schema, templates: { llm, compute } };
+    } catch (error) {
+      if (error.status === 404) {
+        return { schemaMissing: true };
+      }
+      throw error;
+    }
+  }
+  async function loadPlaneHosts() {
+    if (Array.isArray(hostdHosts) && hostdHosts.length > 0) {
+      return hostdHosts;
+    }
+    try {
+      const payload = await fetchJson(hostdHostsPath());
+      const items = Array.isArray(payload.items) ? payload.items : [];
+      setHostdHosts(items);
+      return items;
+    } catch {
+      return [];
+    }
+  }
   async function loadPlaneEditor(mode, planeName = "") {
     setActionError(null);
     try {
       if (mode === "new") {
-        let latestHostdHosts = hostdHosts || [];
-        if (!Array.isArray(latestHostdHosts) || latestHostdHosts.length === 0) {
-          try {
-            const hostdHostsPayload = await fetchJson(hostdHostsPath());
-            latestHostdHosts = Array.isArray(hostdHostsPayload.items) ? hostdHostsPayload.items : [];
-            setHostdHosts(latestHostdHosts);
-          } catch {
-            latestHostdHosts = [];
-          }
-        }
-        const form = buildNewPlaneFormStateWithNodes(
-          buildHostNodeOptions([
-            ...(Array.isArray(latestHostdHosts) ? latestHostdHosts : []),
-            ...(Array.isArray(modelLibrary.nodes) ? modelLibrary.nodes : []),
-          ]),
-        );
+        const [hosts, contract] = await Promise.all([loadPlaneHosts(), loadPlaneSchema()]);
+        const nodes = buildHostNodeOptions([...hosts, ...(Array.isArray(modelLibrary.nodes) ? modelLibrary.nodes : [])]);
         setPlaneDialog({
+          ...EMPTY_PLANE_DIALOG,
+          ...contract,
           open: true,
-          mode,
-          planeName: "",
-          planeState: "",
-          text: JSON.stringify(buildDesiredStateV2FromForm(form), null, 2),
-          form,
-          storedState: null,
-          formBaseState: null,
-          originalSkillsEnabled: false,
-          showValidation: false,
-          busy: false,
-          error: "",
+          state: contract.templates ? newPlaneState(
+            contract.templates.llm,
+            chooseDefaultPlaneNode(nodes, "execution"),
+            chooseDefaultPlaneNode(nodes, "storage"),
+          ) : null,
         });
         return;
       }
@@ -1479,34 +1487,28 @@ export function useOperatorState() {
       const storedState = isDesiredStateV2(payload?.desired_state_v2)
         ? payload.desired_state_v2
         : null;
-      const form = storedState ? buildPlaneFormStateFromDesiredStateV2(storedState) : null;
       setPlaneDialog({
+        ...EMPTY_PLANE_DIALOG,
+        ...(storedState ? await loadPlaneSchema() : {}),
         open: true,
         mode,
         planeName,
         planeState: payload.planes?.find((plane) => plane.name === planeName)?.state || "",
-        text: JSON.stringify(storedState || payload.desired_state || {}, null, 2),
-        form,
-        ...buildStoredPlaneDialogFields(storedState, form),
+        state: storedState,
+        storedState,
+        text: storedState ? "" : JSON.stringify(payload.desired_state || {}, null, 2),
         originalSkillsEnabled: Boolean(storedState?.skills?.enabled),
-        showValidation: false,
-        busy: false,
-        error: "",
       });
     } catch (error) {
       setActionError({ planeName, text: error.message || String(error) });
     }
   }
   async function savePlaneDialog() {
-    setPlaneDialog((current) => ({ ...current, busy: true, error: "", showValidation: true }));
+    setPlaneDialog((current) => ({ ...current, busy: true, error: "", serverErrors: [], showValidation: true }));
     try {
-      if (planeDialog.form) {
-        const validation = validatePlaneV2Form(planeDialog.form);
-        if (validation.errors.length > 0) {
-          throw new Error(validation.errors[0]);
-        }
-      }
-      const desiredState = JSON.parse(planeDialog.text);
+      const desiredState = planeDialog.state
+        ? toRequestJson(planeDialog.state)
+        : JSON.parse(planeDialog.text);
       if (!desiredState?.plane_name) {
         throw new Error("plane_name is required.");
       }
@@ -1515,7 +1517,9 @@ export function useOperatorState() {
       }
       // A form edit of a stored plane sends only the changed fields, so the
       // stored fields that the form does not show stay as they are.
-      const patch = hasStoredPlaneBase(planeDialog) ? buildPlaneFormPatch(planeDialog) : null;
+      const patch = planeDialog.storedState
+        ? buildMergePatch(planeDialog.storedState, desiredState)
+        : null;
       if (patch && Object.keys(patch).length === 0) {
         throw new Error("No changes to save.");
       }
@@ -1532,7 +1536,8 @@ export function useOperatorState() {
         }),
       });
       if (!check.valid) {
-        throw new Error(check.errors[0]);
+        setPlaneDialog((current) => ({ ...current, busy: false, serverErrors: check.errors }));
+        return;
       }
       if (
         planeDialog.mode === "edit" &&

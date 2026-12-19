@@ -1,4 +1,6 @@
 import { expect, test } from "@playwright/test";
+import { planes } from "../src/planeEditor/planeContract.testdata.js";
+import { generatedPlane, openMoreSettings, planeEditorPayload, planeField } from "./planeEditorRoutes.js";
 
 async function capturePrism(page, name) {
   if (!process.env.NAIM_PRISM_GALLERY) return;
@@ -276,6 +278,8 @@ async function mockApi(page, overrides = {}) {
       const handled = overrides.handle(route, path, json);
       if (handled !== undefined) return handled;
     }
+    const planeEditor = planeEditorPayload(path);
+    if (planeEditor) return json(planeEditor);
     if (path === "/api/v1/plane-editor/validation") {
       return json({ status: "ok", valid: true, errors: [] });
     }
@@ -449,7 +453,7 @@ async function expectNoCollapsedPlaneFields(page) {
   const collapsed = await page.evaluate(() => {
     const selectors = [
       ".plane-form-grid > .field-label",
-      ".plane-features-grid > .plane-feature-toggle",
+      ".plane-fields > .plane-field",
       ".model-library-picker-row > strong",
       ".model-library-picker-row > span:not(.tag)",
     ];
@@ -624,10 +628,14 @@ for (const viewport of viewports) {
     await expectNoCollapsedPlaneFields(page);
 
     await capturePrism(page, "plane-editor");
-    await openEditorStep(page, "Advanced");
+    for (const step of ["Model and engine", "Features", "Advanced"]) {
+      await openEditorStep(page, step);
+      for (const more of await page.locator(".plane-more > summary").all()) await more.click();
+      await expectNoHorizontalOverflow(page);
+      await expectNoCollapsedPlaneFields(page);
+    }
     await page.getByText("Generated JSON", { exact: true }).click();
     await expect(page.locator("#plane-editor-json")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Apply lt-cypher-ai preset" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Create plane" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Cancel" })).toBeVisible();
   });
@@ -731,94 +739,44 @@ for (const viewport of viewports) {
 }
 
 for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
-  test(`response features remain independent at ${viewport.width}px`, async ({ page, browserName }) => {
+  test(`response features remain independent at ${viewport.width}px`, async ({ page }) => {
     await openNewPlaneEditor(page, viewport);
-    const openInteraction = async () => {
-      await openEditorStep(page, "Features");
-      await page.getByText("Interaction defaults", { exact: true }).click();
-    };
-    const setParser = async (value) => {
-      await openEditorStep(page, "Advanced");
-      await page.getByText("Runtime tuning", { exact: true }).click();
-      await page.getByRole("textbox", { name: /^Reasoning parser/ }).fill(value);
-      await openInteraction();
-    };
-    await openInteraction();
-    const streaming = page.getByRole("checkbox", { name: "Response streaming", exact: true });
-    const actions = page.getByRole("checkbox", { name: "Action explanations", exact: true });
-    const thinking = page.getByRole("checkbox", { name: "Thinking", exact: true });
-    const summaries = page.getByRole("checkbox", { name: "Reasoning summaries", exact: true });
+    await openEditorStep(page, "Features");
+    const feature = (name) => page.getByRole("checkbox", { name, exact: true });
+    const streaming = feature("Response streaming enabled");
+    const actions = feature("Action explanations enabled");
+    const thinking = feature("Thinking enabled");
+    const summaries = feature("Reasoning summaries enabled");
     await expect(streaming).toBeChecked();
     for (const checkbox of [actions, thinking, summaries]) {
       await expect(checkbox).not.toBeChecked();
     }
-    await expect(streaming).toHaveAttribute("name", "response_streaming_enabled");
-    await expect(actions).toHaveAttribute("name", "action_explanations_enabled");
-    await expect(thinking).toHaveAttribute("name", "thinking_enabled");
-    await expect(summaries).toHaveAttribute("name", "reasoning_summaries_enabled");
-    await expect(summaries).toHaveAccessibleDescription(/require thinking.*runtime reasoning parser/);
+    await expect(actions).toHaveAccessibleDescription(/Needs response_protocol public-v1/);
 
     await streaming.focus();
     await page.keyboard.press("Space");
     await expect(streaming).not.toBeChecked();
-    // Safari uses Option-Tab to include native checkboxes in keyboard navigation.
-    await page.keyboard.press(browserName === "webkit" ? "Alt+Tab" : "Tab");
-    await expect(actions).toBeFocused();
+    await actions.focus();
     await page.keyboard.press("Space");
     await expect(actions).toBeChecked();
-    await expect(actions).toHaveAttribute("aria-invalid", "true");
-    await expect(actions).toHaveAccessibleDescription(/Select public-v1/);
     await summaries.check();
     await expect(thinking).not.toBeChecked();
-    await expect(summaries).toHaveAttribute("aria-invalid", "true");
+    await planeField(page, "interaction.response_protocol").selectOption({ label: "public-v1" });
 
-    const protocol = page.getByRole("combobox", { name: "Public response protocol", exact: true });
-    await expect(protocol).not.toBeVisible();
-    await page.getByText("Response protocol and diagnostics", { exact: true }).click();
-    await expect(protocol).toHaveValue("default");
-    await expect(page.getByRole("option", { name: "Public response stream", exact: true })).toHaveCount(0);
-    const diagnostics = page.getByRole("checkbox", { name: "Diagnostic intermediate output", exact: true });
-    await expect(diagnostics).toHaveAccessibleDescription(/diagnostic clients only/);
-    await diagnostics.check();
-    await actions.uncheck();
-    await expect(diagnostics).toBeChecked();
-    await actions.check();
-    await diagnostics.uncheck();
-    await expect(actions).toBeChecked();
-
-    await protocol.selectOption("public-v1");
-    await expect(actions).toHaveAccessibleDescription(/attached response Skill/);
-    // A public response needs an attached canonical Skill.
-    await page.getByRole("button", { name: /^Skills Enable a dedicated plane-scoped Skills service/ }).click();
-    await page.getByText("Skills sources", { exact: true }).click();
+    // A public response needs an attached Skill.
+    const responseSkill = planeField(page, "interaction.response_skill_id");
+    await expect(responseSkill.locator("option")).toHaveCount(1);
+    await page.getByRole("switch", { name: "Skills", exact: true }).check();
     await page.getByRole("checkbox", { name: "Attach lt-demoapp-market-overview-report", exact: true }).check();
-    await expect(protocol).toHaveValue("public-v1");
-    await page.getByRole("combobox", { name: "Response Skill (required)", exact: true })
-      .selectOption("lt-demoapp-market-overview-report");
-    await expect(actions).not.toHaveAttribute("aria-invalid");
+    await responseSkill.selectOption({ index: 1 });
     await thinking.check();
-    await expect(thinking).toHaveAttribute("aria-invalid", "true");
-    await expect(thinking).toHaveAccessibleDescription(/Public-v1 thinking requires a runtime reasoning parser/);
-    await expect(summaries).toHaveAccessibleDescription(/Select vLLM and set Reasoning parser/);
+
     await openEditorStep(page, "Model and engine");
-    await page.getByLabel("Runtime engine", { exact: false }).selectOption("vllm");
-    await setParser("configured-parser");
-    await expect(thinking).not.toHaveAttribute("aria-invalid");
-    await expect(summaries).not.toHaveAttribute("aria-invalid");
-    await setParser("   ");
-    await expect(summaries).toHaveAttribute("aria-invalid", "true");
-    await setParser("configured-parser");
-    await thinking.uncheck();
-    await expect(summaries).toBeChecked();
-    await expect(summaries).toHaveAccessibleDescription(/Reasoning summaries require thinking/);
-    await thinking.check();
-    await expect(summaries).not.toHaveAttribute("aria-invalid");
-    await streaming.uncheck();
+    await planeField(page, "runtime.engine").selectOption({ label: "vllm" });
+    await planeField(page, "runtime.reasoning_parser").fill("configured-parser");
     await expectNoHorizontalOverflow(page);
 
-    await openEditorStep(page, "Advanced");
-    await page.getByText("Generated JSON", { exact: true }).click();
-    const state = JSON.parse(await page.locator("#plane-editor-json").textContent());
+    const state = await generatedPlane(page);
     expect(state.interaction).toMatchObject({
       response_streaming_enabled: false,
       action_explanations_enabled: true,
@@ -931,10 +889,10 @@ test("plane editor moves through steps and the model action opens the model step
   await expect(page).toHaveURL(/\/planes\/alpha\/edit\?step=model$/);
   await expect(page.getByRole("heading", { name: "Edit plane alpha", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Model and engine", exact: true })).toHaveAttribute("aria-current", "step");
-  await expect(page.getByLabel("Runtime engine", { exact: false })).toBeVisible();
+  await expect(planeField(page, "runtime.engine")).toBeVisible();
   await page.getByRole("button", { name: "Next", exact: true }).click();
   await expect(page).toHaveURL(/step=features/);
-  await expect(page.getByText("Plane-wide capabilities and the knowledge merge setting.")).toBeVisible();
+  await expect(page.getByRole("switch", { name: "Skills", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Back", exact: true }).click();
   await page.getByRole("button", { name: "Back", exact: true }).click();
   await expect(page).toHaveURL(/step=basics/);
@@ -1146,77 +1104,20 @@ test("administrators reset node onboarding from the node page", async ({ page })
   expect(reset).toBe(1);
 });
 
-async function captureReasoning(page, name) {
-  if (!process.env.NAIM_PRISM_GALLERY) return;
-  const { mkdir } = await import("node:fs/promises");
-  await mkdir(process.env.NAIM_PRISM_GALLERY, { recursive: true });
-  const section = page.locator("details.plane-advanced-section").filter({
-    has: page.getByText("Reasoning", { exact: true }),
-  }).last();
-  await section.scrollIntoViewIfNeeded();
-  const size = page.viewportSize();
-  await section.screenshot({
-    path: `${process.env.NAIM_PRISM_GALLERY}/${test.info().project.name}-${size.width}-${name}.png`,
-  });
-}
-
-for (const viewport of [
-  { width: 1440, height: 900 },
-  { width: 768, height: 900 },
-  { width: 390, height: 844 },
-]) {
-  test(`reasoning limits are a plane setting at ${viewport.width}px`, async ({ page }) => {
-    await openNewPlaneEditor(page, viewport);
-    await openEditorStep(page, "Features");
-    await expect(page.getByText("Reasoning", { exact: true })).toBeVisible();
-    const limits = page.getByRole("checkbox", { name: "Limit reasoning in instant and standard modes" });
-    await expect(limits).not.toBeChecked();
-    await expect(page.getByRole("slider", { name: "Instant" })).toHaveCount(0);
-    await captureReasoning(page, "reasoning-off");
-
-    await limits.check();
-    const instant = page.getByRole("slider", { name: "Instant" });
-    const standard = page.getByRole("slider", { name: "Standard" });
-    await expect(instant).toHaveValue("128");
-    await expect(standard).toHaveValue("192");
-    await expect(page.getByText("No limit", { exact: true })).toBeVisible();
-    // The instant limit pulls the standard limit up, never above it.
-    await instant.fill("512");
-    await expect(standard).toHaveValue("512");
-    await standard.fill("256");
-    await expect(instant).toHaveValue("256");
-    await page.getByRole("textbox", { name: /^Closing phrase/ }).fill("I must answer now.");
-    await expect(page.getByText("A change restarts the inference runtime.")).toBeVisible();
-    await expectNoHorizontalOverflow(page);
-    await captureReasoning(page, "reasoning-limits");
-
-    await openEditorStep(page, "Advanced");
-    await page.getByText("Generated JSON", { exact: true }).click();
-    const generated = JSON.parse(await page.locator("#plane-editor-json").inputValue());
-    expect(generated.interaction.reasoning).toEqual({ instant_budget: 256, standard_budget: 256 });
-    expect(generated.runtime.reasoning_end_text).toBe("I must answer now.");
-  });
-}
-
-async function captureProgramSkills(page, name, wholeView = false) {
-  if (!process.env.NAIM_PROGRAM_SKILLS_SHOTS) return;
-  const { mkdir } = await import("node:fs/promises");
-  await mkdir(process.env.NAIM_PROGRAM_SKILLS_SHOTS, { recursive: true });
-  const section = page.locator("details.plane-advanced-section").filter({
-    has: page.getByText("Program skills", { exact: true }),
-  }).first();
-  await section.scrollIntoViewIfNeeded();
-  const path = `${process.env.NAIM_PROGRAM_SKILLS_SHOTS}/program-skills-${page.viewportSize().width}-${name}.png`;
-  if (wholeView) {
-    await page.screenshot({ path });
-    return;
-  }
-  // The sticky editor actions would cover the lower part of the section.
-  const actions = page.locator(".plane-editor-actions");
-  await actions.evaluate((element) => { element.style.visibility = "hidden"; });
-  await section.screenshot({ path });
-  await actions.evaluate((element) => { element.style.visibility = ""; });
-}
+test("reasoning limits are a plane setting", async ({ page }) => {
+  await openNewPlaneEditor(page, { width: 1440, height: 900 });
+  await openEditorStep(page, "Features");
+  const instant = planeField(page, "interaction.reasoning.instant_budget");
+  await expect(instant).toHaveValue("");
+  await instant.fill("128");
+  await planeField(page, "interaction.reasoning.standard_budget").fill("256");
+  await openEditorStep(page, "Model and engine");
+  await openMoreSettings(page, "Runtime");
+  await planeField(page, "runtime.reasoning_end_text").fill("I must answer now.");
+  const generated = await generatedPlane(page);
+  expect(generated.interaction.reasoning).toEqual({ instant_budget: 128, standard_budget: 256 });
+  expect(generated.runtime.reasoning_end_text).toBe("I must answer now.");
+});
 
 for (const viewport of [
   { width: 1440, height: 900 },
@@ -1225,43 +1126,33 @@ for (const viewport of [
   test(`program skills switch and effect policy at ${viewport.width}px`, async ({ page }) => {
     await openNewPlaneEditor(page, viewport);
     await openEditorStep(page, "Features");
-    const programs = page.getByRole("checkbox", { name: "Program skills", exact: true });
+    const programs = page.getByRole("switch", { name: "Program skills", exact: true });
     await expect(programs).toHaveCount(0);
-    await page.getByRole("button", { name: /^Skills Enable a dedicated plane-scoped Skills service/ }).click();
-    const authoring = page.getByRole("checkbox", { name: "Model creates skills", exact: true });
+    await page.getByRole("switch", { name: "Skills", exact: true }).check();
     await expect(programs).not.toBeChecked();
-    await expect(authoring).toBeDisabled();
+    const authoring = page.getByRole("switch", { name: "Model creates skills", exact: true });
+    await expect(authoring).toHaveCount(0);
     await programs.check();
     await expect(authoring).toBeChecked();
-    await expect(authoring).toHaveAccessibleDescription(/changes only skills that a model created/);
     const effects = page.getByRole("group", { name: "Effects of model skills" });
     const effect = (label) => effects.getByRole("checkbox", { name: new RegExp(`^${label}`) });
     await expect(effect("Read")).toBeChecked();
     await expect(effect("Device")).toBeChecked();
-    await expect(effect("Write")).not.toBeChecked();
-    await expect(effect("Network")).not.toBeChecked();
-    await expectNoHorizontalOverflow(page);
-    await captureProgramSkills(page, "default");
-    await captureProgramSkills(page, "editor", true);
-
-    await authoring.uncheck();
-    await expect(authoring).toHaveAccessibleDescription(/Off: the model uses only approved skills/);
-    await expect(effect("Read")).toBeDisabled();
-    await captureProgramSkills(page, "off");
-
-    await authoring.check();
     await effect("Write").check();
     await effect("Device").uncheck();
     await expectNoHorizontalOverflow(page);
-    await captureProgramSkills(page, "changed");
-
-    await openEditorStep(page, "Advanced");
-    await page.getByText("Generated JSON", { exact: true }).click();
-    const state = JSON.parse(await page.locator("#plane-editor-json").textContent());
-    expect(state.skills.programs).toEqual({
+    await effects.scrollIntoViewIfNeeded();
+    await capturePrism(page, "program-skills");
+    expect((await generatedPlane(page)).skills).toEqual({
       enabled: true,
-      model_authoring: { enabled: true, allowed_effects: ["read", "write"] },
+      programs: { enabled: true, model_authoring: { allowed_effects: ["read", "write"] } },
     });
+
+    // No selected effect is a value of its own.
+    await openEditorStep(page, "Features");
+    await effect("Write").uncheck();
+    await effect("Read").uncheck();
+    expect((await generatedPlane(page)).skills.programs.model_authoring.allowed_effects).toEqual([]);
   });
 }
 
@@ -1321,66 +1212,57 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
   test(`agent office roles get a priority at ${viewport.width}px`, async ({ page }) => {
     await openNewPlaneEditor(page, viewport);
     await openEditorStep(page, "Features");
-    const office = page.getByRole("checkbox", { name: /^Office/ });
+    const office = page.getByRole("switch", { name: "Agent office", exact: true });
     await expect(office).not.toBeChecked();
-    await expect(page.getByRole("button", { name: "Add role", exact: true })).toHaveCount(0);
+    const addRole = page.getByRole("button", { name: "Add to Roles", exact: true });
+    await expect(addRole).toHaveCount(0);
     await office.check();
-    await expect(page.getByRole("spinbutton", { name: /^Max agents/ })).toHaveValue("8");
-    await expect(page.getByRole("spinbutton", { name: /^Active workers/ })).toHaveValue("4");
+    await expect(planeField(page, "office.limits.max_agents")).toHaveAttribute("placeholder", "Default: 8");
 
-    for (const [name, priority, agents, prompt] of [
-      ["classifier", "0", "2", "You classify the request."],
-      ["planner", "5", "", "You plan the work."],
+    for (const [index, name, priority, agents, prompt] of [
+      [0, "classifier", "0", "2", "You classify the request."],
+      [1, "planner", "5", "", "You plan the work."],
     ]) {
-      await page.getByRole("button", { name: "Add role", exact: true }).click();
-      const role = page.locator(".plane-office-role").last();
-      await expect(role.getByRole("spinbutton", { name: /^Priority/ })).toHaveValue("100");
-      await role.getByRole("textbox", { name: "Role name" }).fill(name);
-      await role.getByRole("spinbutton", { name: /^Priority/ }).fill(priority);
-      await expect(role.getByRole("spinbutton", { name: /^Agents/ })).toHaveValue("");
-      await role.getByRole("spinbutton", { name: /^Agents/ }).fill(agents);
-      await role.getByRole("textbox", { name: "Prompt" }).fill(prompt);
+      await addRole.click();
+      await planeField(page, `office.roles.${index}.name`).fill(name);
+      await planeField(page, `office.roles.${index}.priority`).fill(priority);
+      await planeField(page, `office.roles.${index}.agents`).fill(agents);
+      await planeField(page, `office.roles.${index}.prompt`).fill(prompt);
     }
-    await expect(page.getByText(/^Office role/)).toHaveCount(0);
     await expectNoHorizontalOverflow(page);
-    await page.locator(".plane-office-role").last().scrollIntoViewIfNeeded();
-    await capturePrism(page, "office-roles");
 
-    const planner = page.locator(".plane-office-role").last();
-    await planner.getByRole("spinbutton", { name: /^Priority/ }).fill("101");
-    // The editor shows the errors after a save attempt; an invalid form is not sent.
+    // The editor shows the errors after a save attempt.
+    const priority = planeField(page, "office.roles.1.priority");
+    await priority.fill("101");
+    await page.route("**/api/v1/plane-editor/validation", (route) => route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({ status: "ok", valid: false, errors: ["desired-state v2 office.roles[1].priority must be from 0 to 100"] }),
+    }));
     await page.getByRole("button", { name: "Create plane" }).click();
-    await planner.scrollIntoViewIfNeeded();
-    await expect(
-      page.locator(".field-hint.is-error", { hasText: "Office role planner: the priority must be a whole number from 0 to 100." }),
-    ).toBeVisible();
+    await page.getByRole("button", { name: "Agent office / Roles / 2 / Priority", exact: true }).first().click();
+    await expect(priority).toBeFocused();
+    await expect(priority).toHaveAttribute("aria-invalid", "true");
     await capturePrism(page, "office-roles-error");
-    await planner.getByRole("spinbutton", { name: /^Priority/ }).fill("5");
+    await priority.fill("5");
+    await expect(priority).not.toHaveAttribute("aria-invalid");
 
     // Agents in free text: a universal agent and the agent of a role with
-    // fixed agents.
-    for (const [role, text] of [
-      ["", "Mia: cheerful, short sentences, likes cats; red hair, green coat."],
-      ["classifier", "Strict classifier: lists, looks for errors."],
+    // a fixed number of agents.
+    for (const [index, role, text] of [
+      [0, "", "Mia: cheerful, short sentences, likes cats; red hair, green coat."],
+      [1, "classifier", "Strict classifier: lists, looks for errors."],
     ]) {
-      await page.getByRole("button", { name: "Add agent", exact: true }).click();
-      const agent = page.locator(".plane-office-agent").last();
-      await expect(agent.getByRole("combobox", { name: "Role" })).toHaveValue("");
-      await agent.getByRole("combobox", { name: "Role" }).selectOption(role);
-      await agent.getByRole("textbox", { name: "Description" }).fill(text);
+      await page.getByRole("button", { name: "Add to Agents", exact: true }).click();
+      const select = planeField(page, `office.agents.${index}.role`);
+      await expect(select.locator("option")).toHaveText(["Universal", "classifier"]);
+      if (role) await select.selectOption({ label: role });
+      await planeField(page, `office.agents.${index}.text`).fill(text);
     }
-    await expect(page.getByRole("combobox", { name: "Role" }).last().locator("option")).toHaveText(["Universal", "classifier"]);
-    await expect(page.getByText(/^Office agent/)).toHaveCount(0);
     await expectNoHorizontalOverflow(page);
-    await page.locator(".plane-office-agent").last().scrollIntoViewIfNeeded();
     await capturePrism(page, "office-agents");
 
-    await openEditorStep(page, "Advanced");
-    await page.getByText("Generated JSON", { exact: true }).click();
-    const generated = JSON.parse(await page.locator("#plane-editor-json").inputValue());
-    expect(generated.office).toEqual({
+    expect((await generatedPlane(page)).office).toEqual({
       enabled: true,
-      limits: { max_agents: 8, max_active_workers: 4 },
       roles: [
         { name: "classifier", prompt: "You classify the request.", priority: 0, agents: 2 },
         { name: "planner", prompt: "You plan the work.", priority: 5 },
@@ -1421,7 +1303,6 @@ for (const viewport of viewports) {
     await page.getByRole("button", { name: "Add model", exact: true }).click();
     const added = page.locator(".plane-model-entry").nth(1);
     await expect(added.getByLabel("Model name", { exact: true })).toHaveValue("model-1");
-    await expect(page.getByText('Model "model-1" needs a model from the Model Library.')).toHaveCount(0);
     await added.locator(".model-library-picker-row").first().click();
     await added.getByLabel("Served model name", { exact: true }).fill("sampleapp-reviewer");
     await page.getByLabel("Profile analysis").selectOption("model-1");
@@ -1441,80 +1322,182 @@ for (const viewport of viewports) {
 for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024 }, { width: 390, height: 844 }]) {
   test(`placement puts workers on worker nodes at ${viewport.width}px`, async ({ page }) => {
     await openNewPlaneEditor(page, viewport);
-    await openEditorStep(page, "Features");
-    await page.getByRole("button", { name: /^App Enable an application/ }).click();
-    await openEditorStep(page, "Advanced");
-    const placement = page
-      .locator("details.plane-advanced-section")
-      .filter({ has: page.locator("summary", { hasText: /^Placement$/ }) });
-    await placement.locator("summary").click();
-    await expect(placement.getByText(/Custom topology|split-host|Per-worker assignments/)).toHaveCount(0);
-    await expect(placement.getByText(/^All services and workers on /)).toBeVisible();
-    await placement.getByRole("textbox", { name: /^Worker nodes/ }).fill("gpu-a");
-    await expect(placement.getByText(/workers on gpu-a\.$/)).toBeVisible();
-    await placement.getByRole("combobox", { name: /^App node/ }).fill("store01");
-    await expect(placement.getByText(/app on store01; workers on gpu-a\.$/)).toBeVisible();
+    await expect(page.getByText(/^All services and workers on buildhost/)).toBeVisible();
+    await openMoreSettings(page, "Placement");
+    await page.getByRole("button", { name: "Add to Worker nodes", exact: true }).click();
+    await planeField(page, "placement.worker_nodes.0").fill("gpu-a");
+    await expect(page.getByText(/workers on gpu-a\.$/)).toBeVisible();
+    await planeField(page, "placement.services.app").fill("store01");
+    await expect(page.getByText(/app on store01; workers on gpu-a\.$/)).toBeVisible();
     await expectNoHorizontalOverflow(page);
-    await placement.scrollIntoViewIfNeeded();
     await capturePrism(page, "placement-worker-nodes");
 
-    const app = page
-      .locator("details.plane-advanced-section")
-      .filter({ has: page.locator("summary", { hasText: /^App advanced$/ }) });
-    await app.locator("summary").click();
-    await expect(app.getByText(/App volume/)).toHaveCount(0);
-    await app.getByRole("checkbox", { name: /^App storage/ }).check();
-    await expect(app.getByRole("spinbutton", { name: /^App storage size GB/ })).toHaveValue("8");
+    await openEditorStep(page, "Advanced");
+    await page.getByRole("switch", { name: "Application", exact: true }).check();
+    await planeField(page, "app.image").fill("registry.example/web:1");
+    await planeField(page, "app.env").fill("MODE=demo\nURL=http://a/?x=1");
+    await planeField(page, "app.storage.size_gb").fill("8");
     await expectNoHorizontalOverflow(page);
-    await app.scrollIntoViewIfNeeded();
-    await capturePrism(page, "app-storage");
+    await capturePrism(page, "application");
 
-    await page.getByText("Generated JSON", { exact: true }).click();
-    const generated = page.locator("#plane-editor-json");
-    await expect(generated).toContainText('"worker_nodes": [');
-    await expect(generated).toContainText('"services": {');
-    await expect(generated).toContainText('"app": "store01"');
-    await expect(generated).not.toContainText('"topology"');
-    await expect(generated).toContainText('"mount_path": "/naim/private"');
-    await expect(generated).not.toContainText('"volumes"');
+    const generated = await generatedPlane(page);
+    expect(generated.placement).toEqual({ execution_node: "buildhost", worker_nodes: ["gpu-a"], services: { app: "store01" } });
+    expect(generated.app).toEqual({
+      enabled: true, image: "registry.example/web:1", env: { MODE: "demo", URL: "http://a/?x=1" }, storage: { size_gb: 8 },
+    });
+    expect(generated.topology).toBeUndefined();
   });
 }
 
 for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024 }, { width: 390, height: 844 }]) {
-  test(`llama.cpp replicas have no backend select and offer MTP at ${viewport.width}px`, async ({ page }) => {
+  test(`llama.cpp has no backend select and offers MTP at ${viewport.width}px`, async ({ page }) => {
     await openNewPlaneEditor(page, viewport);
     await openEditorStep(page, "Model and engine");
-    const engine = page.getByLabel("Runtime engine", { exact: false });
-    await expect(engine).toHaveValue("llama.cpp");
-    await expect(page.getByRole("combobox", { name: /^Backend/ })).toHaveCount(0);
-    await expectNoHorizontalOverflow(page);
-    await capturePrism(page, "llama-engine");
-
-    await openEditorStep(page, "Advanced");
-    await page.getByText("Runtime tuning", { exact: true }).click();
-    const mtp = page.getByRole("checkbox", { name: /MTP speculative decoding/ });
-    const tokens = page.getByRole("spinbutton", { name: /MTP draft tokens/ });
-    await expect(tokens).toBeDisabled();
-    await mtp.check();
-    await expect(tokens).toBeEnabled();
-    await tokens.fill("2");
+    const engine = planeField(page, "runtime.engine");
+    await expect(engine.locator("option:checked")).toHaveText("llama.cpp");
+    const backend = planeField(page, "runtime.distributed_backend");
+    await expect(backend).toHaveCount(0);
+    await openMoreSettings(page, "Runtime");
+    await planeField(page, "runtime.speculative_config.method").selectOption({ label: "mtp" });
+    await planeField(page, "runtime.speculative_config.num_speculative_tokens").fill("2");
     await expectNoHorizontalOverflow(page);
     await capturePrism(page, "llama-mtp");
-
-    await page.getByText("Generated JSON", { exact: true }).click();
-    const state = JSON.parse(await page.locator("#plane-editor-json").textContent());
-    expect(state.runtime.engine).toBe("llama.cpp");
-    expect(state.runtime.distributed_backend).toBeUndefined();
-    expect(state.runtime.speculative_config).toEqual({ method: "mtp", num_speculative_tokens: 2 });
+    expect((await generatedPlane(page)).runtime).toMatchObject({
+      engine: "llama.cpp", speculative_config: { method: "mtp", num_speculative_tokens: 2 },
+    });
 
     await openEditorStep(page, "Model and engine");
-    await engine.selectOption("vllm");
-    const backend = page.getByRole("combobox", { name: /^Backend/ });
-    await expect(backend).toHaveValue("mp");
+    await engine.selectOption({ label: "vllm" });
+    await expect(backend).toBeVisible();
     await expectNoHorizontalOverflow(page);
-    await capturePrism(page, "vllm-engine");
   });
 }
+
+test("a compute plane shows only its own sections", async ({ page }) => {
+  await openNewPlaneEditor(page, { width: 1440, height: 900 });
+  await planeField(page, "plane_name").fill("job");
+  await planeField(page, "plane_mode").selectOption({ label: "compute" });
+  await openEditorStep(page, "Model and engine");
+  await expect(page.getByRole("heading", { name: "Worker", exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Model", exact: true })).toHaveCount(0);
+  const generated = await generatedPlane(page);
+  expect(generated).toMatchObject({ plane_name: "job", plane_mode: "compute", runtime: { engine: "custom" } });
+  expect(generated.model).toBeUndefined();
+});
+
+test("an error opens a closed field of another step", async ({ page }) => {
+  await openNewPlaneEditor(page, { width: 1440, height: 900 });
+  await page.route("**/api/v1/plane-editor/validation", (route) => route.fulfill({
+    contentType: "application/json",
+    body: JSON.stringify({ status: "ok", valid: false, errors: ["desired-state v2 runtime.llama_ctx_size is too large"] }),
+  }));
+  await planeField(page, "plane_name").fill("demo");
+  await page.getByRole("button", { name: "Create plane" }).click();
+  await page.getByRole("button", { name: /Llama\.cpp ctx size$/ }).click();
+  await expect(planeField(page, "runtime.llama_ctx_size")).toBeFocused();
+  await expect(planeField(page, "runtime.llama_ctx_size")).toHaveAttribute("aria-invalid", "true");
+});
+
+test("a new office tool keeps its JSON parameters", async ({ page }) => {
+  await openNewPlaneEditor(page, { width: 1440, height: 900 });
+  await openEditorStep(page, "Features");
+  await page.getByRole("switch", { name: "Agent office", exact: true }).check();
+  await openMoreSettings(page, "Agent office");
+  await page.getByRole("button", { name: /^Add entry to .*tools$/i }).click();
+  await page.locator('[id^="plane_office_tools_"][id$="_parameters"]').fill('{"type": "object"}');
+  const tools = (await generatedPlane(page)).office.tools;
+  expect(Object.values(tools)).toEqual([{ parameters: { type: "object" } }]);
+});
+
+test("a controller without the plane schema gives one message and no form", async ({ page }) => {
+  await mockApi(page, {
+    handle: (route, path) => (path.startsWith("/api/v1/plane-editor/")
+      ? route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ status: "not_found", message: "not found" }) })
+      : undefined),
+  });
+  await page.goto("/planes/new");
+  await expect(page.getByText(/This controller does not give the schema of a plane/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Create plane" })).toHaveCount(0);
+  await expectNoHorizontalOverflow(page);
+  await capturePrism(page, "plane-editor-no-schema");
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(page).toHaveURL(/\/planes$/);
+});
+
+test("each kind of plane opens and a save sends only the changed field", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop-chromium", "The state does not depend on the browser.");
+  test.slow();
+  let plane;
+  const writes = [];
+  await mockApi(page, {
+    handle: (route, path, json) => {
+      if (path !== `/api/v1/planes/${plane?.plane_name}`) return undefined;
+      const method = route.request().method();
+      if (method !== "GET") writes.push({ method, body: route.request().postDataJSON() });
+      return json({ plane_name: plane.plane_name, state: "stopped", desired_state_v2: plane });
+    },
+  });
+  for (plane of planes) {
+    writes.length = 0;
+    await page.goto(`/planes/${plane.plane_name}/edit`);
+    for (const step of ["Model and engine", "Features", "Advanced"]) await openEditorStep(page, step);
+    await page.getByRole("button", { name: "Save staged changes" }).click();
+    await expect(page.locator(".error-banner")).toHaveText("No changes to save.");
+    await openEditorStep(page, "Basics");
+    await planeField(page, "district").fill("edited");
+    await page.getByRole("button", { name: "Save staged changes" }).click();
+    await expect.poll(() => writes).toEqual([{ method: "PATCH", body: { patch: { district: "edited" } } }]);
+  }
+});
+
+test("a change that makes other values invalid can be taken back", async ({ page }) => {
+  let plane;
+  const writes = [];
+  await mockApi(page, {
+    handle: (route, path, json) => {
+      if (path !== `/api/v1/planes/${plane?.plane_name}`) return undefined;
+      if (route.request().method() !== "GET") writes.push(route.request().postDataJSON());
+      return json({ plane_name: plane.plane_name, state: "stopped", desired_state_v2: plane });
+    },
+  });
+  const open = async (stored, step) => {
+    plane = stored;
+    await page.goto(`/planes/${plane.plane_name}/edit`);
+    await openEditorStep(page, step);
+  };
+  const expectNoChange = async () => {
+    await page.getByRole("button", { name: "Save staged changes" }).click();
+    await expect(page.locator(".error-banner")).toHaveText("No changes to save.");
+    expect(writes).toEqual([]);
+  };
+
+  await open(planes.find(({ runtime }) => runtime.engine === "vllm" && runtime.distributed_backend), "Model and engine");
+  const engine = planeField(page, "runtime.engine");
+  await engine.selectOption({ label: "llama.cpp" });
+  await expect(planeField(page, "runtime.distributed_backend")).toHaveCount(0);
+  await engine.selectOption({ label: "vllm" });
+  await expect(planeField(page, "runtime.distributed_backend")).toBeVisible();
+  await expectNoChange();
+
+  await open(planes.find(({ models, interaction }) => models && !interaction?.response_protocol), "Features");
+  const protocol = planeField(page, "interaction.response_protocol");
+  const before = await protocol.inputValue();
+  await protocol.selectOption({ label: "public-v1" });
+  await protocol.selectOption(before);
+  await expectNoChange();
+});
+
+test("a field of Isolated Browsing keeps the focus while the operator types", async ({ page }) => {
+  await openNewPlaneEditor(page, { width: 1440, height: 900 });
+  await openEditorStep(page, "Features");
+  await page.getByRole("switch", { name: "Isolated Browsing", exact: true }).check();
+  await openMoreSettings(page, "Isolated Browsing");
+  const image = planeField(page, "webgateway.image");
+  await image.click();
+  await page.keyboard.type("example/image:dev");
+  await expect(image).toBeFocused();
+  await expect(image).toHaveValue("example/image:dev");
+});
 
 // A stored plane with fields that the form does not show or that it puts
 // defaults in place of. A local fixture, not a production plane.
@@ -1544,8 +1527,9 @@ const keepFieldsState = {
     enabled: true,
     image: "registry.example/naim/skills:demo",
     publish: [{ host_port: 18200, container_port: 18200 }],
-    programs: { enabled: true, services: { cluster: "http://cluster.example:18300" } },
+    programs: { enabled: true, services: [{ name: "cluster", url: "http://cluster.example:18300" }] },
   },
+  later_section: { value: "a field that the schema does not have" },
   knowledge: {
     enabled: true,
     service_id: "kv_demo",
@@ -1582,12 +1566,10 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024
     await expectNoHorizontalOverflow(page);
     await capturePrism(page, "plane-edit-no-changes");
 
-    await page.locator("summary", { hasText: "Runtime tuning" }).click();
-    const maxNumSeqs = page.getByRole("spinbutton", { name: /^Max num seqs/ });
-    await maxNumSeqs.fill("8");
-    await page.getByText("Generated JSON", { exact: true }).click();
+    await openEditorStep(page, "Model and engine");
+    await planeField(page, "runtime.max_num_seqs").fill("8");
+    const preview = await generatedPlane(page);
     await expect(page.getByText("Desired state v2 JSON after save", { exact: true })).toBeVisible();
-    const preview = JSON.parse(await page.locator("#plane-editor-json").inputValue());
     expect(preview).toEqual({ ...keepFieldsState, runtime: { ...keepFieldsState.runtime, max_num_seqs: 8 } });
     await expectNoHorizontalOverflow(page);
     await page.locator("#plane-editor-json").scrollIntoViewIfNeeded();
@@ -1605,7 +1587,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024
     const name = "keep-fields-demo";
     const plane = { name, state: "running", plane_mode: "llm", generation: 3, applied_generation: 3, staged_update: false };
     const requests = [];
-    let reason = "no node has enough free GPU memory for worker-0";
+    let reason = "desired-state v2 runtime.max_num_seqs is too high for the free GPU memory of buildhost";
     let dashboards = 0;
     await mockApi(page, {
       planes: [plane],
@@ -1641,13 +1623,13 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024
       contentType: "text/event-stream",
       body: "retry: 1000\nevent: events.host-observation.reported\ndata: {}\n\n",
     }));
-    await page.goto(`/planes/${name}/edit?step=advanced`);
-    await page.locator("summary", { hasText: "Runtime tuning" }).click();
-    await page.getByRole("spinbutton", { name: /^Max num seqs/ }).fill("8");
+    await page.goto(`/planes/${name}/edit?step=model`);
+    await planeField(page, "runtime.max_num_seqs").fill("8");
 
     // The server refuses the change: nothing is saved.
     await page.getByRole("button", { name: "Save changes" }).click();
-    await expect(page.locator(".error-banner")).toHaveText(reason);
+    await expect(page.locator(".error-banner")).toContainText(reason);
+    await expect(page.locator(".plane-field.has-error")).toContainText(reason);
     expect(requests).toEqual(["POST /api/v1/plane-editor/validation"]);
     await expectNoHorizontalOverflow(page);
     await capturePrism(page, "plane-edit-server-check");

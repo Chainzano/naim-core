@@ -1,24 +1,17 @@
 import { MODEL_LIBRARY_QUANTIZATION_FILTERS, normalizeModelLibraryItemQuantization } from "../modelLibrary.js";
 import { hostConnected, hostGpuCount, hostName, hostRoles } from "./controls.jsx";
 
+// One NAME=value in each line. A value keeps its spaces.
 export function parseEnvText(value) {
-  return value
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .reduce((env, line) => {
-      const delimiter = line.indexOf("=");
-      if (delimiter === -1) {
-        return env;
-      }
-      const key = line.slice(0, delimiter).trim();
-      const itemValue = line.slice(delimiter + 1).trim();
-      if (!key) {
-        return env;
-      }
-      env[key] = itemValue;
-      return env;
-    }, {});
+  const env = {};
+  for (const line of value.split(/\r?\n/)) {
+    const delimiter = line.indexOf("=");
+    const name = line.slice(0, Math.max(delimiter, 0)).trim();
+    if (name) {
+      env[name] = line.slice(delimiter + 1);
+    }
+  }
+  return env;
 }
 
 export function renderEnvText(env) {
@@ -29,82 +22,6 @@ export function renderEnvText(env) {
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([key, value]) => `${key}=${value}`)
     .join("\n");
-}
-
-export function buildExtraAppState(overrides = {}) {
-  return {
-    name: "",
-    enabled: true,
-    image: "",
-    startType: "command",
-    startValue: "",
-    envText: "",
-    hostPort: "",
-    containerPort: 8080,
-    storageEnabled: false,
-    storageSizeGb: 8,
-    storageMountPath: "/naim/private",
-    ...overrides,
-  };
-}
-
-export function appEntryFromDesiredState(app) {
-  const start = app?.start || {};
-  const publish =
-    Array.isArray(app?.publish) && app.publish.length > 0 ? app.publish[0] : {};
-  const storage = app?.storage || {};
-  return buildExtraAppState({
-    name: app?.name || "",
-    enabled: app?.enabled ?? true,
-    image: app?.image || "",
-    startType: start.type || "command",
-    startValue: start.script_ref || start.command || "",
-    envText: renderEnvText(app?.env),
-    hostPort: publish.host_port ?? "",
-    containerPort: Number(publish.container_port ?? 8080),
-    storageEnabled: Boolean(app?.storage),
-    storageSizeGb: Number(storage.size_gb ?? 8),
-    storageMountPath: storage.mount_path || "/naim/private",
-  });
-}
-
-export function buildDesiredStateAppFromEntry(entry, includeName = false) {
-  const rendered = {
-    enabled: entry?.enabled ?? true,
-    image: String(entry?.image || "").trim(),
-  };
-  if (includeName) {
-    rendered.name = String(entry?.name || "").trim();
-    rendered.primary = false;
-  }
-  if (String(entry?.startValue || "").trim()) {
-    rendered.start =
-      entry?.startType === "script"
-        ? { type: "script", script_ref: String(entry.startValue).trim() }
-        : { type: "command", command: String(entry.startValue).trim() };
-  }
-  const env = parseEnvText(String(entry?.envText || ""));
-  if (Object.keys(env).length > 0) {
-    rendered.env = env;
-  }
-  const hostPort = Number(entry?.hostPort);
-  const containerPort = Number(entry?.containerPort);
-  if (Number.isFinite(hostPort) && hostPort > 0 && Number.isFinite(containerPort) && containerPort > 0) {
-    rendered.publish = [
-      {
-        host_ip: "127.0.0.1",
-        host_port: hostPort,
-        container_port: containerPort,
-      },
-    ];
-  }
-  if (entry?.storageEnabled) {
-    rendered.storage = {
-      size_gb: parseNumber(entry?.storageSizeGb, 8),
-      mount_path: String(entry?.storageMountPath || "").trim() || "/naim/private",
-    };
-  }
-  return rendered;
 }
 
 export function normalizeSearchText(value) {
@@ -301,11 +218,6 @@ export function filterUserStorageItems(items, filter) {
   return users.filter((item) => buildUserStorageSearchHaystack(item).includes(needle));
 }
 
-export function parseNumber(value, fallback) {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
-}
-
 export function slugifyPlaneName(value, fallback = "plane") {
   const normalized = String(value || "")
     .trim()
@@ -325,40 +237,4 @@ export function deriveServerName(planeName) {
 
 export function deriveVllmTunedConfigFolder(planeName) {
   return `/naim/shared/control/${slugifyPlaneName(planeName, "plane")}/vllm-tuned-configs`;
-}
-
-export function syncDerivedPlaneFields(form) {
-  const next = { ...form };
-  if (!next.servedModelNameManual) {
-    next.servedModelName = deriveServedModelName(next.planeName);
-  }
-  if (!next.serverNameManual) {
-    next.serverName = deriveServerName(next.planeName);
-  }
-  return next;
-}
-
-export function normalizeShareModeGpuFraction(shareMode, gpuFraction) {
-  if (shareMode === "exclusive") {
-    return 1;
-  }
-  const parsed = Number(gpuFraction);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
-}
-
-export function deriveExecutionNodeFromDesiredStateV2(value) {
-  const placementNode = String(value?.placement?.execution_node || "").trim();
-  if (placementNode) {
-    return placementNode;
-  }
-  return "local-hostd";
-}
-
-// A comma list of the form: worker GPU devices ("1" for all workers, or
-// "2, 3" for each worker) and worker nodes ("gpu-a, gpu-b").
-export function splitCommaList(value) {
-  return String(value || "")
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
 }

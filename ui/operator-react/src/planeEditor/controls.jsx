@@ -1,63 +1,3 @@
-import { buildHostNodeOptions } from "./formHelpers.js";
-import { buildPlaneDialogDesiredState } from "./formPatch.js";
-import { buildNewPlaneFormState } from "./formState.js";
-
-export function buildNodeInputListId(fieldName) {
-  return `plane-node-options-${fieldName}`;
-}
-
-export function NodeNameDatalist({ id, hostdHosts }) {
-  const options = buildHostNodeOptions(hostdHosts);
-  if (options.length === 0) {
-    return null;
-  }
-  return (
-    <datalist id={id}>
-      {options.map((host) => (
-        <option key={hostName(host)} value={hostName(host)}>
-          {hostConnected(host) ? "connected" : "seen"} / {hostRoles(host).join(",") || "no roles"}
-        </option>
-      ))}
-    </datalist>
-  );
-}
-
-export function updatePlaneDialogForm(setDialog, update) {
-  setDialog((current) => {
-    const nextForm =
-      typeof update === "function" ? update(current.form || buildNewPlaneFormState()) : update;
-    return {
-      ...current,
-      form: nextForm,
-      text: JSON.stringify(buildPlaneDialogDesiredState(current, nextForm), null, 2),
-      error: "",
-    };
-  });
-}
-
-export function SectionHeader({ title, description }) {
-  return (
-    <div className="plane-form-section-header">
-      <div className="section-label">{title}</div>
-      {description ? <p className="plane-form-section-copy">{description}</p> : null}
-    </div>
-  );
-}
-
-export function AdvancedSection({ title, description, defaultOpen = false, children }) {
-  return (
-    <details className="plane-advanced-section" open={defaultOpen}>
-      <summary className="plane-advanced-summary">
-        <span>{title}</span>
-      </summary>
-      <div className="plane-advanced-body">
-        {description ? <p className="plane-form-section-copy">{description}</p> : null}
-        {children}
-      </div>
-    </details>
-  );
-}
-
 export function FieldHint({ message, severity = "error", id }) {
   if (!message) {
     return null;
@@ -65,45 +5,19 @@ export function FieldHint({ message, severity = "error", id }) {
   return <div id={id} className={`field-hint is-${severity}`}>{message}</div>;
 }
 
-export function InfoLabel({ children, info, htmlFor, className = "field-label-title" }) {
+export function InfoLabel({ children, info, id, className = "field-label-title" }) {
   return (
     <span className={className}>
-      {htmlFor ? <span>{children}</span> : children}
+      {children}
       {info ? (
         <span className="field-info" tabIndex={0} aria-label={info}>
           i
-          <span className="field-info-tooltip" role="tooltip">
+          <span className="field-info-tooltip" role="tooltip" id={id}>
             {info}
           </span>
         </span>
       ) : null}
     </span>
-  );
-}
-
-export function FieldTitle({ title, info, htmlFor }) {
-  return (
-    <label className="field-label" htmlFor={htmlFor}>
-      <InfoLabel info={info}>{title}</InfoLabel>
-    </label>
-  );
-}
-
-export function FeatureToggle({ title, info, active, disabled = false, disabledLabel, onToggle }) {
-  const stateLabel = disabled ? disabledLabel || "Unavailable" : active ? "Enabled" : "Disabled";
-  return (
-    <button
-      className={`plane-feature-toggle${active ? " is-active" : ""}${disabled ? " is-disabled" : ""}`}
-      type="button"
-      onClick={onToggle}
-      disabled={disabled}
-      aria-pressed={active}
-    >
-      <span className="plane-feature-toggle-head">
-        <InfoLabel info={info} className="field-label-inline">{title}</InfoLabel>
-      </span>
-      <span className="plane-feature-toggle-state">{stateLabel}</span>
-    </button>
   );
 }
 
@@ -138,17 +52,6 @@ export function ModelLibraryPicker({ items, selectedPath, onSelect }) {
       </div>
     </div>
   );
-}
-
-export function SectionMeta({ children }) {
-  if (!children) {
-    return null;
-  }
-  return <div className="plane-form-section-meta">{children}</div>;
-}
-
-export function SectionActions({ children }) {
-  return <div className="plane-form-section-actions">{children}</div>;
 }
 
 export function hostName(host) {
@@ -229,19 +132,4 @@ export function hostConnected(host) {
     sessionState === "connected" ||
     Boolean(host.last_seen_at || host.updated_at || host.last_heartbeat_at || host.last_session_at)
   );
-}
-
-export function peerLinkIsDirect(peerLinks, leftNode, rightNode) {
-  const items = Array.isArray(peerLinks?.items) ? peerLinks.items : Array.isArray(peerLinks) ? peerLinks : [];
-  return items.some((item) => {
-    const text = JSON.stringify(item || {}).toLowerCase();
-    if (!text.includes(leftNode.toLowerCase()) || !text.includes(rightNode.toLowerCase())) {
-      return false;
-    }
-    return (
-      item?.same_lan === true ||
-      item?.bidirectional === true ||
-      String(item?.state || item?.status || item?.link_state || "").toLowerCase() === "direct"
-    );
-  });
 }

@@ -1,3 +1,5 @@
+import { planeEditorPayload } from "./planeEditorRoutes.js";
+
 // Default controller API answers for operator UI tests. A test can add routes
 // after this one; Playwright uses the last matching route first.
 export async function installApiFixtures(page) {
@@ -10,6 +12,8 @@ export async function installApiFixtures(page) {
         body: JSON.stringify(payload),
       });
 
+    const planeEditor = planeEditorPayload(path);
+    if (planeEditor) return json(planeEditor);
     if (path.endsWith("/events/stream") || path.endsWith("/live/stream")) {
       return route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
     }

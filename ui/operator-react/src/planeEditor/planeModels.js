@@ -1,10 +1,7 @@
 // Additional plane models (desired-state v2 `models`). The top-level model is
 // the primary model; each entry becomes a member plane `<plane>--<name>`.
 
-import { splitCommaList } from "./formHelpers.js";
-
 export const PRIMARY_MODEL_NAME = "primary";
-const MODEL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,23}$/;
 
 // The entry fields the operator edits in the form.
 export function planeModelFields(entry) {
@@ -96,20 +93,21 @@ export function applyLibraryModelToPlaneModel(entry, item) {
 }
 
 // A new entry on the GPU of the primary model, sharing it.
-export function newPlaneModelEntry(form) {
-  const names = new Set((form.models || []).map((item) => item?.name));
+export function newPlaneModelEntry(plane) {
+  const names = new Set((plane.models || []).map((item) => item?.name));
   let index = 1;
   while (names.has(`model-${index}`)) index += 1;
+  const device = plane.worker?.gpu_device || plane.worker?.gpu_devices?.[0] || "0";
   return {
     name: `model-${index}`,
     model: { served_model_name: "" },
-    worker: { gpu_device: splitCommaList(form.workerGpuDevice)[0] || "0" },
+    worker: { gpu_device: device },
     resources: { worker: { share_mode: "shared", gpu_fraction: 0.45 } },
   };
 }
 
-export function planeModelNames(form) {
-  return [PRIMARY_MODEL_NAME, ...(form.models || []).map((item) => item?.name).filter(Boolean)];
+export function planeModelNames(plane) {
+  return [PRIMARY_MODEL_NAME, ...(plane.models || []).map((item) => item?.name).filter(Boolean)];
 }
 
 // Returns the profiles with one profile assigned to a model. The primary model
@@ -121,44 +119,4 @@ export function assignProfileModel(profiles, profileName, modelName) {
   else profile.model = modelName;
   next[profileName] = profile;
   return next;
-}
-
-// Validation messages of the models and of the profile model references.
-export function validatePlaneModels(form) {
-  const errors = [];
-  const models = Array.isArray(form.models) ? form.models : [];
-  if (models.length === 0) {
-    return errors;
-  }
-  if (form.planeMode !== "llm") {
-    errors.push("Additional models need an LLM plane.");
-  }
-  if (models.length > 8) {
-    errors.push("A plane can have at most eight additional models.");
-  }
-  const seen = new Set([PRIMARY_MODEL_NAME]);
-  for (const entry of models) {
-    const name = entry?.name || "";
-    if (!MODEL_NAME_PATTERN.test(name) || seen.has(name)) {
-      errors.push(
-        `Model name "${name}" must be unique, not "primary", and use a-z, 0-9 and "-" (at most 24 characters).`,
-      );
-    }
-    seen.add(name);
-    if (!entry?.model?.source?.path) {
-      errors.push(`Model "${name}" needs a model from the Model Library.`);
-    }
-    if (!entry?.model?.served_model_name) {
-      errors.push(`Model "${name}" needs a served model name.`);
-    }
-    if (`${form.planeName || ""}--${name}`.length > 63) {
-      errors.push(`Model "${name}": the member plane name is longer than 63 characters.`);
-    }
-  }
-  for (const [profileName, profile] of Object.entries(form.interactionProfiles || {})) {
-    if (profile?.model && !seen.has(profile.model)) {
-      errors.push(`Profile "${profileName}" uses the unknown model "${profile.model}".`);
-    }
-  }
-  return errors;
 }

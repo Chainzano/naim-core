@@ -44,13 +44,24 @@ export const EMPTY_PLANE_DIALOG = {
   mode: "new",
   planeName: "",
   planeState: "",
-  text: "",
-  form: null,
-  // Edit of a stored plane: the stored desired state and the form output when
-  // the editor opened. A save sends only the form changes (see formPatch.js).
+  // JSON Schema and templates of the controller. `schemaMissing` is true for
+  // a controller that does not have them.
+  schema: null,
+  schemaMissing: false,
+  templates: {},
+  // The desired state v2 in the form, and the stored one. A save of a stored
+  // plane sends only the changes between them (see formPatch.js).
+  state: null,
   storedState: null,
-  formBaseState: null,
+  // Planes of the other modes and values that the present engine or switch
+  // does not permit. They come back when the operator returns.
+  modes: {},
+  dropped: [],
+  // JSON of a plane with desired state v1.
+  text: "",
   originalSkillsEnabled: false,
+  // Messages of the controller check for the present state.
+  serverErrors: [],
   showValidation: false,
   busy: false,
   error: "",
