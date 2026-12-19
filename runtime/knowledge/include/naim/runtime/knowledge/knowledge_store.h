@@ -187,6 +187,8 @@ private:
 
   std::string UtcNow() const;
   std::string NewId(const std::string& prefix) const;
+  // Gives a new block its id before the checks, so that they see the final ids.
+  nlohmann::json WithBlockId(nlohmann::json record) const;
   naim::knowledge::KnowledgeSequence LatestEventSequence() const;
   void EnsureLineageMetadata();
   std::string EventChainHash(naim::knowledge::KnowledgeSequence sequence) const;

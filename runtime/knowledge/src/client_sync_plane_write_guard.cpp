@@ -6,6 +6,7 @@
 #include <nlohmann/json.hpp>
 
 #include "naim/knowledge/knowledge_types.h"
+#include "naim/runtime/knowledge/knowledge_store_keys.h"
 #include "naim/runtime/knowledge/private_record_guard.h"
 
 namespace naim::knowledge_runtime {
@@ -88,8 +89,7 @@ std::optional<nlohmann::json> ClientSyncPlaneWriteGuard::AdmitBlock(const std::s
                : std::nullopt;
   }
   const auto block = naim::knowledge::KnowledgeJsonCodec::BlockFromJson(record);
-  const auto knowledge_id =
-      block.knowledge_id.empty() ? "knowledge." + id : block.knowledge_id;
+  const auto knowledge_id = KnowledgeStoreKeys::KnowledgeId(block.knowledge_id, id);
   const auto owner = block.owner_plane_id.empty() ? record.value("plane_id", std::string{})
                                                   : block.owner_plane_id;
   if (PrivateRecordGuard::IsPrivateBlock(record) || !KnowledgeWritable(knowledge_id) ||

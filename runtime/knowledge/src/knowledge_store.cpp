@@ -212,11 +212,19 @@ nlohmann::json KnowledgeStore::CompactStorage(bool force) {
   return repository_->CompactStorage(force);
 }
 
+nlohmann::json KnowledgeStore::WithBlockId(nlohmann::json record) const {
+  if (const auto id = record.find("block_id"); id == record.end() || *id == "") {
+    record["block_id"] = NewId("blk");
+  }
+  return record;
+}
+
 nlohmann::json KnowledgeStore::WriteBlock(const nlohmann::json& payload) {
   std::lock_guard lock(mutation_mutex_);
-  const auto block = naim::knowledge::KnowledgeJsonCodec::BlockFromJson(payload);
-  return PrivateRecordGuard(*repository_, payload).AdmitWrite(block) ? WriteBlockRecord(payload)
-                                                                     : Refused();
+  const auto record = WithBlockId(payload);
+  const auto block = naim::knowledge::KnowledgeJsonCodec::BlockFromJson(record);
+  return PrivateRecordGuard(*repository_, record).AdmitWrite(block) ? WriteBlockRecord(record)
+                                                                    : Refused();
 }
 
 nlohmann::json KnowledgeStore::WriteBlockRecord(const nlohmann::json& payload) {
@@ -228,12 +236,7 @@ nlohmann::json KnowledgeStore::WriteBlockRecord(const nlohmann::json& payload) {
   if (block.owner_plane_id.empty()) {
     block.owner_plane_id = payload.value("plane_id", std::string{});
   }
-  if (block.block_id.empty()) {
-    block.block_id = NewId("blk");
-  }
-  if (block.knowledge_id.empty()) {
-    block.knowledge_id = "knowledge." + block.block_id;
-  }
+  block.knowledge_id = KnowledgeStoreKeys::KnowledgeId(block.knowledge_id, block.block_id);
   if (payload.contains("expected_version_id")) {
     if (!payload.at("expected_version_id").is_string()) {
       throw std::runtime_error("expected_version_id must be a string");
@@ -2657,7 +2660,8 @@ std::optional<KnowledgeStore::ProposalRecords> KnowledgeStore::AdmitProposal(
       if (!item.is_object()) {
         continue;
       }
-      auto record = guard.AdmitWrite(type, item);
+      const bool block = std::string_view(type) == "kv_block";
+      auto record = guard.AdmitWrite(type, block ? WithBlockId(item) : item);
       if (!record.has_value()) {
         return false;
       }
@@ -3725,7 +3729,8 @@ nlohmann::json KnowledgeStore::ClientSyncPush(const nlohmann::json& payload) {
       }
       const auto fault = write_check.BlockFault(local_payload);
       const bool written = !fault.has_value() &&
-          WriteBlockRecord(local_payload).value("status", std::string{}) != "version_conflict";
+          WriteBlockRecord(WithBlockId(local_payload)).value("status", std::string{}) !=
+              "version_conflict";
       if (!written) {
         conflicts.push_back(PushConflict(write, fault.value_or("version_conflict"), local_payload,
                                          remote.value_or(nlohmann::json::object())));

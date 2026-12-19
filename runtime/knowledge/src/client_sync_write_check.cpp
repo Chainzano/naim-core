@@ -5,6 +5,7 @@
 #include <nlohmann/json.hpp>
 
 #include "naim/knowledge/knowledge_types.h"
+#include "naim/runtime/knowledge/knowledge_store_keys.h"
 
 namespace naim::knowledge_runtime {
 
@@ -40,8 +41,7 @@ std::optional<std::string> ClientSyncWriteCheck::BlockFault(const nlohmann::json
   if (value.block_id.empty()) {
     return std::nullopt;
   }
-  const auto knowledge_id =
-      value.knowledge_id.empty() ? "knowledge." + value.block_id : value.knowledge_id;
+  const auto knowledge_id = KnowledgeStoreKeys::KnowledgeId(value.knowledge_id, value.block_id);
   const auto stored = repository_.GetJson("blocks:" + value.block_id);
   if (stored.has_value() && stored->value("knowledge_id", std::string{}) != knowledge_id) {
     return "knowledge_changed";
