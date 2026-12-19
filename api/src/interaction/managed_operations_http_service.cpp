@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "naim/api/auth/auth_request_credentials.h"
+#include "naim/api/http/route_actions.h"
 #include "naim/security/operator_service_token_reader.h"
 #include "naim/state/sqlite_store.h"
 
@@ -36,37 +37,31 @@ bool Identifier(std::string_view value) {
 
 }  // namespace
 
-bool ManagedOperationsHttpService::IsInvocation(const HttpRequest& request) {
-  constexpr std::string_view prefix = "/api/v1/planes/";
-  const std::string_view path = request.path;
-  if (request.method != "POST" || !path.starts_with(prefix)) return false;
-  const auto plane_end = path.find('/', prefix.size());
-  if (plane_end == std::string_view::npos ||
-      !Identifier(path.substr(prefix.size(), plane_end - prefix.size())))
+bool ManagedOperationsHttpService::HasRoute(const RoutedRequest& request) {
+  static const RouteActions<bool> agents{{"agents.forward", true}};
+  return agents.HasPath(request);
+}
+
+bool ManagedOperationsHttpService::IsInvocation(const RoutedRequest& request) {
+  if (request.http().method != "POST" || !HasRoute(request) ||
+      !Identifier(request.Argument("id")))
     return false;
-  const auto suffix = path.substr(plane_end);
-  constexpr std::string_view agents = "/agents/";
+  const std::string_view agent = request.Argument("path");
   for (const std::string_view operation : {"/invoke", "/policies/draft"})
-    if (suffix.size() > agents.size() + operation.size() &&
-        suffix.starts_with(agents) && suffix.ends_with(operation) &&
-        Identifier(suffix.substr(
-            agents.size(), suffix.size() - agents.size() - operation.size())))
+    if (agent.size() > 1 + operation.size() && agent.ends_with(operation) &&
+        Identifier(agent.substr(1, agent.size() - 1 - operation.size())))
       return true;
   return false;
 }
 
 std::optional<HttpResponse> ManagedOperationsHttpService::TryHandle(
     const std::string& db_path, AuthSupportService& auth,
-    const HttpRequest& request) const {
-  constexpr std::string_view prefix = "/api/v1/planes/";
-  if (!request.path.starts_with(prefix)) return std::nullopt;
-  const auto plane_end = request.path.find('/', prefix.size());
-  if (plane_end == std::string::npos) return std::nullopt;
-  const auto suffix = std::string_view(request.path).substr(plane_end);
-  if (suffix != "/agents" && !suffix.starts_with("/agents/"))
-    return std::nullopt;
-  const auto plane =
-      request.path.substr(prefix.size(), plane_end - prefix.size());
+    const RoutedRequest& routed) const {
+  if (!HasRoute(routed)) return std::nullopt;
+  const auto& request = routed.http();
+  const auto& plane = routed.Argument("id");
+  // The managed operations service defines the paths below /agents.
+  const std::string_view suffix = routed.Argument("path");
   if (!Identifier(plane)) return Error(400, "invalid_managed_path");
   std::string forwarded_path = request.path;
   if (!request.query_params.empty()) {
@@ -85,7 +80,7 @@ std::optional<HttpResponse> ManagedOperationsHttpService::TryHandle(
     }
   }
   auto required = [&]() -> std::string {
-    if (suffix == "/agents") return "agents:manage";
+    if (suffix.empty()) return "agents:manage";
     if (suffix.ends_with("/invoke")) return "agents:invoke";
     if (suffix.ends_with("/status")) return "agents:invoke";
     if (suffix.ends_with("/context")) return "agents:invoke";
@@ -153,7 +148,7 @@ std::optional<HttpResponse> ManagedOperationsHttpService::TryHandle(
          {"x-naim-managed-principal", principal},
          {"x-naim-managed-authority", required}},
         185000,
-        ControllerHttpBufferPolicy{IsInvocation(request), 4 * 1024 * 1024});
+        ControllerHttpBufferPolicy{IsInvocation(routed), 4 * 1024 * 1024});
     if (response.status_code < 200 || response.status_code >= 600 ||
         (response.status_code >= 300 && response.status_code < 400))
       return Error(502, "invalid_managed_response");

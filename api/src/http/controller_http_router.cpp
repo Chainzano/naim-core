@@ -1,4 +1,6 @@
 #include "naim/api/http/controller_http_router.h"
+#include "naim/api/http/route_access.h"
+#include "naim/api/http/route_actions.h"
 #include "naim/api/mcp/mcp_http.h"
 #include "naim/api/notifications/email_http.h"
 #include "naim/http/controller_http_transport.h"
@@ -77,15 +79,6 @@ bool HasServiceScope(naim::ControllerStore& store,
          std::find(scopes.begin(), scopes.end(), required_scope) != scopes.end();
 }
 
-bool IsKnowledgeVaultControlRequest(const std::string& path) {
-  return path == "/api/v1/knowledge-vault/status" ||
-         path == "/api/v1/knowledge-vault/candidates" ||
-         path == "/api/v1/knowledge-vault/elect" ||
-         path == "/api/v1/knowledge-vault/apply" ||
-         path == "/api/v1/knowledge-vault/attach" ||
-         path == "/api/v1/knowledge-vault/stop";
-}
-
 std::optional<int> FindQueryInt(const HttpRequest &request,
                                 const std::string &key) {
   const auto it = request.query_params.find(key);
@@ -95,73 +88,8 @@ std::optional<int> FindQueryInt(const HttpRequest &request,
   return std::stoi(it->second);
 }
 
-bool StartsWithPlanesApiPath(const std::string &path) {
-  return ControllerHttpServerSupport::StartsWithPath(path, "/api/v1/planes/");
-}
-
 constexpr const char *kPlaneCredentialMessage =
     "plane API requires a browser session or an access key with plane:access";
-
-std::optional<std::string>
-ExtractPlaneFeatureRequestName(const std::string &path,
-                               const std::string &feature_suffix) {
-  if (!StartsWithPlanesApiPath(path)) {
-    return std::nullopt;
-  }
-  const std::string remainder =
-      path.substr(std::string("/api/v1/planes/").size());
-  const auto feature_pos = remainder.find(feature_suffix);
-  if (feature_pos == std::string::npos) {
-    return std::nullopt;
-  }
-  const std::size_t suffix_end = feature_pos + feature_suffix.size();
-  if (suffix_end < remainder.size() && remainder.at(suffix_end) != '/') {
-    return std::nullopt;
-  }
-  if (feature_pos == 0) {
-    return std::nullopt;
-  }
-  return remainder.substr(0, feature_pos);
-}
-
-bool IsPlaneInteractionRequest(const std::string &path) {
-  return StartsWithPlanesApiPath(path) &&
-         (path.find("/interaction/") != std::string::npos ||
-          path.find("/subjects/") != std::string::npos ||
-          path.find("/skill-authoring/") != std::string::npos);
-}
-
-bool IsPlaneSkillsRequest(const std::string &path) {
-  return ExtractPlaneFeatureRequestName(path, "/skills").has_value();
-}
-
-bool IsPlaneBrowsingRequest(const std::string &path) {
-  return ExtractPlaneFeatureRequestName(path, "/webgateway").has_value();
-}
-
-bool IsPlaneVoiceRequest(const std::string &path) {
-  return ExtractPlaneFeatureRequestName(path, "/voice-listener").has_value();
-}
-
-bool IsPlaneVoiceMakerRequest(const std::string &path) {
-  return ExtractPlaneFeatureRequestName(path, "/voice-maker").has_value();
-}
-
-bool IsPlaneOfficeRequest(const std::string &path) {
-  return ExtractPlaneFeatureRequestName(path, "/office").has_value();
-}
-
-// The reflection tools of the office of a plane: only the exact route
-// /api/v1/planes/<plane>/reflection.
-bool IsPlaneReflectionRequest(const std::string &path) {
-  const auto plane = ExtractPlaneFeatureRequestName(path, "/reflection");
-  return plane.has_value() && plane->find('/') == std::string::npos &&
-         path.ends_with("/reflection");
-}
-
-bool IsPlaneAppRequest(const std::string &path) {
-  return ExtractPlaneFeatureRequestName(path, "/apps").has_value();
-}
 
 bool IsMaglevMeshRequest(const std::string &path) {
   return ControllerHttpServerSupport::StartsWithPath(path, "/api/v1/maglev/");
@@ -169,17 +97,16 @@ bool IsMaglevMeshRequest(const std::string &path) {
 
 // The plane skill catalog and the package blobs of its skills: the reads of
 // the skills runtime replica.
-bool IsPlaneSkillsSyncRequest(const std::string &path,
-                              const std::string &plane_name) {
-  const std::string root = "/api/v1/planes/" + plane_name + "/skills";
-  if (path == root || path == root + "/") {
+bool IsPlaneSkillsSyncRequest(const RoutedRequest &request) {
+  static const RouteActions<bool> catalog{{"planes.skills.list", true}};
+  static const RouteActions<bool> package{{"planes.skills.package", true}};
+  if (catalog.Find(request) != nullptr) {
     return true;
   }
-  const std::string packages = root + "/packages/";
-  if (!path.starts_with(packages)) {
+  if (package.Find(request) == nullptr) {
     return false;
   }
-  const std::string sha256 = path.substr(packages.size());
+  const std::string &sha256 = request.Argument("sha256");
   return sha256.size() == 64 &&
          std::all_of(sha256.begin(), sha256.end(), [](char ch) {
            return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
@@ -189,11 +116,11 @@ bool IsPlaneSkillsSyncRequest(const std::string &path,
 // The skills replica of the plane proves itself with the plane runtime token.
 // The X-Naim-Plane-Runtime-* headers only name the replica.
 bool IsTrustedPlaneRuntimeSkillsSyncRequest(
-    const HttpRequest &request, const std::string &plane_name,
+    const RoutedRequest &routed, const std::string &plane_name,
     const naim::DesiredState &desired_state,
     const std::optional<std::string> &plane_runtime_token) {
-  if (request.method != "GET" ||
-      !IsPlaneSkillsSyncRequest(request.path, plane_name) ||
+  const auto &request = routed.http();
+  if (!IsPlaneSkillsSyncRequest(routed) ||
       !desired_state.skills.has_value() || !desired_state.skills->enabled ||
       !plane_runtime_token.has_value()) {
     return false;
@@ -263,27 +190,6 @@ int InteractionErrorStatusCode(const InteractionValidationError &error) {
 }
 
 } // namespace
-
-bool ControllerHttpRouter::IsKnowledgeVaultRequest(const std::string &path) {
-  if (path == "/api/v1/knowledge-vault/status" ||
-      ControllerHttpServerSupport::StartsWithPath(path,
-                                                  "/api/v1/knowledge-vault/")) {
-    return true;
-  }
-  constexpr std::string_view kPlanePrefix = "/api/v1/planes/";
-  constexpr std::string_view kPlaneKnowledgeSegment = "/knowledge-vault";
-  if (!ControllerHttpServerSupport::StartsWithPath(path,
-                                                   std::string(kPlanePrefix))) {
-    return false;
-  }
-  const auto segment =
-      path.find(std::string(kPlaneKnowledgeSegment), kPlanePrefix.size());
-  if (segment == std::string::npos) {
-    return false;
-  }
-  const auto end = segment + kPlaneKnowledgeSegment.size();
-  return end == path.size() || path[end] == '/';
-}
 
 ControllerHttpRouter::ControllerHttpRouter(
     std::string db_path, std::string default_artifacts_root,
@@ -1422,11 +1328,12 @@ void ControllerHttpRouter::StreamPlaneOffice(
 HttpResponse
 ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
   auth_support_.CleanupExpiredPendingAuthFlows();
+  const RoutedRequest routed(request);
   if (const auto response = ManagedOperationsHttpService{}.TryHandle(
-          db_path_, auth_support_, request))
+          db_path_, auth_support_, routed))
     return *response;
   if (const auto response = PlaneSkillEgressGrantHttpService{}.TryHandle(
-          db_path_, auth_support_, request))
+          db_path_, auth_support_, routed))
     return *response;
   if (const auto mcp = HandleMcpRequest(db_path_, auth_support_, request,
           [this](const HttpRequest &operation) { return HandleRequest(operation); }))
@@ -1471,7 +1378,6 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
                                        {});
     }
   }
-  const RoutedRequest routed(request);
   for (const auto &handler : pre_auth_handlers_) {
     if (const auto response =
             handler->TryHandle(db_path_, default_artifacts_root_, routed);
@@ -1499,14 +1405,30 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
       request.path != "/api/v1/health" &&
       !ControllerHttpServerSupport::StartsWithPath(request.path,
                                                    "/api/v1/hostd/")) {
-    if (IsKnowledgeVaultRequest(request.path)) {
+    const auto check = RouteAccess::Of(routed);
+    if (check == RouteAccess::Check::kKnowledgeVault) {
+      // The routes that control the service. The others read or change its data.
+      static const RouteActions<bool> control_routes{
+          {"knowledge.status", true}, {"knowledge.candidates", true},
+          {"knowledge.elect", true},  {"knowledge.apply", true},
+          {"knowledge.attach", true}, {"knowledge.stop", true}};
+      static const RouteActions<bool> reconcile_routes{
+          {"knowledge.elect", true},
+          {"knowledge.apply", true},
+          {"knowledge.attach", true}};
+      static const RouteActions<bool> plane_routes{
+          {"knowledge.plane.forward", true}};
+      const std::string service_path =
+          KnowledgeVaultHttpService::ServicePath(routed);
       bool operator_caller = false;
       try {
         naim::ControllerStore store(db_path_);
         store.Initialize();
         const auto plane_name =
-            ExtractPlaneFeatureRequestName(request.path, "/knowledge-vault");
-        const bool content_request = !IsKnowledgeVaultControlRequest(request.path);
+            plane_routes.HasPath(routed)
+                ? std::optional<std::string>(routed.Argument("id"))
+                : std::nullopt;
+        const bool content_request = !control_routes.HasPath(routed);
         std::string selected_service_id = "kv_default";
         if (content_request) {
           if (plane_name.has_value()) {
@@ -1531,11 +1453,8 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
                 ? auth_support_.AuthenticatePlaneRequest(store, naim::controller::AuthRequestCredentials::From(request), *plane_name)
                 : auth_support_.AuthenticateControllerUserSession(store, naim::controller::AuthRequestCredentials::From(request));
         if (!authenticated.has_value() && !plane_name.has_value() &&
-            (request.path == "/api/v1/knowledge-vault/candidates" ||
-             request.path == "/api/v1/knowledge-vault/status" ||
-             request.path == "/api/v1/knowledge-vault/elect" ||
-             request.path == "/api/v1/knowledge-vault/apply" ||
-             request.path == "/api/v1/knowledge-vault/attach")) {
+            (reconcile_routes.HasPath(routed) ||
+             service_path == "/candidates" || service_path == "/status")) {
           authenticated = auth_support_.AuthenticateControllerServiceAccount(
               store, naim::controller::AuthRequestCredentials::From(request), "knowledge:reconcile");
         }
@@ -1545,9 +1464,9 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
               store, naim::controller::AuthRequestCredentials::From(request), "knowledge:archive:read");
         }
         if (!authenticated.has_value() && !plane_name.has_value() && request.method == "POST" &&
-            (request.path == "/api/v1/knowledge-vault/graph-activity" ||
-             request.path == "/api/v1/knowledge-vault/graph-overview" ||
-             request.path == "/api/v1/knowledge-vault/graph-neighborhood")) {
+            (service_path == "/graph-activity" ||
+             service_path == "/graph-overview" ||
+             service_path == "/graph-neighborhood")) {
           authenticated = auth_support_.AuthenticateControllerServiceAccount(store, naim::controller::AuthRequestCredentials::From(request), "knowledge:read");
         }
         if (!authenticated.has_value()) {
@@ -1561,7 +1480,7 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
         operator_caller = authenticated->second.session_kind != "service" &&
                           authenticated->first.role == "admin";
         if (archive_request) {
-          if (!KnowledgeVaultHttpService::IsReadOnlyRequest(request)) {
+          if (!KnowledgeVaultHttpService::IsReadOnlyRequest(routed)) {
             return deps_.build_json_response(
                 405,
                 json{{"status", "method_not_allowed"},
@@ -1589,10 +1508,10 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
                    std::find(scopes.begin(), scopes.end(), scope) != scopes.end();
           };
           if (has_scope("subject:access")) {
-            const std::string sync_root = plane_name.has_value()
-                ? "/api/v1/planes/" + *plane_name + "/knowledge-vault/client-sync/" : "";
-            const bool exporting = !sync_root.empty() && request.path == sync_root + "export";
-            const bool pushing = !sync_root.empty() && request.path == sync_root + "push";
+            const bool exporting =
+                plane_name.has_value() && service_path == "/client-sync/export";
+            const bool pushing =
+                plane_name.has_value() && service_path == "/client-sync/push";
             if (request.method == "POST" && (exporting || pushing)) {
               const auto subject = ResolveInteractionSubjectPrincipal(
                   store, authenticated, *plane_name, InteractionSubjectId(request));
@@ -1641,10 +1560,10 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
           }
           const bool destructive_knowledge_request =
               request.method == "DELETE" ||
-              request.path.ends_with("/knowledge-vault/blocks/purge-batch") ||
-              request.path.ends_with("/knowledge-vault/blocks/purge-prefix");
+              service_path == "/blocks/purge-batch" ||
+              service_path == "/blocks/purge-prefix";
           const bool mutating_knowledge_request =
-              !KnowledgeVaultHttpService::IsReadOnlyRequest(request);
+              !KnowledgeVaultHttpService::IsReadOnlyRequest(routed);
           if (destructive_knowledge_request && !has_scope("knowledge:delete")) {
             return deps_.build_json_response(
                 403,
@@ -1652,10 +1571,7 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
                      {"message", "knowledge:delete scope is required"}},
                 {});
           }
-          const bool reconcile_request =
-              request.path == "/api/v1/knowledge-vault/elect" ||
-              request.path == "/api/v1/knowledge-vault/apply" ||
-              request.path == "/api/v1/knowledge-vault/attach";
+          const bool reconcile_request = reconcile_routes.HasPath(routed);
           if (mutating_knowledge_request && !destructive_knowledge_request &&
               !has_scope(reconcile_request ? "knowledge:reconcile" : "knowledge:write")) {
             const std::string required_scope =
@@ -1667,10 +1583,7 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
                 {});
           }
         } else if (authenticated->first.role != "admin" &&
-                   // A name with more than one segment is a route of another
-                   // handler, for example a skill with the id knowledge-vault.
-                   !(plane_name.has_value() && plane_name->contains('/')) &&
-                   !KnowledgeVaultHttpService::IsOpenForUser(request)) {
+                   !KnowledgeVaultHttpService::IsOpenForUser(routed)) {
           return deps_.build_json_response(
               403,
               json{{"status", "forbidden"},
@@ -1689,11 +1602,12 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
       // administrator keeps the raw routes.
       HttpRequest guarded = request;
       if (!operator_caller) {
-        if (auto refused = KnowledgeVaultHttpService::GuardProtectedKnowledge(&guarded)) {
+        if (auto refused = KnowledgeVaultHttpService::GuardProtectedKnowledge(
+                service_path, &guarded)) {
           return *refused;
         }
-        KnowledgeVaultHttpService::LimitToPlane(&guarded);
-        KnowledgeVaultHttpService::ClosePrivateRecords(&guarded);
+        KnowledgeVaultHttpService::LimitToPlane(routed, &guarded);
+        KnowledgeVaultHttpService::ClosePrivateRecords(service_path, &guarded);
       }
       const RoutedRequest guarded_routed(guarded);
       for (const auto &handler : post_auth_handlers_) {
@@ -1703,6 +1617,11 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
           return *response;
         }
       }
+      // The handlers below get the request without the limits from above.
+      return deps_.build_json_response(
+          404,
+          json{{"status", "not_found"}, {"message", "knowledge vault route not found"}},
+          {});
     }
     if (IsMaglevMeshRequest(request.path)) {
       for (const auto &handler : post_auth_handlers_) {
@@ -1713,35 +1632,27 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
         }
       }
     }
-    const bool interaction_request = IsPlaneInteractionRequest(request.path);
-    const bool skills_request = IsPlaneSkillsRequest(request.path);
-    const bool browsing_request = IsPlaneBrowsingRequest(request.path);
-    const bool voice_request = IsPlaneVoiceRequest(request.path);
-    const bool voice_maker_request = IsPlaneVoiceMakerRequest(request.path);
-    const bool app_request = IsPlaneAppRequest(request.path);
-    const bool office_request = IsPlaneOfficeRequest(request.path);
-    const bool reflection_request = IsPlaneReflectionRequest(request.path);
+    const bool office_request = check == RouteAccess::Check::kPlaneOffice;
     const bool webgateway_routes_enabled =
         request.listener_host.empty()
             ? webgateway_routes_enabled_
             : serve_support::ControllerListenerPolicy{}
                   .WebGatewayRoutesEnabledForListener(request.listener_host);
-    if (browsing_request && !webgateway_routes_enabled) {
+    if (check == RouteAccess::Check::kPlaneBrowsing &&
+        !webgateway_routes_enabled) {
       return deps_.build_json_response(404,
                                        json{{"status", "not_found"},
                                             {"path", request.path},
                                             {"method", request.method}},
                                        {});
     }
-    if (reflection_request) {
+    if (check == RouteAccess::Check::kPlaneReflection) {
       try {
         naim::ControllerStore store(db_path_);
         store.Initialize();
-        const auto plane_name =
-            ExtractPlaneFeatureRequestName(request.path, "/reflection");
-        if (!plane_name.has_value() ||
-            !auth_support_.AuthenticatePlaneOffice(store, naim::controller::AuthRequestCredentials::From(request),
-                                                   *plane_name)) {
+        if (!auth_support_.AuthenticatePlaneOffice(
+                store, naim::controller::AuthRequestCredentials::From(request),
+                routed.Argument("id"))) {
           return deps_.build_json_response(
               401,
               json{{"status", "unauthorized"},
@@ -1756,9 +1667,7 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
                                               {"path", request.path}},
                                          {});
       }
-    } else if (!interaction_request && !skills_request && !browsing_request &&
-        !voice_request && !voice_maker_request && !app_request &&
-        !office_request) {
+    } else if (check == RouteAccess::Check::kController) {
       try {
         naim::ControllerStore store(db_path_);
         store.Initialize();
@@ -1799,67 +1708,45 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
                                               {"path", request.path}},
                                          {});
       }
-    } else if (skills_request || browsing_request || voice_request ||
-               voice_maker_request || app_request || office_request) {
+    } else if (check == RouteAccess::Check::kPlane ||
+               check == RouteAccess::Check::kPlaneBrowsing || office_request) {
       try {
         naim::ControllerStore store(db_path_);
         store.Initialize();
-        std::optional<std::string> plane_name;
-        if (skills_request) {
-          plane_name = ExtractPlaneFeatureRequestName(request.path, "/skills");
-        } else if (browsing_request) {
-          plane_name =
-              ExtractPlaneFeatureRequestName(request.path, "/webgateway");
-        } else if (voice_request) {
-          plane_name =
-              ExtractPlaneFeatureRequestName(request.path, "/voice-listener");
-        } else if (voice_maker_request) {
-          plane_name =
-              ExtractPlaneFeatureRequestName(request.path, "/voice-maker");
-        } else if (office_request) {
-          plane_name = ExtractPlaneFeatureRequestName(request.path, "/office");
-        } else {
-          plane_name = ExtractPlaneFeatureRequestName(request.path, "/apps");
+        const std::string &plane_name = routed.Argument("id");
+        const auto desired_state = store.LoadDesiredState(plane_name);
+        const bool trusted_runtime_sync =
+            desired_state.has_value() &&
+            IsTrustedPlaneRuntimeSkillsSyncRequest(
+                routed, plane_name, *desired_state,
+                store.LoadPlaneRuntimeToken(plane_name));
+        const std::string office_suffix =
+            office_request ? PlaneOfficeHttpService::PathSuffix(routed)
+                           : std::string();
+        const auto authenticated =
+            trusted_runtime_sync
+                ? std::nullopt
+                : auth_support_.AuthenticatePlaneRequest(store, naim::controller::AuthRequestCredentials::From(request),
+                                                         plane_name);
+        if (!trusted_runtime_sync && !authenticated.has_value() &&
+            !(office_request &&
+              AuthenticateOfficeReader(store, request, plane_name,
+                                       office_suffix))) {
+          return deps_.build_json_response(
+              401,
+              json{{"status", "unauthorized"},
+                   {"message", kPlaneCredentialMessage}},
+              {});
         }
-        if (plane_name.has_value()) {
-          const auto desired_state = store.LoadDesiredState(*plane_name);
-          const bool trusted_runtime_sync =
-              desired_state.has_value() &&
-              IsTrustedPlaneRuntimeSkillsSyncRequest(
-                  request, *plane_name, *desired_state,
-                  store.LoadPlaneRuntimeToken(*plane_name));
-          const auto office_suffix = [&] {
-            const std::string prefix =
-                "/api/v1/planes/" + *plane_name + "/office";
-            return request.path.size() >= prefix.size()
-                       ? request.path.substr(prefix.size())
-                       : std::string();
-          };
-          const auto authenticated =
-              trusted_runtime_sync
-                  ? std::nullopt
-                  : auth_support_.AuthenticatePlaneRequest(store, naim::controller::AuthRequestCredentials::From(request),
-                                                           *plane_name);
-          if (!trusted_runtime_sync && !authenticated.has_value() &&
-              !(office_request &&
-                AuthenticateOfficeReader(store, request, *plane_name,
-                                         office_suffix()))) {
-            return deps_.build_json_response(
-                401,
-                json{{"status", "unauthorized"},
-                     {"message", kPlaneCredentialMessage}},
-                {});
-          }
-          // An office approval decision: the office records the principal
-          // of the checked credential.
-          if (office_request && authenticated.has_value() &&
-              PlaneOfficeService::IsApprovalDecision(request.method,
-                                                     office_suffix())) {
-            return PlaneOfficeHttpService::Handle(
-                db_path_, *plane_name, request, office_suffix(),
-                PlaneOfficeService::DeciderOf(authenticated->first,
-                                              authenticated->second));
-          }
+        // An office approval decision: the office records the principal
+        // of the checked credential.
+        if (office_request && authenticated.has_value() &&
+            PlaneOfficeService::IsApprovalDecision(request.method,
+                                                   office_suffix)) {
+          return PlaneOfficeHttpService::Handle(
+              db_path_, plane_name, request, office_suffix,
+              PlaneOfficeService::DeciderOf(authenticated->first,
+                                            authenticated->second));
         }
       } catch (const std::exception &error) {
         return deps_.build_json_response(500,
@@ -1877,8 +1764,7 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
       return *response;
     }
   }
-  if (ControllerHttpServerSupport::StartsWithPath(request.path,
-                                                  "/api/v1/planes/")) {
+  if (RouteAccess::Of(routed) == RouteAccess::Check::kHandler) {
     return HandlePlaneInteractionRequest(request);
   }
   if (request.path == "/api/v1/events/stream") {

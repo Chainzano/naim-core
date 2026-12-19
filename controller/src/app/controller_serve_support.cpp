@@ -271,7 +271,8 @@ int ServeSkillsFactoryHttp(
               {});
         }
         if (const auto response =
-                skills_factory_http_service.HandleRequest(db_path, artifacts_root, request);
+                skills_factory_http_service.HandleRequest(db_path, artifacts_root,
+                                                          RoutedRequest(request));
             response.has_value()) {
           return *response;
         }

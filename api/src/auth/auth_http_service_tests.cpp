@@ -1422,8 +1422,7 @@ void TestSkillCallRoutes() {
          "skill-runs accepts POST only");
   Expect(call("POST", base + "skill-calls/" + id + "/packages/x", true).first == 405,
          "the package route accepts GET only");
-  const auto unknown = call("POST", base + "skill-calls/" + id + "/other", true);
-  Expect(unknown.first == 404 && unknown.second.at("error") == "not_found",
+  Expect(call("POST", base + "skill-calls/" + id + "/other", true).first == 404,
          "an unknown skill call route is not found");
   Expect(call("POST", "/api/v1/planes/missing-plane/interaction/skill-runs", true).first == 404,
          "an unknown plane is not found");

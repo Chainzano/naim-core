@@ -2,6 +2,7 @@
 
 #include <string>
 
+#include "naim/api/http/routed_request.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
 
@@ -17,6 +18,9 @@ class PlaneOfficeHttpService final {
   static HttpResponse Handle(const std::string& db_path, const std::string& plane_name,
                              const HttpRequest& request, const std::string& path_suffix,
                              const std::string& decided_by = std::string());
+
+  // The part of the path after /office.
+  static std::string PathSuffix(const RoutedRequest& request);
 };
 
 }  // namespace naim::controller

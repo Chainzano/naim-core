@@ -59,7 +59,7 @@ PlaneHttpService CreatePlaneHttpService(
       stale_after_seconds,
       [&knowledge_vault_http_service](
           const std::string& db_path,
-          const HttpRequest& request,
+          const naim::controller::RoutedRequest& request,
           const std::string& plane_name) -> std::optional<HttpResponse> {
         naim::ControllerStore store(db_path);
         store.Initialize();

@@ -7,6 +7,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/api/http/routed_request.h"
 #include "naim/control/infra/controller_action.h"
 #include "naim/control/infra/controller_request_support.h"
 #include "naim/control/plane/controller_state_service.h"
@@ -20,7 +21,7 @@ class PlaneHttpSupport final {
  public:
   using PlaneKnowledgeVaultRequestFn = std::function<std::optional<HttpResponse>(
       const std::string& db_path,
-      const HttpRequest& request,
+      const naim::controller::RoutedRequest& request,
       const std::string& plane_name)>;
 
   PlaneHttpSupport(
@@ -69,7 +70,7 @@ class PlaneHttpSupport final {
   const naim::controller::DashboardService* dashboard_service() const;
   std::optional<HttpResponse> handle_plane_knowledge_vault_request(
       const std::string& db_path,
-      const HttpRequest& request,
+      const naim::controller::RoutedRequest& request,
       const std::string& plane_name) const;
 
  private:

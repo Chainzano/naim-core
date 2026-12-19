@@ -5,6 +5,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/api/http/routed_request.h"
 #include "naim/api/plane/plane_http_support.h"
 #include "naim/control/plane/plane_desired_state_request_parser.h"
 #include "naim/control/skills/plane_skill_catalog_service.h"
@@ -20,26 +21,100 @@ class PlaneHttpService {
   std::optional<HttpResponse> HandleRequest(
       const std::string& db_path,
       const std::string& default_artifacts_root,
-      const HttpRequest& request) const;
+      const naim::controller::RoutedRequest& request) const;
 
   const naim::controller::PlaneSkillCatalogService& skill_catalog() const {
     return plane_skill_catalog_service_;
   }
 
  private:
-  HttpResponse HandlePlanesCollection(
+  using Action = HttpResponse (PlaneHttpService::*)(
       const std::string& db_path,
       const std::string& default_artifacts_root,
-      const HttpRequest& request) const;
-  HttpResponse HandlePlanePath(
+      const naim::controller::RoutedRequest& request) const;
+  enum class SkillsAction { kList, kPackage, kRead, kAttach, kUpdate, kDetach };
+
+  HttpResponse ReadState(
       const std::string& db_path,
       const std::string& default_artifacts_root,
-      const HttpRequest& request) const;
-  HttpResponse HandleControllerState(
+      const naim::controller::RoutedRequest& request) const;
+  HttpResponse ReadDashboard(
       const std::string& db_path,
-      const HttpRequest& request) const;
-  HttpResponse HandleDashboard(
+      const std::string& default_artifacts_root,
+      const naim::controller::RoutedRequest& request) const;
+  HttpResponse ListPlanes(
       const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const naim::controller::RoutedRequest& request) const;
+  HttpResponse CreatePlane(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const naim::controller::RoutedRequest& request) const;
+  HttpResponse ReadPlane(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const naim::controller::RoutedRequest& request) const;
+  HttpResponse ReplacePlane(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const naim::controller::RoutedRequest& request) const;
+  HttpResponse PatchPlane(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const naim::controller::RoutedRequest& request) const;
+  HttpResponse DeletePlane(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const naim::controller::RoutedRequest& request) const;
+  HttpResponse ReadPlaneDashboard(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const naim::controller::RoutedRequest& request) const;
+  HttpResponse StartPlane(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const naim::controller::RoutedRequest& request) const;
+  HttpResponse StopPlane(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const naim::controller::RoutedRequest& request) const;
+  HttpResponse HandleSkills(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const naim::controller::RoutedRequest& request) const;
+  HttpResponse HandleReflection(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const naim::controller::RoutedRequest& request) const;
+  HttpResponse HandleOffice(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const naim::controller::RoutedRequest& request) const;
+  HttpResponse HandleWebGateway(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const naim::controller::RoutedRequest& request) const;
+  HttpResponse HandleVoiceListener(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const naim::controller::RoutedRequest& request) const;
+  HttpResponse HandleVoiceMaker(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const naim::controller::RoutedRequest& request) const;
+  HttpResponse HandleApp(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const naim::controller::RoutedRequest& request) const;
+  HttpResponse HandleKnowledgeVault(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const naim::controller::RoutedRequest& request) const;
+  // Saves the desired state of the request body for the plane.
+  HttpResponse ApplyDesiredState(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const std::string& plane_name,
       const HttpRequest& request) const;
 
   PlaneHttpSupport support_;

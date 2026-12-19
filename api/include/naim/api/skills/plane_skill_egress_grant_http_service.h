@@ -3,6 +3,7 @@
 #include <optional>
 #include <string>
 
+#include "naim/api/http/routed_request.h"
 #include "naim/control/auth/auth_support_service.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
@@ -18,7 +19,10 @@ class PlaneSkillEgressGrantHttpService {
  public:
   std::optional<HttpResponse> TryHandle(const std::string& db_path,
                                         AuthSupportService& auth,
-                                        const HttpRequest& request) const;
+                                        const RoutedRequest& request) const;
+
+ private:
+  enum class Action { kList, kAdd, kRevoke };
 };
 
 }  // namespace naim::controller

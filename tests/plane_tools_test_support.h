@@ -295,7 +295,7 @@ struct World {
       request.method = method;
       request.path = path;
       if (!body.is_null()) request.body = body.dump();
-      const auto response = *authoring_factory.HandleRequest(db, root.string(), request);
+      const auto response = *authoring_factory.HandleRequest(db, root.string(), naim::controller::RoutedRequest(request));
       factory_requests.push_back({method, path, body});
       return PlaneToolsFactoryReply{response.status_code, json::parse(response.body)};
     };

@@ -246,6 +246,14 @@ class PlaneVaultAccessSuite {
     Expect(response.status_code == 404 &&
                response.body.find("skill 'knowledge-vault' is not attached") != std::string::npos,
            "a skill route must not use the rights of the vault: " + response.body);
+    // The key has no knowledge:delete. The sessions are bound to the plane.
+    for (const std::string caller : {"key", "ssh", "secured"}) {
+      const auto vault_name =
+          Send(caller, "DELETE", "/api/v1/planes/alpha/skills/knowledge-vault", "");
+      const auto other_name = Send(caller, "DELETE", "/api/v1/planes/alpha/skills/other", "");
+      Expect(vault_name.status_code == 404 && other_name.status_code == 404,
+             caller + " must have the same rights for each skill: " + vault_name.body);
+    }
   }
 
   void ExpectAdministratorNeeded(const std::string& caller, const std::string& method,

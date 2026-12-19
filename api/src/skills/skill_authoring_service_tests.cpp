@@ -484,7 +484,7 @@ struct JobService {
   explicit JobService(World& world) {
     service.SetSkillAuthoring(
         [&world](const std::string& db, const HttpRequest& request) {
-          return *world.authoring_factory.HandleRequest(db, world.root.string(), request);
+          return *world.authoring_factory.HandleRequest(db, world.root.string(), naim::controller::RoutedRequest(request));
         },
         [&world](const std::string& db, const std::string& plane, const std::string& skill_id,
                  const std::vector<std::string>& effects) {

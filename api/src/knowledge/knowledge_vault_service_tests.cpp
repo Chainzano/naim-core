@@ -514,12 +514,12 @@ void TestStatusUsesSelectedVault() {
   request.method = "GET";
   request.path = "/api/v1/knowledge-vault/status";
   request.query_params["service_id"] = record.service_id;
-  const auto response = service.HandleRequest(db_path, request);
+  const auto response = service.HandleRequest(db_path, naim::controller::RoutedRequest(request));
   Expect(response.has_value() && response->status_code == 200, "selected vault status failed");
   const auto body = nlohmann::json::parse(response->body);
   Expect(body.at("service_id") == record.service_id, "selected vault was replaced by default");
   request.query_params["service_id"] = "missing";
-  const auto missing = service.HandleRequest(db_path, request);
+  const auto missing = service.HandleRequest(db_path, naim::controller::RoutedRequest(request));
   Expect(missing.has_value() && missing->status_code == 404, "unknown vault must return 404");
 }
 
@@ -751,7 +751,7 @@ void TestPlaneScopedContextRequestAddsPlaneAndSelectedKnowledge() {
   desired_state.knowledge->service_id = "kv_plane_test";
   const auto rewritten =
       naim::controller::KnowledgeVaultHttpService::BuildPlaneScopedRequest(
-          request,
+          naim::controller::RoutedRequest(request),
           desired_state,
           "knowledge-plane");
   const auto body = nlohmann::json::parse(rewritten.body);
@@ -815,7 +815,8 @@ void TestPlaneScopedStatusUsesSelectedVault() {
   naim::controller::KnowledgeVaultHttpService http{
       naim::controller::KnowledgeVaultService{}};
   const auto response = http.HandlePlaneRequest(
-      db_path, request, desired_state, desired_state.plane_name);
+      db_path, naim::controller::RoutedRequest(request), desired_state,
+      desired_state.plane_name);
   Expect(response.has_value() && response->status_code == 404,
          "selected vault status should have a response");
   const auto body = nlohmann::json::parse(response->body);
@@ -834,7 +835,7 @@ void TestPlaneScopedMergeStatusShowsOnlyThePlane() {
       request.query_params["plane_id"] = plane;
     }
     const auto rewritten = naim::controller::KnowledgeVaultHttpService::BuildPlaneScopedRequest(
-        request, BuildKnowledgePlaneState(), "knowledge-plane");
+        naim::controller::RoutedRequest(request), BuildKnowledgePlaneState(), "knowledge-plane");
     Expect(rewritten.query_params.at("plane_id") == "knowledge-plane",
            "the merge status must be the status of the plane");
   }
@@ -849,7 +850,7 @@ void TestPlaneScopedGraphRequestDefaultsToSelectedKnowledge() {
 
   const auto rewritten =
       naim::controller::KnowledgeVaultHttpService::BuildPlaneScopedRequest(
-          request,
+          naim::controller::RoutedRequest(request),
           BuildKnowledgePlaneState(),
           "knowledge-plane");
   const auto body = nlohmann::json::parse(rewritten.body);
@@ -873,7 +874,7 @@ void TestPlaneScopedSearchRequestKeepsExplicitBody() {
 
   const auto rewritten =
       naim::controller::KnowledgeVaultHttpService::BuildPlaneScopedRequest(
-          request,
+          naim::controller::RoutedRequest(request),
           BuildKnowledgePlaneState(),
           "knowledge-plane");
   const auto body = nlohmann::json::parse(rewritten.body);
@@ -898,7 +899,7 @@ void TestPlaneScopedMutationRequestsCarryProtectedPlane() {
 
   const auto rewritten_block =
       naim::controller::KnowledgeVaultHttpService::BuildPlaneScopedRequest(
-          block_request,
+          naim::controller::RoutedRequest(block_request),
           BuildProtectedKnowledgePlaneState(),
           "knowledge-plane");
   const auto block_body = nlohmann::json::parse(rewritten_block.body);
@@ -926,7 +927,7 @@ void TestPlaneScopedMutationRequestsCarryProtectedPlane() {
 
   const auto rewritten_log_segments =
       naim::controller::KnowledgeVaultHttpService::BuildPlaneScopedRequest(
-          log_segments_request,
+          naim::controller::RoutedRequest(log_segments_request),
           BuildProtectedKnowledgePlaneState(),
           "knowledge-plane");
   const auto log_segments_body = nlohmann::json::parse(rewritten_log_segments.body);
@@ -949,7 +950,7 @@ void TestPlaneScopedMutationRequestsCarryProtectedPlane() {
 
   const auto rewritten_relation =
       naim::controller::KnowledgeVaultHttpService::BuildPlaneScopedRequest(
-          relation_request,
+          naim::controller::RoutedRequest(relation_request),
           BuildProtectedKnowledgePlaneState(),
           "knowledge-plane");
   const auto relation_body = nlohmann::json::parse(rewritten_relation.body);
@@ -972,7 +973,7 @@ void TestPlaneScopedMutationRequestsCarryProtectedPlane() {
 
   const auto rewritten_overlay =
       naim::controller::KnowledgeVaultHttpService::BuildPlaneScopedRequest(
-          overlay_request,
+          naim::controller::RoutedRequest(overlay_request),
           BuildProtectedKnowledgePlaneState(),
           "knowledge-plane");
   const auto overlay_body = nlohmann::json::parse(rewritten_overlay.body);
@@ -996,7 +997,7 @@ void TestPlaneScopedMutationRequestsCarryProtectedPlane() {
 
   const auto rewritten_merge =
       naim::controller::KnowledgeVaultHttpService::BuildPlaneScopedRequest(
-          merge_request,
+          naim::controller::RoutedRequest(merge_request),
           BuildProtectedKnowledgePlaneState(),
           "knowledge-plane");
   const auto merge_body = nlohmann::json::parse(rewritten_merge.body);
@@ -1021,7 +1022,7 @@ void TestPlaneScopedDeleteRequestsCarryProtectedPlane() {
 
   const auto rewritten =
       naim::controller::KnowledgeVaultHttpService::BuildPlaneScopedRequest(
-          delete_request,
+          naim::controller::RoutedRequest(delete_request),
           BuildProtectedKnowledgePlaneState(),
           "knowledge-plane");
   const auto body = nlohmann::json::parse(rewritten.body);
@@ -1049,7 +1050,7 @@ void TestPlaneScopedClientSyncRequestAddsPlane() {
 
   const auto rewritten =
       naim::controller::KnowledgeVaultHttpService::BuildPlaneScopedRequest(
-          request,
+          naim::controller::RoutedRequest(request),
           BuildKnowledgePlaneState(),
           "knowledge-plane");
   const auto body = nlohmann::json::parse(rewritten.body);
@@ -1328,7 +1329,8 @@ void TestGuardProtectedKnowledge() {
     request.method = method;
     request.path = path;
     if (!body.is_null()) request.body = body.dump();
-    const auto refused = Service::GuardProtectedKnowledge(&request);
+    const auto refused = Service::GuardProtectedKnowledge(
+        Service::ServicePath(naim::controller::RoutedRequest(request)), &request);
     return std::make_pair(refused.has_value() ? refused->status_code : 0, request);
   };
   for (const auto* path :
@@ -1377,7 +1379,8 @@ int knowledge_vault_service_tests() {
     HttpRequest read;
     read.method = "POST";
     read.path = std::string("/api/v1/planes/knowledge-plane/knowledge-vault/") + endpoint;
-    Expect(naim::controller::KnowledgeVaultHttpService::IsReadOnlyRequest(read),
+    Expect(naim::controller::KnowledgeVaultHttpService::IsReadOnlyRequest(
+                 naim::controller::RoutedRequest(read)),
            "graph queries must be classified as reads");
   }
 
@@ -1387,10 +1390,12 @@ int knowledge_vault_service_tests() {
       HttpRequest request;
       request.method = "POST";
       request.path = std::string(prefix) + route;
-      Expect(naim::controller::KnowledgeVaultHttpService::IsReadOnlyRequest(request),
+      Expect(naim::controller::KnowledgeVaultHttpService::IsReadOnlyRequest(
+                 naim::controller::RoutedRequest(request)),
              "knowledge query POST must not require write access");
       request.method = "DELETE";
-      Expect(!naim::controller::KnowledgeVaultHttpService::IsReadOnlyRequest(request),
+      Expect(!naim::controller::KnowledgeVaultHttpService::IsReadOnlyRequest(
+                 naim::controller::RoutedRequest(request)),
              "query name must not authorize a destructive HTTP method");
     }
     for (const auto* route : {"blocks", "blocks/purge-prefix", "source-ingest", "repair",
@@ -1398,7 +1403,8 @@ int knowledge_vault_service_tests() {
       HttpRequest request;
       request.method = "POST";
       request.path = std::string(prefix) + route;
-      Expect(!naim::controller::KnowledgeVaultHttpService::IsReadOnlyRequest(request),
+      Expect(!naim::controller::KnowledgeVaultHttpService::IsReadOnlyRequest(
+                 naim::controller::RoutedRequest(request)),
              "mutation and unknown routes must retain write checks");
     }
   }

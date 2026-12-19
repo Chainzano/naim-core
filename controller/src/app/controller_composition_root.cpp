@@ -66,7 +66,7 @@ int ControllerCompositionRoot::Serve(
   // catalog as the operator.
   interaction_http_service.SetSkillAuthoring(
       [&skills_factory_http_service](const std::string& db_path, const HttpRequest& request) {
-        auto response = skills_factory_http_service.HandleRequest(db_path, "", request);
+        auto response = skills_factory_http_service.HandleRequest(db_path, "", RoutedRequest(request));
         if (!response) throw std::runtime_error("no SkillsFactory route for " + request.path);
         return *response;
       },

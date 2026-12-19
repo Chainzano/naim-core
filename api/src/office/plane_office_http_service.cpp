@@ -1,5 +1,7 @@
 #include "naim/api/office/plane_office_http_service.h"
 
+#include <string_view>
+
 #include "naim/control/office/plane_office_service.h"
 
 namespace naim::controller {
@@ -21,6 +23,13 @@ HttpResponse PlaneOfficeHttpService::Handle(const std::string& db_path,
     response.headers["Content-Type"] = response.content_type;
   }
   return response;
+}
+
+std::string PlaneOfficeHttpService::PathSuffix(const RoutedRequest& request) {
+  constexpr std::string_view kPlanes = "/api/v1/planes/";
+  constexpr std::string_view kOffice = "/office";
+  return request.http().path.substr(kPlanes.size() + request.Argument("id").size() +
+                                    kOffice.size());
 }
 
 }  // namespace naim::controller
