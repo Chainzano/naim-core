@@ -3119,13 +3119,11 @@ export function useOperatorState() {
     refreshAccessData();
   }, [authState.authenticated, authState.user?.role]);
   useEffect(() => {
-    setVisibleModelCount((current) => {
-      const nextMinimum = Math.min(
-        Math.max(activeModelCount, 0),
-        Math.max(MODEL_LIBRARY_PAGE_SIZE, current),
-      );
-      return nextMinimum === current ? current : nextMinimum;
-    });
+    // Not below one page, also for an empty catalog: without rows, the end of the
+    // list is in view and the observer loads a second page.
+    setVisibleModelCount((current) =>
+      Math.max(MODEL_LIBRARY_PAGE_SIZE, Math.min(activeModelCount, current)),
+    );
   }, [activeModelCount]);
   useEffect(() => {
     if (
