@@ -101,6 +101,13 @@ class TrainingAdminCliTests(unittest.TestCase):
         self.assertEqual([event[:2] for event in events],
                          [('plane_service_token.issue', 'local-cli'), ('plane_service_token.revoke', 'local-cli')])
         self.assertNotIn(token, str(events))
+        # A token that is not saved leaves no file.
+        with self.connection() as database:
+            database.execute("CREATE TRIGGER no_audit BEFORE INSERT ON auth_audit_events "
+                             "BEGIN SELECT RAISE(ABORT, 'no audit'); END")
+        lost = self.root / 'lost.secret'
+        self.run_cli(*command, '--secret-file', str(lost), success=False)
+        self.assertFalse(lost.exists())
 
     def add_conversation(self, session, plane, owner, user=None, archive=''):
         content = json.dumps({'content': 'PRIVATE-CONVERSATION-TEXT'})

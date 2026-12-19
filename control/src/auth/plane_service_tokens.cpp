@@ -14,12 +14,16 @@ std::string PlaneServiceTokens::NewToken() {
   return naim::ComputeSha256Hex(naim::RandomTokenBase64(32));
 }
 
-void PlaneServiceTokens::Save(const std::string& plane, const std::string& service,
+bool PlaneServiceTokens::Save(const std::string& plane, const std::string& service,
                               const std::string& token, const AuditActor& actor) {
   const auto transaction = store_.BeginTransaction();
+  if (!store_.LoadPlane(plane)) {
+    return false;
+  }
   store_.UpsertControllerSetting(SettingKey(plane, service), token);
   Audit("plane_service_token.issue", plane, service, actor);
   transaction->Commit();
+  return true;
 }
 
 bool PlaneServiceTokens::Revoke(const std::string& plane, const std::string& service,
@@ -39,7 +43,7 @@ std::optional<std::string> PlaneServiceTokens::Load(const std::string& plane,
 }
 
 std::string PlaneServiceTokens::SettingKey(const std::string& plane, const std::string& service) {
-  return "plane_service_token:" + plane + ":" + service;
+  return naim::ControllerStore::PlaneServiceTokenPrefix(plane) + service;
 }
 
 void PlaneServiceTokens::Audit(const std::string& event, const std::string& plane,

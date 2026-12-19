@@ -17,7 +17,6 @@ namespace naim {
 namespace {
 
 using Statement = SqliteStatement;
-using sqlite_store_support::Exec;
 using sqlite_store_support::ToColumnText;
 using sqlite_store_support::ToOptionalColumnInt;
 
@@ -449,213 +448,204 @@ void DesiredStateRepository::ReplaceDesiredState(
     const DesiredState& state,
     int generation,
     int rebalance_iteration) {
-  Exec(db_, "BEGIN IMMEDIATE TRANSACTION;");
+  {
+    Statement statement(
+        db_,
+        "DELETE FROM virtual_disks WHERE plane_name = ?1;");
+    statement.BindText(1, state.plane_name);
+    statement.StepDone();
+  }
+  {
+    Statement statement(
+        db_,
+        "DELETE FROM instances WHERE plane_name = ?1;");
+    statement.BindText(1, state.plane_name);
+    statement.StepDone();
+  }
+  {
+    Statement statement(
+        db_,
+        "DELETE FROM plane_nodes WHERE plane_name = ?1;");
+    statement.BindText(1, state.plane_name);
+    statement.StepDone();
+  }
 
-  try {
-    {
-      Statement statement(
+  {
+    Statement statement(
+        db_,
+        "INSERT INTO planes("
+        "name, shared_disk_name, control_root, artifacts_root, plane_mode, bootstrap_model_json, "
+        "desired_state_json, inference_config_json, gateway_config_json, runtime_gpu_nodes_json, generation, applied_generation, "
+        "rebalance_iteration, state"
+        ") VALUES(?1, ?2, ?3, '', ?4, ?5, ?6, ?7, ?8, ?9, ?10, "
+        "COALESCE((SELECT applied_generation FROM planes WHERE name = ?1), 0), ?11, 'stopped') "
+        "ON CONFLICT(name) DO UPDATE SET "
+        "shared_disk_name = excluded.shared_disk_name, "
+        "control_root = excluded.control_root, "
+        "artifacts_root = planes.artifacts_root, "
+        "plane_mode = excluded.plane_mode, "
+        "bootstrap_model_json = excluded.bootstrap_model_json, "
+        "desired_state_json = excluded.desired_state_json, "
+        "inference_config_json = excluded.inference_config_json, "
+        "gateway_config_json = excluded.gateway_config_json, "
+        "runtime_gpu_nodes_json = excluded.runtime_gpu_nodes_json, "
+        "generation = excluded.generation, "
+        "rebalance_iteration = excluded.rebalance_iteration, "
+        "state = CASE "
+        "  WHEN planes.state = 'deleting' THEN planes.state "
+        "  WHEN planes.state = 'running' THEN planes.state "
+        "  ELSE excluded.state "
+        "END;");
+    statement.BindText(1, state.plane_name);
+    statement.BindText(2, state.plane_shared_disk_name);
+    statement.BindText(
+        3,
+        state.control_root.empty() ? "/naim/shared/control/" + state.plane_name
+                                   : state.control_root);
+    statement.BindText(4, ToString(state.plane_mode));
+    statement.BindText(
+        5,
+        DesiredStateSqliteCodec::SerializeBootstrapModelSpec(state.bootstrap_model));
+    statement.BindText(6, SerializeDesiredStateV2Json(state));
+    statement.BindText(7, DesiredStateSqliteCodec::SerializeInferenceSettings(state.inference));
+    statement.BindText(8, DesiredStateSqliteCodec::SerializeGatewaySettings(state.gateway));
+    statement.BindText(
+        9,
+        DesiredStateSqliteCodec::SerializeRuntimeGpuNodes(state.runtime_gpu_nodes));
+    statement.BindInt(10, generation);
+    statement.BindInt(11, rebalance_iteration);
+    statement.StepDone();
+  }
+
+  ReconcilePlaneSkillBindings(db_, state);
+
+  for (const auto& node : state.nodes) {
+    Statement node_statement(
+        db_,
+        "INSERT INTO nodes(name, platform, execution_mode, state) VALUES(?1, ?2, ?3, 'ready') "
+        "ON CONFLICT(name) DO UPDATE SET "
+        "platform = excluded.platform, "
+        "execution_mode = excluded.execution_mode, "
+        "state = excluded.state;");
+    node_statement.BindText(1, node.name);
+    node_statement.BindText(2, node.platform);
+    node_statement.BindText(3, ToString(node.execution_mode));
+    node_statement.StepDone();
+
+    Statement membership_statement(
+        db_,
+        "INSERT INTO plane_nodes(plane_name, node_name) VALUES(?1, ?2);");
+    membership_statement.BindText(1, state.plane_name);
+    membership_statement.BindText(2, node.name);
+    membership_statement.StepDone();
+
+    Statement clear_gpu_statement(
+        db_,
+        "DELETE FROM node_gpus WHERE node_name = ?1;");
+    clear_gpu_statement.BindText(1, node.name);
+    clear_gpu_statement.StepDone();
+
+    for (const auto& gpu_device : EffectiveNodeGpuDevices(node)) {
+      Statement gpu_statement(
           db_,
-          "DELETE FROM virtual_disks WHERE plane_name = ?1;");
-      statement.BindText(1, state.plane_name);
-      statement.StepDone();
+          "INSERT INTO node_gpus(node_name, gpu_device, memory_mb) VALUES(?1, ?2, ?3);");
+      gpu_statement.BindText(1, node.name);
+      gpu_statement.BindText(2, gpu_device);
+      const auto memory_it = node.gpu_memory_mb.find(gpu_device);
+      gpu_statement.BindInt(3, memory_it == node.gpu_memory_mb.end() ? 0 : memory_it->second);
+      gpu_statement.StepDone();
     }
-    {
-      Statement statement(
+  }
+
+  for (const auto& disk : state.disks) {
+    Statement statement(
+        db_,
+        "INSERT INTO virtual_disks("
+        "name, plane_name, owner_name, node_name, kind, host_path, container_path, size_gb, "
+        "state"
+        ") VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'ready');");
+    statement.BindText(1, disk.name);
+    statement.BindText(2, disk.plane_name);
+    statement.BindText(3, disk.owner_name);
+    statement.BindText(4, disk.node_name);
+    statement.BindText(5, ToString(disk.kind));
+    statement.BindText(6, disk.host_path);
+    statement.BindText(7, disk.container_path);
+    statement.BindInt(8, disk.size_gb);
+    statement.StepDone();
+  }
+
+  for (const auto& instance : state.instances) {
+    Statement statement(
+        db_,
+        "INSERT INTO instances("
+        "name, plane_name, node_name, role, state, image, command, private_disk_name, "
+        "shared_disk_name, gpu_device, placement_mode, share_mode, gpu_fraction, priority, preemptible, "
+        "memory_cap_mb, memory_limit_mb, memory_swap_limit_mb, private_disk_size_gb"
+        ") VALUES(?1, ?2, ?3, ?4, 'ready', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18);");
+    statement.BindText(1, instance.name);
+    statement.BindText(2, instance.plane_name);
+    statement.BindText(3, instance.node_name);
+    statement.BindText(4, ToString(instance.role));
+    statement.BindText(5, instance.image);
+    statement.BindText(6, instance.command);
+    statement.BindText(7, instance.private_disk_name);
+    statement.BindText(8, instance.shared_disk_name);
+    statement.BindOptionalText(9, instance.gpu_device);
+    statement.BindText(10, ToString(instance.placement_mode));
+    statement.BindText(11, ToString(instance.share_mode));
+    statement.BindDouble(12, instance.gpu_fraction);
+    statement.BindInt(13, instance.priority);
+    statement.BindInt(14, instance.preemptible ? 1 : 0);
+    statement.BindOptionalInt(15, instance.memory_cap_mb);
+    statement.BindOptionalInt(16, instance.memory_limit_mb);
+    statement.BindOptionalInt(17, instance.memory_swap_limit_mb);
+    statement.BindInt(18, instance.private_disk_size_gb);
+    statement.StepDone();
+
+    for (const auto& dependency : instance.depends_on) {
+      Statement dependency_statement(
           db_,
-          "DELETE FROM instances WHERE plane_name = ?1;");
-      statement.BindText(1, state.plane_name);
-      statement.StepDone();
-    }
-    {
-      Statement statement(
-          db_,
-          "DELETE FROM plane_nodes WHERE plane_name = ?1;");
-      statement.BindText(1, state.plane_name);
-      statement.StepDone();
-    }
-
-    {
-      Statement statement(
-          db_,
-          "INSERT INTO planes("
-          "name, shared_disk_name, control_root, artifacts_root, plane_mode, bootstrap_model_json, "
-          "desired_state_json, inference_config_json, gateway_config_json, runtime_gpu_nodes_json, generation, applied_generation, "
-          "rebalance_iteration, state"
-          ") VALUES(?1, ?2, ?3, '', ?4, ?5, ?6, ?7, ?8, ?9, ?10, "
-          "COALESCE((SELECT applied_generation FROM planes WHERE name = ?1), 0), ?11, 'stopped') "
-          "ON CONFLICT(name) DO UPDATE SET "
-          "shared_disk_name = excluded.shared_disk_name, "
-          "control_root = excluded.control_root, "
-          "artifacts_root = planes.artifacts_root, "
-          "plane_mode = excluded.plane_mode, "
-          "bootstrap_model_json = excluded.bootstrap_model_json, "
-          "desired_state_json = excluded.desired_state_json, "
-          "inference_config_json = excluded.inference_config_json, "
-          "gateway_config_json = excluded.gateway_config_json, "
-          "runtime_gpu_nodes_json = excluded.runtime_gpu_nodes_json, "
-          "generation = excluded.generation, "
-          "rebalance_iteration = excluded.rebalance_iteration, "
-          "state = CASE "
-          "  WHEN planes.state = 'deleting' THEN planes.state "
-          "  WHEN planes.state = 'running' THEN planes.state "
-          "  ELSE excluded.state "
-          "END;");
-      statement.BindText(1, state.plane_name);
-      statement.BindText(2, state.plane_shared_disk_name);
-      statement.BindText(
-          3,
-          state.control_root.empty() ? "/naim/shared/control/" + state.plane_name
-                                     : state.control_root);
-      statement.BindText(4, ToString(state.plane_mode));
-      statement.BindText(
-          5,
-          DesiredStateSqliteCodec::SerializeBootstrapModelSpec(state.bootstrap_model));
-      statement.BindText(6, SerializeDesiredStateV2Json(state));
-      statement.BindText(7, DesiredStateSqliteCodec::SerializeInferenceSettings(state.inference));
-      statement.BindText(8, DesiredStateSqliteCodec::SerializeGatewaySettings(state.gateway));
-      statement.BindText(
-          9,
-          DesiredStateSqliteCodec::SerializeRuntimeGpuNodes(state.runtime_gpu_nodes));
-      statement.BindInt(10, generation);
-      statement.BindInt(11, rebalance_iteration);
-      statement.StepDone();
-    }
-
-    ReconcilePlaneSkillBindings(db_, state);
-
-    for (const auto& node : state.nodes) {
-      Statement node_statement(
-          db_,
-          "INSERT INTO nodes(name, platform, execution_mode, state) VALUES(?1, ?2, ?3, 'ready') "
-          "ON CONFLICT(name) DO UPDATE SET "
-          "platform = excluded.platform, "
-          "execution_mode = excluded.execution_mode, "
-          "state = excluded.state;");
-      node_statement.BindText(1, node.name);
-      node_statement.BindText(2, node.platform);
-      node_statement.BindText(3, ToString(node.execution_mode));
-      node_statement.StepDone();
-
-      Statement membership_statement(
-          db_,
-          "INSERT INTO plane_nodes(plane_name, node_name) VALUES(?1, ?2);");
-      membership_statement.BindText(1, state.plane_name);
-      membership_statement.BindText(2, node.name);
-      membership_statement.StepDone();
-
-      Statement clear_gpu_statement(
-          db_,
-          "DELETE FROM node_gpus WHERE node_name = ?1;");
-      clear_gpu_statement.BindText(1, node.name);
-      clear_gpu_statement.StepDone();
-
-      for (const auto& gpu_device : EffectiveNodeGpuDevices(node)) {
-        Statement gpu_statement(
-            db_,
-            "INSERT INTO node_gpus(node_name, gpu_device, memory_mb) VALUES(?1, ?2, ?3);");
-        gpu_statement.BindText(1, node.name);
-        gpu_statement.BindText(2, gpu_device);
-        const auto memory_it = node.gpu_memory_mb.find(gpu_device);
-        gpu_statement.BindInt(3, memory_it == node.gpu_memory_mb.end() ? 0 : memory_it->second);
-        gpu_statement.StepDone();
-      }
-    }
-
-    for (const auto& disk : state.disks) {
-      Statement statement(
-          db_,
-          "INSERT INTO virtual_disks("
-          "name, plane_name, owner_name, node_name, kind, host_path, container_path, size_gb, "
-          "state"
-          ") VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'ready');");
-      statement.BindText(1, disk.name);
-      statement.BindText(2, disk.plane_name);
-      statement.BindText(3, disk.owner_name);
-      statement.BindText(4, disk.node_name);
-      statement.BindText(5, ToString(disk.kind));
-      statement.BindText(6, disk.host_path);
-      statement.BindText(7, disk.container_path);
-      statement.BindInt(8, disk.size_gb);
-      statement.StepDone();
-    }
-
-    for (const auto& instance : state.instances) {
-      Statement statement(
-          db_,
-          "INSERT INTO instances("
-          "name, plane_name, node_name, role, state, image, command, private_disk_name, "
-          "shared_disk_name, gpu_device, placement_mode, share_mode, gpu_fraction, priority, preemptible, "
-          "memory_cap_mb, memory_limit_mb, memory_swap_limit_mb, private_disk_size_gb"
-          ") VALUES(?1, ?2, ?3, ?4, 'ready', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18);");
-      statement.BindText(1, instance.name);
-      statement.BindText(2, instance.plane_name);
-      statement.BindText(3, instance.node_name);
-      statement.BindText(4, ToString(instance.role));
-      statement.BindText(5, instance.image);
-      statement.BindText(6, instance.command);
-      statement.BindText(7, instance.private_disk_name);
-      statement.BindText(8, instance.shared_disk_name);
-      statement.BindOptionalText(9, instance.gpu_device);
-      statement.BindText(10, ToString(instance.placement_mode));
-      statement.BindText(11, ToString(instance.share_mode));
-      statement.BindDouble(12, instance.gpu_fraction);
-      statement.BindInt(13, instance.priority);
-      statement.BindInt(14, instance.preemptible ? 1 : 0);
-      statement.BindOptionalInt(15, instance.memory_cap_mb);
-      statement.BindOptionalInt(16, instance.memory_limit_mb);
-      statement.BindOptionalInt(17, instance.memory_swap_limit_mb);
-      statement.BindInt(18, instance.private_disk_size_gb);
-      statement.StepDone();
-
-      for (const auto& dependency : instance.depends_on) {
-        Statement dependency_statement(
-            db_,
-            "INSERT INTO instance_dependencies(instance_name, dependency_name) "
-            "VALUES(?1, ?2);");
-        dependency_statement.BindText(1, instance.name);
-        dependency_statement.BindText(2, dependency);
-        dependency_statement.StepDone();
-      }
-
-      for (const auto& [key, value] : instance.environment) {
-        Statement env_statement(
-            db_,
-            "INSERT INTO instance_environment(instance_name, env_key, env_value) "
-            "VALUES(?1, ?2, ?3);");
-        env_statement.BindText(1, instance.name);
-        env_statement.BindText(2, key);
-        env_statement.BindText(3, value);
-        env_statement.StepDone();
-      }
-
-      for (const auto& [key, value] : instance.labels) {
-        Statement label_statement(
-            db_,
-            "INSERT INTO instance_labels(instance_name, label_key, label_value) "
-            "VALUES(?1, ?2, ?3);");
-        label_statement.BindText(1, instance.name);
-        label_statement.BindText(2, key);
-        label_statement.BindText(3, value);
-        label_statement.StepDone();
-      }
-
-      for (const auto& port : instance.published_ports) {
-        Statement port_statement(
-            db_,
-            "INSERT INTO instance_published_ports(instance_name, host_ip, host_port, "
-            "container_port) VALUES(?1, ?2, ?3, ?4);");
-        port_statement.BindText(1, instance.name);
-        port_statement.BindText(2, port.host_ip);
-        port_statement.BindInt(3, port.host_port);
-        port_statement.BindInt(4, port.container_port);
-        port_statement.StepDone();
-      }
+          "INSERT INTO instance_dependencies(instance_name, dependency_name) "
+          "VALUES(?1, ?2);");
+      dependency_statement.BindText(1, instance.name);
+      dependency_statement.BindText(2, dependency);
+      dependency_statement.StepDone();
     }
 
-    Exec(db_, "COMMIT;");
-  } catch (...) {
-    Exec(db_, "ROLLBACK;");
-    throw;
+    for (const auto& [key, value] : instance.environment) {
+      Statement env_statement(
+          db_,
+          "INSERT INTO instance_environment(instance_name, env_key, env_value) "
+          "VALUES(?1, ?2, ?3);");
+      env_statement.BindText(1, instance.name);
+      env_statement.BindText(2, key);
+      env_statement.BindText(3, value);
+      env_statement.StepDone();
+    }
+
+    for (const auto& [key, value] : instance.labels) {
+      Statement label_statement(
+          db_,
+          "INSERT INTO instance_labels(instance_name, label_key, label_value) "
+          "VALUES(?1, ?2, ?3);");
+      label_statement.BindText(1, instance.name);
+      label_statement.BindText(2, key);
+      label_statement.BindText(3, value);
+      label_statement.StepDone();
+    }
+
+    for (const auto& port : instance.published_ports) {
+      Statement port_statement(
+          db_,
+          "INSERT INTO instance_published_ports(instance_name, host_ip, host_port, "
+          "container_port) VALUES(?1, ?2, ?3, ?4);");
+      port_statement.BindText(1, instance.name);
+      port_statement.BindText(2, port.host_ip);
+      port_statement.BindInt(3, port.host_port);
+      port_statement.BindInt(4, port.container_port);
+      port_statement.StepDone();
+    }
   }
 }
 

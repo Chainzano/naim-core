@@ -56,4 +56,19 @@ bool ControllerSettingsRepository::DeleteSetting(const std::string& setting_key)
   return sqlite3_changes(db_) == 1;
 }
 
+std::vector<std::string> ControllerSettingsRepository::DeleteSettingsWithPrefix(
+    const std::string& prefix) {
+  // LIKE would take the character _ of a name for any character.
+  Statement statement(
+      db_,
+      "DELETE FROM controller_settings WHERE substr(setting_key, 1, length(?1)) = ?1 "
+      "RETURNING substr(setting_key, length(?1) + 1);");
+  statement.BindText(1, prefix);
+  std::vector<std::string> names;
+  while (statement.StepRow()) {
+    names.push_back(ToColumnText(statement.raw(), 0));
+  }
+  return names;
+}
+
 }  // namespace naim

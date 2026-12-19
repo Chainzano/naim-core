@@ -791,7 +791,12 @@ public:
   LoadRebalanceIteration(const std::string &plane_name) const;
   std::vector<PlaneRecord> LoadPlanes() const;
   std::optional<PlaneRecord> LoadPlane(const std::string &plane_name) const;
+  // Deletes the records and the tokens of the plane in one transaction. The
+  // audit log gets a record for each deleted service token.
   void DeletePlane(const std::string &plane_name);
+  // The controller settings with the service tokens of the plane have the name
+  // of the service after this prefix.
+  static std::string PlaneServiceTokenPrefix(const std::string &plane_name);
   void UpsertRegisteredHost(const RegisteredHostRecord &host);
   bool ConsumeHostSessionNonce(const std::string &node_name,
                                const std::string &nonce,
@@ -1277,6 +1282,10 @@ public:
   const std::string &db_path() const;
 
 private:
+  // Deletes the runtime token and the service tokens. Part of the transaction
+  // of the caller, with the audit records. `origin` is for these records.
+  void DeletePlaneTokens(const std::string &plane_name, const std::string &origin);
+
   std::string db_path_;
   void *db_ = nullptr;
   std::unique_ptr<SkillsFactoryRepository> skills_factory_repository_;
