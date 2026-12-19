@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "naim/control/read_model/host_assignment_payload.h"
 #include "naim/state/sqlite_store.h"
 #include "naim/state/state_json.h"
 
@@ -59,25 +60,7 @@ json ReadModelService::BuildHostAssignmentsPayload(
 
   json assignments = json::array();
   for (const auto& assignment : store.LoadHostAssignments(node_name)) {
-    const naim::DesiredState desired_node_state =
-        naim::DeserializeDesiredStateJson(assignment.desired_state_json);
-    assignments.push_back(json{
-        {"id", assignment.id},
-        {"node_name", assignment.node_name},
-        {"plane_name", assignment.plane_name},
-        {"desired_generation", assignment.desired_generation},
-        {"attempt_count", assignment.attempt_count},
-        {"max_attempts", assignment.max_attempts},
-        {"assignment_type", assignment.assignment_type},
-        {"status", naim::ToString(assignment.status)},
-        {"status_message", assignment.status_message},
-        {"progress",
-         (!assignment.progress_json.empty() && assignment.progress_json != "{}")
-             ? json::parse(assignment.progress_json)
-             : json(nullptr)},
-        {"artifacts_root", assignment.artifacts_root},
-        {"instance_count", desired_node_state.instances.size()},
-    });
+    assignments.push_back(HostAssignmentPayload::Of(assignment));
   }
 
   return json{

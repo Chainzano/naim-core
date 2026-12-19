@@ -41,20 +41,42 @@ inline bool OwnerRoleAllowsScope(std::string_view role, std::string_view scope) 
   return role == "training_operator" && scope == "training:write";
 }
 
+// Modules with their own scopes. These scopes open no route of the REST API,
+// and a key does not have them before its owner gives it the module. So a
+// module here gives no new right to a key that exists.
+inline bool HasOwnMcpScopes(std::string_view module) {
+  static const std::set<std::string_view> modules{
+      "nodes",      "campus",    "chat",
+      "delegation", "scheduler", "knowledge-service",
+      "notifications"};
+  return modules.contains(module);
+}
+
 // The scope that an MCP module needs for read operations.
 inline std::string McpModuleReadScope(std::string_view module) {
+  if (HasOwnMcpScopes(module)) return "mcp:" + std::string(module) + ":read";
   return module == "knowledge" ? "knowledge:read" : "controller:read";
 }
 
 // The scope that an MCP module needs for change operations. Modules with
 // read operations only return an empty string.
 inline std::string McpModuleManageScope(std::string_view module) {
+  if (module == "notifications") return "";
+  if (HasOwnMcpScopes(module)) return "mcp:" + std::string(module) + ":manage";
   if (module == "planes") return "planes:write";
   if (module == "models") return "model-library:write";
   if (module == "training") return "training:write";
   if (module == "knowledge") return "knowledge:write";
   if (module == "skills") return "skills:write";
   return "";
+}
+
+// The role of the owner that a key needs for the change operations of an MCP
+// module. Each user can chat and delegate tasks: the handlers keep the data of
+// the users apart.
+inline bool OwnerRoleAllowsMcpManage(std::string_view role, std::string_view module) {
+  if (role == "admin" || module == "chat" || module == "delegation") return true;
+  return module == "training" && role == "training_operator";
 }
 
 }  // namespace naim::controller

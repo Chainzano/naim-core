@@ -4,11 +4,13 @@
 #include <stdexcept>
 #include <string>
 
+#include "naim/operations/mcp_exclusion.h"
 #include "naim/operations/operation_input_schema.h"
 #include "naim/operations/operation_registry.h"
 
 namespace {
 
+using naim::operations::McpExclusion;
 using naim::operations::OperationField;
 using naim::operations::OperationInputSchema;
 using naim::operations::OperationRegistry;
@@ -81,7 +83,14 @@ void TestWritesAreMarked() {
 }
 
 void TestMcpOperations() {
+  const std::set<std::string> reasons{
+      McpExclusion::kApplication, McpExclusion::kConfirmation, McpExclusion::kContact,
+      McpExclusion::kCredentials, McpExclusion::kFileAccess,   McpExclusion::kForwarded,
+      McpExclusion::kHiddenValues, McpExclusion::kNoGpuBudget, McpExclusion::kStream,
+      McpExclusion::kTransfer,     McpExclusion::kTrust};
   for (const auto& operation : OperationRegistry::All()) {
+    Expect(operation.mcp_exclusion.empty() || reasons.contains(operation.mcp_exclusion),
+           operation.name + " needs an entry for MCP clients or one of the known reasons");
     Expect(!operation.stream || !operation.mcp_exclusion.empty(),
            operation.name + " is a stream, so MCP cannot offer it");
     Expect(!operation.path.contains("{path*}") || !operation.mcp_exclusion.empty(),
@@ -91,7 +100,7 @@ void TestMcpOperations() {
   // the module that permits it. Then change this number.
   Expect(std::ranges::count_if(OperationRegistry::All(), [](const auto& operation) {
            return operation.mcp_exclusion.empty();
-         }) == 82,
+         }) == 163,
          "the number of MCP operations is not the reviewed number");
 }
 
@@ -133,6 +142,33 @@ void TestInputSchema() {
          "the schema of the query must describe the fields and refuse none");
 }
 
+void TestMcpInputSchema() {
+  const auto& apply = *OperationRegistry::Find("knowledge.apply");
+  const auto all = OperationInputSchema::Of(apply).at("properties").at("body");
+  const auto offered = OperationInputSchema::ForMcp(apply).at("properties").at("body");
+  for (const auto* name : {"image", "endpoint_host", "additional_endpoint_hosts"}) {
+    Expect(all.at("properties").contains(name) && !offered.at("properties").contains(name),
+           std::string("only the CLI has the field ") + name);
+  }
+  Expect(offered.at("properties").contains("port") && offered.at("additionalProperties") == false,
+         "MCP has the other fields of the body and refuses unknown ones");
+  const auto& binding = *OperationRegistry::Find("planes.skills.update");
+  Expect(OperationInputSchema::Of(binding).dump().contains("allowed_effects") &&
+             !OperationInputSchema::ForMcp(binding).dump().contains("allowed_effects"),
+         "only a person sets the effects that a plane permits to a skill");
+  for (const auto& operation : OperationRegistry::All()) {
+    const auto query = OperationInputSchema::ForMcp(operation).at("properties").at("query");
+    Expect(query.at("additionalProperties") == false &&
+               !query.value("properties", nlohmann::json::object()).contains("artifacts_root"),
+           operation.name + " must refuse unknown query fields and the artifacts folder in MCP");
+    for (const auto* fields : {&operation.fields, &operation.query}) {
+      Expect(std::ranges::none_of(*fields,
+                                  [](const auto& field) { return field.required && !field.mcp; }),
+             operation.name + " needs a field that MCP does not offer");
+    }
+  }
+}
+
 }  // namespace
 
 int operation_registry_tests() {
@@ -140,6 +176,7 @@ int operation_registry_tests() {
   TestWritesAreMarked();
   TestMcpOperations();
   TestInputSchema();
+  TestMcpInputSchema();
   std::cout << "operation_registry_tests passed\n";
   return 0;
 }

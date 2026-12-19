@@ -18,6 +18,7 @@
 #include "naim/control/plane/desired_state_policy_service.h"
 #include "naim/control/plane/plane_realization_service.h"
 
+#include "naim/importing/import_bundle.h"
 #include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/desired_state_v2_validator.h"
 #include "naim/state/sqlite_store.h"
@@ -327,6 +328,39 @@ int bundle_cli_service_tests() {
     Expect(before.contains("bundle-plan:") && before.contains("host-op-plan:") &&
                plans() == before,
            "another plane must not change the plan of a bundle");
+  }
+
+  {
+    // A bundle needs the same admission as a save of the plane.
+    const fs::path bundle = temp_root / "unknown-node-bundle";
+    fs::create_directories(bundle);
+    auto content = serialized_v2;
+    content["infer"]["replicas"] = 1;
+    content["plane_name"] = "unknown-node-plane";
+    content["placement"]["execution_node"] = "unknown-hostd";
+    std::ofstream(bundle / "desired-state.v2.json") << content.dump();
+    const auto reason_of = [](const auto& action) {
+      try {
+        action();
+      } catch (const std::exception& error) {
+        return std::string(error.what());
+      }
+      return std::string();
+    };
+    const auto reason = reason_of([&]() {
+      (void)bundle_cli_service.ApplyDesiredState(
+          db_path.string(), naim::ImportPlaneBundle(bundle.string()), artifacts_root.string(),
+          "test-unknown-node");
+    });
+    const auto imported = reason_of(
+        [&]() { (void)bundle_cli_service.ImportBundle(db_path.string(), bundle.string()); });
+    const auto applied = reason_of([&]() {
+      (void)bundle_cli_service.ApplyBundle(db_path.string(), bundle.string(),
+                                           artifacts_root.string());
+    });
+    Expect(reason.contains("unknown-hostd") && imported == reason && applied == reason,
+           "a bundle with an unknown node: '" + reason + "', '" + imported + "', '" + applied + "'");
+    Expect(!store.LoadPlane("unknown-node-plane").has_value(), "a refused bundle saves no plane");
   }
 
   std::cout << "bundle_cli_service_tests passed\n";

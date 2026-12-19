@@ -3,7 +3,7 @@
 namespace naim::operations {
 
 OperationField QueryFields::ArtifactsRoot() {
-  return OperationField::Optional(
+  return OperationField::NotForMcp(
       "artifacts_root", "string",
       "The artifacts folder on the controller. Default: the folder of the controller.");
 }

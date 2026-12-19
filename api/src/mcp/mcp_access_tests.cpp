@@ -251,8 +251,7 @@ int mcp_access_tests() {
   const auto recovery_request = McpOperationRequest(
       recover, {{"id", "run-one"},
                 {"action_id", "cleanup"},
-                {"body", {{"action", "new_attempt"}}},
-                {"query", {{"cursor", "latest"}, {"limit", "2"}}}});
+                {"body", {{"action", "new_attempt"}}}});
   check(recover_schema
                 .at("properties")
                 .at("body")
@@ -268,8 +267,11 @@ int mcp_access_tests() {
   check(recovery_request.path ==
             "/api/v1/training/runs/run-one/blocks/cleanup/recover",
         "recovery did not address the recorded graph block");
-  check(recovery_request.query_params.at("cursor") == "latest" &&
-            recovery_request.query_params.at("limit") == "2",
+  const auto progress_request = McpOperationRequest(
+      find_operation("training.events"),
+      {{"id", "job-one"}, {"query", {{"after", "7"}, {"limit", "2"}}}});
+  check(progress_request.query_params.at("after") == "7" &&
+            progress_request.query_params.at("limit") == "2",
         "operation query values were not retained");
   bool rejected = false;
   try {

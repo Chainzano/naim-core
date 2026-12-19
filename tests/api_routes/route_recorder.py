@@ -16,7 +16,7 @@ class RouteRecorder:
     )
 
     # Fields with a decision of the controller: the record has the value.
-    _DECISIONS = ("changed", "restart_required", "valid")
+    _DECISIONS = ("changed", "restart_required", "status_code", "valid")
     # A document with thousands of fields: its own test checks it.
     _DOCUMENTS = ("schema",)
 

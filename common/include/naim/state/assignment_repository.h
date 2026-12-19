@@ -43,6 +43,9 @@ class AssignmentRepository final {
       HostAssignmentStatus status,
       const std::string& status_message);
   bool CompactCompletedProxyAssignmentPayload(int assignment_id);
+  // The caller of a proxy request does not wait more: the row keeps neither
+  // the request nor an answer that comes later.
+  void AbandonProxyAssignment(int assignment_id, const std::string& reason);
   bool RetryFailedHostAssignment(
       int assignment_id, const std::string &status_message,
       const std::optional<std::string> &desired_state_json = std::nullopt);

@@ -1,4 +1,5 @@
 #include "naim/control/auth/mcp_keys.h"
+#include "naim/control/auth/service_account_name.h"
 #include "naim/control/auth/service_account_scopes.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
@@ -130,10 +131,10 @@ void Validate(Json &value, const std::string &role) {
         throw std::invalid_argument(
             "Use read and manage switches for each module.");
       if (allowed == true && right == "manage" &&
-          (module == "system" || module == "storage" || module == "events"))
+          McpModuleManageScope(module).empty())
         throw std::invalid_argument("This module has read operations only.");
-      if (allowed == true && right == "manage" && role != "admin" &&
-          !(module == "training" && role == "training_operator"))
+      if (allowed == true && right == "manage" &&
+          !OwnerRoleAllowsMcpManage(role, module))
         throw std::invalid_argument(
             "This permission exceeds the owner's NAIM role.");
     }
@@ -233,7 +234,11 @@ Json McpKeys::Modules() {
   return {{"system", "System and nodes"},      {"planes", "Planes"},
           {"models", "Model Library"},         {"training", "Training"},
           {"storage", "Storage and datasets"}, {"knowledge", "Knowledge Vault"},
-          {"skills", "Skills Factory"},        {"events", "Jobs and events"}};
+          {"skills", "Skills Factory"},        {"events", "Jobs and events"},
+          {"nodes", "Node management"},        {"campus", "Plane offices"},
+          {"chat", "Chat with planes"},        {"delegation", "Delegated tasks"},
+          {"scheduler", "Scheduler"},          {"knowledge-service", "Knowledge Vault service"},
+          {"notifications", "Notification history"}};
 }
 bool McpKeys::Allows(const Json &key, const std::string &module, bool manage) {
   if (!key.value("enabled", false) || key.value("revoked", true))
@@ -310,7 +315,7 @@ Json McpKeys::Issue(int owner, const Json &input) {
   Statement q(db_.get(),
               "INSERT INTO service_accounts(id,name,token_hash,owner_user_id,"
               "plane_name,scopes_json,expires_at,policy_json,disabled,prefix) "
-              "VALUES(?1,'key-'||?1,?2,?3,'',?4," +
+              "VALUES(?1,?9,?2,?3,'',?4," +
                   ExpiresAt(5) + ",?6,?7,?8)");
   q.BindText(1, id);
   q.BindText(2, naim::ComputeSha256Hex(secret));
@@ -321,6 +326,7 @@ Json McpKeys::Issue(int owner, const Json &input) {
   q.BindText(6, Policy(value).dump());
   q.BindInt(7, value.at("enabled").get<bool>() ? 0 : 1);
   q.BindText(8, secret.substr(0, 14));
+  q.BindText(9, ServiceAccountName::OfMcpKey(id));
   q.StepDone();
   Audit(id, "key.issue", id, 201);
   return {{"key", Read(id)}, {"secret", secret}};

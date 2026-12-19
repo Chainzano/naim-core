@@ -2,6 +2,7 @@
 #include "naim/api/auth/auth_request_credentials.h"
 #include "naim/api/http/route_actions.h"
 #include "naim/api/mcp/mcp_operations.h"
+#include "naim/api/mcp/mcp_training_owner.h"
 #include "naim/control/auth/mcp_keys.h"
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/training/training_artifact_cleanup.h"
@@ -80,6 +81,8 @@ void StopKeyRuns(ControllerStore &store, const std::string &id, int owner,
 }
 void CheckObjectOwner(ControllerStore &store, McpKeys &keys, const Json &key,
                       const std::string &operation, const Json &args) {
+  if (McpTrainingOwner(store, key.at("owner_user_id")).Check(operation, args))
+    return;
   if (!args.contains("id"))
     return;
   const std::string id = args.at("id");
@@ -127,6 +130,7 @@ void CheckObjectOwner(ControllerStore &store, McpKeys &keys, const Json &key,
 void FilterOwned(Json &result, ControllerStore &store, McpKeys &keys,
                  const Json &key, const std::string &operation) {
   const int owner = key.at("owner_user_id");
+  McpTrainingOwner(store, owner).Filter(operation, result);
   if (operation == "training.drafts" && result.contains("drafts")) {
     auto &items = result["drafts"];
     items.erase(std::remove_if(items.begin(), items.end(),
@@ -548,14 +552,14 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
       Json output = McpCompactResult(result, result_options);
       output["status_code"] = response.status_code;
       output["operation"] = name;
-      if (manage && output.dump().size() > 65536) {
+      const auto make_receipt = [&] {
         Json receipt{{"receipt_only", true},
                      {"request_id", request_id},
                      {"message",
                       "The change has a recorded receipt. Read the returned "
                       "object IDs with a bounded selection."}};
         for (const auto *field :
-             {"draft", "run", "job", "plan", "block", "skill"})
+             {"draft", "run", "job", "plan", "block", "skill", "session"})
           if (result.contains(field) && result.at(field).is_object() &&
               result.at(field).contains("id")) {
             const auto id = result.at(field).at("id");
@@ -563,7 +567,8 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
               receipt[std::string(field) + "_id"] = id;
           }
         for (const auto *field :
-             {"id", "run_id", "job_id", "plan_id", "model_id", "revision"})
+             {"id", "run_id", "job_id", "plan_id", "model_id", "session_id",
+              "revision"})
           if (result.contains(field) &&
               (result.at(field).is_number() ||
                (result.at(field).is_string() &&
@@ -571,15 +576,20 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
             receipt[field] = result.at(field);
         if (args.contains("id"))
           receipt["target_id"] = args.at("id");
-        output = {{"operation", name},
-                  {"status_code", response.status_code},
-                  {"data", receipt},
-                  {"pages", Json::array()}};
-      }
+        return Json{{"operation", name},
+                    {"status_code", response.status_code},
+                    {"data", receipt},
+                    {"pages", Json::array()}};
+      };
+      if (manage && output.dump().size() > 65536)
+        output = make_receipt();
       keys.Audit(key.at("id"), name, args.value("id", std::string{}),
                  response.status_code);
       if (manage && response.status_code < 500)
-        keys.FinishRequest(key.at("id"), request_id, output);
+        // chat.sessions.delete must leave no copy of an answer. An error of a
+        // chat can have a part of the answer.
+        keys.FinishRequest(key.at("id"), request_id,
+                           found->module == "chat" ? make_receipt() : output);
       if (output.dump().size() > 65536)
         return Reply(
             413, {{"code", "result_too_large"},
