@@ -2091,6 +2091,15 @@ a:any-link:focus-visible {
   margin-bottom: 14px;
 }
 
+.model-deletions-completed[open] > summary,
+.list-column + .model-deletions-completed {
+  margin-block: 12px;
+}
+
+.model-deletions-completed > summary {
+  cursor: pointer;
+}
+
 .subpanel-meta {
   color: var(--text-muted);
   font-size: 0.9rem;
