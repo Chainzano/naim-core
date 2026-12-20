@@ -1,3 +1,6 @@
+#include <httplib.h>
+
+#include <CLI/CLI.hpp>
 #include <iostream>
 #include <optional>
 
@@ -22,13 +25,16 @@ int main() {
       naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
   const bool model_directory = naim::hostd::HostdBootstrapModelArtifactSupport::
       LooksLikeRecognizedModelDirectory("/naim-package-check/missing");
+  // Packages that only the repository naim-cli uses.
+  const bool has_cli_packages =
+      CLI::App("naim").get_description() == "naim" && !httplib::Server().is_running();
   const bool has_operations =
       naim::operations::OperationRegistry::Find("planes.list") != nullptr;
   // These objects start nothing. The check is that the program links.
   const naim::controller::ControlNode server({.db_path = "/naim-package-check/missing"});
   const naim::StopSignal stop(naim::controller::ControlNode::kStopLimit);
   const auto services = naim::launcher::NodeInstallService::ServicesOf({"compute", "storage"});
-  if (target.port != 18080 || timestamp.empty() || model_directory ||
+  if (target.port != 18080 || timestamp.empty() || model_directory || !has_cli_packages ||
       !has_operations || stop.Token().stop_requested() || services.size() != 1) {
     std::cerr << "installed Naim package check failed\n";
     return 1;

@@ -209,6 +209,7 @@ if(NAIM_ENABLE_TESTS)
       "-Dtoolchain=${CMAKE_TOOLCHAIN_FILE}"
       "-Dvcpkg_installed_dir=${VCPKG_INSTALLED_DIR}"
       "-Dvcpkg_triplet=${VCPKG_TARGET_TRIPLET}"
+      "-Dpack_script=$<$<PLATFORM_ID:Linux>:${CMAKE_SOURCE_DIR}/scripts/release/pack-library.sh>"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/package/check_package.cmake")
   set_tests_properties(naim-package-consumer PROPERTIES TIMEOUT 900)
 

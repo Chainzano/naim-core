@@ -41,8 +41,11 @@ def free_port():
 
 
 class ControllerFixture:
-    def __init__(self, binary, work):
+    """The binary is naim-controller. For naim-cli, init_command is ("db", "init")."""
+
+    def __init__(self, binary, work, init_command=("init-db",)):
         self.binary = Path(binary).resolve()
+        self.init_command = init_command
         self.work = Path(work)
         self.database = self.work / "controller.sqlite"
         self.log_path = self.work / "controller.log"
@@ -51,7 +54,7 @@ class ControllerFixture:
         self.log = None
 
     def __enter__(self):
-        self._command("init-db", "--db", str(self.database))
+        self._command(*self.init_command, "--db", str(self.database))
         self._seed_accounts()
         self.log = self.log_path.open("w")
         self.process = subprocess.Popen(
@@ -90,7 +93,7 @@ class ControllerFixture:
                                 env=self._environment(), capture_output=True, text=True,
                                 timeout=60)
         if result.returncode != 0:
-            raise RuntimeError("naim-controller " + arguments[0] + ": " + result.stderr)
+            raise RuntimeError(f"{self.binary.name} {arguments[0]}: " + result.stderr)
 
     def _seed_accounts(self):
         with contextlib.closing(sqlite3.connect(self.database)) as store, store:

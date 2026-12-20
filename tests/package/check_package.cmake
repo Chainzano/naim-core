@@ -1,9 +1,12 @@
 # Installs the Naim package of a build into a new prefix and builds and runs
 # the consumer project (tests/package) against the installed files only.
 #
+# On Linux with vcpkg the consumer uses the folder of the package image
+# (pack_script), so it also checks the packages without their debug part.
+#
 # Variables: parent_build, work, consumer_source, version, generator,
 # compiler, flags, platform, toolset, config, ctest, prefixes, toolchain,
-# vcpkg_installed_dir, vcpkg_triplet.
+# vcpkg_installed_dir, vcpkg_triplet, pack_script.
 cmake_minimum_required(VERSION 3.22)
 
 function(naim_package_check_run)
@@ -14,7 +17,7 @@ function(naim_package_check_run)
 endfunction()
 
 string(REPLACE "|" ";" prefixes "${prefixes}")
-file(REMOVE_RECURSE "${work}/prefix" "${work}/build")
+file(REMOVE_RECURSE "${work}/prefix" "${work}/package" "${work}/build")
 file(MAKE_DIRECTORY "${work}")
 
 set(build_config)
@@ -24,8 +27,18 @@ if(config)
   list(APPEND test_config --build-config "${config}")
 endif()
 
-naim_package_check_run("${CMAKE_COMMAND}" --install "${parent_build}" --prefix "${work}/prefix"
-  --component Naim ${build_config})
+if(toolchain AND pack_script)
+  naim_package_check_run(bash "${pack_script}" "${parent_build}" "${work}/package")
+  set(prefix "${work}/package/naim")
+  set(toolchain "${work}/package/vcpkg/scripts/buildsystems/vcpkg.cmake")
+  # The consumer must not see the packages of the parent build.
+  list(FILTER prefixes EXCLUDE REGEX "^${vcpkg_installed_dir}/")
+  set(vcpkg_installed_dir "${work}/package/vcpkg/installed")
+else()
+  set(prefix "${work}/prefix")
+  naim_package_check_run("${CMAKE_COMMAND}" --install "${parent_build}" --prefix "${prefix}"
+    --component Naim ${build_config})
+endif()
 
 set(configure_options
   -S "${consumer_source}" -B "${work}/build" -G "${generator}"
@@ -33,7 +46,7 @@ set(configure_options
   "-DCMAKE_BUILD_TYPE=${config}"
   "-DNAIM_EXPECTED_VERSION=${version}"
   "-DCMAKE_CXX_FLAGS=${flags}"
-  "-DCMAKE_PREFIX_PATH=${work}/prefix;${prefixes}")
+  "-DCMAKE_PREFIX_PATH=${prefix};${prefixes}")
 if(platform)
   list(APPEND configure_options -A "${platform}")
 endif()
@@ -41,8 +54,7 @@ if(toolset)
   list(APPEND configure_options -T "${toolset}")
 endif()
 if(toolchain)
-  # The third-party packages come from the vcpkg tree of the parent build;
-  # the consumer does not install packages.
+  # The consumer does not install third-party packages.
   list(APPEND configure_options
     "-DCMAKE_TOOLCHAIN_FILE=${toolchain}"
     "-DVCPKG_INSTALLED_DIR=${vcpkg_installed_dir}"
