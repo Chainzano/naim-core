@@ -23,7 +23,8 @@ class CliSessionHttpService final {
                                             const naim::controller::RoutedRequest& routed) const;
   // The answer 403 when a session of naim-cli changes SSH keys, invites,
   // access keys, installation grants, secured connections or the links to other
-  // controllers. The other routes that give access take only a browser session.
+  // controllers. The routes of UserAdminHttpService take a change only from a
+  // browser session.
   std::optional<HttpResponse> Restrict(const std::string& db_path,
                                        const naim::controller::RoutedRequest& routed) const;
 

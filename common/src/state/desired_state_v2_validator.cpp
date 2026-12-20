@@ -310,6 +310,12 @@ void DesiredStateV2Validator::ValidateOrThrow(const nlohmann::json& value) {
   DesiredStateV2Validator(value).Validate();
 }
 
+void DesiredStateV2Validator::RequirePlaneMode(const nlohmann::json& value) {
+  if (value.value("plane_mode", std::string("llm")).empty()) {
+    throw std::runtime_error("desired-state v2 plane_mode must be 'llm' or 'compute'");
+  }
+}
+
 DesiredStateV2Validator::DesiredStateV2Validator(const nlohmann::json& value) : value_(value) {}
 
 void DesiredStateV2Validator::Validate() {

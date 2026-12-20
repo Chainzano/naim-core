@@ -10,7 +10,7 @@ namespace naim::controller {
 
 // The files that a node makes from the stored desired state of a plane:
 // /api/v1/planes/<plane>/rendering. They can contain credentials, so only an
-// administrator with a browser session can read them.
+// administrator who signed in can read them.
 class PlaneRenderingHttpService final : public IControllerHttpRouteHandler {
  public:
   PlaneRenderingHttpService(AuthSupportService& auth_support, const ControlNodeSettings& settings);

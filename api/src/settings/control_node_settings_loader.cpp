@@ -11,8 +11,8 @@
 
 namespace naim::controller {
 
-ControlNodeSettingsLoader::ControlNodeSettingsLoader(const Environment& environment)
-    : environment_(environment) {}
+ControlNodeSettingsLoader::ControlNodeSettingsLoader(Environment environment)
+    : environment_(std::move(environment)) {}
 
 ControlNodeSettings ControlNodeSettingsLoader::Load() const {
   const auto& env = environment_;

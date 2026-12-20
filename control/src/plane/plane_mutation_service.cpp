@@ -9,6 +9,7 @@
 #include "naim/control/skills/plane_skills_target_resolver.h"
 #include "naim/state/desired_state_v2_model_members.h"
 #include "naim/state/desired_state_v2_renderer.h"
+#include "naim/state/desired_state_v2_validator.h"
 #include "naim/state/sqlite_store.h"
 #include "naim/state/state_json.h"
 
@@ -161,10 +162,7 @@ PlaneMutationService::PlaneStateUpdate PlaneMutationService::ReadPlaneState(
     update.state = naim::DeserializeDesiredStateJson(desired_state_json);
     update.state_v2 = nlohmann::json::parse(naim::SerializeDesiredStateV2Json(update.state));
   }
-  // A stored plane with an empty text still loads as "compute".
-  if (update.state_v2.value("plane_mode", std::string("llm")).empty()) {
-    throw std::runtime_error("desired-state v2 plane_mode must be 'llm' or 'compute'");
-  }
+  naim::DesiredStateV2Validator::RequirePlaneMode(update.state_v2);
   if (expected_plane_name.has_value() && update.state.plane_name != *expected_plane_name) {
     throw std::runtime_error(
         "plane name mismatch: expected '" + *expected_plane_name +

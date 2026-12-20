@@ -30,8 +30,7 @@ std::optional<HttpResponse> PlaneRenderingHttpService::TryHandle(
     ControllerStore store(db_path);
     store.Initialize();
     const auto* action = actions.Find(request);
-    const AdministratorRequest administrator(support_, store, request.http(), action != nullptr,
-                                             AdministratorRequest::Session::kPersonal);
+    const AdministratorRequest administrator(support_, store, request.http(), action != nullptr);
     if (administrator.refusal()) {
       return administrator.refusal();
     }

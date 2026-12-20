@@ -7,6 +7,9 @@ namespace naim {
 class DesiredStateV2Validator final {
  public:
   static void ValidateOrThrow(const nlohmann::json& value);
+  // Refuses an empty plane_mode in a new state of a plane. A stored plane with it
+  // still loads as "compute", so ValidateOrThrow does not refuse it.
+  static void RequirePlaneMode(const nlohmann::json& value);
 
  private:
   explicit DesiredStateV2Validator(const nlohmann::json& value);

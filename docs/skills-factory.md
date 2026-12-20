@@ -518,10 +518,8 @@ client runs it again with the longer journal (the same replay as the plane).
   version. Without it each request fails with `public_response_configuration`. Program skills
   and plane tools do not change this rule: the response skill is the output style of the plane;
   the plane tools only add the skill index and the final-call rule.
-- If `skill_ids[]` is present and non-empty, explicit selection takes precedence.
-- Otherwise `auto_skills` defaults to `true`, and the plane selects a bounded set of instructions
-  skills lexically by name, usage and `match_terms`. This selection stays until the skill index
-  replaces it.
+- A request names instructions skills in `skill_ids[]`. Without it, the model selects skills from
+  the skill index of the plane. The field `auto_skills` is removed, and a request with it is refused.
 
 ### Common Knowledge Vault Skills
 

@@ -500,7 +500,7 @@ int ControllerHttpServer::Serve(const Config& config, std::stop_token stop) {
   hosts.insert(hosts.end(), config.additional_listen_hosts.begin(),
                config.additional_listen_hosts.end());
   ListenSockets listeners(hosts, config.listen_port);
-  std::cout << "naim-controller serve\n";
+  std::cout << "control node\n";
   for (const auto &host : hosts) {
     std::cout << "listen=" << host << ":" << config.listen_port << "\n";
   }

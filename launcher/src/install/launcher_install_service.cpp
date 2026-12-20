@@ -480,7 +480,6 @@ std::string LauncherInstallService::RenderControllerUnit(
   out << NaimCliCommand(options.target.binary_path, "run --role control", config_path);
   out << "Restart=always\n";
   out << "RestartSec=2\n";
-  out << "Environment=NAIM_CONFIG=" << config_path.string() << "\n";
   out << "Environment=NAIM_SERVICE_MODE=1\n";
   out << "Environment=NAIM_CONTROLLER_INTERNAL_HOST=" << options.control.internal_listen_host << "\n";
   out << "Environment=NAIM_CONTROLLER_INTERNAL_UPSTREAM=http://"
@@ -515,8 +514,11 @@ std::string LauncherInstallService::RenderHostdUnit(
   out << NaimCliCommand(options.target.binary_path, "run", config_path);
   out << "Restart=always\n";
   out << "RestartSec=2\n";
-  out << "Environment=NAIM_CONFIG=" << config_path.string() << "\n";
   out << "Environment=NAIM_SERVICE_MODE=1\n";
+  // The containers of the planes get the address and the port from this URL.
+  if (!options.connection.controller_url.empty()) {
+    out << "Environment=NAIM_HOSTD_CONTROLLER_URL=" << options.connection.controller_url << "\n";
+  }
   if (!options.connection.controller_internal_host.empty()) {
     out << "Environment=NAIM_CONTROLLER_INTERNAL_HOST="
         << options.connection.controller_internal_host << "\n";
@@ -541,7 +543,7 @@ std::string LauncherInstallService::RenderHostStateRestoreUnit(
   out << "RemainAfterExit=yes\n";
   out << "TimeoutStartSec=1800\n";
   out << NaimCliCommand(options.target.binary_path, "restore --phase storage", config_path);
-  out << "Environment=NAIM_CONFIG=" << config_path.string() << "\n\n";
+  out << "\n";
   out << "[Install]\n";
   out << "WantedBy=multi-user.target\n";
   return out.str();
@@ -578,7 +580,6 @@ std::string LauncherInstallService::RenderConnectorUnit(const ConnectorInstallOp
   out << NaimCliCommand(options.target.binary_path, "run --role connector", config_path);
   out << "Restart=always\n";
   out << "RestartSec=2\n";
-  out << "Environment=NAIM_CONFIG=" << config_path.string() << "\n";
   out << "Environment=NAIM_SERVICE_MODE=1\n\n";
   out << "[Install]\n";
   out << "WantedBy=" << (user_service ? "default.target" : "multi-user.target") << "\n";

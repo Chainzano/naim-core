@@ -38,14 +38,15 @@ class ControlServerFixture final {
 
  private:
   int Serve() const {
-    const naim::controller::ControlNodeSettingsLoader loader(naim::Environment::OfProcess());
+    const auto environment = naim::Environment::OfProcess();
+    const naim::controller::ControlNodeSettingsLoader loader(environment);
     const auto artifacts = options_.find("--artifacts-root");
-    naim::controller::ControlNodeOptions options{
-        .db_path = options_.at("--db"),
-        .artifacts_root = artifacts == options_.end() ? "artifacts" : artifacts->second,
-        .listen_host = options_.at("--listen-host"),
-        .listen_port = std::stoi(options_.at("--listen-port")),
-        .settings = loader.Load()};
+    naim::controller::ControlNodeOptions options;
+    options.db_path = options_.at("--db");
+    options.artifacts_root = artifacts == options_.end() ? "artifacts" : artifacts->second;
+    options.listen_host = options_.at("--listen-host");
+    options.listen_port = std::stoi(options_.at("--listen-port"));
+    options.settings = loader.Load();
     options.settings.control.telemetry = loader.Telemetry();
     std::filesystem::create_directories(options.artifacts_root);
     const naim::StopSignal stop(naim::controller::ControlNode::kStopLimit);

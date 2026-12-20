@@ -37,6 +37,10 @@ def steps():
     return result + [
         Step("grant an operator", "admin", "PUT", "/api/v1/training/operators/3", {}),
         Step("revoke an operator", "admin", "DELETE", "/api/v1/training/operators/3"),
+        Step("grant an operator with naim-cli", "admin-console", "PUT",
+             "/api/v1/training/operators/3", {}),
+        Step("revoke an operator with naim-cli", "admin-console", "DELETE",
+             "/api/v1/training/operators/3"),
         Step("grant an administrator", "admin", "PUT", "/api/v1/training/operators/1", {}),
         Step("query", "admin", "GET", "/api/v1/training/runs?limit=1"),
         Step("compare", "admin", "GET", "/api/v1/training/runs/compare?ids=one,two"),

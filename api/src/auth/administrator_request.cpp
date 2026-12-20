@@ -5,17 +5,12 @@ namespace naim::controller {
 AdministratorRequest::AdministratorRequest(const AuthHttpSupport& support,
                                            naim::ControllerStore& store,
                                            const HttpRequest& request,
-                                           bool has_method,
-                                           Session allowed) {
-  const bool browser = allowed == Session::kBrowser;
+                                           bool has_method) {
   const auto session = support.authenticate_controller_user_session(store, request);
   if (!session) {
     refusal_ = Refuse(support, 401, "unauthorized", "authentication required");
-  } else if (session->first.role != "admin" || !session->second.IsPersonal() ||
-             (browser && session->second.session_kind != "web")) {
-    refusal_ = Refuse(support, 403, "forbidden",
-                      browser ? "administrator browser session required"
-                              : "administrator session required");
+  } else if (session->first.role != "admin" || !session->second.IsPersonal()) {
+    refusal_ = Refuse(support, 403, "forbidden", "administrator session required");
   } else if (!has_method) {
     refusal_ = Refuse(support, 405, "method_not_allowed", "the route does not have this method");
   } else if (!support.IsSameOriginRequest(request)) {

@@ -203,6 +203,7 @@ int plane_link_relay_tests();
 int controller_language_support_tests();
 int knowledge_store_tests();
 int connector_store_tests();
+int connector_command_line_tests();
 int knowledge_client_sync_access_tests();
 int knowledge_client_sync_version_tests();
 int bounded_http_socket_tests();
@@ -419,6 +420,7 @@ int main(int argc, char** argv) {
         {"node_security_files_tests", node_security_files_tests},
         {"bundle_cli_service_tests", bundle_cli_service_tests},
         {"connector_store_tests", connector_store_tests},
+        {"connector_command_line_tests", connector_command_line_tests},
         {"controller_composition_support_tests",
          controller_composition_support_tests},
         {"http_message_support_tests", http_message_support_tests},
@@ -526,6 +528,7 @@ int main(int argc, char** argv) {
     }
 
     connector_store_tests();
+    connector_command_line_tests();
     task_delegation_http_tests();
     knowledge_store_tests();
     knowledge_client_sync_access_tests();

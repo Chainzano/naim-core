@@ -37,8 +37,7 @@ HttpResponse ReleaseRolloutHttpService::Start(const std::string& db_path,
                                               const HttpRequest& request) const {
   ControllerStore store(db_path);
   store.Initialize();
-  const AdministratorRequest administrator(support_, store, request, request.method == "POST",
-                                           AdministratorRequest::Session::kPersonal);
+  const AdministratorRequest administrator(support_, store, request, request.method == "POST");
   if (administrator.refusal()) {
     return *administrator.refusal();
   }

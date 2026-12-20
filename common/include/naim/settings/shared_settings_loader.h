@@ -12,7 +12,7 @@ namespace naim {
 // Only a program calls it.
 class SharedSettingsLoader final {
  public:
-  explicit SharedSettingsLoader(const Environment& environment);
+  explicit SharedSettingsLoader(Environment environment);
 
   HuggingFaceSettings HuggingFace() const;
   ComposeSettings Compose() const;
@@ -20,7 +20,7 @@ class SharedSettingsLoader final {
   std::string KnowledgeTokenFile() const;
 
  private:
-  const Environment& environment_;
+  const Environment environment_;
 };
 
 }  // namespace naim

@@ -2,12 +2,6 @@
 
 namespace naim {
 
-namespace {
-
-constexpr int kFirstOptionIndex = 2;
-
-}  // namespace
-
 CommandLine::CommandLine(int argc, char** argv) {
   args_.reserve(static_cast<std::size_t>(argc));
   for (int index = 0; index < argc; ++index) {
@@ -16,7 +10,8 @@ CommandLine::CommandLine(int argc, char** argv) {
 }
 
 std::optional<std::string> CommandLine::FindOptionValue(const char* name) const {
-  for (std::size_t index = kFirstOptionIndex; index < args_.size(); ++index) {
+  // Index 0 is the program.
+  for (std::size_t index = 1; index < args_.size(); ++index) {
     if (args_[index] == name && index + 1 < args_.size()) {
       return args_[index + 1];
     }
