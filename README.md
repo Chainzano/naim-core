@@ -1,369 +1,116 @@
-# naim-node
+![Chainzano — NAIM Core](docs/brand/cover.png)
 
-`naim-node` is the library and the runtime images of the `naim` platform. It has no program for a
-user: [`naim-cli`](https://github.com/Chainzano/naim-cli) is the program of the control node and of
-the node agents, and it uses this library.
-At the product level, the platform is split into:
+[Wiki](https://github.com/Chainzano/naim-node/wiki) · [NAIM CLI](https://github.com/Chainzano/naim-cli) · [NAIM Web UI](https://github.com/Chainzano/naim-web-ui) · [Chainzano](https://chainzano.com/products/naim) · [LGPL v3](LICENSE)
 
-- `naim`: the control point and operator-facing management surface
-- `naim-node`: the managed host agent package that runs on connected nodes
+# NAIM Core
 
-This repository contains the code of both sides. Together they manage plane state, node realization,
-model workflows, telemetry, and authenticated interaction endpoints for both application-backed
-planes and external clients such as Maglev.
+NAIM Core is the C++ library behind NAIM. The controller schedules workloads, places models and tracks the state of each node. A managed host reports its resources and applies the assignments it receives.
 
-NAIM runs LLM planes on two engines:
+Start with the [Linux SDK](#build-the-linux-sdk) to build the CLI. To deploy a model, [choose a plane example](https://github.com/Chainzano/naim-node/wiki/Select-a-plane-example). A plane describes a group of services and the resources they need.
 
-- `llama.cpp`: each replica runs `llama-server` directly on the GPUs of its workers, on one node.
-  More replicas give more throughput. A gateway infer sends requests to the replicas.
-- `vLLM`: one model instance can use tensor parallelism over several workers (`mp` or `ray`).
+## Build the Linux SDK
 
-Supported plane shapes:
+Use a Linux x64 build host with GCC 13, CMake 3.22 or later, Ninja, Git, and Python 3. Use a bootstrapped vcpkg checkout and set `VCPKG_ROOT` to its path. The reference vcpkg revision is `58950f88544e4637524dbd6a01d0317cf4cb77fc`.
 
-- single-replica LLM planes
-- replica-parallel LLM planes with a gateway infer and one infer per replica
-- backend-only inference planes for external clients
-- application-attached LLM planes
-- GPU worker planes without an infer service
+When you build for `naim-cli`, use the `naim-node` commit in the CLI repository's `library.lock.json`. Use the same compiler version and target architecture for both builds.
 
-`desired-state.v2.json` is the canonical plane format. The legacy bundle importer has been removed.
-
-## What It Does
-
-`naim-node` currently provides:
-
-- a SQLite-backed control node (`Naim::Api`, `Naim::Control`) that implements `naim` and stores desired
-  state, rollout state, model-library jobs, auth data, plane metadata, and the connected-node
-  registry
-- a node agent (`Naim::Host`) that implements `naim-node` and realizes compose artifacts, managed
-  disks, runtime configs, and host telemetry on managed nodes
-- secure outbound `naim-node -> naim` connectivity, so managed nodes can connect from behind NAT
-  or firewalls without needing a permanent public IP
-- node inventory scans on connect plus periodic rescans, with controller-derived `storage` /
-  `compute` role assignment
-- `llama.cpp` replica orchestration: each replica on one node, replicas on one or more nodes
-- controller-owned interaction endpoints:
-  - `/api/v1/planes/<plane>/interaction/status`
-  - `/api/v1/planes/<plane>/interaction/models`
-  - `/api/v1/planes/<plane>/interaction/chat/completions`
-  - `/api/v1/planes/<plane>/interaction/chat/completions/stream`
-- hidden-thinking support controlled by the plane operator
-- an operator web UI with:
-  - plane lifecycle controls
-  - connected-node inventory, role, and plane-participation views
-  - host and plane telemetry
-  - live charts
-  - model library management
-  - plane creation and editing for `desired-state.v2`
-- authenticated access through username/password bootstrap, SSH keys, and WebAuthn
-- persistent model-library jobs with stop, resume, hide, delete, and restart recovery
-
-## Current Architecture
-
-At a high level:
-
-- `naim` owns onboarding, desired state, scheduling, plane lifecycle, model-library workflows,
-  auth, APIs, and the operator UI
-- `naim-node` runs on managed hosts, scans local inventory, dials out to `naim`, and applies the
-  control point's host assignments
-- the program `naim-cli` is both sides: `naim-cli serve` and `naim-cli node run`
-- co-locating `naim` and `naim-node` on the same machine is a supported normal deployment shape
-- runtime containers are materialized from rendered compose artifacts and per-instance runtime configs
-- LLM planes use `llama.cpp` replicas or `vLLM` tensor parallelism
-
-Canonical node-role rules are currently:
-
-- `storage`: no GPU, disk `> 100 GB`
-- `compute`: one or more GPUs, RAM `>= 32 GB`, disk `> 100 GB`
-
-Storage capability is tracked separately from the single `derived_role`, so a `compute` node with
-sufficient storage can also be storage-role eligible and operate in both roles when that storage
-role is enabled.
-
-Nodes that do not meet either rule stay connected and observable, but they are not eligible for
-role-dependent placement until a later scan changes their inventory classification.
-
-A node of `naim-cli` declares its roles in its reports. The controller then gives only a declared
-role, and only to a node with the hardware for it.
-
-For replica-parallel `llama.cpp`, the effective instance topology is:
-
-- `app` (optional)
-- `infer` gateway, without a GPU
-- one `infer` per replica, which runs `llama-server` on the GPUs of its workers
-- `worker` GPU slot containers, which hold the GPUs of a replica
-
-## Repository Layout
-
-- `common/`: shared state models, JSON/projector/renderer code, planning, importing, SQLite support
-- `control/`: services of the control node: planes, auth, model library, rollout orchestration
-- `api/`: HTTP server of the control node, routes, MCP endpoint
-- `hostd/`: host agent, telemetry collection, disk lifecycle, local realization logic
-- `runtime/`: runtime images and binaries for infer, worker, skills, webgateway, and base
-- `config/`: shipped example plane configs and runtime examples
-- `scripts/`: build, release, deployment and benchmark scripts
-- `docs/`: benchmark notes and design/process documents
-
-The program `naim-cli`, its image and its release are in the repository
-[`naim-cli`](https://github.com/Chainzano/naim-cli). The Web UI is in the repository
-[`naim-web-ui`](https://github.com/Chainzano/naim-web-ui).
-[`docs/project-layout.md`](./docs/project-layout.md) has the full tree.
-
-## Canonical Plane Format
-
-The only supported plane spec is `desired-state.v2.json`.
-
-Shipped examples live under [`config/`](./config):
-
-- [`v2-llm-backend-only`](./config/v2-llm-backend-only)
-- [`v2-llm-with-app`](./config/v2-llm-with-app)
-- [`v2-llama-backend`](./config/v2-llama-backend)
-- [`v2-llama-replicas`](./config/v2-llama-replicas)
-- [`v2-maglev-35b-2gpu`](./config/v2-maglev-35b-2gpu)
-- [`v2-gpu-worker`](./config/v2-gpu-worker)
-
-See [`config/v2-examples.README.md`](./config/v2-examples.README.md) for a compact overview.
-
-## Runtime Images
-
-The repo ships runtime Dockerfiles for the current stack:
-
-- [`runtime/base/Dockerfile`](./runtime/base/Dockerfile)
-- [`runtime/infer/Dockerfile`](./runtime/infer/Dockerfile)
-- [`runtime/worker/Dockerfile`](./runtime/worker/Dockerfile)
-- [`runtime/skills/Dockerfile`](./runtime/skills/Dockerfile)
-- [`runtime/browsing/Dockerfile`](./runtime/browsing/Dockerfile)
-
-Build local dev images with:
-
-```bash
-./scripts/build-runtime-images.sh
-```
-
-The common dev image names are:
-
-- `naim/base-runtime:dev`
-- `naim/infer-runtime:dev`
-- `naim/worker-runtime:dev`
-- `naim/skills-runtime:dev`
-- `naim/webgateway-runtime:dev`
-
-## Dependencies
-
-External C/C++ dependencies are managed through `vcpkg` manifest mode.
-Current manifest dependencies include:
-
-- `sqlite3`
-- `nlohmann-json`
-- `libsodium`
-
-The controller also links against OpenSSL Crypto for native C++ WebAuthn verification. On
-Debian/Ubuntu hosts, install `libssl-dev`.
-
-`llama.cpp` is pulled through CMake `FetchContent` at the revision pinned in `CMakeLists.txt`.
-
-On macOS, install prerequisites first:
-
-```bash
-brew install pkg-config autoconf automake libtool libomp
-```
-
-## Build
-
-### Linux SDK for the CLI
-
-Use GCC 13, Ninja, CMake and a bootstrapped vcpkg checkout. Set `VCPKG_ROOT` to
-the checkout. The reference vcpkg revision is `58950f88544e4637524dbd6a01d0317cf4cb77fc`.
+From the root of this repository, run the following command.
 
 ```bash
 cmake -S . -B build-sdk -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
   -DVCPKG_TARGET_TRIPLET=x64-linux -DNAIM_ENABLE_LLAMA_RUNTIME=OFF \
-  -DNAIM_ENABLE_VOICE_MODULE=OFF -DNAIM_ENABLE_CEF_BROWSING=OFF
+  -DNAIM_ENABLE_VOICE_MODULE=OFF -DNAIM_ENABLE_CEF_BROWSING=OFF \
+  -DNAIM_ENABLE_TESTS=ON
 cmake --build build-sdk --target naim-package --parallel 8
-ctest --test-dir build-sdk -R '^naim-package-consumer$' --output-on-failure
+ctest --test-dir build-sdk -R '^naim-package-consumer$' --output-on-failure --no-tests=error
 scripts/release/pack-library.sh build-sdk build-sdk/packed
 ```
 
-Use the same compiler for the CLI. This profile builds the SDK without the optional
-llama.cpp, voice and CEF modules. It does not publish runtime images.
-Local image references use `localhost:5000/naim/`. Supply your own images before
-deployment. The AMD64 CUDA recipe requires the specified SM120 base image.
-Training recipes accept a local image via the `TRAINING_BASE` build argument.
-For email notifications, supply the SMTP host, username (sender address) and
-password in the transport configuration outside the source tree.
+The packing script requires a new or empty destination directory. The result contains the installed `Naim` CMake package, the vcpkg packages, and `library.json`. Use `build-sdk/packed` as the SDK directory in the CLI build instructions.
 
-### Other targets
+This profile disables the optional llama.cpp, voice, and CEF modules. Build runtime images separately. Local image references use `localhost:5000/naim/`. The AMD64 CUDA recipe requires the specified SM120 base image. Training recipes accept a local image through the `TRAINING_BASE` build argument.
 
+C++ dependencies are listed in [vcpkg.json](vcpkg.json). The controller also links OpenSSL. Install `libssl-dev` on Debian or Ubuntu if the toolchain does not supply OpenSSL. The runtime build uses the llama.cpp revision pinned in [CMakeLists.txt](CMakeLists.txt).
 
-Configure and build with the host-aware scripts:
+## Build and test on the host
+
+On Linux or macOS, run the following command.
 
 ```bash
 ./scripts/build-target.sh
-```
-
-That default is equivalent to a host build in `Debug`. The scripts now resolve host OS,
-architecture, build directory, `vcpkg` toolchain, and CUDA/OpenMP hints automatically.
-
-Build output paths are grouped by platform and architecture. By default they live under
-`build/`, but you can relocate the build root with `NAIM_BUILD_ROOT`.
-
-Examples:
-
-- Linux x64: `build/linux/x64`
-- Linux arm64: `build/linux/arm64`
-- Windows x64: `build/windows/x64`
-- macOS arm64: `build/macos/arm64`
-
-You can also resolve a target build directory directly:
-
-```bash
-./scripts/print-build-dir.sh
-```
-
-Manual configure/build is still supported:
-
-```bash
-"$(./scripts/find-cmake.sh)" -S . -B "$(./scripts/print-build-dir.sh)"
-"$(./scripts/find-cmake.sh)" --build "$(./scripts/print-build-dir.sh)"
-```
-
-Common variants:
-
-```bash
-./scripts/build-target.sh Release
-./scripts/configure-build.sh
-```
-
-Explicit non-host targets still work:
-
-```bash
-./scripts/build-target.sh linux x64
-./scripts/build-target.sh macos arm64 Release
-```
-
-## Windows Builds
-
-Windows builds use the native Windows toolchain even when started from a Remote WSL session:
-
-```powershell
-powershell.exe -ExecutionPolicy Bypass -File scripts\windows\build-target.ps1
-powershell.exe -ExecutionPolicy Bypass -File scripts\windows\build-target.ps1 -BuildType Release
-powershell.exe -ExecutionPolicy Bypass -File scripts\windows\build-target.ps1 -TargetArch arm64 -BuildType Release
-```
-
-## Quick Start
-
-Run the tests of a build:
-
-```bash
 ctest --test-dir "$(./scripts/print-build-dir.sh)" --output-on-failure
 ```
 
-To start a control node or a node agent, use the program `naim-cli`. Its repository has the commands
-for the installation, the database and the planes.
+The scripts select the host platform and architecture. The default configuration is Debug. Build files go in `build/<os>/<arch>`. Set `NAIM_BUILD_ROOT` to use another directory. To build Release, run `./scripts/build-target.sh Release`.
 
-## Interaction Contract
+On macOS, install the build prerequisites first:
 
-LLM planes expose a controller-owned OpenAI-compatible interaction surface.
-Use the controller as the stable entrypoint rather than talking to raw infer gateways directly.
+```bash
+brew install pkg-config autoconf automake libtool libomp
+```
 
-Core endpoints:
+For Windows, run the native PowerShell build script:
 
-- `GET /api/v1/planes/<plane>/interaction/status`
-- `GET /api/v1/planes/<plane>/interaction/models`
-- `POST /api/v1/planes/<plane>/interaction/chat/completions`
-- `POST /api/v1/planes/<plane>/interaction/chat/completions/stream`
+```powershell
+.\scripts\windows\build-target.ps1 -BuildType Release
+```
 
-Interaction policy is part of `desired-state.v2` and includes things such as:
+Use `-TargetArch arm64` to select the Windows ARM64 target.
 
-- `thinking_enabled`
-- default and supported response languages
-- hidden-thinking behavior
-- completion-policy limits
-- system and analysis prompts
+## Planes and runtime images
 
-## Authentication And Access
+Use `desired-state.v2.json` to specify a plane. Select a configuration from the [example index](config/v2-examples.README.md) or the table below. Set the node names, image references, and model paths for your deployment before you apply the configuration.
 
-The controller includes built-in auth and access control.
-Current supported paths include:
+| Example | Use |
+| --- | --- |
+| [Backend-only LLM](config/v2-llm-backend-only/desired-state.v2.json) | Serve an LLM to external clients. |
+| [LLM with an application](config/v2-llm-with-app/desired-state.v2.json) | Run an application and inference in one plane. |
+| [Replicas on different nodes](config/v2-llama-backend/desired-state.v2.json) | Run independent llama.cpp replicas on different nodes. |
+| [Replicas on one node](config/v2-llama-replicas/desired-state.v2.json) | Run llama.cpp replicas with a shared inference gateway. |
+| [GPU workers](config/v2-gpu-worker/desired-state.v2.json) | Run GPU worker containers without an inference service. |
 
-- initial admin bootstrap
-- username/password login
-- SSH key registration and auth flows
-- WebAuthn registration and login
-- invite-based user registration
+Each llama.cpp replica runs on one node. An inference gateway routes requests across replicas. vLLM supports tensor parallelism within a model instance.
 
-The operator UI and controller APIs use the same auth system. The UI uses
-`@simplewebauthn/browser` for browser passkey calls only; server-side WebAuthn generation and
-verification live in the C++ controller. Local deploys should not require manual npm installation
-for authentication.
+To build runtime images locally, run the image script on a Linux build host with a working Docker connection. The script builds the runtime binaries and assembles the images.
 
-## Model Library
+```bash
+./scripts/build-runtime-images.sh
+```
 
-The model library is controller-backed and persistent.
-It currently supports:
+CMake generates the [base](runtime/base/Dockerfile.in), [GPU base](runtime/gpu-base/Dockerfile.in), [infer](runtime/infer/Dockerfile.in), and [worker](runtime/worker/Dockerfile.in) recipes. The image script stages the generated files and native binaries. The [skills](runtime/skills/Dockerfile) and [browsing](runtime/browsing/Dockerfile) recipes are also in the source tree. The browsing recipe builds the web gateway image.
 
-- discovery of cached models
-- direct downloads into configured roots
-- multipart downloads
-- placement-aware model import onto connected `storage` or `compute` nodes with sufficient free
-  capacity
-- compute-only quantization target selection, where the selected `compute` node both stores and quantizes
-  the model artifact
-- stop, resume, hide, and delete operations
-- persistent download jobs across controller restart
-- progress reporting in the UI
+The defaults include `naim/base-runtime:dev`, `naim/infer-runtime:dev`, `naim/worker-runtime:dev`, `naim/skills-runtime:dev`, and `naim/webgateway-runtime:dev`. Set the image references and select a GPU backend for the deployment. Supply credentials through the applicable deployment configuration outside the source tree.
 
-The model-library HTTP routes are part of the controller API surface.
+## Control and host services
 
-Current placement contract:
+For email notifications, configure the SMTP host, username (sender address) and password outside the source tree.
 
-- model import requires an explicit destination node choice
-- only nodes with enough free capacity for the full resulting artifact are shown as eligible
-- non-quantized imports may target either `storage` or `compute`
-- quantized imports may target only `compute`
+- The SQLite-backed controller stores plane and rollout state, access records, model jobs, and the node registry.
+- Managed hosts connect outbound to the controller. They scan inventory when they connect and periodically after that. They apply assignments, render runtime configuration, and report telemetry.
+- The controller checks declared roles against inventory. Compute requires at least one GPU, at least 32 GiB of RAM, and more than 100 GiB of disk. A host that declares storage can qualify with more than 100 GiB of disk, with or without a GPU. With no declared roles, the default storage classification applies to hosts without a GPU that meet the disk threshold. The controller can enable storage use on an eligible compute host with a configured storage root.
+- The model library can discover cached models, download and import models, and retain job state across controller restarts. Imports require a node with enough free space for the result. Quantization runs on the selected compute node.
+- The controller provides administrator setup, password and SSH key authentication, WebAuthn, and user registration by invitation. The Web UI uses the same access controls and shows available CPU, memory, GPU, disk, network, and plane telemetry.
 
-For plane-local support services, the current target contract is:
+## Controller API
 
-- the canonical `SkillsFactory` container lives on `naim`
-- replicated `skills-<plane>` runtime containers live on the same machine as the plane's `app`
-  container
+Send plane-scoped inference requests to the controller. The [external inference contract](docs/external-inference-contract.md) gives the routes, request fields, response behavior, and streaming format. The [machine-readable contract](contracts/naim-contracts.json) lists controller routes and data requirements.
 
-## Telemetry And Dashboard
+For a contract check against a configured controller, see [the check script](scripts/check-external-inference-contract.sh). For throughput measurement, see [the replica benchmark](scripts/benchmark-data-parallel-throughput.sh).
 
-The operator UI now includes a real dashboard rather than a stub status page.
-Current dashboard capabilities include:
+## Source layout
 
-- server telemetry summaries
-- host cards with runtime, memory, GPU, disk, and temperature posture
-- connected-node role, inventory, and plane participation visibility
-- active plane overview
-- plane detail modal with status and interaction views
-- live charts for key server and plane metrics
-- expandable telemetry charts that keep updating while open
+| Directory | Contents |
+| --- | --- |
+| [common](common/) | Shared state, validation, rendering, planning, and storage code. |
+| [control](control/) and [api](api/) | Controller services and HTTP routes. |
+| [hostd](hostd/) | Host inventory, assignments, disk management, and telemetry. |
+| [client](client/) and [server-connector](server-connector/) | Client and connection libraries. |
+| [runtime](runtime/) | Runtime services and container recipes. |
+| [config](config/) and [contracts](contracts/) | Plane examples and the controller contract. |
+| [scripts](scripts/) and [tests](tests/) | Build, release, and verification tools. |
 
-Host telemetry includes CPU, memory, GPU, disk, and network summaries when available.
-
-## Benchmarks And Smoke Checks
-
-Useful current scripts:
-
-- [`scripts/benchmark-data-parallel-throughput.sh`](./scripts/benchmark-data-parallel-throughput.sh)
-- [`scripts/check-external-inference-contract.sh`](./scripts/check-external-inference-contract.sh)
-
-## Notes On Legacy Material
-
-The repository still contains some older configs, scripts, and benchmark harnesses from earlier
-phases. They remain useful as historical reference or narrow diagnostics, but they are not the
-primary path anymore.
-
-For new work:
-
-- use `desired-state.v2.json`
-- use `llama.cpp` replicas for GGUF models and `vLLM` for tensor parallelism
-- prefer controller-owned interaction endpoints
-- treat the operator UI, node registry, and model library as first-class project surfaces
+See the [architecture](docs/architecture.md) and [project layout](docs/project-layout.md) for details.
 
 ## License
 
