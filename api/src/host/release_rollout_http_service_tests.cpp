@@ -25,7 +25,7 @@ void Expect(bool condition, const std::string& message) {
 const std::string kPath = "/api/v1/hostd/release-rollouts";
 
 json Manifest() {
-  return {{"tag", "r1"}, {"images", {{"hostd", "registry.example/hostd@sha256:1"}}}};
+  return {{"tag", "r1"}, {"images", {{"naim-cli", "registry.example/naim-cli@sha256:1"}}}};
 }
 
 void ConnectNode(naim::ControllerStore& store) {
@@ -34,6 +34,7 @@ void ConnectNode(naim::ControllerStore& store) {
   host.registration_state = "registered";
   host.onboarding_state = "completed";
   host.session_state = "connected";
+  host.capabilities_json = json{{"program", "naim-cli"}}.dump();
   host.session_expires_at = naim::controller::ControllerTimeSupport::SqlTimestampAfterSeconds(600);
   host.last_heartbeat_at = naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
   store.UpsertRegisteredHost(host);
@@ -63,7 +64,7 @@ void TestRefusedRequestsQueueNothing() {
   ConnectNode(fixture.store);
   fixture.ExpectOnlyAdministrator("POST", kPath, {{"manifest", Manifest()}});
   auto incomplete = Manifest();
-  incomplete["images"].erase("hostd");
+  incomplete["images"].erase("naim-cli");
   for (const json& body : {json(nullptr), json::array(), json::object(), Manifest(),
                            json{{"manifest", incomplete}},
                            json{{"manifest", Manifest()}, {"message", 1}}}) {
@@ -94,7 +95,7 @@ void TestStartsTheRollout() {
     updates[assignment.assignment_type] = json::parse(assignment.desired_state_json);
   }
   Expect(updates.size() == 2 &&
-             updates.at("hostd-self-update").at("hostd_image") == manifest["images"]["hostd"] &&
+             updates.at("hostd-self-update").at("cli_image") == manifest["images"]["naim-cli"] &&
              updates.at("knowledge-vault-apply").at("image") ==
                  manifest["images"]["knowledge-runtime"],
          "the node and its Knowledge Vault must get the images of the manifest");

@@ -20,7 +20,7 @@ class LauncherInstallService {
   LauncherInstallService(
       const InstallLayoutResolver& install_layout_resolver,
       const ProcessRunner& process_runner,
-      InstalledProgram program = InstalledProgram::kNaimNode);
+      InstalledProgram = InstalledProgram::kNaimCli);
 
   // Each installation replaces the configuration file. NodeInstallService checks
   // the roles first. Throws InstallOptionsError before it changes a file.
@@ -98,14 +98,13 @@ class LauncherInstallService {
   std::string DefaultInternalListenHost() const;
 
   const InstallLayoutResolver& install_layout_resolver_;
-  // The command of a service of naim-cli. The old program gets its own command.
+  // The command of a service.
   std::string NaimCliCommand(
       const std::filesystem::path& binary_path,
       const std::string& command,
       const std::filesystem::path& config_path) const;
 
   const ProcessRunner& process_runner_;
-  InstalledProgram program_;
 };
 
 }  // namespace naim::launcher

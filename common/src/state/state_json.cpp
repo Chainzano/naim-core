@@ -14,6 +14,7 @@
 
 #include "naim/state/desired_state_v2_projector.h"
 #include "naim/state/desired_state_v2_renderer.h"
+#include "naim/state/desired_state_v2_validator.h"
 #include "naim/state/skill_record_codec.h"
 #include "naim/state/state_json_runtime_codecs.h"
 #include "naim/state/state_json_settings_codecs.h"
@@ -1146,6 +1147,7 @@ std::optional<DesiredState> LoadDesiredStateJson(const std::string& path) {
         "desired state file must use version=2 and desired-state.v2.json");
   }
 
+  DesiredStateV2Validator::RequirePlaneMode(value);
   return ResolvePlacementTargetAliases(DesiredStateV2Renderer::Render(value));
 }
 

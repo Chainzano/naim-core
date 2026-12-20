@@ -1188,7 +1188,6 @@ public:
   bool DeleteControllerSetting(const std::string &setting_key);
   // See retention_repository.h.
   void SaveRetention(const RetentionSettings &settings);
-  void SaveMissingRetention(const RetentionSettings &settings);
   // The plane runtime token (see plane_runtime_token.h).
   std::optional<std::string>
   LoadPlaneRuntimeToken(const std::string &plane_name) const;

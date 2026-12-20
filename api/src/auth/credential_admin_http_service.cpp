@@ -36,8 +36,7 @@ std::optional<HttpResponse> CredentialAdminHttpService::HandleRequest(
     naim::ControllerStore store(db_path);
     store.Initialize();
     const auto* action = actions.Find(routed);
-    const AdministratorRequest administrator(support_, store, routed.http(), action != nullptr,
-                                             AdministratorRequest::Session::kBrowser);
+    const AdministratorRequest administrator(support_, store, routed.http(), action != nullptr);
     if (administrator.refusal()) {
       return administrator.refusal();
     }

@@ -1,9 +1,11 @@
 #include "naim/settings/shared_settings_loader.h"
 
+#include <utility>
+
 namespace naim {
 
-SharedSettingsLoader::SharedSettingsLoader(const Environment& environment)
-    : environment_(environment) {}
+SharedSettingsLoader::SharedSettingsLoader(Environment environment)
+    : environment_(std::move(environment)) {}
 
 HuggingFaceSettings SharedSettingsLoader::HuggingFace() const {
   const HuggingFaceSettings defaults;

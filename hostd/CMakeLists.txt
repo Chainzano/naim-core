@@ -1,9 +1,6 @@
 # Hostd module.
 #
-#   naim-hostd-core   all hostd logic except the entry point. Also reused by
-#                     the launcher (naim-node) instead of recompiling hostd
-#                     sources there.
-#   naim-hostd        thin executable (main.cpp) over the core library.
+#   naim-hostd-core   the node agent (Naim::Host). The program naim-cli runs it.
 
 file(GLOB_RECURSE NAIM_HOSTD_CORE_SOURCES CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
@@ -28,10 +25,3 @@ if(NAIM_RUNTIME_BACKEND_DEFINITION)
   target_compile_definitions(naim-hostd-core
     INTERFACE "$<INSTALL_INTERFACE:${NAIM_RUNTIME_BACKEND_DEFINITION}>")
 endif()
-
-add_executable(naim-hostd main.cpp)
-target_link_libraries(naim-hostd PRIVATE naim-hostd-core)
-if(UNIX AND NOT APPLE)
-  target_link_libraries(naim-hostd PRIVATE dl)
-endif()
-naim_enable_strict_warnings(naim-hostd)

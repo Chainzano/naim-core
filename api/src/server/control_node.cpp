@@ -74,12 +74,4 @@ int ControlNode::Serve(std::stop_token stop) const {
       std::move(stop));
 }
 
-int ControlNode::ServeSkillsFactory(std::stop_token stop) const {
-  const ControllerComponentFactory factory(options_.settings);
-  auto skills_factory = factory.CreateSkillsFactoryHttpService(std::nullopt);
-  return serve_support::ServeSkillsFactoryHttp(options_.db_path, options_.artifacts_root,
-                                               options_.listen_host, options_.listen_port,
-                                               skills_factory, std::move(stop));
-}
-
 }  // namespace naim::controller

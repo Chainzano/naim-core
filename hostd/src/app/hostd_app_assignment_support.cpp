@@ -2369,12 +2369,10 @@ void HostdAppAssignmentSupport::ExecuteHostSelfUpdate(
   }
 
   const std::string release_tag = payload.value("release_tag", std::string{});
-  const std::string image_field =
-      program_ == naim::NodeProgram::kNaimCli ? "cli_image" : "hostd_image";
-  const std::string image = payload.value(image_field, std::string{});
+  const std::string image = payload.value("cli_image", std::string{});
   if (release_tag.empty() || image.empty()) {
-    throw std::runtime_error("hostd-self-update: this node runs " + program_ +
-                             ", and the payload must contain release_tag and " + image_field);
+    throw std::runtime_error(
+        "hostd-self-update: the payload must contain release_tag and cli_image");
   }
 
   const std::filesystem::path hostd_root =
@@ -2439,7 +2437,7 @@ void HostdAppAssignmentSupport::ExecuteHostSelfUpdate(
           {"percent", 90},
           {"node_name", node_name},
           {"release_tag", release_tag},
-          {image_field, image},
+          {"cli_image", image},
           {"compose_file_path", compose_file.string()},
           {"script_path", update_script.string()},
           {"log_path", update_log.string()},
@@ -2448,13 +2446,6 @@ void HostdAppAssignmentSupport::ExecuteHostSelfUpdate(
   if (!command_support_.RunCommandOk(update_plan.launch_command)) {
     throw std::runtime_error("failed to launch hostd self-update helper container");
   }
-}
-
-void HostdAppAssignmentSupport::ShowDemoOps(
-    const std::string& node_name,
-    const std::string& storage_root,
-    const std::optional<std::string>& runtime_root) const {
-  display_support_.ShowDemoOps(node_name, storage_root, runtime_root);
 }
 
 void HostdAppAssignmentSupport::ShowStateOps(

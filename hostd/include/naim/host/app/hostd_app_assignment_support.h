@@ -159,10 +159,6 @@ class HostdAppAssignmentSupport final : public IHostdAssignmentSupport {
       const std::string& state_root,
       HostdBackend* backend,
       const std::optional<int>& assignment_id) const override;
-  void ShowDemoOps(
-      const std::string& node_name,
-      const std::string& storage_root,
-      const std::optional<std::string>& runtime_root) const override;
   void ShowStateOps(
       const std::string& db_path,
       const std::string& node_name,

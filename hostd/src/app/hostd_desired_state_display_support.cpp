@@ -10,7 +10,6 @@
 
 #include "naim/planning/execution_plan.h"
 #include "naim/runtime/runtime_status.h"
-#include "naim/state/demo_state.h"
 #include "naim/state/plane_runtime_token.h"
 #include "naim/state/sqlite_store.h"
 #include "naim/state/state_json.h"
@@ -27,26 +26,6 @@ HostdDesiredStateDisplaySupport::HostdDesiredStateDisplaySupport(
           path_support_,
           local_state_repository_,
           runtime_telemetry_support_) {}
-
-void HostdDesiredStateDisplaySupport::ShowDemoOps(
-    const std::string& node_name,
-    const std::string& storage_root,
-    const std::optional<std::string>& runtime_root) const {
-  const naim::DesiredState state =
-      path_support_.RebaseStateForRuntimeRoot(
-          naim::BuildDemoState(),
-          storage_root,
-          runtime_root);
-  const auto plan = FindNodeExecutionPlan(
-      naim::BuildNodeExecutionPlans(
-          std::nullopt,
-          state,
-          DefaultArtifactsRoot()),
-      node_name);
-
-  std::cout << "hostd demo ops for node=" << plan.node_name << "\n";
-  std::cout << naim::RenderNodeExecutionPlans({plan});
-}
 
 void HostdDesiredStateDisplaySupport::ShowStateOps(
     const std::string& db_path,
@@ -193,17 +172,6 @@ std::string HostdDesiredStateDisplaySupport::RuntimeConfigSummary(
 
 std::string HostdDesiredStateDisplaySupport::DefaultArtifactsRoot() {
   return (std::filesystem::path("var") / "artifacts").string();
-}
-
-naim::NodeExecutionPlan HostdDesiredStateDisplaySupport::FindNodeExecutionPlan(
-    const std::vector<naim::NodeExecutionPlan>& plans,
-    const std::string& node_name) {
-  for (const auto& plan : plans) {
-    if (plan.node_name == node_name) {
-      return plan;
-    }
-  }
-  throw std::runtime_error("node '" + node_name + "' not found in execution plan");
 }
 
 bool HostdDesiredStateDisplaySupport::StateHasNode(

@@ -300,6 +300,27 @@ void TestWarnings() {
   Expect(check({{"plane_name", 1}}).at("valid") == false, "a wrong plane is valid");
 }
 
+// An empty mode is refused in a change, but a stored plane with it still loads.
+void TestEmptyPlaneMode() {
+  Fixture fixture;
+  naim::controller::PlaneMutationService::Deps deps;
+  deps.check_desired_state = [](const std::string&, const naim::DesiredState&,
+                                const std::string&) {};
+  const naim::controller::PlaneMutationService service(
+      std::move(deps), naim::test::kDefaultSettings.control.node_names);
+  auto plane = Plane(false);
+  plane["plane_mode"] = "";
+  plane.erase("model");
+  Expect(naim::DesiredStateV2Renderer::Render(plane).plane_mode == naim::PlaneMode::Compute,
+         "a stored plane with an empty mode does not load");
+  const auto answer = service.ValidatePlaneState(fixture.db_path, plane.dump(), "/tmp/artifacts",
+                                                 std::nullopt, "api/v2");
+  Expect(answer.at("valid") == false && answer.at("errors").size() == 1 &&
+             answer.at("errors").at(0) ==
+                 "desired-state v2 plane_mode must be 'llm' or 'compute'",
+         "an empty mode is not refused: " + answer.dump());
+}
+
 void TestRestartRequired() {
   using naim::controller::PlaneMutationService;
   Fixture fixture;
@@ -334,6 +355,7 @@ int plane_model_members_tests() {
   TestExpectedGenerationReachesTheSave();
   TestCheckReadsMembersAndSavesNothing();
   TestWarnings();
+  TestEmptyPlaneMode();
   TestRestartRequired();
   std::cout << "plane_model_members_tests passed\n";
   return 0;

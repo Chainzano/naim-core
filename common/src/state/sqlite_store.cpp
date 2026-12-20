@@ -2032,10 +2032,6 @@ void ControllerStore::SaveRetention(const RetentionSettings &settings) {
   RetentionRepository(AsSqlite(db_)).Save(settings);
 }
 
-void ControllerStore::SaveMissingRetention(const RetentionSettings &settings) {
-  RetentionRepository(AsSqlite(db_)).SaveMissing(settings);
-}
-
 bool ControllerStore::DeleteControllerSetting(const std::string &setting_key) {
   return ControllerSettingsRepository(AsSqlite(db_)).DeleteSetting(setting_key);
 }
@@ -2401,7 +2397,6 @@ void ControllerStore::UpdateHostAssignmentStatus(
   AssignmentRepository(AsSqlite(db_))
       .UpdateHostAssignmentStatus(assignment_id, status, status_message);
 }
-
 
 std::optional<UserRecord> ControllerStore::LoadPlaneOwnerUser(
   const std::string &plane_name) const {

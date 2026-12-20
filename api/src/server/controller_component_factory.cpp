@@ -15,24 +15,6 @@ std::unique_ptr<BundleCliService> ControllerComponentFactory::CreateBundleCliSer
   return std::make_unique<BundleCliService>(core_.bundles);
 }
 
-std::unique_ptr<IReadModelCliService> ControllerComponentFactory::CreateReadModelCliService()
-    const {
-  return std::make_unique<ReadModelCliService>(
-      core_.print, core_.aggregates, core_.scheduler_view, core_.settings.telemetry,
-      core_.defaults.DefaultStaleAfterSeconds(),
-      core_.defaults.VerificationStableSamplesRequired());
-}
-
-std::unique_ptr<IHostRegistryService> ControllerComponentFactory::CreateHostRegistryService(
-    const std::string& db_path) const {
-  return std::make_unique<HostRegistryService>(db_path, HostRegistryEvents());
-}
-
-std::unique_ptr<IPlaneService> ControllerComponentFactory::CreatePlaneService(
-    const std::string& db_path) const {
-  return std::make_unique<PlaneService>(core_.MakePlaneService(db_path));
-}
-
 std::unique_ptr<IAssignmentOrchestrationService>
 ControllerComponentFactory::CreateAssignmentOrchestrationService() const {
   return std::make_unique<AssignmentOrchestrationService>(core_.assignments);

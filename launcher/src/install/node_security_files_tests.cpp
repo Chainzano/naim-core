@@ -156,6 +156,10 @@ void TestInstallation() {
   service.InstallHostd(options);
   Expect(fs::exists(remote.root() / "etc/naim/security/naim-skill-runner.seccomp.json"),
          "an agent of another control node has no files");
+  Expect(Read(remote.root() / "etc/systemd/system/naim-node-hostd.service")
+                 .find("\nEnvironment=NAIM_HOSTD_CONTROLLER_URL=http://127.0.0.1:18080\n") !=
+             std::string::npos,
+         "the service of the agent does not have the URL of its control node");
 }
 
 }  // namespace

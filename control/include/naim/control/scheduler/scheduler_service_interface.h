@@ -9,18 +9,6 @@ class ISchedulerService {
  public:
   virtual ~ISchedulerService() = default;
 
-  virtual int ShowRolloutActions(
-      const std::optional<std::string>& node_name,
-      const std::optional<std::string>& plane_name) const = 0;
-  virtual int ShowRebalancePlan(
-      const std::optional<std::string>& node_name,
-      const std::optional<std::string>& plane_name) const = 0;
-  virtual int ShowEvents(
-      const std::optional<std::string>& plane_name,
-      const std::optional<std::string>& node_name,
-      const std::optional<std::string>& worker_name,
-      const std::optional<std::string>& category,
-      int limit) const = 0;
   virtual int ApplyRebalanceProposal(std::ostream& out, const std::string& worker_name) const = 0;
   virtual int ReconcileRebalanceProposals(std::ostream& out) const = 0;
   virtual int SchedulerTick(std::ostream& out) const = 0;

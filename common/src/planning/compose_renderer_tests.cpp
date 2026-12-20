@@ -259,6 +259,16 @@ int compose_renderer_tests() {
   Expect(control_url(recovered_plans) == "http://controller.internal:18084",
          "a recovered remote controller host should keep the port of the hostd controller URL");
 
+  const naim::ComposeSettings named_settings{.controller_internal_host = "",
+                                             .controller_url = "http://control.example:18084"};
+  const auto named_plans = naim::BuildNodeComposePlans(control_state, named_settings);
+  const auto& named_hosts = control_hosts(named_plans);
+  Expect(std::find(named_hosts.begin(), named_hosts.end(), "controller.internal:host-gateway") !=
+           named_hosts.end(),
+         "planner should not use a DNS name as the address of an alias");
+  Expect(control_url(named_plans) == "http://control.example:18084",
+         "a container should find a controller with a DNS name by that name");
+
   const naim::ComposeSettings local_settings{
     .controller_internal_host = "127.0.0.1", .controller_url = "http://127.0.0.1:18080"};
   const auto local_controller_plans = naim::BuildNodeComposePlans(control_state, local_settings);

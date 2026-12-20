@@ -36,7 +36,7 @@ ControllerCoreServices::ControllerCoreServices(const ControlSettings& control_se
 
 PlaneService ControllerCoreServices::MakePlaneService(const std::string& db_path) const {
   return PlaneService(
-      db_path, std::make_shared<ControllerPlaneStatePresentationSupport>(print),
+      db_path,
       std::make_shared<ControllerPlaneLifecycleSupport>(desired_state_policy, realization,
                                                         defaults.DefaultArtifactsRoot()),
       settings);

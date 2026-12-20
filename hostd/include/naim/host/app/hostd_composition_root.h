@@ -13,8 +13,6 @@ class HostdAppObservationSupport;
 class HostdObservationService;
 class HostdAppAssignmentSupport;
 class HostdAssignmentService;
-class HostdCli;
-class NodeConfigLoader;
 class HostdSupportComponentFactory;
 class HostdServiceComponentFactory;
 
@@ -27,8 +25,6 @@ class HostdCompositionRoot final {
 
   HostdCompositionRoot(const HostdCompositionRoot&) = delete;
   HostdCompositionRoot& operator=(const HostdCompositionRoot&) = delete;
-
-  int Run(int argc, char** argv) const;
 
   const HostdAssignmentService& assignments() const { return *assignment_service_; }
   const HostdObservationService& observations() const { return *observation_service_; }
@@ -45,8 +41,6 @@ class HostdCompositionRoot final {
   std::unique_ptr<HostdObservationService> observation_service_;
   std::unique_ptr<HostdAppAssignmentSupport> assignment_support_;
   std::unique_ptr<HostdAssignmentService> assignment_service_;
-  std::unique_ptr<HostdCli> cli_;
-  std::unique_ptr<NodeConfigLoader> config_loader_;
 };
 
 }  // namespace naim::hostd

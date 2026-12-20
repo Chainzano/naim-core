@@ -114,11 +114,12 @@ void ManagedReleaseRollout::PlanNodes(ControllerStore& store, Plan& plan) const 
     const auto reported = backends.find(host.node_name);
     const auto backend =
         reported == backends.end() ? plan.images.gpu_backend() : reported->second;
-    // A naim-hostd of an earlier release does not report its program.
+    // The removed program naim-hostd does not report its program.
     const auto program = ParseObject(host.capabilities_json)
                              .value("program", std::string(NodeProgram::kHostd));
     auto reason = Absence(host);
-    if (reason.empty() && !plan.images.ForNode(program, backend)) {
+    const auto image = plan.images.ForNode(program, backend);
+    if (reason.empty() && !image) {
       reason = "no_image";
     }
     if (!reason.empty()) {
@@ -128,17 +129,10 @@ void ManagedReleaseRollout::PlanNodes(ControllerStore& store, Plan& plan) const 
                                     {"reason", reason}});
       continue;
     }
-    // A node takes the image of its program. Both are here if the release has
-    // them: a node can change its program before it does the assignment.
-    json payload{{"release_tag", plan.images.tag()},
-                 {"notify_at", plan.notify_at},
-                 {"source_manifest_path", plan.source}};
-    if (const auto image = plan.images.ForNode(NodeProgram::kHostd, backend)) {
-      payload["hostd_image"] = *image;
-    }
-    if (const auto image = plan.images.ForNode(NodeProgram::kNaimCli, backend)) {
-      payload["cli_image"] = *image;
-    }
+    const json payload{{"release_tag", plan.images.tag()},
+                       {"notify_at", plan.notify_at},
+                       {"source_manifest_path", plan.source},
+                       {"cli_image", *image}};
     AddAssignment(plan, host.node_name, std::string(kHostdReleasePlaneName),
                   std::string(kHostdSelfUpdateAssignmentType), payload,
                   "queued node program update for release " + plan.images.tag());
@@ -206,9 +200,6 @@ json ManagedReleaseRollout::Start(const json& manifest, const std::string& sourc
                {"knowledge_vault_services", plan.vaults},
                {"skipped_knowledge_vault_services", plan.skipped_vaults}};
   const auto& backend = plan.images.gpu_backend();
-  if (const auto image = plan.images.ForNode(NodeProgram::kHostd, backend)) {
-    summary["hostd_image"] = *image;
-  }
   if (const auto image = plan.images.ForNode(NodeProgram::kNaimCli, backend)) {
     summary["cli_image"] = *image;
   }

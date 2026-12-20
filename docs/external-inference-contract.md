@@ -51,7 +51,6 @@ Supported fields for chat requests:
   the notices of the background skill jobs that such a request started ("Skill creation").
   It is also allowed in a `provided_only` request. The controller removes it before the runtime.
 - `skill_ids`
-- `auto_skills`
 - `response_format`
 - `tools`
 - `tool_choice`
@@ -91,7 +90,7 @@ The plane owns the tool names `skill_read`, `skill_run`, `skill_draft`, `skill_r
 is rejected with `400 reserved_plane_tool` (`default` and `public-v1`). `naim_ctx` and
 `naim_skill_exec` are plane-issued client calls: they are never in `tools[]`.
 
-A `provided_only` request (the client gives the whole context; `auto_skills` stays off) can
+A `provided_only` request (the client gives the whole context) can
 carry `naim_ctx` and `skill_ids`. The plane then adds only: the explicit `skill_ids[]`
 instructions skills (the same `Skill:` / `Instructions:` block and the same rules as other
 requests: an attached, enabled skill with an approved current instructions version), and its
@@ -307,9 +306,8 @@ Resolution behavior for interaction requests:
 - only `instructions` skills with a current version and no `blocked_reason` are applied; program
   skills in `skill_ids[]` are skipped without an error
 - `skill_ids[]` are resolved first, in request order
-- if `skill_ids[]` is absent or empty, `auto_skills` defaults to `true`
-- when contextual resolution is enabled, only enabled plane-local skills already materialized in
-  `skills-<plane>` are candidates
+- without `skill_ids[]`, the model selects skills from the skill index of the plane (see "Plane
+  Tools"). A request with the removed field `auto_skills` gives `malformed_request`
 - `SkillsFactory` is not queried directly during interaction-time resolution
 - enabled skills bound to `session_id` are appended next, ordered by `updated_at DESC`
 - duplicates are removed by skill id
@@ -319,20 +317,11 @@ Resolution behavior for interaction requests:
 Response metadata when Skills are applied:
 
 - top-level `applied_skills[]`
-- top-level `auto_applied_skills[]`
 - top-level `skill_resolution_mode`
 - top-level `skills_session_id`
 - `naim.skill_authoring[]` when background skill creation jobs of the session finished (see "Skill
   creation")
-- mirrored `applied_skills[]`, `auto_applied_skills[]`, `skill_resolution_mode`, and
-  `skills_session_id` inside `session`
-
-Contextual resolution debugging:
-
-- `POST /api/v1/planes/<plane>/skills/resolve-context`
-  - accepts `prompt` or `messages[]`
-  - returns `skill_resolution_mode`, `candidate_count`, `selected_skill_ids`, `selected_skills`
-  - uses only enabled plane-local skills for the current plane
+- mirrored `applied_skills[]`, `skill_resolution_mode` and `skills_session_id` inside `session`
 
 Plane selection and global catalog behavior for `SkillsFactory` are documented in
 [skills-factory.md](./skills-factory.md).

@@ -17,7 +17,6 @@ class ProcessRunner {
   int RunCommand(
       const std::vector<std::string>& args,
       std::chrono::milliseconds timeout) const;
-  int SpawnCommand(const std::vector<std::string>& args, bool debug = false) const;
 };
 
 }  // namespace naim::launcher

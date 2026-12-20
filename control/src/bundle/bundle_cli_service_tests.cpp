@@ -430,6 +430,12 @@ int bundle_cli_service_tests() {
     Expect(reason.contains("unknown-hostd") && imported == reason && applied == reason,
            "a bundle with an unknown node: '" + reason + "', '" + imported + "', '" + applied + "'");
     Expect(!store.LoadPlane("unknown-node-plane").has_value(), "a refused bundle saves no plane");
+
+    content["plane_mode"] = "";
+    std::ofstream(bundle / "desired-state.v2.json") << content.dump();
+    const auto empty_mode = reason_of([&]() { (void)naim::ImportPlaneBundle(bundle.string()); });
+    Expect(empty_mode == "desired-state v2 plane_mode must be 'llm' or 'compute'",
+           "a bundle with an empty plane_mode: '" + empty_mode + "'");
   }
 
   {

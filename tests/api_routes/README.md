@@ -1,6 +1,6 @@
 # API route characterization
 
-The suite starts the real `naim-controller` on a new database and sends requests
+The suite starts the control node (`naim-control-server-fixture`) on a new database and sends requests
 to the routes of `/api/v1`. For each request it compares the status code, the JSON
 shape and the error text with `golden/<group>.jsonl`. CTest has one test for each
 group: `api-routes-<group>`.
@@ -33,7 +33,7 @@ pull request:
 
 ```bash
 python3 tests/api_routes/api_routes_characterization.py \
-  --controller <build>/naim-controller --group planes --update
+  --controller <build>/tests/naim-control-server-fixture --group planes --update
 ```
 
 ## What the suite does not check

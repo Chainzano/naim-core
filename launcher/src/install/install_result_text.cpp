@@ -27,14 +27,12 @@ std::string InstallResultText::Of(const std::vector<ServiceState>& services) {
 }
 
 std::string InstallResultText::RegistrationCommand(const InstallResult& result,
-                                                   const InstalledProgram program) {
+                                                   const InstalledProgram) {
   if (result.agent_public_key.empty() || result.controller_url.empty()) {
     return "";
   }
-  return (program == InstalledProgram::kNaimCli
-              ? "naim-cli node connect --db <controller-db> "
-              : "naim-node connect-hostd --db <controller-db> --node ") +
-         result.node_name + " --public-key " + result.agent_public_key.string();
+  return "naim-cli node connect --db <controller-db> " + result.node_name +
+         " --public-key " + result.agent_public_key.string();
 }
 
 }  // namespace naim::launcher

@@ -369,14 +369,15 @@ explicit `userns` rule, `unix` sockets, the mounts of bubblewrap, the cgroup2 mo
 the Docker masks, it denies `/proc/keys`, `/proc/timer_list`, `/proc/interrupts`,
 `/proc/latency_stats`, `/proc/sched_debug`, `/proc/acpi`, `/proc/scsi` and `/proc/asound`.
 `naim-cli node install`, `scripts/security/install-gpu-apparmor-profile.sh` and
-`scripts/deploy/deploy-buildhost-hostd.sh` install both; the hostd image contains the seccomp profile, because Docker Compose reads it in
+`scripts/deploy/deploy-buildhost-hostd.sh` install both; the image of `naim-cli` contains the seccomp
+profile, because Docker Compose reads it in
 hostd.
 
 Call cgroups. The entrypoint runs the service in `unshare --user --map-root-user --mount
 --cgroup`; the service mounts a new cgroup2 file system at `/run/naim-cgroup`. Its root is the
 container cgroup. After `compose up`, hostd runs the root-owned helper
 `/usr/lib/naim/security/skill-runner-cgroup.py <container>` (installed by
-`naim-cli node install` and `scripts/install-runtime-security.py`, also in the hostd image). It checks that the container is a
+`naim-cli node install` and `scripts/install-runtime-security.py`, also in the image of `naim-cli`). It checks that the container is a
 confined `skill-runner` service and changes the owner of the container cgroup directory and of its
 `cgroup.procs`, `cgroup.threads` and `cgroup.subtree_control` to uid 18170 (kernel cgroup v2
 delegation). The service then moves all its processes to `supervisor/`, enables
@@ -517,10 +518,8 @@ client runs it again with the longer journal (the same replay as the plane).
   version. Without it each request fails with `public_response_configuration`. Program skills
   and plane tools do not change this rule: the response skill is the output style of the plane;
   the plane tools only add the skill index and the final-call rule.
-- If `skill_ids[]` is present and non-empty, explicit selection takes precedence.
-- Otherwise `auto_skills` defaults to `true`, and the plane selects a bounded set of instructions
-  skills lexically by name, usage and `match_terms`. This selection stays until the skill index
-  replaces it.
+- A request names instructions skills in `skill_ids[]`. Without it, the model selects skills from
+  the skill index of the plane. The field `auto_skills` is removed, and a request with it is refused.
 
 ### Common Knowledge Vault Skills
 

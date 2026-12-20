@@ -3,7 +3,7 @@
 #include <filesystem>
 #include <cctype>
 #include <cstdint>
-#include <iostream>
+#include <ostream>
 #include <map>
 #include <regex>
 #include <set>
@@ -224,11 +224,6 @@ json HostRegistryService::BuildPayload(
   };
 }
 
-int HostRegistryService::ShowHosts(const std::optional<std::string>& node_name) const {
-  std::cout << BuildPayload(node_name).dump(2) << "\n";
-  return 0;
-}
-
 json HostRegistryService::ProvisionHostPayload(const std::string& node_name) const {
   if (node_name.empty()) {
     throw std::invalid_argument("missing required field 'node_name'");
@@ -257,11 +252,6 @@ json HostRegistryService::ProvisionHostPayload(const std::string& node_name) con
               {"node_name", node_name},
               {"onboarding_key", onboarding_key},
               {"onboarding_state", host.onboarding_state}};
-}
-
-int HostRegistryService::ProvisionHost(const std::string& node_name) const {
-  std::cout << ProvisionHostPayload(node_name).dump(2) << "\n";
-  return 0;
 }
 
 int HostRegistryService::RevokeHost(
@@ -422,13 +412,6 @@ nlohmann::json HostRegistryService::ResetHostOnboardingPayload(
   };
 }
 
-int HostRegistryService::ResetHostOnboarding(
-    const std::string& node_name,
-    const std::optional<std::string>& status_message) const {
-  std::cout << ResetHostOnboardingPayload(node_name, status_message).dump(2) << "\n";
-  return 0;
-}
-
 nlohmann::json HostRegistryService::SetHostStorageRolePayload(
     const std::string& node_name,
     bool enabled,
@@ -492,14 +475,6 @@ nlohmann::json HostRegistryService::SetHostStorageRolePayload(
   };
 }
 
-int HostRegistryService::SetHostStorageRole(
-    const std::string& node_name,
-    bool enabled,
-    const std::optional<std::string>& status_message) const {
-  std::cout << SetHostStorageRolePayload(node_name, enabled, status_message).dump(2) << "\n";
-  return 0;
-}
-
 nlohmann::json HostRegistryService::SetHostPoolPayload(const std::string& node_name,
                                                        const std::string& pool) const {
   static const std::regex kPoolPattern("^[a-z0-9][a-z0-9-]{0,62}$");
@@ -528,17 +503,6 @@ nlohmann::json HostRegistryService::SetHostPoolPayload(const std::string& node_n
   return json{{"service", "naim-controller"},
               {"node_name", node_name},
               {"pool", pool.empty() ? json(nullptr) : json(pool)}};
-}
-
-int HostRegistryService::StartManagedReleaseRollout(
-    const std::string& manifest_path,
-    const std::optional<std::string>& status_message) const {
-  std::cout << ManagedReleaseRollout(db_path_)
-                   .Start(ManagedReleaseRollout::LoadManifest(manifest_path), manifest_path,
-                          status_message)
-                   .dump(2)
-            << "\n";
-  return 0;
 }
 
 }  // namespace naim::controller

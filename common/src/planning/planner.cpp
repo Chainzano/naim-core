@@ -13,6 +13,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/core/platform_compat.h"
 #include "naim/planning/outbound_broker_compose_service.h"
 #include "naim/runtime/infer_runtime_config.h"
 #include "naim/security/crypto_utils.h"
@@ -127,23 +128,35 @@ std::string PortFromUrl(std::string_view url) {
   return digits ? std::string(port) : std::string{};
 }
 
+bool IsIpAddress(const std::string& host) {
+  in6_addr address{};
+  return inet_pton(AF_INET, host.c_str(), &address) == 1 ||
+         inet_pton(AF_INET6, host.c_str(), &address) == 1;
+}
+
+// The IP address for the alias controller.internal: Docker refuses a DNS name.
 std::string ControllerInternalHost(const ComposeSettings& settings) {
   if (!settings.controller_internal_host.empty() &&
       !IsLoopbackHost(settings.controller_internal_host)) {
     return settings.controller_internal_host;
   }
   std::string derived = HostFromUrl(settings.controller_url);
-  return IsLoopbackHost(derived) ? std::string{} : derived;
+  return IsLoopbackHost(derived) || !IsIpAddress(derived) ? std::string{} : derived;
 }
 
 // A remote node reaches the controller at the port of its hostd controller URL.
-// A host-local controller keeps the default port behind the host gateway.
+// A container finds a controller with a DNS name by that name. A host-local
+// controller keeps the default port behind the host gateway.
 std::string ControllerUrlForNode(const std::string& value, const ComposeSettings& settings) {
   if (value != "http://controller.internal:18080") {
     return value;
   }
   const std::string host = HostFromUrl(settings.controller_url);
   const std::string port = PortFromUrl(settings.controller_url);
+  if (settings.controller_url.starts_with("http://") && !host.empty() && !IsLoopbackHost(host) &&
+      !IsIpAddress(host) && ControllerInternalHost(settings).empty()) {
+    return "http://" + host + ":" + (port.empty() ? "80" : port);
+  }
   if (host.empty() || IsLoopbackHost(host) || port.empty() ||
       host != ControllerInternalHost(settings)) {
     return value;

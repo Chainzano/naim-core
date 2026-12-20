@@ -67,6 +67,6 @@ def steps():
         Step("revoked agent", "node", "POST", "/api/v1/hostd/session/heartbeat", {}),
         Step("release without a connected node", "admin", "POST",
              "/api/v1/hostd/release-rollouts",
-             {"manifest": {"tag": "r1", "images": {"hostd": "registry.example/hostd:r1"}}}),
+             {"manifest": {"tag": "r1", "images": {"naim-cli": "registry.example/naim-cli:r1"}}}),
     ]
     return result

@@ -17,15 +17,6 @@ class ControllerPrintService {
   explicit ControllerPrintService(ControllerRuntimeSupportService runtime_support_service);
 
   void PrintStateSummary(std::ostream& out, const naim::DesiredState& state) const;
-  void PrintDiskRuntimeStates(
-      std::ostream& out,
-      const std::vector<naim::DiskRuntimeState>& runtime_states) const;
-  void PrintDetailedDiskState(
-      std::ostream& out,
-      const naim::DesiredState& state,
-      const std::vector<naim::DiskRuntimeState>& runtime_states,
-      const std::vector<naim::HostObservation>& observations,
-      const std::optional<std::string>& node_name) const;
   void PrintSchedulerDecisionSummary(std::ostream& out, const naim::DesiredState& state) const;
   void PrintRolloutGateSummary(
       std::ostream& out,
@@ -45,18 +36,6 @@ class ControllerPrintService {
   void PrintHostAssignments(
       std::ostream& out,
       const std::vector<naim::HostAssignment>& assignments) const;
-  void PrintHostObservations(
-      std::ostream& out,
-      const std::vector<naim::HostObservation>& observations,
-      int stale_after_seconds) const;
-  void PrintHostHealth(
-      std::ostream& out,
-      const std::optional<naim::DesiredState>& desired_state,
-      const std::vector<naim::HostObservation>& observations,
-      const std::vector<naim::NodeAvailabilityOverride>& availability_overrides,
-      const std::optional<std::string>& node_name,
-      int stale_after_seconds) const;
-  void PrintEvents(std::ostream& out, const std::vector<naim::EventRecord>& events) const;
 
  private:
   bool IsNodeSchedulable(naim::NodeAvailability availability) const;

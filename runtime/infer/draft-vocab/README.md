@@ -27,8 +27,8 @@ Qwen4). Stock llama.cpp ignores all switches below except
 
 A release builds the Vulkan set with this branch
 (`scripts/ci/buildhost-build-push-vulkan.sh`) and publishes it in the release
-manifest as `infer-runtime-vulkan`, `worker-runtime-vulkan` and
-`hostd-vulkan`. A plane runs it on a node with:
+manifest as `infer-runtime-vulkan` and `worker-runtime-vulkan`. A plane runs it
+on a node with:
 
 ```json
 "runtime": {"gpu_backend": "cuda", "gpu_backend_by_node": {"gpu02": "vulkan"}},
@@ -37,8 +37,9 @@ manifest as `infer-runtime-vulkan`, `worker-runtime-vulkan` and
            "gpu_devices": ["/dev/dri/renderD128"]}
 ```
 
-The node must run `hostd-vulkan`: the controller refuses a Vulkan worker on a
-node whose hostd reports another backend. To build the set on a host:
+The node must run the Vulkan image of `naim-cli` (`naim-cli-vulkan` of its
+release): the controller refuses a Vulkan worker on a node that reports another
+backend. To build the set on a host:
 
 ```bash
 NAIM_ENABLE_VULKAN=ON NAIM_ENABLE_CUDA=OFF NAIM_ENABLE_ROCM=OFF NAIM_BACKEND_AUTO_DETECT=OFF \

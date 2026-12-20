@@ -5,9 +5,6 @@ option(CCACHE_ENABLED "Enable ccache support to improve build speed" ON)
 option(NAIM_SKIP_VCPKG_TOOLCHAIN "Skip automatic vcpkg toolchain detection" OFF)
 set(NAIM_CUDA_NVCC_JOBS "1" CACHE STRING
     "Maximum number of concurrent nvcc compile jobs for ggml-cuda when using Ninja")
-option(NAIM_CONTROLLER_BUILD_LLAMA_QUANTIZE
-       "Build llama-quantize before naim-controller for local model conversion tooling"
-       OFF)
 option(NAIM_ENABLE_LLAMA_RUNTIME
        "Configure llama.cpp and inference runtime targets"
        ON)
@@ -350,7 +347,7 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
     set(NAIM_ROCM_BASE_IMAGE "rocm/dev-ubuntu-24.04:7.2.4-complete"
         CACHE STRING "ROCm base matching the HIP artifact build environment")
     set(DOCKER_GPU_BASE_IMAGE "${NAIM_ROCM_BASE_IMAGE}")
-    # The non-GPU image line (hostd, controller, skills, ...) keeps the
+    # The non-GPU image line (skills, interaction, ...) keeps the
     # 24.04 default, matching the ROCm build environment.
 
     message(STATUS "Naim runtime: ROCm")
@@ -534,17 +531,14 @@ configure_file(control/templates/mcp_common_skill.h.in
 #   ├─ naim-http (HTTP types, client transport, server support)
 #   |   ├─ naim-control (domain services of the control node)
 #   |   |   ├─ naim-api (router, HTTP handlers, MCP endpoint)
-#   |   |   |   └─ naim-controller-app ── naim-controller (exe)
 #   |   |   └─ naim-interaction-runtime ─> naim-interactiond (exe)
 #   |   ├─ naim-server-connector-core > naim-server-connector (exe)
 #   |   ├─ naim-webgateway-runtime  ─> naim-webgatewayd (exe)
 #   |   ├─ naim-knowledge-runtime   ─> naim-knowledged (exe)
 #   |   ├─ naim-office-runtime      ─> naim-officed (exe)
 #   |   └─ naim-skills-runtime      ─> naim-skillsd (exe)
-#   ├─ naim-hostd-core
-#   |   ├─ naim-hostd (exe)
-#   |   └─ naim-launcher-core
-#   |       └─ naim-launcher-app ── naim-node (exe)
+#   ├─ naim-hostd-core (the node agent)
+#   |   └─ naim-launcher-core (installation and services of a node)
 #   ├─ naim-infer-runtime (llama) ─── naim-inferctl (exe)
 #   ├─ naim-plane-link (exe, no llama: plane link relay)
 #   └─ naim-worker-runtime (llama) └─ naim-workerd (exe)
@@ -561,7 +555,6 @@ add_subdirectory(control)
 add_subdirectory(operations)
 add_subdirectory(client)
 add_subdirectory(api)
-add_subdirectory(controller)
 add_subdirectory(hostd)
 add_subdirectory(launcher)
 add_subdirectory(server-connector)
@@ -588,14 +581,10 @@ if(NOT WIN32)
   add_subdirectory(tools/devtool)
 endif()
 
-# The launcher (naim-node) and the hostd daemon keep the GPU vendor libraries
-# (Vulkan/ROCm) next to their private runtime libraries.
 if(NOT WIN32)
   # naim-hostd-core compiles the GPU telemetry collector, which includes the
   # vendor headers (amd_smi is not on the default include path).
   target_link_libraries(naim-hostd-core PUBLIC ${NAIM_EXTRA_DEPENDS_LIB})
-  target_link_libraries(naim-node PRIVATE ${NAIM_EXTRA_DEPENDS_LIB})
-  target_link_libraries(naim-hostd PRIVATE ${NAIM_EXTRA_DEPENDS_LIB})
   if(NAIM_ENABLE_VOICE_MODULE)
 
     configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/voice/Dockerfile")

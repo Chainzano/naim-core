@@ -163,14 +163,6 @@ class SchedulerViewService {
       std::ostream& out,
       const std::vector<RolloutLifecycleEntry>& entries) const;
 
-  void PrintRebalancePlanEntries(
-      std::ostream& out,
-      const std::vector<RebalancePlanEntry>& entries) const;
-
-  void PrintRebalancePolicySummary(
-      std::ostream& out,
-      const RebalancePolicySummary& summary) const;
-
   void PrintRebalanceControllerGateSummary(
       std::ostream& out,
       const RebalanceControllerGateSummary& summary) const;
@@ -183,10 +175,6 @@ class SchedulerViewService {
       std::ostream& out,
       const RebalanceLoopStatusSummary& summary) const;
 
-  void PrintSchedulerRuntimeView(
-      std::ostream& out,
-      const SchedulerRuntimeView& view,
-      int verification_stable_samples_required) const;
 };
 
 }  // namespace naim::controller

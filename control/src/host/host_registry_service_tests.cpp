@@ -40,7 +40,8 @@ std::string MakeTempDbPath(const std::string& test_name) {
 void SeedHost(
     naim::ControllerStore& store,
     const std::string& node_name,
-    const std::string& storage_root) {
+    const std::string& storage_root,
+    const std::string& program = "naim-cli") {
   naim::RegisteredHostRecord host;
   host.node_name = node_name;
   host.registration_state = "registered";
@@ -50,7 +51,11 @@ void SeedHost(
   host.last_heartbeat_at = naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
   host.transport_mode = "out";
   host.execution_mode = "mixed";
-  host.capabilities_json = json{{"storage_root", storage_root}}.dump();
+  json capabilities{{"storage_root", storage_root}};
+  if (!program.empty()) {
+    capabilities["program"] = program;
+  }
+  host.capabilities_json = capabilities.dump();
   store.UpsertRegisteredHost(host);
 }
 
@@ -493,7 +498,7 @@ void TestStartManagedReleaseRollout() {
   "project": "naim",
   "tag": "abc123",
   "images": {
-    "hostd": "registry.example.org/naim/hostd@sha256:deadbeef",
+    "naim-cli": "registry.example.org/naim/naim-cli@sha256:deadbeef",
     "knowledge-runtime": "registry.example.org/naim/knowledge-runtime@sha256:cafebabe"
   }
 })";
@@ -550,12 +555,12 @@ void TestStartManagedReleaseRollout() {
   const json connected_a_payload =
       json::parse(connected_a_assignments.front().desired_state_json);
   Expect(
-      connected_a_payload.at("hostd_image").get<std::string>() ==
-          "registry.example.org/naim/hostd@sha256:deadbeef",
-      "hostd image mismatch");
+      connected_a_payload.at("cli_image").get<std::string>() ==
+          "registry.example.org/naim/naim-cli@sha256:deadbeef",
+      "node image mismatch");
 
   Expect(payload.at("skipped_nodes") == json::array({{{"node_name", "disconnected-c"},
-                                                      {"program", "hostd"},
+                                                      {"program", "naim-cli"},
                                                       {"gpu_backend", "cuda"},
                                                       {"reason", "node_not_connected"}}}),
          "the answer must name the node that is not connected");
@@ -658,7 +663,7 @@ void TestSetHostPool() {
 
 }  // namespace
 
-// Each host updates to the hostd build of the GPU backend that it reports.
+// Each host updates to the naim-cli build of the GPU backend that it reports.
 void TestManagedReleaseRolloutPerBackend() {
   const std::string db_path = MakeTempDbPath("managed-release-rollout-backend");
   const fs::path manifest_path =
@@ -672,8 +677,8 @@ void TestManagedReleaseRolloutPerBackend() {
     out << R"({
   "tag": "abc123",
   "images": {
-    "hostd": "registry.example.org/naim/hostd@sha256:cuda",
-    "hostd-vulkan": "registry.example.org/naim/hostd@sha256:vulkan"
+    "naim-cli": "registry.example.org/naim/naim-cli@sha256:cuda",
+    "naim-cli-vulkan": "registry.example.org/naim/naim-cli@sha256:vulkan"
   }
 })";
   }
@@ -713,65 +718,51 @@ void TestManagedReleaseRolloutPerBackend() {
     return assignments.empty()
                ? std::string()
                : json::parse(assignments.front().desired_state_json)
-                     .at("hostd_image")
+                     .at("cli_image")
                      .get<std::string>();
   };
-  Expect(image_of("cuda-a") == "registry.example.org/naim/hostd@sha256:cuda",
-         "a CUDA host must get the CUDA hostd");
-  Expect(image_of("vulkan-b") == "registry.example.org/naim/hostd@sha256:vulkan",
-         "a Vulkan host must get the Vulkan hostd");
-  Expect(image_of("old-d") == "registry.example.org/naim/hostd@sha256:cuda",
+  Expect(image_of("cuda-a") == "registry.example.org/naim/naim-cli@sha256:cuda",
+         "a CUDA host must get the CUDA image");
+  Expect(image_of("vulkan-b") == "registry.example.org/naim/naim-cli@sha256:vulkan",
+         "a Vulkan host must get the Vulkan image");
+  Expect(image_of("old-d") == "registry.example.org/naim/naim-cli@sha256:cuda",
          "a host that reports no backend must get the release backend");
   Expect(image_of("rocm-c").empty() && image_of("old-rocm-e").empty(),
-         "a ROCm host must not get a hostd of another backend");
+         "a ROCm host must not get an image of another backend");
   Expect(payload.at("targeted_count").get<int>() == 3 &&
              payload.at("skipped_nodes").size() == 2,
          "the ROCm hosts must be listed as skipped");
   fs::remove_all(manifest_path.parent_path());
 }
 
-// A node gets the image of the program that it runs.
+// A node that still runs the removed program is named with the reason.
 void TestManagedReleaseRolloutPerProgram() {
   const std::string db_path = MakeTempDbPath("managed-release-rollout-program");
   naim::ControllerStore store(db_path);
   store.Initialize();
-  for (const std::string name : {"old-a", "cli-b"}) {
-    SeedHost(store, name, "/srv/" + name);
-  }
-  auto host = *store.LoadRegisteredHost("cli-b");
-  host.capabilities_json = json{{"program", "naim-cli"}}.dump();
-  store.UpsertRegisteredHost(host);
+  SeedHost(store, "old-a", "/srv/old-a", "");
+  SeedHost(store, "cli-b", "/srv/cli-b");
   const auto start = [&](const json& images) {
     return ManagedReleaseRollout(db_path).Start({{"tag", "r1"}, {"images", images}}, "test",
                                                 std::nullopt);
   };
-  const auto skipped = [](const std::string& node, const std::string& program) {
-    return json::array({{{"node_name", node},
-                         {"program", program},
-                         {"gpu_backend", "cuda"},
-                         {"reason", "no_image"}}});
-  };
 
-  auto answer = start({{"hostd", "hostd:1"}});
-  Expect(answer.at("targeted_nodes") == json::array({"old-a"}) &&
-             answer.at("skipped_nodes") == skipped("cli-b", "naim-cli") &&
-             answer.at("hostd_image") == "hostd:1" && !answer.contains("cli_image"),
-         "a release with hostd only: " + answer.dump());
-  answer = start({{"naim-cli", "naim-cli:1"}});
-  Expect(answer.at("targeted_nodes") == json::array({"cli-b"}) &&
-             answer.at("skipped_nodes") == skipped("old-a", "hostd"),
-         "a release with naim-cli only: " + answer.dump());
-  answer = start({{"naim-cli", "naim-cli:2"}, {"hostd", "hostd:2"}});
-  Expect(answer.at("targeted_count") == 2 && answer.at("skipped_nodes").empty(),
-         "a release with both programs: " + answer.dump());
-  for (const std::string name : {"old-a", "cli-b"}) {
-    const auto pending = store.LoadHostAssignments(name, naim::HostAssignmentStatus::Pending);
+  for (const std::string image : {"naim-cli:1", "naim-cli:2"}) {
+    const auto answer = start({{"naim-cli", image}, {"hostd", "hostd:1"}});
+    Expect(answer.at("targeted_nodes") == json::array({"cli-b"}) &&
+               answer.at("cli_image") == image && !answer.contains("hostd_image") &&
+               answer.at("skipped_nodes") == json::array({{{"node_name", "old-a"},
+                                                           {"program", "hostd"},
+                                                           {"gpu_backend", "cuda"},
+                                                           {"reason", "no_image"}}}),
+           "only a node with naim-cli gets the release: " + answer.dump());
+    const auto pending = store.LoadHostAssignments("cli-b", naim::HostAssignmentStatus::Pending);
     Expect(pending.size() == 1, "the new release must replace the queued update");
     const auto payload = json::parse(pending.front().desired_state_json);
-    Expect(payload.at("hostd_image") == "hostd:2" && payload.at("cli_image") == "naim-cli:2",
-           "wrong images for the node " + name);
+    Expect(payload.at("cli_image") == image && !payload.contains("hostd_image"),
+           "wrong image for the node: " + payload.dump());
   }
-  answer = start({{"naim-cli-vulkan", "naim-cli-vulkan:1"}});
+  auto answer = start({{"naim-cli-vulkan", "naim-cli-vulkan:1"}});
   Expect(answer.at("targeted_nodes").empty() && answer.at("skipped_nodes").size() == 2,
          "a release for another GPU backend must name the nodes without an image: " + answer.dump());
   answer = start({{"knowledge-runtime", "knowledge:1"}});

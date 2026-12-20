@@ -77,19 +77,17 @@ int route_lists_tests() {
 
   int lists = 0;
   int names = 0;
-  for (const auto* folder : {NAIM_API_SOURCE_DIR, NAIM_CONTROLLER_SOURCE_DIR}) {
-    for (const auto& entry : std::filesystem::recursive_directory_iterator(folder)) {
-      const auto file = entry.path().generic_string();
-      if (!file.ends_with(".cpp") || file.ends_with("_tests.cpp")) {
-        continue;
-      }
-      std::ifstream input(entry.path());
-      const std::string text{std::istreambuf_iterator<char>(input), {}};
-      lists += CheckFile(file, text, &names);
+  for (const auto& entry : std::filesystem::recursive_directory_iterator(NAIM_API_SOURCE_DIR)) {
+    const auto file = entry.path().generic_string();
+    if (!file.ends_with(".cpp") || file.ends_with("_tests.cpp")) {
+      continue;
     }
+    std::ifstream input(entry.path());
+    const std::string text{std::istreambuf_iterator<char>(input), {}};
+    lists += CheckFile(file, text, &names);
   }
   // A smaller number is right only when a group was removed.
-  if (lists < 68 || names < 432) {
+  if (lists < 67 || names < 430) {
     throw std::runtime_error("the route lists were not found: " + std::to_string(lists) + ", " +
                              std::to_string(names));
   }

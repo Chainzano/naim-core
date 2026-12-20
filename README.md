@@ -1,13 +1,14 @@
 # naim-node
 
-`naim-node` is the implementation repository for the `naim` platform.
+`naim-node` is the library and the runtime images of the `naim` platform. It has no program for a
+user: [`naim-cli`](https://github.com/Chainzano/naim-cli) is the program of the control node and of
+the node agents, and it uses this library.
 At the product level, the platform is split into:
 
 - `naim`: the control point and operator-facing management surface
 - `naim-node`: the managed host agent package that runs on connected nodes
 
-This repository currently contains both sides of that split through `naim-controller`,
-`naim-hostd`, and the `naim-node` launcher. Together they manage plane state, node realization,
+This repository contains the code of both sides. Together they manage plane state, node realization,
 model workflows, telemetry, and authenticated interaction endpoints for both application-backed
 planes and external clients such as Maglev.
 
@@ -31,10 +32,10 @@ Supported plane shapes:
 
 `naim-node` currently provides:
 
-- a SQLite-backed `naim-controller` that implements the `naim` control point and stores desired
+- a SQLite-backed control node (`Naim::Api`, `Naim::Control`) that implements `naim` and stores desired
   state, rollout state, model-library jobs, auth data, plane metadata, and the connected-node
   registry
-- a `naim-hostd` agent that implements `naim-node` and realizes compose artifacts, managed
+- a node agent (`Naim::Host`) that implements `naim-node` and realizes compose artifacts, managed
   disks, runtime configs, and host telemetry on managed nodes
 - secure outbound `naim-node -> naim` connectivity, so managed nodes can connect from behind NAT
   or firewalls without needing a permanent public IP
@@ -65,8 +66,7 @@ At a high level:
   auth, APIs, and the operator UI
 - `naim-node` runs on managed hosts, scans local inventory, dials out to `naim`, and applies the
   control point's host assignments
-- `naim-controller` and `naim-hostd` are the current implementation binaries behind that product
-  split
+- the program `naim-cli` is both sides: `naim-cli serve` and `naim-cli node run`
 - co-locating `naim` and `naim-node` on the same machine is a supported normal deployment shape
 - runtime containers are materialized from rendered compose artifacts and per-instance runtime configs
 - LLM planes use `llama.cpp` replicas or `vLLM` tensor parallelism
@@ -96,18 +96,18 @@ For replica-parallel `llama.cpp`, the effective instance topology is:
 ## Repository Layout
 
 - `common/`: shared state models, JSON/projector/renderer code, planning, importing, SQLite support
-- `controller/`: controller HTTP surface, auth, model library, interaction proxying, rollout orchestration
+- `control/`: services of the control node: planes, auth, model library, rollout orchestration
+- `api/`: HTTP server of the control node, routes, MCP endpoint
 - `hostd/`: host agent, telemetry collection, disk lifecycle, local realization logic
-- `runtime/`: runtime images and binaries for controller, hostd, infer, worker, skills, webgateway, and base
+- `runtime/`: runtime images and binaries for infer, worker, skills, webgateway, and base
 - `config/`: shipped example plane configs and runtime examples
-- `scripts/`: build, smoke, benchmark, and convenience scripts
+- `scripts/`: build, release, deployment and benchmark scripts
 - `docs/`: benchmark notes and design/process documents
 
 The program `naim-cli`, its image and its release are in the repository
 [`naim-cli`](https://github.com/Chainzano/naim-cli). The Web UI is in the repository
 [`naim-web-ui`](https://github.com/Chainzano/naim-web-ui).
-`runtime/web-ui/docker-compose.yml` is a copy of `docker-compose.yml` there.
-`scripts/install-single-node.sh --with-web-ui` starts the published image with it.
+[`docs/project-layout.md`](./docs/project-layout.md) has the full tree.
 
 ## Canonical Plane Format
 
@@ -129,8 +129,6 @@ See [`config/v2-examples.README.md`](./config/v2-examples.README.md) for a compa
 The repo ships runtime Dockerfiles for the current stack:
 
 - [`runtime/base/Dockerfile`](./runtime/base/Dockerfile)
-- [`runtime/controller/Dockerfile`](./runtime/controller/Dockerfile)
-- [`runtime/hostd/Dockerfile`](./runtime/hostd/Dockerfile)
 - [`runtime/infer/Dockerfile`](./runtime/infer/Dockerfile)
 - [`runtime/worker/Dockerfile`](./runtime/worker/Dockerfile)
 - [`runtime/skills/Dockerfile`](./runtime/skills/Dockerfile)
@@ -145,8 +143,6 @@ Build local dev images with:
 The common dev image names are:
 
 - `naim/base-runtime:dev`
-- `naim/controller:dev`
-- `naim/hostd:dev`
 - `naim/infer-runtime:dev`
 - `naim/worker-runtime:dev`
 - `naim/skills-runtime:dev`
@@ -162,8 +158,7 @@ Current manifest dependencies include:
 - `libsodium`
 
 The controller also links against OpenSSL Crypto for native C++ WebAuthn verification. On
-Debian/Ubuntu hosts, `scripts/install-single-node.sh` installs `libssl-dev` with the other local
-build prerequisites.
+Debian/Ubuntu hosts, install `libssl-dev`.
 
 `llama.cpp` is pulled through CMake `FetchContent` at the revision pinned in `CMakeLists.txt`.
 
@@ -212,7 +207,6 @@ Common variants:
 ```bash
 ./scripts/build-target.sh Release
 ./scripts/configure-build.sh
-./scripts/package-target.sh
 ```
 
 Explicit non-host targets still work:
@@ -220,7 +214,6 @@ Explicit non-host targets still work:
 ```bash
 ./scripts/build-target.sh linux x64
 ./scripts/build-target.sh macos arm64 Release
-./scripts/package-target.sh linux arm64
 ```
 
 For the current multi-repo workspace and VS Code user-settings split, see
@@ -236,57 +229,16 @@ powershell.exe -ExecutionPolicy Bypass -File scripts\windows\build-target.ps1 -B
 powershell.exe -ExecutionPolicy Bypass -File scripts\windows\build-target.ps1 -TargetArch arm64 -BuildType Release
 ```
 
-Windows packaging:
-
-```powershell
-powershell.exe -ExecutionPolicy Bypass -File scripts\windows\package-target.ps1
-```
-
 ## Quick Start
 
-Resolve the current host build directory once:
+Run the tests of a build:
 
 ```bash
-BUILD_DIR="$(./scripts/print-build-dir.sh)"
+ctest --test-dir "$(./scripts/print-build-dir.sh)" --output-on-failure
 ```
 
-Initialize a local controller DB:
-
-```bash
-"${BUILD_DIR}/naim-controller" init-db --db var/controller.sqlite
-```
-
-Validate a `desired-state.v2.json` bundle:
-
-```bash
-"${BUILD_DIR}/naim-controller" validate-bundle --bundle config/v2-llama-backend
-```
-
-Apply a v2 plane state directly:
-
-```bash
-"${BUILD_DIR}/naim-controller" apply-state-file \
-  --db var/controller.sqlite \
-  --artifacts-root var/artifacts \
-  --state config/v2-llama-backend/desired-state.v2.json
-```
-
-Import a bundle directory that contains `desired-state.v2.json`:
-
-```bash
-"${BUILD_DIR}/naim-controller" import-bundle \
-  --bundle config/v2-llama-backend \
-  --db var/controller.sqlite
-```
-
-Run a plane and wait for interaction readiness:
-
-```bash
-./scripts/run-plane.sh v2-llama-backend
-```
-
-That helper applies the plane, starts it through the controller, and waits until
-`interaction/status` reports ready.
+To start a control node or a node agent, use the program `naim-cli`. Its repository has the commands
+for the installation, the database and the planes.
 
 ## Interaction Contract
 

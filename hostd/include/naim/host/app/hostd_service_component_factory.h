@@ -12,8 +12,6 @@ class IHostdObservationSupport;
 class HostdObservationService;
 class IHostdAssignmentSupport;
 class HostdAssignmentService;
-class HostdCli;
-class NodeConfigLoader;
 
 class HostdServiceComponentFactory final {
  public:
@@ -27,10 +25,6 @@ class HostdServiceComponentFactory final {
       const IHostdAssignmentSupport& support,
       const HostdObservationService& observation_service,
       const NodeAgentSettings& settings) const;
-  std::unique_ptr<HostdCli> CreateCli(
-      const HostdAssignmentService& assignment_service,
-      const HostdObservationService& observation_service) const;
-  std::unique_ptr<NodeConfigLoader> CreateConfigLoader() const;
 };
 
 }  // namespace naim::hostd

@@ -30,16 +30,6 @@ void RetentionRepository::Save(const RetentionSettings& settings) {
   }
 }
 
-void RetentionRepository::SaveMissing(const RetentionSettings& settings) {
-  ControllerSettingsRepository repository(db_);
-  for (const auto& [key, value] : ValuesOf(settings)) {
-    // Without this check each command waits for the writers of the database.
-    if (!repository.LoadSetting(key)) {
-      repository.InsertSettingIfMissing(key, value);
-    }
-  }
-}
-
 std::map<std::string, std::string> RetentionRepository::ValuesOf(
     const RetentionSettings& settings) {
   return {{kProxyAssignments,

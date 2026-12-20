@@ -5,11 +5,15 @@
 - `naim` is the control point and operator-facing management surface
 - `naim-node` is the managed host agent package that realizes work on connected nodes
 
-This repository contains the current implementation of both sides:
+This repository contains the library of both sides and the runtime images:
 
-- `naim-controller` is the current implementation of the `naim` control point
-- `naim-hostd` is the current implementation of the `naim-node` host agent
-- `naim-node` is the launcher that can install and run either role, including a co-located setup
+- `Naim::Api` and `Naim::Control` are the implementation of the `naim` control point
+- `Naim::Host` is the implementation of the host agent
+- `Naim::Install` installs the node roles, including a co-located setup
+
+The program `naim-cli` runs both sides. It has its own repository and uses this library. On the
+servers, the container `naim-controller` runs `naim-cli serve`, and the container `naim-hostd` runs
+`naim-cli node run`.
 
 The default remote-host pattern is no longer "controller reaches directly into every host". The
 canonical deployment model is that `naim-node` dials out to `naim`, which allows managed nodes to
@@ -38,8 +42,8 @@ Managed node lifecycle:
 
 1. the operator adds a node in `naim`
 2. `naim` generates a random onboarding key for that node
-3. the operator starts `naim-node` with that key in its local configuration
-4. `naim-node` authenticates and opens the outbound channel to `naim`
+3. the operator installs the node with that key (`naim-cli node install`)
+4. the node agent authenticates and opens the outbound channel to `naim`
 5. if TLS/SSL already protects that channel, no extra stream-encryption layer is required
 6. otherwise the host-agent channel must apply its own stream encryption
 7. the node is scanned on connect and rescanned every hour

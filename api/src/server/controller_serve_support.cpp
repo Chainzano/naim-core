@@ -248,45 +248,4 @@ int ServeControllerHttp(
   }, std::move(stop));
 }
 
-int ServeSkillsFactoryHttp(
-    const std::string& db_path,
-    const std::string& artifacts_root,
-    const std::string& listen_host,
-    int listen_port,
-    SkillsFactoryHttpService& skills_factory_http_service,
-    std::stop_token stop) {
-  // This server has no telemetry streams.
-  TelemetryLiveStore telemetry;
-  ControllerHttpServer server({
-      [&](const HttpRequest& request) {
-        const ControllerRequestContext::Scope scoped_request(request);
-        static const RouteList<bool> health{{"health.check", true}, {"system.status", true}};
-        const RoutedRequest routed(request);
-        if (health.HasPath(routed)) {
-          return naim::controller::HttpMessageSupport::BuildJsonResponse(
-              200,
-              json{{"service", "naim-skills-factory"}, {"status", "ok"}},
-              {});
-        }
-        if (const auto response =
-                skills_factory_http_service.HandleRequest(db_path, artifacts_root, routed);
-            response.has_value()) {
-          return *response;
-        }
-        return naim::controller::HttpMessageSupport::BuildJsonResponse(404, json{{"status", "not_found"}}, {});
-      },
-      {},      // no chat streams
-      [](const naim::EventRecord&) { return json::object(); },
-      [](){},  // connector service pull is not required
-      {},      // no operator event streams
-  }, telemetry);
-
-  return server.Serve({
-      db_path,
-      artifacts_root,
-      listen_host,
-      listen_port,
-  }, std::move(stop));
-}
-
 }  // namespace naim::controller::serve_support

@@ -16,7 +16,6 @@ class ControllerEventService;
 class ControllerPrintService;
 class ControllerRuntimeSupportService;
 class PlaneRealizationService;
-class ReadModelCliService;
 class SchedulerExecutionSupport;
 class StateAggregateLoader;
 
@@ -37,25 +36,12 @@ class SchedulerService : public ISchedulerService {
       int verification_stable_samples_required,
       const StateAggregateLoader& state_aggregate_loader,
       const SchedulerViewService& scheduler_view_service,
-      const ReadModelCliService& read_model_cli_service,
       const ControllerPrintService& controller_print_service,
       const ControllerRuntimeSupportService& runtime_support_service,
       const SchedulerExecutionSupport& scheduler_execution_support,
       const PlaneRealizationService& plane_realization_service,
       const ControllerEventService& controller_event_service);
 
-  int ShowRolloutActions(
-      const std::optional<std::string>& node_name,
-      const std::optional<std::string>& plane_name) const override;
-  int ShowRebalancePlan(
-      const std::optional<std::string>& node_name,
-      const std::optional<std::string>& plane_name) const override;
-  int ShowEvents(
-      const std::optional<std::string>& plane_name,
-      const std::optional<std::string>& node_name,
-      const std::optional<std::string>& worker_name,
-      const std::optional<std::string>& category,
-      int limit) const override;
   ControllerActionResult ExecuteApplyRebalanceProposal(
       const std::string& worker_name) const;
   ControllerActionResult ExecuteReconcileRebalanceProposals() const;
@@ -97,7 +83,6 @@ class SchedulerService : public ISchedulerService {
   int verification_stable_samples_required_ = 3;
   const StateAggregateLoader& state_aggregate_loader_;
   const SchedulerViewService& scheduler_view_service_;
-  const ReadModelCliService& read_model_cli_service_;
   const ControllerPrintService& controller_print_service_;
   const ControllerRuntimeSupportService& runtime_support_service_;
   const SchedulerExecutionSupport& scheduler_execution_support_;

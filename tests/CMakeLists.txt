@@ -12,6 +12,14 @@ if(NAIM_ENABLE_TESTS)
   add_executable(naim-managed-operations-fixture managed_operations_fixture.cpp)
   target_link_libraries(naim-managed-operations-fixture PRIVATE naim-common)
   naim_enable_strict_warnings(naim-managed-operations-fixture)
+  # The control node and the node agent of the library as processes. They are
+  # only for tests: no package and no image has them.
+  add_executable(naim-control-server-fixture control_server_fixture.cpp)
+  target_link_libraries(naim-control-server-fixture PRIVATE naim-api)
+  naim_enable_strict_warnings(naim-control-server-fixture)
+  add_executable(naim-node-assignment-fixture node_assignment_fixture.cpp)
+  target_link_libraries(naim-node-assignment-fixture PRIVATE naim-hostd-core)
+  naim_enable_strict_warnings(naim-node-assignment-fixture)
   # enable_testing() is called at the root CMakeLists.txt.
 
   # ---------------------------------------------------------------------------
@@ -24,10 +32,8 @@ if(NAIM_ENABLE_TESTS)
     "${CMAKE_SOURCE_DIR}/operations/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/client/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/api/src/*_tests.cpp"
-    "${CMAKE_SOURCE_DIR}/controller/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/hostd/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/launcher/src/*_tests.cpp"
-    "${CMAKE_SOURCE_DIR}/launcher/app/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/server-connector/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/runtime/browsing/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/runtime/knowledge/src/*_tests.cpp"
@@ -47,14 +53,13 @@ if(NAIM_ENABLE_TESTS)
     COMPILE_DEFINITIONS
       "NAIM_TRAINING_ROUTES_GOLDEN_FILE=\"${naim_training_routes_test}.golden.json\"")
   set(naim_runtime_proxy_test
-    "${CMAKE_SOURCE_DIR}/controller/src/app/runtime_proxy_characterization")
+    "${CMAKE_SOURCE_DIR}/api/src/server/runtime_proxy_characterization")
   set_source_files_properties("${naim_runtime_proxy_test}_tests.cpp" PROPERTIES
     COMPILE_DEFINITIONS
       "NAIM_RUNTIME_PROXY_GOLDEN_FILE=\"${naim_runtime_proxy_test}.golden.json\"")
   set_property(SOURCE "${CMAKE_SOURCE_DIR}/api/src/http/route_lists_tests.cpp" PROPERTY
     COMPILE_DEFINITIONS
-      "NAIM_API_SOURCE_DIR=\"${CMAKE_SOURCE_DIR}/api/src\""
-      "NAIM_CONTROLLER_SOURCE_DIR=\"${CMAKE_SOURCE_DIR}/controller/src\"")
+      "NAIM_API_SOURCE_DIR=\"${CMAKE_SOURCE_DIR}/api/src\"")
   set_source_files_properties("${CMAKE_SOURCE_DIR}/operations/src/route_table_tests.cpp" PROPERTIES
     COMPILE_DEFINITIONS
       "NAIM_API_ROUTES_GOLDEN_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/api_routes/golden\"")
@@ -78,13 +83,12 @@ if(NAIM_ENABLE_TESTS)
     PRIVATE
       naim-common
       naim-http
-      naim-controller-app
       naim-api
       naim-client
       naim-operations
       naim-control
       naim-hostd-core
-      naim-launcher-app
+      naim-launcher-core
       naim-webgateway-runtime
       naim-knowledge-runtime
       naim-interaction-runtime
@@ -157,6 +161,9 @@ if(NAIM_ENABLE_TESTS)
     add_test(NAME "${suite_name}" COMMAND naim-tests "${suite_name}")
     set_tests_properties("${suite_name}" PROPERTIES TIMEOUT 120)
   endforeach()
+  set_tests_properties(hostd_training_runtime_command_support_tests PROPERTIES
+    ENVIRONMENT "NAIM_NODE_ASSIGNMENT_FIXTURE=$<TARGET_FILE:naim-node-assignment-fixture>")
+  add_dependencies(naim-tests naim-node-assignment-fixture)
   # It compares about 200000 planes.
   set_tests_properties(plane_schema_tests PROPERTIES TIMEOUT 300)
 
@@ -258,7 +265,7 @@ if(NAIM_ENABLE_TESTS)
     if(Python3_Interpreter_FOUND)
       add_test(NAME task-delegation-http
         COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/task_delegation_http_test.py"
-          --controller $<TARGET_FILE:naim-controller>
+          --controller $<TARGET_FILE:naim-control-server-fixture>
           --connector $<TARGET_FILE:naim-server-connector>)
       set_tests_properties(task-delegation-http PROPERTIES TIMEOUT 120)
       foreach(group IN ITEMS
@@ -267,7 +274,7 @@ if(NAIM_ENABLE_TESTS)
         add_test(NAME "api-routes-${group}"
           COMMAND ${Python3_EXECUTABLE}
             "${CMAKE_CURRENT_SOURCE_DIR}/api_routes/api_routes_characterization.py"
-            --controller $<TARGET_FILE:naim-controller>
+            --controller $<TARGET_FILE:naim-control-server-fixture>
             --group "${group}")
         set_tests_properties("api-routes-${group}" PROPERTIES TIMEOUT 300)
       endforeach()

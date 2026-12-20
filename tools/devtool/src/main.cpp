@@ -12,7 +12,6 @@
 #include <map>
 #include <mutex>
 #include <optional>
-#include <regex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -24,9 +23,6 @@
 #include <nlohmann/json.hpp>
 
 #ifndef _WIN32
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -92,16 +88,6 @@ std::vector<std::string> ParseList(const std::string& value) {
   return items;
 }
 
-json LoadJsonFile(const std::filesystem::path& path) {
-  std::ifstream input(path);
-  if (!input) {
-    throw std::runtime_error("failed to open " + path.string());
-  }
-  json value;
-  input >> value;
-  return value;
-}
-
 void WriteJsonFile(const std::filesystem::path& path, const json& value) {
   std::filesystem::create_directories(path.parent_path());
   std::ofstream output(path);
@@ -111,47 +97,8 @@ void WriteJsonFile(const std::filesystem::path& path, const json& value) {
   output << value.dump(2) << '\n';
 }
 
-std::string Sanitize(const std::string& value) {
-  return std::regex_replace(value, std::regex("[^A-Za-z0-9._-]+"), "_");
-}
-
-std::optional<std::filesystem::path> FindExistingFileByName(
-    const std::filesystem::path& root,
-    const std::string& filename) {
-  if (filename.empty() || !std::filesystem::exists(root)) {
-    return std::nullopt;
-  }
-  std::vector<std::filesystem::path> candidates;
-  for (const auto& entry : std::filesystem::recursive_directory_iterator(root)) {
-    if (entry.is_regular_file() && entry.path().filename() == filename) {
-      candidates.push_back(entry.path());
-    }
-  }
-  if (candidates.empty()) {
-    return std::nullopt;
-  }
-  std::sort(candidates.begin(), candidates.end());
-  return candidates.front();
-}
-
-std::string UrlFilename(const std::string& url) {
-  const std::size_t scheme = url.find("://");
-  const std::size_t path_start =
-      scheme == std::string::npos ? url.find('/') : url.find('/', scheme + 3);
-  if (path_start == std::string::npos) {
-    return {};
-  }
-  const std::string path = url.substr(path_start);
-  const std::size_t slash = path.find_last_of('/');
-  return slash == std::string::npos ? path : path.substr(slash + 1);
-}
-
 int ParseInt(const std::string& value) {
   return std::stoi(value);
-}
-
-double ParseDouble(const std::string& value) {
-  return std::stod(value);
 }
 
 std::string ShellEscape(const std::string& value) {
@@ -438,155 +385,6 @@ std::string MaybeRunMaglev(
   return "ok";
 }
 
-void CommandFreePort() {
-#ifdef _WIN32
-  throw std::runtime_error("free-port is not implemented on Windows");
-#else
-  const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-  if (fd < 0) {
-    throw std::runtime_error("socket() failed");
-  }
-  sockaddr_in address{};
-  address.sin_family = AF_INET;
-  address.sin_port = 0;
-  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  if (::bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
-    ::close(fd);
-    throw std::runtime_error("bind() failed");
-  }
-  socklen_t length = sizeof(address);
-  if (::getsockname(fd, reinterpret_cast<sockaddr*>(&address), &length) != 0) {
-    ::close(fd);
-    throw std::runtime_error("getsockname() failed");
-  }
-  std::cout << ntohs(address.sin_port) << '\n';
-  ::close(fd);
-#endif
-}
-
-void CommandConfigSummary(const std::map<std::string, std::string>& options) {
-  const auto payload = LoadJsonFile(RequireValue(options, "config"));
-  const auto& paths = payload.value("paths", json::object());
-  const std::filesystem::path storage_root =
-      paths.value("storage_root", std::string("/var/lib/naim"));
-  std::string model_cache_root = paths.value("model_cache_root", std::string{});
-  if (model_cache_root.empty()) {
-    model_cache_root = (storage_root.parent_path() / "models").string();
-  }
-  std::cout << storage_root.string() << '\n' << model_cache_root << '\n';
-}
-
-void CommandPrepareRunPlaneState(const std::map<std::string, std::string>& options) {
-  json state = LoadJsonFile(RequireValue(options, "input"));
-  auto bootstrap = state.value("bootstrap_model", json::object());
-  const std::filesystem::path model_cache_root = RequireValue(options, "model-cache-root");
-  const std::string plane_name = RequireValue(options, "plane-name");
-  const bool force_cpu = OptionalValue(options, "force-cpu").value_or("no") == "yes";
-
-  const std::string source_url = bootstrap.value("source_url", std::string{});
-  const json source_urls = bootstrap.value("source_urls", json::array());
-  if (!source_url.empty() && !bootstrap.contains("local_path")) {
-    std::string filename = bootstrap.value("target_filename", std::string{});
-    if (filename.empty()) {
-      filename = UrlFilename(source_url);
-    }
-    if (!filename.empty()) {
-      if (const auto existing = FindExistingFileByName(model_cache_root, filename); existing.has_value()) {
-        bootstrap["local_path"] = existing->string();
-      } else {
-        const std::string model_dir_name = Sanitize(bootstrap.value("model_id", plane_name));
-        bootstrap["local_path"] = (model_cache_root / model_dir_name / filename).string();
-      }
-    }
-  }
-
-  if (force_cpu) {
-    state["inference"]["llama_gpu_layers"] = 0;
-  }
-  if (!source_urls.empty()) {
-    bootstrap["source_urls"] = source_urls;
-  }
-  state["bootstrap_model"] = bootstrap;
-  WriteJsonFile(RequireValue(options, "output"), state);
-}
-
-void CommandRunPlaneFields(const std::map<std::string, std::string>& options) {
-  const auto state = LoadJsonFile(RequireValue(options, "state"));
-  const auto bootstrap = state.value("bootstrap_model", json::object());
-  const bool multipart =
-      bootstrap.contains("source_urls") && bootstrap.at("source_urls").is_array() &&
-      !bootstrap.at("source_urls").empty();
-  std::cout << bootstrap.value("local_path", std::string{}) << '\n'
-            << (multipart ? "yes" : "no") << '\n'
-            << state.value("gateway", json::object()).value("listen_port", 0) << '\n'
-            << state.value("inference", json::object()).value("runtime_engine", "llama.cpp")
-            << '\n'
-            << bootstrap.value("model_id", std::string{}) << '\n'
-            << bootstrap.value("source_url", std::string{}) << '\n';
-}
-
-void CommandWriteApplyPayload(const std::map<std::string, std::string>& options) {
-  const auto desired_state = LoadJsonFile(RequireValue(options, "desired-state"));
-  const json payload = {
-      {"desired_state", desired_state},
-      {"artifacts_root", RequireValue(options, "artifacts-root")},
-  };
-  WriteJsonFile(RequireValue(options, "output"), payload);
-}
-
-void WriteWorkerBundle(
-    const std::filesystem::path& repo_root,
-    const std::filesystem::path& bundle_root,
-    const std::vector<std::string>& workers,
-    int worker_private_disk_gb) {
-  std::filesystem::create_directories(bundle_root / "workers");
-  for (const auto& worker_name : workers) {
-    auto worker =
-        LoadJsonFile(repo_root / "config" / "demo-plane" / "workers" / (worker_name + ".json"));
-    worker["private_disk_gb"] = worker_private_disk_gb;
-    WriteJsonFile(bundle_root / "workers" / (worker_name + ".json"), worker);
-  }
-}
-
-void CommandPrepareDemoBundle(const std::map<std::string, std::string>& options) {
-  const std::filesystem::path repo_root = RequireValue(options, "repo-root");
-  const std::filesystem::path output = RequireValue(options, "output");
-  const int shared_disk_gb = ParseInt(RequireValue(options, "shared-disk-gb"));
-  const int infer_private_disk_gb = ParseInt(RequireValue(options, "infer-private-disk-gb"));
-  const int worker_private_disk_gb = ParseInt(RequireValue(options, "worker-private-disk-gb"));
-  const std::vector<std::string> workers =
-      ParseList(OptionalValue(options, "workers").value_or("worker-a,worker-b"));
-
-  auto plane = LoadJsonFile(repo_root / "config" / "demo-plane" / "plane.json");
-  plane["shared_disk_gb"] = shared_disk_gb;
-  if (const auto plane_name = OptionalValue(options, "plane-name"); plane_name.has_value()) {
-    plane["name"] = *plane_name;
-  }
-  if (const auto control_root = OptionalValue(options, "control-root"); control_root.has_value()) {
-    plane["control_root"] = *control_root;
-  }
-  WriteJsonFile(output / "plane.json", plane);
-
-  auto infer = LoadJsonFile(repo_root / "config" / "demo-plane" / "infer.json");
-  infer["private_disk_gb"] = infer_private_disk_gb;
-  if (const auto infer_node = OptionalValue(options, "infer-node"); infer_node.has_value()) {
-    infer["node"] = *infer_node;
-  }
-  WriteJsonFile(output / "infer.json", infer);
-
-  WriteWorkerBundle(repo_root, output, workers, worker_private_disk_gb);
-}
-
-void CommandRewriteInferRuntimeConfig(const std::map<std::string, std::string>& options) {
-  auto payload = LoadJsonFile(RequireValue(options, "input"));
-  payload["plane"]["control_root"] = RequireValue(options, "control-root");
-  payload["control"]["root"] = RequireValue(options, "control-root");
-  payload["inference"]["models_root"] = RequireValue(options, "models-root");
-  payload["inference"]["gguf_cache_dir"] = RequireValue(options, "gguf-cache-dir");
-  payload["inference"]["infer_log_dir"] = RequireValue(options, "infer-log-dir");
-  WriteJsonFile(RequireValue(options, "output"), payload);
-}
-
 void CommandBenchmarkOpenAiMultiBase(const std::map<std::string, std::string>& options) {
   ExecuteBenchmark(
       ParseList(RequireValue(options, "base-urls")),
@@ -849,34 +647,6 @@ std::pair<std::string, std::map<std::string, std::string>> ParseArgs(int argc, c
 int main(int argc, char** argv) {
   try {
     const auto [command, options] = ParseArgs(argc, argv);
-    if (command == "free-port") {
-      CommandFreePort();
-      return 0;
-    }
-    if (command == "config-summary") {
-      CommandConfigSummary(options);
-      return 0;
-    }
-    if (command == "prepare-run-plane-state") {
-      CommandPrepareRunPlaneState(options);
-      return 0;
-    }
-    if (command == "run-plane-fields") {
-      CommandRunPlaneFields(options);
-      return 0;
-    }
-    if (command == "write-apply-payload") {
-      CommandWriteApplyPayload(options);
-      return 0;
-    }
-    if (command == "prepare-demo-bundle") {
-      CommandPrepareDemoBundle(options);
-      return 0;
-    }
-    if (command == "rewrite-infer-runtime-config") {
-      CommandRewriteInferRuntimeConfig(options);
-      return 0;
-    }
     if (command == "benchmark-openai-multi-base") {
       CommandBenchmarkOpenAiMultiBase(options);
       return 0;

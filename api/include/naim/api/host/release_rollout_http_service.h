@@ -9,7 +9,7 @@
 namespace naim::controller {
 
 // POST /api/v1/hostd/release-rollouts: updates the nodes and the Knowledge
-// Vaults to a release. Only for an administrator with a browser session.
+// Vaults to a release. Only for an administrator who signed in.
 class ReleaseRolloutHttpService final : public IControllerHttpRouteHandler {
  public:
   ReleaseRolloutHttpService(AuthSupportService& auth_support, const ControlNodeSettings& settings);

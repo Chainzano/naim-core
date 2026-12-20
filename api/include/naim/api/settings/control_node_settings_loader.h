@@ -12,7 +12,7 @@ namespace naim::controller {
 // calls it. A variable that is not set or is empty has the default of the settings.
 class ControlNodeSettingsLoader final {
  public:
-  explicit ControlNodeSettingsLoader(const Environment& environment);
+  explicit ControlNodeSettingsLoader(Environment environment);
 
   // All settings without control.telemetry.
   ControlNodeSettings Load() const;
@@ -30,7 +30,7 @@ class ControlNodeSettingsLoader final {
   template <typename Number>
   void ReadNumber(const char* name, Number& setting) const;
 
-  const Environment& environment_;
+  const Environment environment_;
 };
 
 }  // namespace naim::controller

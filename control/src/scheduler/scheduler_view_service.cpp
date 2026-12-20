@@ -1,6 +1,6 @@
 #include "naim/control/scheduler/scheduler_view_service.h"
 
-#include <iostream>
+#include <ostream>
 
 namespace naim::controller {
 
@@ -440,82 +440,6 @@ void SchedulerViewService::PrintRolloutLifecycleEntries(
   }
 }
 
-void SchedulerViewService::PrintRebalancePlanEntries(
-    std::ostream& out,
-    const std::vector<RebalancePlanEntry>& entries) const {
-  out << "rebalance-plan:\n";
-  if (entries.empty()) {
-    out << "  (empty)\n";
-    return;
-  }
-  for (const auto& entry : entries) {
-    out << "  - worker=" << entry.worker_name
-        << " placement_mode=" << naim::ToString(entry.placement_mode)
-        << " current=" << entry.current_node_name << ":" << entry.current_gpu_device
-        << " class=" << (entry.rebalance_class.empty() ? "(empty)" : entry.rebalance_class)
-        << " decision=" << entry.decision
-        << " state=" << entry.state;
-    if (!entry.target_node_name.empty() || !entry.target_gpu_device.empty()) {
-      out << " target=" << entry.target_node_name << ":" << entry.target_gpu_device;
-    }
-    if (!entry.action.empty()) {
-      out << " action=" << entry.action;
-    }
-    out << " score=" << entry.score
-        << " preemption_required=" << (entry.preemption_required ? "yes" : "no");
-    if (!entry.victim_worker_names.empty()) {
-      out << " victims=";
-      for (std::size_t index = 0; index < entry.victim_worker_names.size(); ++index) {
-        if (index > 0) {
-          out << ",";
-        }
-        out << entry.victim_worker_names[index];
-      }
-    }
-    if (!entry.gate_reason.empty()) {
-      out << " gate_reason=" << entry.gate_reason;
-    }
-    out << "\n";
-  }
-}
-
-void SchedulerViewService::PrintRebalancePolicySummary(
-    std::ostream& out,
-    const RebalancePolicySummary& summary) const {
-  out << "rebalance-policy:\n";
-  out << "  actionable=" << summary.actionable_count
-      << " safe_direct=" << summary.safe_direct_count
-      << " rollout_class=" << summary.rollout_class_count
-      << " gated=" << summary.gated_count
-      << " blocked_active_rollouts=" << summary.blocked_active_rollout_count
-      << " assignment_busy=" << summary.assignment_busy_count
-      << " observation_gated=" << summary.observation_gated_count
-      << " stable_holds=" << summary.stable_hold_count
-      << " below_threshold=" << summary.below_threshold_count
-      << " deferred=" << summary.defer_count
-      << " no_candidate=" << summary.no_candidate_count << "\n";
-  out << "  propose=" << summary.propose_count
-      << " hold=" << summary.hold_count
-      << " defer=" << summary.defer_count
-      << " no_candidate=" << summary.no_candidate_count << "\n";
-  PrintNameListLine(out, "actionable_workers", summary.actionable_workers);
-  PrintNameListLine(out, "safe_direct_workers", summary.safe_direct_workers);
-  PrintNameListLine(out, "rollout_class_workers", summary.rollout_class_workers);
-  PrintNameListLine(out, "gated_workers", summary.gated_workers);
-  PrintNameListLine(
-      out,
-      "blocked_active_rollout_workers",
-      summary.blocked_active_rollout_workers);
-  PrintNameListLine(out, "assignment_busy_workers", summary.assignment_busy_workers);
-  PrintNameListLine(out, "observation_gated_workers", summary.observation_gated_workers);
-  PrintNameListLine(out, "stable_hold_workers", summary.stable_hold_workers);
-  PrintNameListLine(out, "below_threshold_workers", summary.below_threshold_workers);
-  PrintNameListLine(out, "proposed_workers", summary.proposed_workers);
-  PrintNameListLine(out, "held_workers", summary.held_workers);
-  PrintNameListLine(out, "deferred_workers", summary.deferred_workers);
-  PrintNameListLine(out, "no_candidate_workers", summary.no_candidate_workers);
-}
-
 void SchedulerViewService::PrintRebalanceControllerGateSummary(
     std::ostream& out,
     const RebalanceControllerGateSummary& summary) const {
@@ -549,63 +473,6 @@ void SchedulerViewService::PrintRebalanceLoopStatusSummary(
     out << " reason=" << summary.reason;
   }
   out << "\n";
-}
-
-void SchedulerViewService::PrintSchedulerRuntimeView(
-    std::ostream& out,
-    const SchedulerRuntimeView& view,
-    int verification_stable_samples_required) const {
-  out << "scheduler-runtime:\n";
-  if (!view.plane_runtime.has_value()) {
-    out << "  plane_action=(none)\n";
-  } else {
-    const auto& runtime = *view.plane_runtime;
-    out << "  plane_action="
-        << (runtime.active_action.empty() ? "(none)" : runtime.active_action)
-        << " phase=" << (runtime.phase.empty() ? "(empty)" : runtime.phase)
-        << " worker="
-        << (runtime.active_worker_name.empty() ? "(empty)" : runtime.active_worker_name)
-        << " generation=" << runtime.action_generation
-        << " stable_samples=" << runtime.stable_samples << "/"
-        << verification_stable_samples_required
-        << " rollback_attempts=" << runtime.rollback_attempt_count << "\n";
-    if (!runtime.status_message.empty()) {
-      out << "  status_message=" << runtime.status_message << "\n";
-    }
-  }
-  if (!view.worker_runtime_by_name.empty()) {
-    out << "  worker_runtime:\n";
-    for (const auto& [worker_name, runtime] : view.worker_runtime_by_name) {
-      out << "    - worker=" << worker_name
-          << " last_move_at="
-          << (runtime.last_move_at.empty() ? "(empty)" : runtime.last_move_at)
-          << " last_eviction_at="
-          << (runtime.last_eviction_at.empty() ? "(empty)" : runtime.last_eviction_at);
-      if (runtime.last_verified_generation.has_value()) {
-        out << " last_verified_generation=" << *runtime.last_verified_generation;
-      }
-      if (!runtime.last_scheduler_phase.empty()) {
-        out << " last_phase=" << runtime.last_scheduler_phase;
-      }
-      out << " manual_intervention_required="
-          << (runtime.manual_intervention_required ? "yes" : "no") << "\n";
-      if (!runtime.last_status_message.empty()) {
-        out << "      status_message=" << runtime.last_status_message << "\n";
-      }
-    }
-  }
-  if (!view.node_runtime_by_name.empty()) {
-    out << "  node_runtime:\n";
-    for (const auto& [node_name, runtime] : view.node_runtime_by_name) {
-      out << "    - node=" << node_name
-          << " last_move_at="
-          << (runtime.last_move_at.empty() ? "(empty)" : runtime.last_move_at);
-      if (runtime.last_verified_generation.has_value()) {
-        out << " last_verified_generation=" << *runtime.last_verified_generation;
-      }
-      out << "\n";
-    }
-  }
 }
 
 }  // namespace naim::controller

@@ -38,18 +38,6 @@ int hostd_desired_state_display_support_tests() {
   const naim::hostd::HostdDesiredStateDisplaySupport support(path_support);
 
   {
-    const std::string output = CaptureStdout([&]() {
-      support.ShowDemoOps("node-a", "/storage-root", "/runtime-root");
-    });
-    Expect(
-      output.find("hostd demo ops for node=node-a") != std::string::npos,
-      "ShowDemoOps should print the selected node");
-    Expect(
-      output.find("docker-compose.yml") != std::string::npos,
-      "ShowDemoOps should render node execution operations");
-  }
-
-  {
     const fs::path temp_root =
       fs::temp_directory_path() /
       ("naim-hostd-desired-state-display-support-tests-" +

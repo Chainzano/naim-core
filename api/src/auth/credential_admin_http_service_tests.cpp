@@ -50,6 +50,8 @@ class Fixture final {
     user = Invite("user");
     admin_session = auth.CreateControllerSession(store, admin, "web");
     user_session = auth.CreateControllerSession(store, user, "web");
+    admin_cli_session = auth.CreateControllerSession(store, admin, "cli");
+    user_cli_session = auth.CreateControllerSession(store, user, "cli");
     Sql("INSERT INTO planes(name,shared_disk_name,state) VALUES('demo','demo','running')");
     naim::ServiceAccountRecord account;
     account.id = "sa-1";
@@ -131,6 +133,8 @@ class Fixture final {
   int user = 0;
   std::string admin_session;
   std::string user_session;
+  std::string admin_cli_session;
+  std::string user_cli_session;
 };
 
 // Each route with a method that the route has.
@@ -164,17 +168,29 @@ void TestOnlyAnAdministratorSession() {
     Expect(fixture.Call(method, path, "", body, {{"authorization", "Bearer " + key}}).status ==
                401,
            name + " refuses an access key");
-    Expect(fixture.Call(method, path, fixture.user_session, body).status == 403,
-           name + " refuses a user");
+    for (const auto& user : {fixture.user_session, fixture.user_cli_session}) {
+      Expect(fixture.Call(method, path, user, body).status == 403, name + " refuses a user");
+    }
     Expect(fixture.Call(method, path, ssh, body).status == 401, name + " refuses an SSH session");
     const auto refused = fixture.Call(method, path, link_session, body);
     Expect(refused.status == 403 &&
                refused.body.at("error").at("code") == "login_link_session_restricted",
            name + " refuses a login link session");
-    Expect(fixture.Call(method, path, fixture.admin_session, body,
-                        {{"origin", "https://other.example"}})
-                   .status == 403,
-           name + " refuses another origin");
+    for (const auto& administrator : {fixture.admin_session, fixture.admin_cli_session}) {
+      Expect(fixture.Call(method, path, administrator, body,
+                          {{"origin", "https://other.example"}})
+                     .status == 403,
+             name + " refuses another origin");
+    }
+    HttpRequest mcp;
+    mcp.method = method;
+    mcp.path = path;
+    mcp.body = body.dump();
+    mcp.headers["content-type"] = "application/json";
+    mcp.mcp_identity.emplace().owner_user_id = fixture.admin;
+    Expect(fixture.service.HandleRequest(fixture.db_path, naim::controller::RoutedRequest(mcp))
+                   ->status_code == 403,
+           name + " refuses an MCP key of the administrator");
     Expect(fixture.Call("PATCH", path, fixture.admin_session, body).status == 405 &&
                fixture.Call("PATCH", path, fixture.admin_session, body,
                             {{"origin", "https://other.example"}})
@@ -185,14 +201,6 @@ void TestOnlyAnAdministratorSession() {
                       {{"content-type", "text/plain"}})
                  .status == 403,
          "a POST must send JSON");
-  // An MCP key of the administrator is not a browser session.
-  HttpRequest mcp;
-  mcp.method = "GET";
-  mcp.path = kConversations;
-  mcp.mcp_identity.emplace().owner_user_id = fixture.admin;
-  Expect(fixture.service.HandleRequest(fixture.db_path, naim::controller::RoutedRequest(mcp))
-                 ->status_code == 403,
-         "an MCP key cannot use the routes");
 
   Expect(PlaneServiceTokens(store).Load("demo", "sampleapp") == "kept" &&
              store.LoadUserById(fixture.user)->role == "user" &&
@@ -200,6 +208,32 @@ void TestOnlyAnAdministratorSession() {
                      .sessions == 2 &&
              store.LoadAuthAuditEvents().size() == before,
          "a refused request changed data");
+}
+
+// A browser and naim-cli give an administrator the same rights.
+void TestBothSignIns() {
+  for (const std::string kind : {"web", "cli"}) {
+    Fixture fixture;
+    const auto session = kind == "web" ? fixture.admin_session : fixture.admin_cli_session;
+    for (const auto& [method, path] : Routes(fixture)) {
+      const auto answer = fixture.Call(method, path, session, {{"expected_sessions", 2}});
+      Expect(answer.status == (method == "POST" ? 201 : 200),
+             method + " " + path + " refuses a session of the kind " + kind + ": " +
+                 answer.body.dump());
+    }
+    for (const auto& [type, count] : std::map<std::string, std::size_t>{
+             {"plane_service_token.issue", 1},
+             {"plane_service_token.revoke", 1},
+             {"service_conversations.delete", 1},
+             {"user.training_role", 2}}) {
+      const auto events = fixture.Audit(type);
+      Expect(events.size() == count, "the audit has no " + type + " of the kind " + kind);
+      for (const auto& event : events) {
+        Expect(event.actor_user_id == fixture.admin && event.remote_addr == "198.51.100.1",
+               "the audit of " + type + " does not name the administrator");
+      }
+    }
+  }
 }
 
 void TestServiceToken() {
@@ -337,6 +371,7 @@ void TestFailedAudit() {
 
 int credential_admin_http_service_tests() {
   TestOnlyAnAdministratorSession();
+  TestBothSignIns();
   TestServiceToken();
   TestConversations();
   TestTrainingOperators();

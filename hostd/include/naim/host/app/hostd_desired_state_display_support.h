@@ -18,10 +18,6 @@ class HostdDesiredStateDisplaySupport final {
  public:
   explicit HostdDesiredStateDisplaySupport(const HostdDesiredStatePathSupport& path_support);
 
-  void ShowDemoOps(
-      const std::string& node_name,
-      const std::string& storage_root,
-      const std::optional<std::string>& runtime_root) const;
   void ShowStateOps(
       const std::string& db_path,
       const std::string& node_name,
@@ -48,9 +44,6 @@ class HostdDesiredStateDisplaySupport final {
 
  private:
   static std::string DefaultArtifactsRoot();
-  static naim::NodeExecutionPlan FindNodeExecutionPlan(
-      const std::vector<naim::NodeExecutionPlan>& plans,
-      const std::string& node_name);
   static bool StateHasNode(const naim::DesiredState& state, const std::string& node_name);
   static std::string ComposePathForNode(
       const std::string& artifacts_root,
