@@ -64,6 +64,7 @@ class Computer final {
 
 void TestFiles() {
   const Computer computer("files");
+  computer.AddAppArmor("N");
   const NodeSecurityFiles files;
   // The second installation replaces a file with a wrong content and mode.
   const auto network = computer.root() / "usr/lib/naim/security/runtime-network.py";
@@ -139,8 +140,33 @@ void TestAppArmor() {
   no_parser.AddAppArmor("Y", /*parser=*/false);
   Expect(refuses(no_parser.root()) && !fs::exists(no_parser.root() / "usr"),
          "AppArmor without its parser must change no file");
+  const Computer no_sys("no-sys");
+  Expect(refuses(no_sys.root()) && fs::is_empty(no_sys.root()),
+         "an unknown state of AppArmor must change no file");
+  Expect(files.Install(no_sys.root(), false) == NodeSecurityState::kNotLoaded,
+         "an unknown state of AppArmor must not be \"off\"");
   Expect(refuses(no_parser.root() / "missing") && refuses("relative"),
          "a wrong root folder must be an error");
+}
+
+// In a container an absolute link of the computer leads to a folder of the container.
+void TestLinks() {
+  const NodeSecurityFiles files;
+  const Computer container("container");
+  const Computer computer("links");
+  computer.AddAppArmor("N", /*parser=*/false);
+  fs::create_directories(computer.root() / "real/lib");
+  fs::create_directory_symlink("real", computer.root() / "usr");
+  fs::create_directory_symlink(container.root(), computer.root() / "etc");
+  bool refused = false;
+  try {
+    files.Install(computer.root(), true);
+  } catch (const std::runtime_error& error) {
+    refused = std::string(error.what()).contains("is a link to");
+  }
+  Expect(refused && fs::is_empty(container.root()), "a link out of the root folder is accepted");
+  Expect(fs::exists(computer.root() / "real/lib/naim/security/runtime-network.py"),
+         "a link in the root folder is refused");
 }
 
 // Only an installation with the agent gets the files, and its text tells what is missing.
@@ -185,6 +211,7 @@ void TestInstallation() {
          "the text does not tell that the files are missing: " + no_files);
 
   const Computer remote("remote");
+  remote.AddAppArmor("N");
   naim::launcher::HostdInstallOptions options;
   options.target = {.layout = remote.layout(), .binary_path = "/bin/true", .skip_systemctl = true};
   options.connection.controller_url = "http://127.0.0.1:18080";
@@ -203,6 +230,7 @@ void TestInstallation() {
 int node_security_files_tests() {
   TestFiles();
   TestAppArmor();
+  TestLinks();
   TestInstallation();
   std::cout << "node security files tests passed\n";
   return 0;
