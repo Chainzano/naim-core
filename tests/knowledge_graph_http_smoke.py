@@ -29,7 +29,9 @@ def main(binary):
                    NAIM_KNOWLEDGE_SERVICE_TOKEN_FILE=str(root / "token"),
                    NAIM_KNOWLEDGE_PORT=str(port), NAIM_KNOWLEDGE_LISTEN_HOST="127.0.0.1")
         with (root / "server.log").open("w") as log:
-            process = subprocess.Popen([binary], env=env, stdout=log, stderr=log)
+            # setpriv: a test that is killed leaves no server.
+            process = subprocess.Popen(["setpriv", "--pdeathsig", "KILL", binary], env=env,
+                                       stdout=log, stderr=log)
             try:
                 def call(path, data=None, authenticated=True, trace=None, method=None):
                     headers = {"Content-Type": "application/json"}

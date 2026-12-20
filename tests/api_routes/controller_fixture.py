@@ -57,8 +57,10 @@ class ControllerFixture:
         self._command(*self.init_command, "--db", str(self.database))
         self._seed_accounts()
         self.log = self.log_path.open("w")
+        # setpriv: a test that is killed leaves no server.
         self.process = subprocess.Popen(
-            [str(self.binary), "serve", "--db", str(self.database),
+            ["setpriv", "--pdeathsig", "KILL",
+             str(self.binary), "serve", "--db", str(self.database),
              "--artifacts-root", str(self.work / "artifacts"),
              "--listen-host", "127.0.0.1", "--listen-port", str(self.port)],
             cwd=self.work, env=self._environment(), stdout=self.log, stderr=self.log)
