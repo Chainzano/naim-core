@@ -2,12 +2,19 @@
 #include <chrono>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
+#include <functional>
 #include <future>
 #include <iostream>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
+
+#include <unistd.h>
 
 #include <nlohmann/json.hpp>
 
@@ -21,6 +28,7 @@
 #include "naim/control/training/training_uploads.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/runtime/training_publication_control.h"
+#include "naim/security/control_node_key.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/security/host_session_protocol.h"
 #include "naim/state/sqlite_store.h"
@@ -419,6 +427,128 @@ void TestIndependentWorkerClientSessions() {
   Expect(heartbeat(second, 4).status_code == 403 &&
              heartbeat(rotated, 2).status_code == 403,
          "node reset must revoke every client session");
+}
+
+// Registers a new node and opens a session, as the agent does. The answer has the
+// fingerprint of the control node from the two responses.
+std::pair<json, json> Onboard(const HostdHttpService& service, const std::string& db_path,
+                              const std::string& node, const std::string& operator_value = "") {
+  const auto keys = naim::GenerateSigningKeypair();
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  naim::RegisteredHostRecord host;
+  host.node_name = node;
+  host.registration_state = "provisioned";
+  host.session_state = "disconnected";
+  host.onboarding_key_hash = naim::ComputeSha256Hex("one-time-key");
+  host.controller_public_key_fingerprint = operator_value;
+  store.UpsertRegisteredHost(host);
+  HttpRequest request;
+  request.method = "POST";
+  request.path = "/api/v1/hostd/register";
+  request.body = json{{"node_name", node},
+                      {"onboarding_key", "one-time-key"},
+                      {"public_key_base64", keys.public_key_base64},
+                      {"controller_public_key_fingerprint", "value-of-the-node"}}
+                     .dump();
+  const auto registration = Send(service, db_path, request);
+  Expect(registration.status_code == 200, "the registration failed: " + registration.body);
+  const auto session =
+      Send(service, db_path,
+           SessionOpenRequest(node, keys.private_key_base64, std::to_string(std::time(nullptr)),
+                              naim::RandomTokenBase64(24)));
+  Expect(session.status_code == 200, "the session failed: " + session.body);
+  const auto opened = json::parse(session.body);
+  Expect(store.LoadRegisteredHost(node)->session_state == "disconnected",
+         "a session that the node did not accept shows a connected node");
+  const std::string token = opened.at("session_token");
+  (void)DecryptResponse(
+      Send(service, db_path,
+           EncryptedHostRequest("/api/v1/hostd/session/heartbeat", node, token,
+                                "session/heartbeat", 1, json{{"node_name", node}})),
+      node, token, "session/heartbeat");
+  Expect(store.LoadRegisteredHost(node)->session_state == "connected",
+         "the first heartbeat must show a connected node");
+  return {json::parse(registration.body).at("controller_public_key_fingerprint"),
+          opened.at("controller_public_key_fingerprint")};
+}
+
+void TestControlNodeGivesFingerprintOfItsKey() {
+  const auto db_path = MakeTempDbPath("control-node-key");
+  naim::controller::TelemetryLiveStore telemetry;
+  const HostdHttpService service{
+      HostdHttpSupport(TestEventSink(), naim::test::kDefaultSettings.control, telemetry)};
+  Expect(Onboard(service, db_path, "no-key") == std::pair<json, json>(nullptr, ""),
+         "a control node without a key must not repeat the value of the node");
+
+  const auto key = naim::GenerateSigningKeypair().public_key_base64;
+  const auto file = naim::ControlNodeKey::PublicKeyFile(fs::path(db_path).parent_path());
+  fs::create_directories(file.parent_path());
+  std::ofstream(file) << key << '\n';
+  const json own = naim::ComputeKeyFingerprintHex(key);
+  Expect(Onboard(service, db_path, "new") == std::pair(own, own),
+         "a new node must get the fingerprint of the key of the control node");
+  Expect(Onboard(service, db_path, "connected", "operator-value") ==
+             std::pair<json, json>("operator-value", "operator-value"),
+         "the value of the operator must stay");
+
+  const auto started_in = fs::current_path();
+  fs::current_path(fs::path(db_path).parent_path());
+  const auto relative = Onboard(service, "controller.sqlite", "relative-path");
+  fs::current_path(started_in);
+  Expect(relative == std::pair(own, own), "a relative database path must find the same key");
+}
+
+void TestDamagedKeyOfControlNodeStopsNoNode() {
+  const auto key = naim::GenerateSigningKeypair().public_key_base64;
+  const auto write = [](const std::string& text) {
+    return [text](const fs::path& file) { std::ofstream(file) << text; };
+  };
+  std::vector<std::pair<std::string, std::function<void(const fs::path&)>>> cases{
+      {"empty", write("")},
+      {"malformed", write("not a key\n")},
+      {"short", write(naim::RandomTokenBase64(16) + "\n")},
+      {"joined", write(key + "\n" + key + "\n")},
+      {"folder", [](const fs::path& file) { fs::create_directories(file); }},
+  };
+  if (::geteuid() != 0) {  // root reads each file
+    cases.emplace_back("unreadable", [&](const fs::path& file) {
+      write(key)(file);
+      fs::permissions(file, fs::perms::none);
+    });
+  }
+  naim::controller::TelemetryLiveStore telemetry;
+  const HostdHttpService service{
+      HostdHttpSupport(TestEventSink(), naim::test::kDefaultSettings.control, telemetry)};
+  std::ostringstream log;
+  auto* const cerr_buffer = std::cerr.rdbuf(log.rdbuf());
+  std::string failure;
+  try {
+    for (const auto& [name, damage] : cases) {
+      const auto db_path = MakeTempDbPath("damaged-key-" + name);
+      const auto root = fs::path(db_path).parent_path();
+      fs::create_directories(root / "keys");
+      damage(naim::ControlNodeKey::PublicKeyFile(root));
+      Expect(Onboard(service, db_path, "node") == std::pair<json, json>(nullptr, ""),
+             name + ": a node must get an empty fingerprint");
+      bool refused = false;
+      try {
+        (void)naim::ControlNodeKey::Fingerprint(root);
+      } catch (const std::exception&) {
+        refused = true;
+      }
+      Expect(refused, name + ": an installation must refuse this key");
+    }
+  } catch (const std::exception& error) {
+    failure = error.what();
+  }
+  std::cerr.rdbuf(cerr_buffer);
+  Expect(failure.empty(), failure);
+  const auto text = log.str();
+  const auto first = text.find("the key of the control node is not usable");
+  Expect(first != std::string::npos &&
+             text.find("the key of the control node is not usable", first + 1) == std::string::npos,
+         "the control node must log the damaged key one time: " + text);
 }
 
 void TestObservationUpdatesStoredStorageRoot() {
@@ -848,6 +978,7 @@ void TestStorageRelativeTransferTicket() {
   store.UpsertRegisteredHost(host);
   auto source = host;
   source.node_name = "store01";
+  source.session_state = "connected";
   source.storage_role_enabled = true;
   store.UpsertRegisteredHost(source);
   naim::controller::TelemetryLiveStore telemetry;
@@ -922,6 +1053,7 @@ void TestImageTransferTicket() {
   store.UpsertRegisteredHost(host);
   auto source = host;
   source.node_name = "gpu01";
+  source.session_state = "connected";
   store.UpsertRegisteredHost(source);
   naim::controller::TelemetryLiveStore telemetry;
   HostdHttpService service{
@@ -973,6 +1105,7 @@ void TestImageTransferTicket() {
          "an image ticket was issued for the requester itself or an unknown host");
   auto offline = source;
   offline.node_name = "offline-node";
+  offline.session_state = "disconnected";
   store.UpsertRegisteredHost(offline);
   link.observer_node_name = host.node_name;
   link.peer_node_name = offline.node_name;
@@ -1450,6 +1583,8 @@ void TestVaultApplyResult() {
 int hostd_http_service_tests() {
   naim::InitializeCrypto();
   TestIndependentWorkerClientSessions();
+  TestControlNodeGivesFingerprintOfItsKey();
+  TestDamagedKeyOfControlNodeStopsNoNode();
   TestObservationUpdatesStoredStorageRoot();
   TestObservationAppliesDeclaredRoles();
   TestObservationPersistsTrainingProtocols();

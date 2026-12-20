@@ -89,7 +89,6 @@ class LauncherInstallService {
   void EnsureKeypair(
       const std::filesystem::path& private_key_path,
       const std::filesystem::path& public_key_path) const;
-  std::string ComputePublicKeyFingerprint(const std::filesystem::path& public_key_path) const;
   std::string ReadTextFile(const std::filesystem::path& path) const;
   void WriteTextFile(const std::filesystem::path& path, const std::string& content) const;
   std::string Trim(const std::string& value) const;

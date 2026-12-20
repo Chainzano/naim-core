@@ -516,6 +516,21 @@ void HttpHostdBackend::ResetSessionState() {
   controller_sequence_ = 0;
 }
 
+void HttpHostdBackend::RequireTrustedControlNode(
+    const nlohmann::json &answer) const {
+  const std::string fingerprint =
+      JsonNullableStringOrEmpty(answer, "controller_public_key_fingerprint");
+  if (trusted_controller_fingerprint_.empty() ||
+      fingerprint == trusted_controller_fingerprint_) {
+    return;
+  }
+  throw std::runtime_error(
+      "This node does not accept the control node: " +
+      (fingerprint.empty() ? std::string("it gave no key fingerprint")
+                           : "its key fingerprint is " + fingerprint) +
+      ", and the node trusts only " + trusted_controller_fingerprint_);
+}
+
 void HttpHostdBackend::EnsureRegistered(const std::string &node_name) {
   if (registration_attempted_) {
     return;
@@ -555,14 +570,8 @@ void HttpHostdBackend::EnsureRegistered(const std::string &node_name) {
           {"status_message",
            "registered via naim-node remote hostd onboarding"},
       });
-  const std::string controller_fingerprint =
-      JsonNullableStringOrEmpty(response, "controller_public_key_fingerprint");
-  if (!trusted_controller_fingerprint_.empty() &&
-      !controller_fingerprint.empty() &&
-      controller_fingerprint != trusted_controller_fingerprint_) {
-    throw std::runtime_error(
-        "controller fingerprint mismatch during host registration");
-  }
+  // The control node accepts the key only once, also if this node then refuses
+  // the control node.
   onboarding_key_.clear();
   if (!onboarding_key_file_.empty()) {
     std::error_code error;
@@ -574,6 +583,7 @@ void HttpHostdBackend::EnsureRegistered(const std::string &node_name) {
     }
     onboarding_key_file_.clear();
   }
+  RequireTrustedControlNode(response);
 }
 
 std::string
@@ -675,7 +685,6 @@ void HttpHostdBackend::EnsureSession(const std::string &node_name,
               {"signature", signature},
               {"force_rekey", force_rekey},
               {"supports_session_resume", true},
-              {"status_message", status_message},
           });
     } catch (const std::exception &error) {
       if (onboarding_key_.empty() ||
@@ -693,16 +702,9 @@ void HttpHostdBackend::EnsureSession(const std::string &node_name,
               {"signature", signature},
               {"force_rekey", force_rekey},
               {"supports_session_resume", true},
-              {"status_message", status_message},
           });
     }
-    const std::string controller_fingerprint = JsonNullableStringOrEmpty(
-        response, "controller_public_key_fingerprint");
-    if (!trusted_controller_fingerprint_.empty() &&
-        controller_fingerprint != trusted_controller_fingerprint_) {
-      throw std::runtime_error(
-          "controller fingerprint mismatch during host session open");
-    }
+    RequireTrustedControlNode(response);
     session_token_ = response.value("session_token", std::string{});
     session_node_name_ = node_name;
     host_sequence_ =

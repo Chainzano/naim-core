@@ -16,10 +16,11 @@ struct HostdSession {
 class HostdSessionStore {
 public:
   explicit HostdSessionStore(const std::string &database);
+  // The state of the node does not change here: the node can refuse the session.
+  // The first heartbeat makes it connected.
   HostdSession Open(const std::string &node, const std::string &public_key,
                     const std::string &client, bool rotate,
-                    const std::string &now, const std::string &expires_at,
-                    const std::string &message);
+                    const std::string &now, const std::string &expires_at);
   std::optional<HostdSession> Authenticate(const std::string &node,
                                            const std::string &token,
                                            const std::string &now);

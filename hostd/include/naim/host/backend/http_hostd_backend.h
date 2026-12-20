@@ -97,6 +97,9 @@ private:
 
   void ResetSessionState();
   void EnsureRegistered(const std::string &node_name);
+  // Throws if the node has a trusted fingerprint and the answer of the control
+  // node has another one or none.
+  void RequireTrustedControlNode(const nlohmann::json &answer) const;
   std::string BuildRequestAad(const std::string &message_type,
                               std::uint64_t sequence_number) const;
   std::string BuildResponseAad(const std::string &message_type,

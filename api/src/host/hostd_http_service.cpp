@@ -4,6 +4,8 @@
 #include <chrono>
 #include <cstdint>
 #include <ctime>
+#include <filesystem>
+#include <iostream>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -30,6 +32,7 @@
 #include "naim/core/host_protocol_limits.h"
 #include "naim/http/http_message_support.h"
 #include "naim/runtime/runtime_status.h"
+#include "naim/security/control_node_key.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/security/host_session_protocol.h"
 #include "naim/state/models.h"
@@ -343,6 +346,30 @@ class HostdRequestContext {
     return Json(naim::controller::ServiceOutcomeCode::Of(result.outcome), result.payload);
   }
 
+  // The fingerprint that the node compares with its trusted one. The operator can
+  // give another value for a node with "node connect". The value never comes from
+  // the node.
+  std::string ControlNodeFingerprint(const naim::RegisteredHostRecord& host) const {
+    if (!host.controller_public_key_fingerprint.empty()) {
+      return host.controller_public_key_fingerprint;
+    }
+    const auto state_root = std::filesystem::path(db_path_).parent_path();
+    try {
+      return naim::ControlNodeKey::Fingerprint(state_root);
+    } catch (const std::exception& error) {
+      // With an empty value, a node that trusts a fingerprint refuses this
+      // control node. The other nodes do not need the key.
+      static std::once_flag logged;
+      std::call_once(logged, [&] {
+        std::cerr << "[naim-controller] the key of the control node is not usable, so nodes that "
+                     "trust its fingerprint cannot connect: "
+                  << naim::ControlNodeKey::PublicKeyFile(state_root) << ": " << error.what()
+                  << "\n";
+      });
+      return {};
+    }
+  }
+
   naim::controller::HostRegistryService MakeHostRegistryService() const {
     return naim::controller::HostRegistryService(
         db_path_, support_.host_registry_event_sink());
@@ -441,9 +468,6 @@ HttpResponse HostdHttpService::HandleRegister(
         body.value("advertised_address", host.advertised_address);
     host.public_key_base64 =
         body.value("public_key_base64", host.public_key_base64);
-    host.controller_public_key_fingerprint = body.value(
-        "controller_public_key_fingerprint",
-        host.controller_public_key_fingerprint);
     host.transport_mode = body.value(
         "transport_mode",
         host.transport_mode.empty() ? "out" : host.transport_mode);
@@ -464,6 +488,7 @@ HttpResponse HostdHttpService::HandleRegister(
     host.capabilities_json = body.value("capabilities_json", std::string("{}"));
     host.status_message = body.value(
         "status_message", std::string("registered via host-agent API"));
+    const auto fingerprint = context.ControlNodeFingerprint(host);
     context.store().UpsertRegisteredHost(host);
     context.EmitHostRegistryEvent(
         "registered",
@@ -478,9 +503,7 @@ HttpResponse HostdHttpService::HandleRegister(
              {"node_name", node_name},
              {"registration_state", host.registration_state},
              {"controller_public_key_fingerprint",
-              host.controller_public_key_fingerprint.empty()
-                  ? json(nullptr)
-                  : json(host.controller_public_key_fingerprint)}});
+              fingerprint.empty() ? json(nullptr) : json(fingerprint)}});
   } catch (const std::exception& error) {
     return support_.build_failure_response(request, error);
   }
@@ -875,8 +898,7 @@ HttpResponse HostdHttpService::HandleSessionOpen(
         node_name, current->public_key_base64, client,
         force_rekey || !supports_session_resume,
         support_.utc_now_sql_timestamp(),
-        support_.sql_timestamp_after_seconds(600),
-        body.value("status_message", std::string("session opened")));
+        support_.sql_timestamp_after_seconds(600));
     current = context.store().LoadRegisteredHost(node_name);
     return context.Json(200,
                         json{
@@ -886,7 +908,7 @@ HttpResponse HostdHttpService::HandleSessionOpen(
                             {"last_session_at", current->last_session_at},
                             {"session_token", session.token},
                             {"controller_public_key_fingerprint",
-                             current->controller_public_key_fingerprint},
+                             context.ControlNodeFingerprint(*current)},
                             {"host_sequence", session.request_sequence},
                             {"controller_sequence", session.response_sequence},
                         });
