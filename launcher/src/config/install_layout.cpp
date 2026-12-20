@@ -21,6 +21,7 @@ InstallLayout InstallLayoutResolver::DefaultInstallLayout() const {
         *root / "var/lib/naim-node",
         *root / "var/log/naim-node",
         *root / "etc/systemd/system",
+        *root,
     };
   }
   if (!naim::platform::HasElevatedPrivileges()) {
@@ -31,9 +32,10 @@ InstallLayout InstallLayoutResolver::DefaultInstallLayout() const {
         home / ".local/share/naim-node",
         home / ".local/state/naim-node",
         home / ".config/systemd/user",
+        std::nullopt,
     };
   }
-  return InstallLayout{};
+  return InstallLayout{.host_root = "/"};
 }
 
 fs::path InstallLayoutResolver::DefaultArtifactsRoot() const {

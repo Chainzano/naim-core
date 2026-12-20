@@ -1,10 +1,11 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <string>
+#include <vector>
 
-#include "naim/install/config/install_layout.h"
-#include "naim/install/platform/process_runner.h"
+#include "naim/install/config/node_security_state.h"
 
 namespace naim::launcher {
 
@@ -12,21 +13,27 @@ namespace naim::launcher {
 // programs, the seccomp profile and the AppArmor profiles.
 class NodeSecurityFiles final {
  public:
-  explicit NodeSecurityFiles(const ProcessRunner& process_runner);
+  // Runs a program with its arguments and returns the exit code.
+  using RunProgram = std::function<int(const std::vector<std::string>&)>;
 
-  // Each installation replaces the files. `load_profiles`: if the kernel has AppArmor,
-  // it loads the profiles. The paths are fixed, so a layout without the systemd folder
-  // of a system (a user service, a folder for a check) gets no files.
-  void Install(const InstallLayout& layout, bool load_profiles) const;
+  NodeSecurityFiles();
+  explicit NodeSecurityFiles(RunProgram run_program);
+
+  // `host_root` is the root folder of the computer: "/", or its mount in a container.
+  // Each installation replaces the files. If AppArmor is on, `load_profiles` gives the
+  // profiles to the kernel with the parser of the computer. Throws if this fails.
+  NodeSecurityState Install(const std::filesystem::path& host_root, bool load_profiles) const;
 
  private:
-  static std::filesystem::path AppArmorParser(const std::filesystem::path& root);
+  static bool AppArmorIsOn(const std::filesystem::path& host_root);
+  // The path of the parser below `host_root`.
+  static std::string AppArmorParser(const std::filesystem::path& host_root);
   static void MakeFolder(const std::filesystem::path& folder);
   // An agent that runs can read the file, so it changes in one step.
   static void Write(const std::filesystem::path& path, const std::string& content,
                     std::filesystem::perms mode);
 
-  const ProcessRunner& process_runner_;
+  RunProgram run_program_;
 };
 
 }  // namespace naim::launcher

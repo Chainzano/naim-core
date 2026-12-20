@@ -56,6 +56,7 @@ class LauncherInstallService {
   // Throws for a character that a service file cannot have.
   static void CheckAddresses(const std::string& list, const std::string& name);
   static void MakeFolders(const InstallLayout& layout);
+  static NodeSecurityState InstallSecurityFiles(const InstallTarget& target);
   std::string StatusCommand(const InstallLayout& layout, const std::string& service) const;
   // Copies the key to a file that only the owner can read.
   void StoreOnboardingKey(const InstallLayout& layout, ControlNodeConnection& connection) const;

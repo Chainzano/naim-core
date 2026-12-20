@@ -4,6 +4,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "naim/install/install/install_options_error.h"
+#include "naim/install/platform/process_runner.h"
 #include "node_security_files_content.h"
 
 namespace naim::launcher {
@@ -19,37 +21,56 @@ constexpr perms kProgramMode =
 
 }  // namespace
 
-NodeSecurityFiles::NodeSecurityFiles(const ProcessRunner& process_runner)
-    : process_runner_(process_runner) {}
+NodeSecurityFiles::NodeSecurityFiles()
+    : NodeSecurityFiles([](const std::vector<std::string>& command) {
+        return ProcessRunner().RunCommand(command);
+      }) {}
 
-void NodeSecurityFiles::Install(const InstallLayout& layout, const bool load_profiles) const {
-  const auto root = layout.systemd_dir.parent_path().parent_path().parent_path();
-  if (root / "etc/systemd/system" != layout.systemd_dir) {
-    return;
+NodeSecurityFiles::NodeSecurityFiles(RunProgram run_program)
+    : run_program_(std::move(run_program)) {}
+
+NodeSecurityState NodeSecurityFiles::Install(const std::filesystem::path& host_root,
+                                             const bool load_profiles) const {
+  if (!host_root.is_absolute() || !std::filesystem::is_directory(host_root)) {
+    throw InstallOptionsError("The root folder of the computer must be an absolute path: " +
+                              host_root.string());
   }
-  const bool load = load_profiles && std::filesystem::exists(root / "sys/module/apparmor");
+  const bool app_armor = AppArmorIsOn(host_root);
+  const bool load = app_armor && load_profiles;
   // It throws before a file changes.
-  const auto parser = load ? AppArmorParser(root) : std::filesystem::path();
+  const auto parser = load ? AppArmorParser(host_root) : std::string();
 
-  const auto programs = root / "usr/lib/naim/security";
+  const auto programs = host_root / "usr/lib/naim/security";
   Write(programs / "runtime-network.py", kRuntimeNetworkProgram, kProgramMode);
   Write(programs / "skill-runner-cgroup.py", kSkillRunnerCgroupProgram, kProgramMode);
-  Write(root / "etc/naim/security/naim-skill-runner.seccomp.json", kSkillRunnerSeccomp, kFileMode);
+  Write(host_root / "etc/naim/security/naim-skill-runner.seccomp.json", kSkillRunnerSeccomp,
+        kFileMode);
   for (const auto& [name, content] : {std::pair{"naim-gpu-runtime", kGpuRuntimeProfile},
                                       std::pair{"naim-container-runtime", kContainerRuntimeProfile},
                                       std::pair{"naim-skill-runner", kSkillRunnerProfile}}) {
-    const auto profile = root / "etc/apparmor.d" / name;
-    Write(profile, content, kFileMode);
-    if (load && process_runner_.RunCommand({parser.string(), "-r", profile.string()}) != 0) {
-      throw std::runtime_error("AppArmor did not load the profile " + profile.string());
+    const auto profile = std::string("/etc/apparmor.d/") + name;
+    Write(host_root / profile.substr(1), content, kFileMode);
+    // A profile includes files of the computer, so the parser runs in the root folder.
+    if (load &&
+        run_program_({"/usr/sbin/chroot", host_root.string(), parser, "-r", profile}) != 0) {
+      throw std::runtime_error("AppArmor did not load the profile " + profile);
     }
   }
+  if (!app_armor) {
+    return NodeSecurityState::kAppArmorOff;
+  }
+  return load ? NodeSecurityState::kLoaded : NodeSecurityState::kNotLoaded;
 }
 
-std::filesystem::path NodeSecurityFiles::AppArmorParser(const std::filesystem::path& root) {
-  for (const auto* folder : {"usr/sbin", "sbin"}) {
-    const auto parser = root / folder / "apparmor_parser";
-    if (std::filesystem::exists(parser)) {
+bool NodeSecurityFiles::AppArmorIsOn(const std::filesystem::path& host_root) {
+  // The folder of the module is there also when AppArmor is off.
+  std::ifstream enabled(host_root / "sys/module/apparmor/parameters/enabled");
+  return enabled.get() == 'Y';
+}
+
+std::string NodeSecurityFiles::AppArmorParser(const std::filesystem::path& host_root) {
+  for (const std::string parser : {"/usr/sbin/apparmor_parser", "/sbin/apparmor_parser"}) {
+    if (std::filesystem::exists(host_root / parser.substr(1))) {
       return parser;
     }
   }

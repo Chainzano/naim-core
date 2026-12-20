@@ -114,6 +114,13 @@ void LauncherInstallService::MakeFolders(const InstallLayout& layout) {
   std::filesystem::create_directories(layout.systemd_dir);
 }
 
+NodeSecurityState LauncherInstallService::InstallSecurityFiles(const InstallTarget& target) {
+  if (!target.layout.host_root) {
+    return NodeSecurityState::kNoFiles;
+  }
+  return NodeSecurityFiles().Install(*target.layout.host_root, !target.skip_systemctl);
+}
+
 std::string LauncherInstallService::StatusCommand(
     const InstallLayout& layout, const std::string& service) const {
   return std::string(install_layout_resolver_.IsUserServiceLayout(layout) ? "systemctl --user"
@@ -136,8 +143,9 @@ InstallResult LauncherInstallService::InstallController(ControllerInstallOptions
   const auto controller_public_key = keys_root / "controller.pub.b64";
   const auto hostd_private_key = keys_root / "hostd.key.b64";
   const auto hostd_public_key = keys_root / "hostd.pub.b64";
+  std::optional<NodeSecurityState> security;
   if (options.agent) {
-    NodeSecurityFiles(process_runner_).Install(layout, !skip_systemctl);
+    security = InstallSecurityFiles(options.target);
   }
   MakeFolders(layout);
   EnsureKeypair(controller_private_key, controller_public_key);
@@ -229,7 +237,8 @@ InstallResult LauncherInstallService::InstallController(ControllerInstallOptions
           .node_name = options.node_name,
           .controller_url = address,
           .controller_internal_url = "http://" + options.control.internal_listen_host + ":" +
-                                     std::to_string(options.control.listen_port)};
+                                     std::to_string(options.control.listen_port),
+          .security = security};
 }
 
 InstallResult LauncherInstallService::InstallHostd(HostdInstallOptions options) const {
@@ -239,7 +248,7 @@ InstallResult LauncherInstallService::InstallHostd(HostdInstallOptions options) 
   if (connection.controller_internal_host.empty()) {
     connection.controller_internal_host = ControllerHostFromUrl(connection.controller_url);
   }
-  NodeSecurityFiles(process_runner_).Install(layout, !skip_systemctl);
+  const auto security = InstallSecurityFiles(options.target);
   StoreOnboardingKey(layout, connection);
 
   const auto keys_root = layout.state_root / "keys";
@@ -274,7 +283,8 @@ InstallResult LauncherInstallService::InstallHostd(HostdInstallOptions options) 
           .status_command = StatusCommand(layout, kHostdService),
           .node_name = options.node_name,
           .controller_url = connection.controller_url,
-          .agent_public_key = hostd_public_key};
+          .agent_public_key = hostd_public_key,
+          .security = security};
 }
 
 void LauncherInstallService::StoreOnboardingKey(

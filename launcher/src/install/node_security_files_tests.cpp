@@ -6,8 +6,10 @@
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "naim/core/platform_compat.h"
+#include "naim/install/install/install_result_text.h"
 #include "naim/install/install/launcher_install_service.h"
 
 namespace {
@@ -15,6 +17,7 @@ namespace {
 namespace fs = std::filesystem;
 using naim::launcher::InstallLayout;
 using naim::launcher::NodeSecurityFiles;
+using naim::launcher::NodeSecurityState;
 using naim::launcher::ProcessRunner;
 
 void Expect(const bool condition, const std::string& message) {
@@ -42,16 +45,17 @@ class Computer final {
   const fs::path& root() const { return root_; }
   InstallLayout layout() const {
     return {root_ / "etc/naim-node/config.toml", root_ / "state", root_ / "log",
-            root_ / "etc/systemd/system"};
+            root_ / "units", root_};
   }
-  // The kernel has AppArmor. The parser writes its arguments to a file.
-  void AddAppArmor(const int exit_code) const {
-    fs::create_directories(root_ / "sys/module/apparmor");
-    fs::create_directories(root_ / "usr/sbin");
-    const auto parser = root_ / "usr/sbin/apparmor_parser";
-    std::ofstream(parser) << "#!/bin/sh\necho \"$@\" >> '" << (root_ / "loaded").string()
-                          << "'\nexit " << exit_code << "\n";
-    fs::permissions(parser, fs::perms::owner_all);
+  // `enabled` is the answer of the kernel: the folder of the module is there also when
+  // AppArmor is off.
+  void AddAppArmor(const std::string& enabled, const bool parser = true) const {
+    fs::create_directories(root_ / "sys/module/apparmor/parameters");
+    std::ofstream(root_ / "sys/module/apparmor/parameters/enabled") << enabled << "\n";
+    if (parser) {
+      fs::create_directories(root_ / "usr/sbin");
+      std::ofstream(root_ / "usr/sbin/apparmor_parser") << "parser";
+    }
   }
 
  private:
@@ -60,13 +64,13 @@ class Computer final {
 
 void TestFiles() {
   const Computer computer("files");
-  const ProcessRunner programs;
+  const NodeSecurityFiles files;
   // The second installation replaces a file with a wrong content and mode.
   const auto network = computer.root() / "usr/lib/naim/security/runtime-network.py";
-  NodeSecurityFiles(programs).Install(computer.layout(), true);
+  files.Install(computer.root(), true);
   std::ofstream(network) << "old";
   fs::permissions(network, fs::perms::all);
-  NodeSecurityFiles(programs).Install(computer.layout(), true);
+  files.Install(computer.root(), true);
 
   const fs::path scripts = fs::path(NAIM_SOURCE_DIR) / "scripts";
   const auto program_mode = static_cast<fs::perms>(0755);
@@ -97,66 +101,99 @@ void TestFiles() {
 }
 
 void TestAppArmor() {
-  const ProcessRunner programs;
-  const NodeSecurityFiles files(programs);
-  const Computer loads("loads");
-  loads.AddAppArmor(0);
-  files.Install(loads.layout(), false);
-  Expect(!fs::exists(loads.root() / "loaded"), "the profiles are loaded without a request");
-  files.Install(loads.layout(), true);
-  std::string expected;
-  for (const auto* name : {"naim-gpu-runtime", "naim-container-runtime", "naim-skill-runner"}) {
-    expected += "-r " + (loads.root() / "etc/apparmor.d" / name).string() + "\n";
-  }
-  Expect(Read(loads.root() / "loaded") == expected, "the profiles are not loaded");
+  std::vector<std::vector<std::string>> commands;
+  int exit_code = 0;
+  const NodeSecurityFiles files([&](const std::vector<std::string>& command) {
+    commands.push_back(command);
+    return exit_code;
+  });
+  const Computer off("off");
+  off.AddAppArmor("N", /*parser=*/false);
+  Expect(files.Install(off.root(), true) == NodeSecurityState::kAppArmorOff && commands.empty(),
+         "a computer with AppArmor off needs no parser");
 
-  const auto refuses = [&files](const Computer& computer) {
+  const Computer on("on");
+  on.AddAppArmor("Y");
+  Expect(files.Install(on.root(), false) == NodeSecurityState::kNotLoaded && commands.empty(),
+         "the profiles are loaded without a request");
+  Expect(files.Install(on.root(), true) == NodeSecurityState::kLoaded, "no profile is loaded");
+  std::vector<std::vector<std::string>> expected;
+  for (const std::string name : {"naim-gpu-runtime", "naim-container-runtime",
+                                 "naim-skill-runner"}) {
+    expected.push_back({"/usr/sbin/chroot", on.root().string(), "/usr/sbin/apparmor_parser", "-r",
+                        "/etc/apparmor.d/" + name});
+  }
+  Expect(commands == expected, "the parser of the computer does not load the profiles");
+
+  const auto refuses = [&files](const fs::path& root) {
     try {
-      files.Install(computer.layout(), true);
+      files.Install(root, true);
     } catch (const std::runtime_error&) {
       return true;
     }
     return false;
   };
-  const Computer fails("fails");
-  fails.AddAppArmor(1);
-  Expect(refuses(fails), "a profile that is not loaded must be an error");
+  exit_code = 1;
+  Expect(refuses(on.root()), "a profile that is not loaded must be an error");
   const Computer no_parser("no-parser");
-  fs::create_directories(no_parser.root() / "sys/module/apparmor");
-  Expect(refuses(no_parser) && !fs::exists(no_parser.root() / "usr"),
+  no_parser.AddAppArmor("Y", /*parser=*/false);
+  Expect(refuses(no_parser.root()) && !fs::exists(no_parser.root() / "usr"),
          "AppArmor without its parser must change no file");
+  Expect(refuses(no_parser.root() / "missing") && refuses("relative"),
+         "a wrong root folder must be an error");
 }
 
-// Only an installation with the agent on a system layout gets the files.
+// Only an installation with the agent gets the files, and its text tells what is missing.
 void TestInstallation() {
   const naim::launcher::InstallLayoutResolver layouts;
   const ProcessRunner programs;
   const naim::launcher::LauncherInstallService service(layouts, programs);
-  const auto installs = [&](const std::string& name, const bool agent, const fs::path& systemd) {
-    const Computer computer(name);
+  const auto install = [&](const Computer& computer, const bool agent, const bool user) {
     naim::launcher::ControllerInstallOptions options;
     options.target = {.layout = computer.layout(), .binary_path = "/bin/true",
                       .skip_systemctl = true};
-    options.target.layout.systemd_dir = computer.root() / systemd;
+    if (user) {
+      options.target.layout.host_root.reset();
+    }
     options.control.internal_listen_host = "127.0.0.1";
     if (agent) {
       options.agent.emplace();
     }
-    service.InstallController(options);
+    return service.InstallController(options);
+  };
+  const auto has_files = [](const Computer& computer) {
     return fs::exists(computer.root() / "usr/lib/naim/security/runtime-network.py");
   };
-  Expect(installs("agent", true, "etc/systemd/system"), "the agent has no files");
-  Expect(!installs("control", false, "etc/systemd/system"), "a control node needs no files");
-  Expect(!installs("user", true, ".config/systemd/user"), "a user service cannot have the files");
+  const auto text = [](const naim::launcher::InstallResult& result) {
+    return naim::launcher::InstallResultText::Of(result,
+                                                 naim::launcher::InstalledProgram::kNaimCli);
+  };
+  const std::string command = "\nnext_step_security=sudo naim-cli node security\n";
+
+  const Computer agent("agent");
+  agent.AddAppArmor("Y");
+  const auto not_loaded = text(install(agent, /*agent=*/true, /*user=*/false));
+  Expect(has_files(agent), "the agent has no files");
+  Expect(not_loaded.contains("profiles NOT loaded") && not_loaded.contains(command),
+         "the text does not tell that the profiles are not loaded: " + not_loaded);
+  const Computer control("control");
+  Expect(!install(control, /*agent=*/false, /*user=*/false).security && !has_files(control),
+         "a control node needs no files");
+  const Computer user("user");
+  const auto no_files = text(install(user, /*agent=*/true, /*user=*/true));
+  Expect(!has_files(user), "a user service cannot have the files");
+  Expect(no_files.contains("NOT installed") && no_files.contains(command),
+         "the text does not tell that the files are missing: " + no_files);
 
   const Computer remote("remote");
   naim::launcher::HostdInstallOptions options;
   options.target = {.layout = remote.layout(), .binary_path = "/bin/true", .skip_systemctl = true};
   options.connection.controller_url = "http://127.0.0.1:18080";
-  service.InstallHostd(options);
-  Expect(fs::exists(remote.root() / "etc/naim/security/naim-skill-runner.seccomp.json"),
+  const auto result = service.InstallHostd(options);
+  Expect(has_files(remote) && result.security == NodeSecurityState::kAppArmorOff &&
+             !text(result).contains(command),
          "an agent of another control node has no files");
-  Expect(Read(remote.root() / "etc/systemd/system/naim-node-hostd.service")
+  Expect(Read(remote.root() / "units/naim-node-hostd.service")
                  .find("\nEnvironment=NAIM_HOSTD_CONTROLLER_URL=http://127.0.0.1:18080\n") !=
              std::string::npos,
          "the service of the agent does not have the URL of its control node");

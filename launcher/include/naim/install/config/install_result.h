@@ -1,7 +1,10 @@
 #pragma once
 
 #include <filesystem>
+#include <optional>
 #include <string>
+
+#include "naim/install/config/node_security_state.h"
 
 namespace naim::launcher {
 
@@ -18,6 +21,8 @@ struct InstallResult {
   std::string controller_internal_url;
   // The public key that the control node must accept.
   std::filesystem::path agent_public_key;
+  // Only for an installation with the agent.
+  std::optional<NodeSecurityState> security;
 };
 
 }  // namespace naim::launcher

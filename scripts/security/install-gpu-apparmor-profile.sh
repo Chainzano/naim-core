@@ -28,7 +28,9 @@ fi
   exit 1
 }
 run_as_root install -D -m 0644 "${skill_runner_source_seccomp}" "${skill_runner_target_seccomp}"
-if [[ ! -d /sys/module/apparmor ]]; then
+# The folder of the module is there also when AppArmor is off.
+if ! grep -qs ^Y /sys/module/apparmor/parameters/enabled; then
+  echo "AppArmor is off: installed only the seccomp profile"
   exit 0
 fi
 apparmor_parser="$(command -v apparmor_parser 2>/dev/null || true)"
