@@ -11,9 +11,7 @@
 #include "naim/control/infra/controller_print_service.h"
 #include "naim/control/infra/controller_runtime_support_service.h"
 #include "naim/control/plane/plane_realization_service.h"
-#include "naim/control/read_model/read_model_cli_service.h"
 #include "naim/control/read_model/state_aggregate_loader.h"
-#include "naim/control/scheduler/scheduler_cli_service.h"
 #include "naim/control/scheduler/scheduler_execution_support.h"
 
 #include "naim/planning/execution_plan.h"
@@ -40,7 +38,6 @@ SchedulerService::SchedulerService(
     int verification_stable_samples_required,
     const StateAggregateLoader& state_aggregate_loader,
     const SchedulerViewService& scheduler_view_service,
-    const ReadModelCliService& read_model_cli_service,
     const ControllerPrintService& controller_print_service,
     const ControllerRuntimeSupportService& runtime_support_service,
     const SchedulerExecutionSupport& scheduler_execution_support,
@@ -52,45 +49,11 @@ SchedulerService::SchedulerService(
       verification_stable_samples_required_(verification_stable_samples_required),
       state_aggregate_loader_(state_aggregate_loader),
       scheduler_view_service_(scheduler_view_service),
-      read_model_cli_service_(read_model_cli_service),
       controller_print_service_(controller_print_service),
       runtime_support_service_(runtime_support_service),
       scheduler_execution_support_(scheduler_execution_support),
       plane_realization_service_(plane_realization_service),
       controller_event_service_(controller_event_service) {}
-
-int SchedulerService::ShowRolloutActions(
-    const std::optional<std::string>& node_name,
-    const std::optional<std::string>& plane_name) const {
-  return SchedulerCliService(
-      state_aggregate_loader_, scheduler_view_service_, controller_print_service_,
-      default_stale_after_seconds_, verification_stable_samples_required_)
-      .ShowRolloutActions(db_path_, node_name, plane_name);
-}
-
-int SchedulerService::ShowRebalancePlan(
-    const std::optional<std::string>& node_name,
-    const std::optional<std::string>& plane_name) const {
-  return SchedulerCliService(
-      state_aggregate_loader_, scheduler_view_service_, controller_print_service_,
-      default_stale_after_seconds_, verification_stable_samples_required_)
-      .ShowRebalancePlan(db_path_, node_name, plane_name);
-}
-
-int SchedulerService::ShowEvents(
-    const std::optional<std::string>& plane_name,
-    const std::optional<std::string>& node_name,
-    const std::optional<std::string>& worker_name,
-    const std::optional<std::string>& category,
-    int limit) const {
-  return read_model_cli_service_.ShowEvents(
-      db_path_,
-      plane_name,
-      node_name,
-      worker_name,
-      category,
-      limit);
-}
 
 ControllerActionResult SchedulerService::ExecuteApplyRebalanceProposal(
     const std::string& worker_name) const {

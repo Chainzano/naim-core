@@ -17,8 +17,7 @@ PATH = re.compile(
     r"(?:\b\w+(?:\.|->))?(?:\b\w+(?:\([^()]*\))?|[)\]])(?:\.|->)path\b"
     r"(?!\s*\()(?!\s*=[^=])")
 ANSWER_FIELD = re.compile(r'"path",\s*$')
-FOLDERS = ("api/src", "api/include", "controller/src", "controller/include",
-           "control/src/auth", "control/include/naim/control/auth")
+FOLDERS = ("api/src", "api/include", "control/src/auth", "control/include/naim/control/auth")
 # The other uses: the code around the path -> what it does. None selects a handler.
 PATH_USES = {
     "api/src/auth/auth_request_credentials.cpp": {

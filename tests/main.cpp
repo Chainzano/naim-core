@@ -7,7 +7,6 @@ int file_batch_tests();
 #include <map>
 #include <string>
 
-
 int interaction_public_response_tests();
 int interaction_completion_policy_support_tests();
 int auth_http_service_tests();
@@ -142,11 +141,9 @@ int hostd_training_workspace_release_tests();
 int hostd_training_artifact_cleanup_tests();
 int hostd_self_update_support_tests();
 int http_hostd_backend_tests();
-int hostd_cli_request_resolution_support_tests();
 int hostd_assignment_lock_tests();
 int hostd_assignment_service_tests();
 int generated_config_loader_tests();
-int launcher_options_reader_tests();
 int controller_http_server_support_tests();
 int controller_composition_support_tests();
 int http_message_support_tests();
@@ -157,7 +154,6 @@ int client_steps_tests();
 int cli_session_http_service_tests();
 int event_stream_parser_tests();
 int file_upload_tests();
-int remote_controller_cli_service_tests();
 int self_connection_tests();
 int controller_listener_policy_tests();
 int controller_knowledge_maintenance_service_tests();
@@ -431,7 +427,6 @@ int main(int argc, char** argv) {
         {"cli_session_http_service_tests", cli_session_http_service_tests},
         {"event_stream_parser_tests", event_stream_parser_tests},
         {"file_upload_tests", file_upload_tests},
-        {"remote_controller_cli_service_tests", remote_controller_cli_service_tests},
         {"self_connection_tests", self_connection_tests},
         {"controller_http_server_support_tests",
          controller_http_server_support_tests},
@@ -442,14 +437,11 @@ int main(int argc, char** argv) {
         {"stored_placement_upgrade_tests", stored_placement_upgrade_tests},
         {"desired_state_policy_service_tests", desired_state_policy_service_tests},
         {"generated_config_loader_tests", generated_config_loader_tests},
-        {"launcher_options_reader_tests", launcher_options_reader_tests},
         {"hostd_assignment_lock_tests", hostd_assignment_lock_tests},
         {"hostd_bootstrap_active_model_support_tests",
          hostd_bootstrap_active_model_support_tests},
         {"hostd_bootstrap_model_artifact_support_tests",
          hostd_bootstrap_model_artifact_support_tests},
-        {"hostd_cli_request_resolution_support_tests",
-         hostd_cli_request_resolution_support_tests},
         {"hostd_command_support_tests", hostd_command_support_tests},
         {"hostd_desired_state_display_support_tests",
          hostd_desired_state_display_support_tests},
@@ -577,7 +569,6 @@ int main(int argc, char** argv) {
     cli_session_http_service_tests();
     event_stream_parser_tests();
     file_upload_tests();
-    remote_controller_cli_service_tests();
     self_connection_tests();
     controller_listener_policy_tests();
     controller_knowledge_maintenance_service_tests();
@@ -712,12 +703,10 @@ int main(int argc, char** argv) {
     hostd_training_artifact_cleanup_tests();
     hostd_self_update_support_tests();
     http_hostd_backend_tests();
-    hostd_cli_request_resolution_support_tests();
     hostd_assignment_lock_tests();
     hostd_assignment_service_tests();
     hostd_repo_root_support_tests();
     generated_config_loader_tests();
-    launcher_options_reader_tests();
     browsing_server_tests();
     interaction_runtime_server_tests();
     office_runtime_tests();

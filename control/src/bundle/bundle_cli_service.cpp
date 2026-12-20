@@ -16,7 +16,6 @@
 #include "naim/planning/planner.h"
 #include "naim/planning/reconcile.h"
 #include "naim/runtime/infer_runtime_config.h"
-#include "naim/state/demo_state.h"
 #include "naim/state/state_json.h"
 
 namespace naim::controller {
@@ -232,22 +231,6 @@ void BundleCliService::AppendEvent(
   });
 }
 
-void BundleCliService::ShowDemoPlan() const {
-  controller_print_service_.PrintStateSummary(std::cout, naim::BuildDemoState());
-}
-
-int BundleCliService::RenderDemoCompose(
-    const std::optional<std::string>& node_name) const {
-  return RenderComposeForState(std::cout, naim::BuildDemoState(), node_name, settings_.compose);
-}
-
-int BundleCliService::InitDb(const std::string& db_path) const {
-  naim::ControllerStore store(db_path);
-  store.Initialize();
-  std::cout << "initialized db: " << db_path << "\n";
-  return 0;
-}
-
 int BundleCliService::ValidateBundle(std::ostream& out, const std::string& bundle_dir) const {
   const naim::DesiredState state = naim::ImportPlaneBundle(bundle_dir);
   naim::RequireSchedulingPolicy(state);
@@ -327,42 +310,6 @@ int BundleCliService::PlanHostOps(
   out << "  bundle=" << bundle_dir << "\n";
   out << "  artifacts_root=" << artifacts_root << "\n";
   out << naim::RenderNodeExecutionPlans(host_plans);
-  return 0;
-}
-
-int BundleCliService::SeedDemo(const std::string& db_path) const {
-  naim::ControllerStore store(db_path);
-  store.Initialize();
-  const naim::DesiredState desired_state = naim::BuildDemoState();
-  naim::RequireSchedulingPolicy(desired_state);
-  const naim::SchedulingPolicyReport scheduling_report =
-      naim::EvaluateSchedulingPolicy(desired_state);
-  const auto availability_overrides = store.LoadNodeAvailabilityOverrides();
-  const auto observations = store.LoadHostObservations();
-  const int desired_generation =
-      store.LoadDesiredGeneration(desired_state.plane_name).value_or(0) + 1;
-  store.ReplaceDesiredState(desired_state, desired_generation, 0);
-  store.ClearSchedulerPlaneRuntime(desired_state.plane_name);
-  store.ReplaceRolloutActions(
-      desired_state.plane_name, desired_generation, scheduling_report.rollout_actions);
-  store.ReplaceHostAssignments(
-      plane_realization_service_.BuildHostAssignments(
-          desired_state,
-          default_artifacts_root_,
-          desired_generation,
-          availability_overrides,
-          observations,
-          scheduling_report));
-  std::cout << "seeded demo state into: " << db_path << "\n";
-  std::cout << "desired generation: " << desired_generation << "\n";
-  controller_print_service_.PrintSchedulerDecisionSummary(std::cout, desired_state);
-  controller_print_service_.PrintRolloutGateSummary(std::cout, scheduling_report);
-  controller_print_service_.PrintAssignmentDispatchSummary(
-      std::cout,
-      desired_state,
-      runtime_support_service_.BuildAvailabilityOverrideMap(availability_overrides),
-      observations,
-      default_stale_after_seconds_);
   return 0;
 }
 
@@ -589,56 +536,6 @@ int BundleCliService::ApplyDesiredState(
   if (!materialize_artifacts) {
     out << "managed rollout: artifacts will be materialized by hostd\n";
   }
-  return 0;
-}
-
-int BundleCliService::ApplyStateFile(
-    const std::string& db_path,
-    const std::string& state_path,
-    const std::string& artifacts_root) const {
-  return ApplyStateFile(db_path, state_path, artifacts_root, true);
-}
-
-int BundleCliService::ApplyStateFile(
-    const std::string& db_path,
-    const std::string& state_path,
-    const std::string& artifacts_root,
-    bool materialize_artifacts) const {
-  const auto desired_state = naim::LoadDesiredStateJson(state_path);
-  if (!desired_state.has_value()) {
-    throw std::runtime_error("failed to load desired state file '" + state_path + "'");
-  }
-  return ApplyDesiredState(
-      std::cout,
-      db_path,
-      *desired_state,
-      artifacts_root,
-      "state-file:" + state_path,
-      materialize_artifacts);
-}
-
-int BundleCliService::RenderCompose(
-    const std::string& db_path,
-    const std::optional<std::string>& node_name) const {
-  naim::ControllerStore store(db_path);
-  store.Initialize();
-  const auto state = store.LoadDesiredState();
-  if (!state.has_value()) {
-    std::cerr << "error: no desired state found in db '" << db_path << "'\n";
-    return 1;
-  }
-  return RenderComposeForState(std::cout, *state, node_name, settings_.compose);
-}
-
-int BundleCliService::RenderInferRuntime(const std::string& db_path) const {
-  naim::ControllerStore store(db_path);
-  store.Initialize();
-  const auto state = store.LoadDesiredState();
-  if (!state.has_value()) {
-    std::cerr << "error: no desired state found in db '" << db_path << "'\n";
-    return 1;
-  }
-  std::cout << naim::RenderInferRuntimeConfigJson(*state) << "\n";
   return 0;
 }
 

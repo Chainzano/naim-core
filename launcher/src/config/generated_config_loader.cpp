@@ -47,18 +47,6 @@ GeneratedConfigLoader::GeneratedConfigLoader(
     const InstallLayoutResolver& install_layout_resolver)
     : install_layout_resolver_(install_layout_resolver) {}
 
-std::optional<fs::path> GeneratedConfigLoader::ResolveConfigPathFromEnvOrDefault() const {
-  const char* env = std::getenv("NAIM_CONFIG");
-  if (env != nullptr && *env != '\0') {
-    return fs::path(env);
-  }
-  const fs::path default_path = install_layout_resolver_.DefaultInstallLayout().config_path;
-  if (fs::exists(default_path)) {
-    return default_path;
-  }
-  return std::nullopt;
-}
-
 GeneratedConfig GeneratedConfigLoader::Load(const fs::path& path) const {
   std::ifstream input(path);
   if (!input.is_open()) {

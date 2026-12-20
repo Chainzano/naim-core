@@ -28,12 +28,4 @@ int ServeControllerHttp(
     const ControlNodeSettings &settings, TelemetryLiveStore &telemetry,
     std::stop_token stop);
 
-int ServeSkillsFactoryHttp(
-    const std::string& db_path,
-    const std::string& artifacts_root,
-    const std::string& listen_host,
-    int listen_port,
-    SkillsFactoryHttpService& skills_factory_http_service,
-    std::stop_token stop);
-
 }  // namespace naim::controller::serve_support

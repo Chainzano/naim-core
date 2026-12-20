@@ -21,10 +21,6 @@ class ControllerComponentFactory final {
   ControllerComponentFactory& operator=(const ControllerComponentFactory&) = delete;
 
   std::unique_ptr<BundleCliService> CreateBundleCliService() const;
-  std::unique_ptr<IReadModelCliService> CreateReadModelCliService() const;
-  std::unique_ptr<IHostRegistryService> CreateHostRegistryService(
-      const std::string& db_path) const;
-  std::unique_ptr<IPlaneService> CreatePlaneService(const std::string& db_path) const;
   std::unique_ptr<IAssignmentOrchestrationService> CreateAssignmentOrchestrationService() const;
   std::unique_ptr<ISchedulerService> CreateSchedulerService(
       const std::string& db_path, const std::string& artifacts_root) const;

@@ -41,16 +41,13 @@ bool Answers(int port) {
 }
 
 // Another thread ends the server, and the same process can start it again.
-void TestStop(const std::filesystem::path& folder, bool skills_factory) {
+void TestStop(const std::filesystem::path& folder) {
   const int port = naim::test::LocalSocket::FreePort();
   const ControlNode node({.db_path = (folder / "controller.sqlite").string(),
                           .artifacts_root = (folder / "artifacts").string(),
                           .listen_port = port});
   std::stop_source stop;
-  auto served = std::async(std::launch::async, [&] {
-    return skills_factory ? node.ServeSkillsFactory(stop.get_token())
-                          : node.Serve(stop.get_token());
-  });
+  auto served = std::async(std::launch::async, [&] { return node.Serve(stop.get_token()); });
   bool answered = false;
   for (int step = 0; step < 100 && !answered; ++step) {
     if (served.wait_for(100ms) == std::future_status::ready) {
@@ -156,9 +153,8 @@ void TestTwoNodes(const std::filesystem::path& folder) {
 int control_node_tests() {
   const naim::test::TemporaryFolder folder;
   std::filesystem::create_directories(folder.Path() / "artifacts");
-  TestStop(folder.Path(), false);
-  TestStop(folder.Path(), false);
-  TestStop(folder.Path(), true);
+  TestStop(folder.Path());
+  TestStop(folder.Path());
   TestTwoNodes(folder.Path());
   std::cout << "control node tests passed\n";
   return 0;

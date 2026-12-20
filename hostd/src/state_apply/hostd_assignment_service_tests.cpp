@@ -429,10 +429,6 @@ public:
     throw std::runtime_error(
         "Unexpected support operation: ExecuteHostSelfUpdate");
   }
-  void ShowDemoOps(const std::string &, const std::string &,
-                   const std::optional<std::string> &) const override {
-    throw std::runtime_error("Unexpected support operation: ShowDemoOps");
-  }
   void ShowStateOps(const std::string &, const std::string &,
                     const std::string &, const std::string &,
                     const std::optional<std::string> &,

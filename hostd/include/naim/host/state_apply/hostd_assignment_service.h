@@ -136,10 +136,6 @@ class IHostdAssignmentSupport {
       const std::string& state_root,
       HostdBackend* backend,
       const std::optional<int>& assignment_id) const = 0;
-  virtual void ShowDemoOps(
-      const std::string& node_name,
-      const std::string& storage_root,
-      const std::optional<std::string>& runtime_root) const = 0;
   virtual void ShowStateOps(
       const std::string& db_path,
       const std::string& node_name,
@@ -245,10 +241,6 @@ class HostdAssignmentService {
            type == "knowledge-vault-stop";
   }
 
-  void ShowDemoOps(
-      const std::string& node_name,
-      const std::string& storage_root,
-      const std::optional<std::string>& runtime_root) const;
   void ShowStateOps(
       const std::string& db_path,
       const std::string& node_name,

@@ -2,7 +2,7 @@
 
 #include "naim/control/skills/plane_tools_service.h"
 #include <algorithm>
-#include <iostream>
+#include <ostream>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -174,11 +174,9 @@ std::vector<naim::HostAssignment> BuildRemovedNodeCleanupAssignments(
 
 PlaneService::PlaneService(
   std::string db_path,
-  std::shared_ptr<const PlaneStatePresentationSupport> state_presentation_support,
   std::shared_ptr<const PlaneLifecycleSupport> lifecycle_support,
   const ControlSettings& settings)
     : db_path_(std::move(db_path)),
-      state_presentation_support_(std::move(state_presentation_support)),
       lifecycle_support_(std::move(lifecycle_support)),
       settings_(settings) {}
 
@@ -217,45 +215,6 @@ std::string PlaneService::ResolveArtifactsRoot(
       lifecycle_support_->FindLatestHostAssignmentForPlane(assignments, plane_name);
   return plane_assignment.has_value() ? plane_assignment->artifacts_root
                                       : lifecycle_support_->DefaultArtifactsRoot();
-}
-
-int PlaneService::ListPlanes() const {
-  naim::ControllerStore store(db_path_);
-  store.Initialize();
-  const auto planes = store.LoadPlanes();
-  if (planes.empty()) {
-    std::cout << "planes: empty\n";
-    return 0;
-  }
-
-  std::cout << "planes:\n";
-  for (const auto& plane : planes) {
-    std::cout << "  - name=" << plane.name << " state=" << plane.state
-              << " generation=" << plane.generation
-              << " rebalance_iteration=" << plane.rebalance_iteration << "\n";
-  }
-  return 0;
-}
-
-int PlaneService::ShowPlane(const std::string& plane_name) const {
-  naim::ControllerStore store(db_path_);
-  store.Initialize();
-  (void)FinalizeDeletedPlaneIfReady(store, plane_name);
-  const auto state = store.LoadDesiredState(plane_name);
-  const auto plane = store.LoadPlane(plane_name);
-  if (!state.has_value() || !plane.has_value()) {
-    throw std::runtime_error("plane '" + plane_name + "' not found");
-  }
-
-  std::cout << "plane:\n";
-  std::cout << "  name=" << plane->name << "\n";
-  std::cout << "  state=" << plane->state << "\n";
-  std::cout << "  generation=" << plane->generation << "\n";
-  std::cout << "  rebalance_iteration=" << plane->rebalance_iteration << "\n";
-  std::cout << "  created_at=" << state_presentation_support_->FormatTimestamp(plane->created_at)
-            << "\n";
-  state_presentation_support_->PrintStateSummary(std::cout, *state);
-  return 0;
 }
 
 int PlaneService::StartSinglePlane(std::ostream& out, const std::string& plane_name) const {

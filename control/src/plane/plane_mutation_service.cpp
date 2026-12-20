@@ -161,6 +161,10 @@ PlaneMutationService::PlaneStateUpdate PlaneMutationService::ReadPlaneState(
     update.state = naim::DeserializeDesiredStateJson(desired_state_json);
     update.state_v2 = nlohmann::json::parse(naim::SerializeDesiredStateV2Json(update.state));
   }
+  // A stored plane with an empty text still loads as "compute".
+  if (update.state_v2.value("plane_mode", std::string("llm")).empty()) {
+    throw std::runtime_error("desired-state v2 plane_mode must be 'llm' or 'compute'");
+  }
   if (expected_plane_name.has_value() && update.state.plane_name != *expected_plane_name) {
     throw std::runtime_error(
         "plane name mismatch: expected '" + *expected_plane_name +

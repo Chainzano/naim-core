@@ -431,7 +431,6 @@ int hostd_training_runtime_command_support_tests() {
   Expect(Contains(source_verification, dataset_dir.string() + ":" + dataset_dir.string() + ":rw"),
          "prepared mixture sources need their cache archive and verification lock mounted");
 
-
   naim::hostd::HostdTrainingProgressSampler sampler;
   int forwarded = 0;
   for (int index = 0; index < 100000; ++index)
@@ -467,7 +466,7 @@ int hostd_training_runtime_command_support_tests() {
   }
 
   std::error_code error;
-  if (const char* binary = std::getenv("NAIM_HOSTD_TEST_BINARY")) {
+  if (const char* binary = std::getenv("NAIM_NODE_ASSIGNMENT_FIXTURE")) {
     const auto db_path = (root / "publication-recovery.sqlite").string();
     naim::ControllerStore store(db_path);
     store.Initialize();
@@ -481,13 +480,10 @@ int hostd_training_runtime_command_support_tests() {
     store.UpsertModelTrainingJob(publication_job);
     recovery["base_model_path"] = (root / "missing-model").string();
     recovery["dataset_source"] = (root / "missing-dataset.jsonl").string();
-    const auto config_file = root / "local-config.json";
-    { std::ofstream config(config_file); config << "{}"; }
-    const std::string invoke = command_support.ShellQuote(binary) +
-        " apply-next-assignment --db " + command_support.ShellQuote(db_path) +
-        " --node compute --state-root " + command_support.ShellQuote((root / "state").string()) +
-        " --storage-root " + command_support.ShellQuote(root.string()) +
-        " --config " + command_support.ShellQuote(config_file.string()) + " --compose-mode skip";
+    const std::string invoke = command_support.ShellQuote(binary) + " " +
+        command_support.ShellQuote(db_path) + " compute " +
+        command_support.ShellQuote(root.string()) + " " +
+        command_support.ShellQuote((root / "state").string());
     const auto enqueue = [&](const std::string& plane) {
       naim::HostAssignment assignment;
       assignment.node_name = "compute";
@@ -679,7 +675,7 @@ int hostd_training_runtime_command_support_tests() {
                             std::to_string(unsafe_assignment) + ".json")),
            "the worker must replace forged path context before writing a job");
   }
-  if (const char *binary = std::getenv("NAIM_HOSTD_TEST_BINARY")) {
+  if (const char *binary = std::getenv("NAIM_NODE_ASSIGNMENT_FIXTURE")) {
     // Block training reconciliation until a queued control reaches Docker.
     // The old synchronous order times out before it can process that control.
     const auto directory = root / "concurrent-reconciliation";
@@ -724,21 +720,14 @@ int hostd_training_runtime_command_support_tests() {
              {"output_root", (directory / "output").string()}}
             .dump();
     concurrent.EnqueueHostAssignments({control});
-    const auto config = directory / "config.json";
-    {
-      std::ofstream file(config);
-      file << "{}";
-    }
     const auto executable_path =
         tools.string() + ":" + (std::getenv("PATH") ? std::getenv("PATH") : "");
     const auto invoke =
         "env PATH=" + command_support.ShellQuote(executable_path) + " " +
-        command_support.ShellQuote(binary) + " apply-next-assignment --db " +
-        command_support.ShellQuote(database) + " --node compute --state-root " +
-        command_support.ShellQuote((directory / "state").string()) +
-        " --storage-root " + command_support.ShellQuote(directory.string()) +
-        " --config " + command_support.ShellQuote(config.string()) +
-        " --compose-mode skip";
+        command_support.ShellQuote(binary) + " " +
+        command_support.ShellQuote(database) + " compute " +
+        command_support.ShellQuote(directory.string()) + " " +
+        command_support.ShellQuote((directory / "state").string());
     Expect(command_support.RunCommandOk(invoke),
            "concurrent reconciliation command failed");
     const auto assignments = concurrent.LoadHostAssignments("compute");
@@ -747,7 +736,7 @@ int hostd_training_runtime_command_support_tests() {
                assignments[0].status == naim::HostAssignmentStatus::Applied,
            "training reconciliation blocked a queued interactive control");
   }
-  if (const char *binary = std::getenv("NAIM_HOSTD_TEST_BINARY")) {
+  if (const char *binary = std::getenv("NAIM_NODE_ASSIGNMENT_FIXTURE")) {
     // Two retained transfers wait for a control. A third work item must stay
     // pending until a launcher is free. No model or GPU is used by this test.
     const auto directory = root / "retained-launcher-controls";
@@ -825,16 +814,13 @@ int hostd_training_runtime_command_support_tests() {
              << "\nprintf '%s\\n' '{\"Running\":false,\"ExitCode\":0}'\n;;\nesac\n;;\nesac\n";
     }
     fs::permissions(tools / "docker", fs::perms::owner_all);
-    const auto config = directory / "config.json";
-    { std::ofstream file(config); file << "{}"; }
     const auto executable_path = tools.string() + ":" +
                                 (std::getenv("PATH") ? std::getenv("PATH") : "");
     const auto invoke = "env PATH=" + command_support.ShellQuote(executable_path) +
-        " " + command_support.ShellQuote(binary) +
-        " apply-next-assignment --db " + command_support.ShellQuote(store.db_path()) +
-        " --node compute --state-root " + command_support.ShellQuote((directory / "state").string()) +
-        " --storage-root " + command_support.ShellQuote(directory.string()) +
-        " --config " + command_support.ShellQuote(config.string()) + " --compose-mode skip";
+        " " + command_support.ShellQuote(binary) + " " +
+        command_support.ShellQuote(store.db_path()) + " compute " +
+        command_support.ShellQuote(directory.string()) + " " +
+        command_support.ShellQuote((directory / "state").string());
     Expect(command_support.RunCommandOk(invoke), "bounded launcher control check failed");
     auto assignments = store.LoadHostAssignments("compute");
     if (std::any_of(assignments.begin(), assignments.end(), [](const auto &assignment) {
@@ -850,7 +836,7 @@ int hostd_training_runtime_command_support_tests() {
                }),
            "retained transfers blocked control, exceeded launcher capacity or lost work");
   }
-  if (const char *binary = std::getenv("NAIM_HOSTD_TEST_BINARY")) {
+  if (const char *binary = std::getenv("NAIM_NODE_ASSIGNMENT_FIXTURE")) {
     // Only a confirmed outcome removes a stopped container. The workspace
     // files stay, and a lost lease without a receipt keeps its container.
     const auto directory = root / "closed-containers";
@@ -955,19 +941,14 @@ int hostd_training_runtime_command_support_tests() {
             {"state_root", "/forged"}}}}.dump();
       store.EnsureHostAssignment(inspection);
     }
-    const auto config = directory / "config.json";
-    { std::ofstream(config) << "{}"; }
     const auto executable_path =
         tools.string() + ":" + (std::getenv("PATH") ? std::getenv("PATH") : "");
     const auto invoke =
         "env PATH=" + command_support.ShellQuote(executable_path) + " " +
-        command_support.ShellQuote(binary) + " apply-next-assignment --db " +
-        command_support.ShellQuote(store.db_path()) +
-        " --node compute --state-root " +
-        command_support.ShellQuote((directory / "state").string()) +
-        " --storage-root " + command_support.ShellQuote(directory.string()) +
-        " --config " + command_support.ShellQuote(config.string()) +
-        " --compose-mode skip";
+        command_support.ShellQuote(binary) + " " +
+        command_support.ShellQuote(store.db_path()) + " compute " +
+        command_support.ShellQuote(directory.string()) + " " +
+        command_support.ShellQuote((directory / "state").string());
     // The invalid second inspection can make this command return an error.
     (void)command_support.RunCommandOk(invoke);
     std::string calls;

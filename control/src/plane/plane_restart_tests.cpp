@@ -80,7 +80,7 @@ int plane_restart_tests() {
   store.ReplaceDesiredState(desired, 2);
   const auto state = [&]() { return store.LoadPlane("demo")->state; };
   const auto lifecycle = std::make_shared<RestartLifecycle>();
-  const naim::controller::PlaneService service(db_path.string(), nullptr, lifecycle,
+  const naim::controller::PlaneService service(db_path.string(), lifecycle,
                                                  naim::test::kDefaultSettings.control);
 
   Expect(service.StartPlane(std::cout, "demo") == 0 && state() == "running", "the plane runs");

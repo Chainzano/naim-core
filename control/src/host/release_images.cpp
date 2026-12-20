@@ -29,8 +29,7 @@ ReleaseImages::ReleaseImages(const nlohmann::json& manifest) {
   gpu_backend_ = manifest.value("gpu_backend", std::string("cuda"));
   for (const auto& [name, image] : manifest.at("images").items()) {
     // A manifest can have images that are not for nodes, for example web-ui.
-    if (name != kKnowledgeRuntime && !name.starts_with(NodeProgram::kHostd) &&
-        !name.starts_with(NodeProgram::kNaimCli)) {
+    if (name != kKnowledgeRuntime && !name.starts_with(NodeProgram::kNaimCli)) {
       continue;
     }
     if (!image.is_string() || image.get_ref<const std::string&>().empty()) {
@@ -41,7 +40,7 @@ ReleaseImages::ReleaseImages(const nlohmann::json& manifest) {
   }
   if (!UpdatesNodes() && !KnowledgeRuntime()) {
     throw std::invalid_argument(
-        "release manifest field 'images' needs 'naim-cli', 'hostd' or 'knowledge-runtime'");
+        "release manifest field 'images' needs 'naim-cli' or 'knowledge-runtime'");
   }
 }
 

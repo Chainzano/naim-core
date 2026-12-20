@@ -449,40 +449,21 @@ ModelConversionService::LlamaCppToolLocator::Resolve() const {
   if (!configured_tools_.convert_script.empty()) {
     paths.convert_script_path = configured_tools_.convert_script;
   } else {
-    const auto& source_tree = configured_tools_.built_tools.source_tree;
-    if (!source_tree.empty() &&
-        std::filesystem::exists(source_tree / "convert_hf_to_gguf.py")) {
-      paths.convert_script_path = source_tree / "convert_hf_to_gguf.py";
-    }
-    if (paths.convert_script_path.empty()) {
-      const auto candidate = FindBuildArtifact(
-          repo_root_ / "build", "_deps/llama_cpp-src/convert_hf_to_gguf.py");
-      if (!candidate.empty()) {
-        paths.convert_script_path = candidate;
-      }
-    }
+    paths.convert_script_path = FindBuildArtifact(
+        repo_root_ / "build", "_deps/llama_cpp-src/convert_hf_to_gguf.py");
   }
 
   if (!configured_tools_.quantize.empty()) {
     paths.quantize_executable_path = configured_tools_.quantize;
   } else {
-    const auto& quantize_dir = configured_tools_.built_tools.quantize_dir;
-    if (!quantize_dir.empty() && std::filesystem::exists(quantize_dir / "llama-quantize")) {
-      paths.quantize_executable_path = quantize_dir / "llama-quantize";
-    }
-    if (paths.quantize_executable_path.empty()) {
-      const auto candidate = FindBuildArtifact(
-          repo_root_ / "build",
+    paths.quantize_executable_path = FindBuildArtifact(
+        repo_root_ / "build",
 #if defined(_WIN32)
-          "llama-quantize.exe"
+        "llama-quantize.exe"
 #else
-          "llama-quantize"
+        "llama-quantize"
 #endif
-      );
-      if (!candidate.empty()) {
-        paths.quantize_executable_path = candidate;
-      }
-    }
+    );
   }
 
   if (paths.convert_script_path.empty()) {
@@ -694,7 +675,7 @@ std::filesystem::path ModelConversionService::DetectRepoRoot() {
     auto current = executable_path.parent_path();
     while (!current.empty()) {
       if (std::filesystem::exists(current / "CMakeLists.txt") &&
-          std::filesystem::exists(current / "controller")) {
+          std::filesystem::exists(current / "control")) {
         return current;
       }
       if (current == current.root_path()) {

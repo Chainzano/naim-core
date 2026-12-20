@@ -47,18 +47,6 @@ void ControllerSettingsRepository::UpsertSetting(
   statement.StepDone();
 }
 
-void ControllerSettingsRepository::InsertSettingIfMissing(
-    const std::string& setting_key,
-    const std::string& setting_value) {
-  Statement statement(
-      db_,
-      "INSERT INTO controller_settings(setting_key, setting_value, updated_at) "
-      "VALUES(?1, ?2, CURRENT_TIMESTAMP) ON CONFLICT(setting_key) DO NOTHING;");
-  statement.BindText(1, setting_key);
-  statement.BindText(2, setting_value);
-  statement.StepDone();
-}
-
 bool ControllerSettingsRepository::DeleteSetting(const std::string& setting_key) {
   Statement statement(
       db_,

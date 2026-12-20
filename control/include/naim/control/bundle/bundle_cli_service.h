@@ -31,9 +31,6 @@ class BundleCliService : public IBundleCliService {
       std::string default_artifacts_root = "var/artifacts",
       int default_stale_after_seconds = 300);
 
-  void ShowDemoPlan() const override;
-  int RenderDemoCompose(const std::optional<std::string>& node_name) const override;
-  int InitDb(const std::string& db_path) const override;
   int ValidateBundle(std::ostream& out, const std::string& bundle_dir) const override;
   int PreviewBundle(
       std::ostream& out,
@@ -49,7 +46,6 @@ class BundleCliService : public IBundleCliService {
       const std::string& bundle_dir,
       const std::string& artifacts_root,
       const std::optional<std::string>& node_name) const override;
-  int SeedDemo(const std::string& db_path) const override;
   int ImportBundle(
       std::ostream& out,
       const std::string& db_path,
@@ -73,19 +69,6 @@ class BundleCliService : public IBundleCliService {
       const std::string& db_path,
       const naim::DesiredState& desired_state,
       const std::string& artifacts_root) const;
-  int ApplyStateFile(
-      const std::string& db_path,
-      const std::string& state_path,
-      const std::string& artifacts_root) const override;
-  int ApplyStateFile(
-      const std::string& db_path,
-      const std::string& state_path,
-      const std::string& artifacts_root,
-      bool materialize_artifacts) const override;
-  int RenderCompose(
-      const std::string& db_path,
-      const std::optional<std::string>& node_name) const override;
-  int RenderInferRuntime(const std::string& db_path) const override;
 
   ControllerActionResult ExecuteValidateBundleAction(
       const std::string& bundle_dir) const override;

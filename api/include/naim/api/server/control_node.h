@@ -23,8 +23,6 @@ class ControlNode final {
   // of the server. A request that waits for another computer can make this longer.
   // The result is the exit code.
   int Serve(std::stop_token stop) const;
-  // Only the Skills Factory. The role control contains it.
-  int ServeSkillsFactory(std::stop_token stop) const;
 
  private:
   ControlNodeOptions options_;

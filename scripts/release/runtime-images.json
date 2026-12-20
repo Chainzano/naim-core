@@ -3,10 +3,8 @@
   "release_images": {
     "runtime/base/Dockerfile.in": "base-runtime",
     "runtime/browsing/Dockerfile": "webgateway-runtime",
-    "runtime/controller/Dockerfile": "controller",
     "runtime/egress/Dockerfile": "outbound-broker",
     "runtime/gpu-base/Dockerfile.in": "gpu-base-runtime",
-    "runtime/hostd/Dockerfile": "hostd",
     "runtime/infer/Dockerfile.in": "infer-runtime",
     "runtime/interaction/Dockerfile": "interaction-runtime",
     "runtime/knowledge/Dockerfile": "knowledge-runtime",

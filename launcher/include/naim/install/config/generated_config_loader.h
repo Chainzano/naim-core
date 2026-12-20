@@ -60,7 +60,6 @@ class GeneratedConfigLoader {
  public:
   explicit GeneratedConfigLoader(const InstallLayoutResolver& install_layout_resolver);
 
-  std::optional<fs::path> ResolveConfigPathFromEnvOrDefault() const;
   GeneratedConfig Load(const fs::path& path) const;
 
  private:

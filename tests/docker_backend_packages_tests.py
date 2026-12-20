@@ -91,16 +91,6 @@ class DockerBackendPackagesTests(unittest.TestCase):
         ):
             self.assertNotIn(removed, cmake, f"stale CMake variable {removed}")
 
-    def test_hostd_uses_runtime_backend_argument(self):
-        hostd = read("runtime/hostd/Dockerfile")
-        self.assertIn("ARG NAIM_RUNTIME_BACKEND", hostd)
-        self.assertIn('if [ "${NAIM_RUNTIME_BACKEND}" = vulkan ]', hostd)
-        self.assertNotIn("NAIM_GPU_BACKEND", hostd)
-        # Hostd refuses a group-writable security helper.
-        self.assertIn(
-            "COPY --chmod=0644 scripts/naim-runtime-network.py "
-            "/usr/lib/naim/security/runtime-network.py", hostd)
-
     def test_non_cuda_branches_get_no_nvidia_packages(self):
         checks = (
             ("runtime/gpu-base/Dockerfile.in", "naim_backend_packages"),
@@ -338,26 +328,6 @@ class DockerBackendPackagesTests(unittest.TestCase):
         self.assertNotIn("ubuntu:26.04", cmake)
         self.assertIn('set(DOCKER_GPU_BASE_IMAGE "${NAIM_VULKAN_BASE_IMAGE}")', cmake)
         self.assertIn('set(DOCKER_BASE_IMAGE "${NAIM_VULKAN_BASE_IMAGE}")', cmake)
-
-        # controller/hostd follow the base-runtime image instead of a
-        # hardcoded base, so their ubuntu version tracks DOCKER_BASE_IMAGE.
-        build_script = read("scripts/build-runtime-images.sh")
-        for component in ("controller", "hostd"):
-            section = build_script.split(f'building ${{{component}_tag}}"', 1)[1].split('echo "building', 1)[0]
-            self.assertIn(f"runtime/{component}/Dockerfile", section)
-            self.assertIn(
-                '--build-arg "BASE_IMAGE=${base_tag}"',
-                section,
-                f"runtime/{component} must be built on the base-runtime image",
-            )
-            component_dockerfile = read(f"runtime/{component}/Dockerfile")
-            self.assertIn(
-                "ARG BASE_IMAGE=naim/base-runtime:dev",
-                component_dockerfile,
-                f"runtime/{component} must default to the base-runtime image, "
-                "never a hardcoded ubuntu tag",
-            )
-            self.assertNotIn("ubuntu:", component_dockerfile.splitlines()[0])
 
         # The voice module links backend libraries, so its default base is the
         # gpu-base image (the builder always passes the gpu base tag).

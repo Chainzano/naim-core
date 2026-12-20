@@ -1,4 +1,4 @@
-"""A real naim-controller process on a new, seeded database."""
+"""A real control server process on a new, seeded database."""
 
 import base64
 import contextlib
@@ -41,7 +41,8 @@ def free_port():
 
 
 class ControllerFixture:
-    """The binary is naim-controller. For naim-cli, init_command is ("db", "init")."""
+    """The binary is naim-control-server-fixture. For naim-cli, init_command is
+    ("db", "init")."""
 
     def __init__(self, binary, work, init_command=("init-db",)):
         self.binary = Path(binary).resolve()

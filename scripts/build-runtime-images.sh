@@ -159,24 +159,21 @@ vllm_chain_available() {
 base_tag="${1:-naim/base-runtime:dev}"
 infer_tag="${2:-naim/infer-runtime:dev}"
 worker_tag="${3:-naim/worker-runtime:dev}"
-# 4 was the image of the Web UI. The repository naim-web-ui builds it.
-skills_tag="${5:-naim/skills-runtime:dev}"
-webgateway_tag="${6:-naim/webgateway-runtime:dev}"
-interaction_tag="${7:-naim/interaction-runtime:dev}"
-controller_tag="${8:-naim/controller:dev}"
-hostd_tag="${9:-naim/hostd:dev}"
-knowledge_tag="${10:-naim/knowledge-runtime:dev}"
-voice_module_tag="${11:-naim/voice-module:dev}"
-voice_maker_tag="${12:-naim/voice-maker:dev}"
-maglev_service_tag="${13:-naim/maglev-service:dev}"
-vllm_tag="${14:-naim/vllm-runtime:dev}"
-vllm_deps_tag="${15:-naim/vllm-python-deps:dev}"
-voice_maker_deps_tag="${16:-naim/voice-maker-python-deps:dev}"
-training_tag="${17:-naim/training-runtime:dev}"
-training_deps_tag="${18:-naim/training-python-deps:dev}"
-gpu_base_tag="${19:-naim/gpu-base-runtime:dev}"
-outbound_broker_tag="${20:-naim/outbound-broker:dev}"
-skill_runner_tag="${21:-naim/skill-runner:dev}"
+skills_tag="${4:-naim/skills-runtime:dev}"
+webgateway_tag="${5:-naim/webgateway-runtime:dev}"
+interaction_tag="${6:-naim/interaction-runtime:dev}"
+knowledge_tag="${7:-naim/knowledge-runtime:dev}"
+voice_module_tag="${8:-naim/voice-module:dev}"
+voice_maker_tag="${9:-naim/voice-maker:dev}"
+maglev_service_tag="${10:-naim/maglev-service:dev}"
+vllm_tag="${11:-naim/vllm-runtime:dev}"
+vllm_deps_tag="${12:-naim/vllm-python-deps:dev}"
+voice_maker_deps_tag="${13:-naim/voice-maker-python-deps:dev}"
+training_tag="${14:-naim/training-runtime:dev}"
+training_deps_tag="${15:-naim/training-python-deps:dev}"
+gpu_base_tag="${16:-naim/gpu-base-runtime:dev}"
+outbound_broker_tag="${17:-naim/outbound-broker:dev}"
+skill_runner_tag="${18:-naim/skill-runner:dev}"
 
 if [[ "${inference_only}" == yes ]]; then
   export NAIM_ENABLE_CEF_BROWSING=OFF
@@ -208,7 +205,7 @@ if [[ "${full_release}" == yes && "${inference_only}" == yes ]]; then
 fi
 if [[ "${inference_only}" == yes ]]; then
   "${cmake_exe}" --build "${build_dir}" --parallel "${NAIM_BUILD_JOBS:-4}" \
-    --target naim-controller naim-hostd naim-node naim-inferctl naim-plane-link naim-workerd llama-server llama-fit-params
+    --target naim-inferctl naim-plane-link naim-workerd llama-server llama-fit-params
 else
   "${cmake_exe}" --build "${build_dir}" --target all
 fi
@@ -224,11 +221,7 @@ mkdir -p "${image_context}/${artifact_root}/bin"
 mkdir -p "${image_context}/${turboquant_artifact_root}/bin"
 cp -R "${repo_root}/runtime" "${image_context}/runtime"
 mkdir -p "${image_context}/scripts"
-cp "${repo_root}/scripts/naim-runtime-network.py" "${image_context}/scripts/"
-cp "${repo_root}/scripts/naim-skill-runner-cgroup.py" "${image_context}/scripts/"
 cp "${repo_root}/scripts/configure-outbound-issuer.py" "${image_context}/scripts/"
-mkdir -p "${image_context}/scripts/security"
-cp "${repo_root}/scripts/security/naim-skill-runner.seccomp.json" "${image_context}/scripts/security/"
 overlay_generated_runtime_dockerfiles() {
   local generated_runtime_dir="${build_dir}/generated/runtime"
   local generated_file=""
@@ -247,7 +240,7 @@ overlay_generated_runtime_dockerfiles() {
   done < <(find "${generated_runtime_dir}" -type f -name Dockerfile | sort)
 }
 overlay_generated_runtime_dockerfiles
-binaries=(naim-controller naim-hostd naim-node naim-inferctl naim-plane-link naim-workerd)
+binaries=(naim-inferctl naim-plane-link naim-workerd)
 if [[ "${inference_only}" != yes ]]; then
   binaries+=(naim-skillsd naim-officed naim-knowledged naim-webgatewayd naim-interactiond naim-voice-moduled)
 fi
@@ -711,22 +704,6 @@ if [[ "${dependencies_only}" == yes ]]; then
   exit 0
 fi
 
-echo "building ${controller_tag}"
-build_runtime_image \
-  -f "${image_context}/runtime/controller/Dockerfile" \
-  "${artifact_build_args[@]}" \
-  --build-arg "BASE_IMAGE=${base_tag}" \
-  -t "${controller_tag}" \
-  "${image_context}"
-
-echo "building ${hostd_tag}"
-build_runtime_image \
-  -f "${image_context}/runtime/hostd/Dockerfile" \
-  "${artifact_build_args[@]}" \
-  --build-arg "BASE_IMAGE=${base_tag}" \
-  -t "${hostd_tag}" \
-  "${image_context}"
-
 echo "building ${infer_tag}"
 build_runtime_image \
   -f "${image_context}/runtime/infer/Dockerfile" \
@@ -744,7 +721,7 @@ build_runtime_image \
   "${image_context}"
 
 if [[ "${inference_only}" == yes ]]; then
-  echo "inference images ready: controller=${controller_tag} hostd=${hostd_tag} infer=${infer_tag} worker=${worker_tag} backend=${runtime_backend}"
+  echo "inference images ready: infer=${infer_tag} worker=${worker_tag} backend=${runtime_backend}"
   exit 0
 fi
 
@@ -901,8 +878,6 @@ echo "  skill_runner=${skill_runner_tag}"
 echo "  base=${base_tag}"
 echo "  gpu_base=${gpu_base_tag}"
 echo "  turboquant_build=${turboquant_build_dir}"
-echo "  controller=${controller_tag}"
-echo "  hostd=${hostd_tag}"
 echo "  infer=${infer_tag}"
 echo "  worker=${worker_tag}"
 echo "  vllm=${vllm_tag}"

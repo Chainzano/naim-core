@@ -32,7 +32,7 @@ std::optional<NodeReport::Inventory> NodeReport::Record(const naim::HostObservat
   const auto inventory = NodeInventory::Read(*host, observation);
   auto capabilities = Capabilities(*host, inventory);
   capabilities["runtime_capabilities"] = protocols;
-  // A naim-hostd of an earlier release does not send its program.
+  // The removed program naim-hostd does not send its program.
   capabilities["program"] = report.value("program", std::string(naim::NodeProgram::kHostd));
   if (report.contains("roles")) {
     capabilities["declared_roles"] = report.at("roles");

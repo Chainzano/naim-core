@@ -11,7 +11,6 @@
 #include "naim/control/plane/plane_deletion_support.h"
 #include "naim/control/plane/plane_lifecycle_support.h"
 #include "naim/control/plane/plane_service.h"
-#include "naim/control/plane/plane_state_presentation_support.h"
 #include "naim/state/sqlite_store.h"
 
 namespace fs = std::filesystem;
@@ -71,14 +70,6 @@ naim::HostObservation BuildHostObservation(
   observation.status = status;
   return observation;
 }
-
-class TestPlaneStatePresentationSupport final
-  : public naim::controller::PlaneStatePresentationSupport {
-public:
-  std::string FormatTimestamp(const std::string& value) const override { return value; }
-
-  void PrintStateSummary(std::ostream&, const naim::DesiredState&) const override {}
-};
 
 class TestPlaneLifecycleSupport final : public naim::controller::PlaneLifecycleSupport {
 public:
@@ -158,13 +149,10 @@ private:
 naim::controller::PlaneService BuildPlaneService(
   const std::string& db_path,
   bool build_delete_assignments = false) {
-  auto state_presentation_support =
-    std::make_shared<TestPlaneStatePresentationSupport>();
   auto lifecycle_support =
     std::make_shared<TestPlaneLifecycleSupport>(build_delete_assignments);
   return naim::controller::PlaneService(
     db_path,
-    std::move(state_presentation_support),
     std::move(lifecycle_support),
     naim::test::kDefaultSettings.control);
 }
@@ -198,23 +186,6 @@ int plane_deletion_support_tests() {
     const auto payload = state_service.BuildPayload(db_path.string(), std::nullopt);
     Expect(payload.at("planes").is_array(), "planes payload should be an array");
     Expect(payload.at("planes").empty(), "deleting plane should be finalized on state read");
-  }
-
-  {
-    naim::ControllerStore store(db_path.string());
-    store.Initialize();
-    store.ReplaceDesiredState(BuildDesiredState("plane-b"), 8);
-    Expect(store.UpdatePlaneState("plane-b", "deleting"), "plane-b should enter deleting");
-
-    auto plane_service = BuildPlaneService(db_path.string());
-    bool threw_not_found = false;
-    try {
-      (void)plane_service.ShowPlane("plane-b");
-    } catch (const std::exception& ex) {
-      threw_not_found = std::string(ex.what()).find("not found") != std::string::npos;
-    }
-    Expect(threw_not_found, "show-plane should finalize deleted plane before reading it");
-    Expect(!store.LoadPlane("plane-b").has_value(), "plane-b should be removed from store");
   }
 
   {

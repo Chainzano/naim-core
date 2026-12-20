@@ -36,20 +36,8 @@ InstallLayout InstallLayoutResolver::DefaultInstallLayout() const {
   return InstallLayout{};
 }
 
-fs::path InstallLayoutResolver::DefaultControllerDbPath() const {
-  return DefaultInstallLayout().state_root / "controller.sqlite";
-}
-
 fs::path InstallLayoutResolver::DefaultArtifactsRoot() const {
   return DefaultInstallLayout().state_root / "artifacts";
-}
-
-fs::path InstallLayoutResolver::DefaultRuntimeRoot() const {
-  return DefaultInstallLayout().state_root / "runtime";
-}
-
-fs::path InstallLayoutResolver::DefaultHostdStateRoot() const {
-  return DefaultInstallLayout().state_root / "hostd-state";
 }
 
 bool InstallLayoutResolver::IsUserServiceLayout(const InstallLayout& layout) const {

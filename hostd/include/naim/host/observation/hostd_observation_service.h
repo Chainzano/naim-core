@@ -94,18 +94,6 @@ class HostdObservationService {
       const std::string& storage_root,
       const std::string& state_root,
       const std::optional<std::vector<std::string>>& roles = std::nullopt) const;
-  void ReportLocalTelemetry(
-      const std::optional<std::string>& db_path,
-      const std::optional<std::string>& controller_url,
-      const std::optional<std::string>& host_private_key_path,
-      const std::optional<std::string>& controller_fingerprint,
-      const std::optional<std::string>& onboarding_key,
-      const std::optional<std::string>& onboarding_key_file,
-      const std::string& node_name,
-      const std::string& storage_root,
-      const std::string& state_root,
-      int interval_ms,
-      int ttl_ms) const;
   // Writes the report of RestoreHostState. Throws when one or more parts of the
   // host state could not be restored.
   void RestoreLocalHostState(
@@ -134,18 +122,6 @@ class HostdObservationService {
       const std::optional<std::string>& runtime_root,
       const std::string& state_root,
       HostStateRestorePhase phase) const;
-  void WatchLocalTelemetry(
-      const std::optional<std::string>& db_path,
-      const std::optional<std::string>& controller_url,
-      const std::optional<std::string>& host_private_key_path,
-      const std::optional<std::string>& controller_fingerprint,
-      const std::optional<std::string>& onboarding_key,
-      const std::optional<std::string>& onboarding_key_file,
-      const std::string& node_name,
-      const std::string& storage_root,
-      const std::string& state_root,
-      int interval_ms,
-      int ttl_ms) const;
 
  private:
   const IHostdBackendFactory& backend_factory_;

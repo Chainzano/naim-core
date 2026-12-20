@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Route-level characterization of the HTTP API of the controller.
 
-The suite starts the real naim-controller on a new database, sends the steps of
+The suite starts the real control server on a new database, sends the steps of
 one route group and compares the answers with golden/<group>.jsonl: the status
 code, the JSON shape (keys and value types) and, for an error, its text.
 
