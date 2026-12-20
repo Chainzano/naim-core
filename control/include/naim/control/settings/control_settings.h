@@ -22,7 +22,7 @@ struct UpstreamSettings {
 struct KnowledgeSettings {
   // The file with the service token of the Knowledge Vault.
   std::string token_file;
-  std::string image = "registry.example.org/naim/knowledge-runtime:latest";
+  std::string image = "localhost:5000/naim/knowledge-runtime:latest";
 };
 
 struct MailSettings {

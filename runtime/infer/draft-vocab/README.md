@@ -25,9 +25,7 @@ The speedups are in the `qwen4-strix-halo` branch of
 Qwen4). Stock llama.cpp ignores all switches below except
 `GGML_VK_MAX_NODES_PER_SUBMIT`, so a plane can also have CUDA or ROCm nodes.
 
-A release builds the Vulkan set with this branch
-(`scripts/ci/buildhost-build-push-vulkan.sh`) and publishes it in the release
-manifest as `infer-runtime-vulkan` and `worker-runtime-vulkan`. A plane runs it
+The release lists the Vulkan images in its manifest as `infer-runtime-vulkan` and `worker-runtime-vulkan`. A plane runs it
 on a node with:
 
 ```json

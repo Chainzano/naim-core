@@ -1,0 +1,18 @@
+{
+  "query": {
+    "search": [
+      {
+        "title": "Artemis II radio rehearsal",
+        "snippet": "The <span class=\"searchmatch\">Artemis II</span> radio practice uses short messages."
+      },
+      {
+        "title": "Artemis II camera trial",
+        "snippet": "A camera on the <span class=\"searchmatch\">Artemis II</span> mockup records a test chart."
+      },
+      {
+        "title": "Artemis II training notes",
+        "snippet": "The <span class=\"searchmatch\">Artemis II</span> practice log lists a water break."
+      }
+    ]
+  }
+}

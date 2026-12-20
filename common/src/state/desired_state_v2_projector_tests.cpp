@@ -557,7 +557,7 @@ int desired_state_v2_projector_tests() {
             {"interaction",
              {
                  {"image",
-                  "registry.example.org/naim/interaction-runtime@sha256:feedface"},
+                  "localhost:5000/naim/interaction-runtime@sha256:feedface"},
                  {"thinking_enabled", false},
              }},
             {"runtime",

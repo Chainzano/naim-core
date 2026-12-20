@@ -202,7 +202,7 @@ class DockerBackendPackagesTests(unittest.TestCase):
         # Each architecture has its own vLLM base image, pinned by digest: the
         # upstream AMD64 image has no SM120 kernels for the buildhost GPUs.
         for arch, repository in (("ARM64", "vllm/vllm-openai"),
-                                 ("AMD64", "registry.example.org/naim/vllm-openai-inkling")):
+                                 ("AMD64", "localhost/naim/vllm-openai-inkling")):
             pinned = re.search(
                 rf"^ARG VLLM_CUDA_IMAGE_{arch}={re.escape(repository)}:[^@\s]+@sha256:[0-9a-f]{{64}}$",
                 vllm_deps, re.M)
@@ -371,28 +371,6 @@ class DockerBackendPackagesTests(unittest.TestCase):
                 (REPO / stale).exists(),
                 f"{stale} is generated from Dockerfile.in and must not be committed",
             )
-
-    def test_ci_helpers_read_defaults_from_dockerfiles(self):
-        helper = """
-source "$1"
-naim_ci_dockerfile_arg_default "$2/runtime/vllm-deps/Dockerfile.in" VLLM_PIP_PACKAGES
-naim_ci_dockerfile_arg_default "$2/runtime/training-deps/Dockerfile.in" TRAINING_PIP_PACKAGES
-naim_ci_torch_index_url "$2/runtime/common/install-torch-backend.sh" cuda
-naim_ci_torch_index_url "$2/runtime/common/install-torch-backend.sh" rocm
-"""
-        output = subprocess.check_output(
-            ["bash", "-c", helper, "bash",
-             str(REPO / "scripts/ci/buildhost-build-common.sh"), str(REPO)],
-            text=True, timeout=10,
-        ).splitlines()
-        self.assertEqual(
-            output[0],
-            "vllm==0.26.0 transformers==5.13.0 ray==2.56.1 llguidance==1.7.6",
-        )
-        self.assertIn("torch", output[1])
-        self.assertIn("transformers==5.19.0", output[1])
-        self.assertEqual(output[2], "https://download.pytorch.org/whl/cu130")
-        self.assertEqual(output[3], "https://download.pytorch.org/whl/rocm7.1")
 
 
 if __name__ == "__main__":

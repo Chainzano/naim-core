@@ -170,6 +170,32 @@ brew install pkg-config autoconf automake libtool libomp
 
 ## Build
 
+### Linux SDK for the CLI
+
+Use GCC 13, Ninja, CMake and a bootstrapped vcpkg checkout. Set `VCPKG_ROOT` to
+the checkout. The reference vcpkg revision is `58950f88544e4637524dbd6a01d0317cf4cb77fc`.
+
+```bash
+cmake -S . -B build-sdk -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+  -DVCPKG_TARGET_TRIPLET=x64-linux -DNAIM_ENABLE_LLAMA_RUNTIME=OFF \
+  -DNAIM_ENABLE_VOICE_MODULE=OFF -DNAIM_ENABLE_CEF_BROWSING=OFF
+cmake --build build-sdk --target naim-package --parallel 8
+ctest --test-dir build-sdk -R '^naim-package-consumer$' --output-on-failure
+scripts/release/pack-library.sh build-sdk build-sdk/packed
+```
+
+Use the same compiler for the CLI. This profile builds the SDK without the optional
+llama.cpp, voice and CEF modules. It does not publish runtime images.
+Local image references use `localhost:5000/naim/`. Supply your own images before
+deployment. The AMD64 CUDA recipe requires the specified SM120 base image.
+Training recipes accept a local image via the `TRAINING_BASE` build argument.
+For email notifications, supply the SMTP host, username (sender address) and
+password in the transport configuration outside the source tree.
+
+### Other targets
+
+
 Configure and build with the host-aware scripts:
 
 ```bash
@@ -215,9 +241,6 @@ Explicit non-host targets still work:
 ./scripts/build-target.sh linux x64
 ./scripts/build-target.sh macos arm64 Release
 ```
-
-For the current multi-repo workspace and VS Code user-settings split, see
-[`../naim-docs/process/build-vscode-setup.md`](../naim-docs/process/build-vscode-setup.md).
 
 ## Windows Builds
 
@@ -341,3 +364,7 @@ For new work:
 - use `llama.cpp` replicas for GGUF models and `vLLM` for tensor parallelism
 - prefer controller-owned interaction endpoints
 - treat the operator UI, node registry, and model library as first-class project surfaces
+
+## License
+
+NAIM is licensed under the GNU Lesser General Public License, version 3. See [LICENSE](LICENSE) and [COPYING](COPYING). Third-party components keep their own licenses.

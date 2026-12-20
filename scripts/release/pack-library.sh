@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
-# Makes the folder of the package image naim/libnaim-dev from a build folder:
+# Makes an SDK package folder from a build folder:
 #
 #   /naim                 the installed CMake package Naim
 #   /vcpkg                the third-party packages, release part, and their toolchain file
 #   /share                a link to /naim/share
-#   /scripts              the scripts that the repositories of NAIM share
 #   /library.json         commit, branch, origin, version, backend, compiler, vcpkg commit
 #
-# NAIM_LIBRARY_ORIGIN is "release", "gate" or "local" (the default). The other
-# repositories use only the package of a release.
+# NAIM_LIBRARY_ORIGIN is "release", "gate" or "local" (the default).
 #
 # The target naim-package must be complete. The libraries are static: a consumer
 # must use the compiler of library.json.
@@ -33,39 +31,6 @@ if [[ -n "$(ls -A "${package}")" ]]; then
   echo "error: ${package} is not empty" >&2
   exit 1
 fi
-
-# The scripts that naim-cli and naim-web-ui also use. They have one source: this
-# repository. Paths are relative to scripts/.
-shared_scripts=(
-  ci/main
-  ci/capture-main-release-state.sh
-  ci/change-base.sh
-  ci/check-web-ui-routes.py
-  ci/ci-run-summary.sh
-  ci/ci-setup-ssh.sh
-  ci/ci-stage.sh
-  ci/fetch-main-release-report.sh
-  ci/harbor-release-retention.sh
-  ci/buildhost-shared-paths.sh
-  ci/main-control-node-update.sh
-  ci/main-deploy-lock.sh
-  ci/main-library-rollout.sh
-  ci/main-release-common.sh
-  ci/pr-workspaces.sh
-  ci/prune-builder-cache.sh
-  ci/prune-main-release-rollbacks.sh
-  ci/register-release-on-main.sh
-  ci/release-plan.sh
-  ci/rollback-main-release.sh
-  ci/verified-merge-tree.sh
-  ci/vulkan-builder.Dockerfile
-  ci/wait-storage-space.sh
-  deploy/naim-inventory.py
-  deploy/naim-node-record.py
-  deploy/naim-production-env.sh
-  release/library-package.sh
-  release/pack-library.sh
-)
 
 cache_value() {
   local value
@@ -94,10 +59,6 @@ tar -C "${vcpkg_installed}" -cf - \
   tar -C "${package}/vcpkg/installed" -xf -
 cp "${toolchain}" "${package}/vcpkg/scripts/buildsystems/"
 cp "${vcpkg_root}/.vcpkg-root" "${package}/vcpkg/"
-
-mkdir "${package}/scripts"
-tar -C "${repo_root}/scripts" -cf - --exclude=__pycache__ "${shared_scripts[@]}" |
-  tar -C "${package}/scripts" -xf -
 
 commit="$(git -C "${repo_root}" rev-parse HEAD)"
 # vcpkg can belong to another account of the build host.

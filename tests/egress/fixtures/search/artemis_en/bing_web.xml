@@ -1,0 +1,19 @@
+<rss version="2.0">
+  <channel>
+    <item>
+      <title>Library hours</title>
+      <link>https://unrelated.example.com/library</link>
+      <description>The library opens on Monday.</description>
+    </item>
+    <item>
+      <title>Bicycle repairs</title>
+      <link>https://unrelated.example.com/bicycles</link>
+      <description>The workshop stocks brake cables.</description>
+    </item>
+    <item>
+      <title>Bus timetable</title>
+      <link>https://unrelated.example.com/bus</link>
+      <description>The first bus leaves at seven.</description>
+    </item>
+  </channel>
+</rss>

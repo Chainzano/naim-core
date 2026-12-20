@@ -621,8 +621,8 @@ void TestPeerImageCatalog() {
   const auto now = std::chrono::steady_clock::now();
   Expect(!catalog.NeedsAnnouncement("b", now),
          "a host without images must announce nothing");
-  Expect(catalog.SetLocalImages({"registry.example.org/naim/hostd:abcdef0"}) &&
-             !catalog.SetLocalImages({"registry.example.org/naim/hostd:abcdef0"}),
+  Expect(catalog.SetLocalImages({"localhost:5000/naim/hostd:abcdef0"}) &&
+             !catalog.SetLocalImages({"localhost:5000/naim/hostd:abcdef0"}),
          "only a changed local set is an update");
   std::uint64_t version = 0;
   catalog.LocalImages(&version);
@@ -632,14 +632,14 @@ void TestPeerImageCatalog() {
          "an announced set must not go again at once");
   Expect(catalog.NeedsAnnouncement("b", now + Catalog::kReannounceInterval),
          "the set must go again after the interval");
-  catalog.SetLocalImages({"registry.example.org/naim/hostd:abcdef0", "registry.example.org/naim/hostd:abcdef1"});
+  catalog.SetLocalImages({"localhost:5000/naim/hostd:abcdef0", "localhost:5000/naim/hostd:abcdef1"});
   Expect(catalog.NeedsAnnouncement("b", now + 1min), "a new image must go to the peers at once");
   catalog.MarkAnnounced("b", version + 1, now);
   catalog.ForgetPeer("b");
   Expect(catalog.NeedsAnnouncement("b", now), "a restarted peer must get the set again");
-  catalog.SetPeerImages("c", {"registry.example.org/naim/x:abcdef0", "registry.example.org/naim/x:latest",
-                              "registry.example.org/naim/x:abcdef0"});
-  Expect(catalog.PeerImages("c") == std::vector<std::string>{"registry.example.org/naim/x:abcdef0"},
+  catalog.SetPeerImages("c", {"localhost:5000/naim/x:abcdef0", "localhost:5000/naim/x:latest",
+                              "localhost:5000/naim/x:abcdef0"});
+  Expect(catalog.PeerImages("c") == std::vector<std::string>{"localhost:5000/naim/x:abcdef0"},
          "peer images must keep only unique transferable references");
 }
 
@@ -655,14 +655,14 @@ void TestPeerImageTransfer() {
   std::filesystem::permissions(bin / "docker", std::filesystem::perms::owner_all);
 
   const std::string image =
-      "registry.example.org/naim/hostd:f4a823eae08ca3bd8ac650f48406352c0efca1bf-vulkan-amd64";
-  const std::string other = "registry.example.org/naim/infer-runtime:f4a823e-arm64";
-  const std::string forged = "registry.example.org/naim/web-ui:f4a823e-arm64";
+      "localhost:5000/naim/hostd:f4a823eae08ca3bd8ac650f48406352c0efca1bf-vulkan-amd64";
+  const std::string other = "localhost:5000/naim/infer-runtime:f4a823e-arm64";
+  const std::string forged = "localhost:5000/naim/web-ui:f4a823e-arm64";
   // The source of `retag` adds the name of `victim` to its archive.
-  const std::string retag = "registry.example.org/naim/voice-module:f4a823e-arm64";
-  const std::string victim = "registry.example.org/naim/controller:f4a823e-arm64";
+  const std::string retag = "localhost:5000/naim/voice-module:f4a823e-arm64";
+  const std::string victim = "localhost:5000/naim/controller:f4a823e-arm64";
   std::ofstream(source_docker / "images")
-      << image << "\n" << other << "\n" << forged << "\nregistry.example.org/naim/hostd:latest\n";
+      << image << "\n" << other << "\n" << forged << "\nlocalhost:5000/naim/hostd:latest\n";
   std::ofstream(source_docker / ("id-" + FakeDockerKey(image))) << ContentText(image) << "\n";
   std::ofstream(source_docker / ("id-" + FakeDockerKey(forged))) << ContentText("x") << "\n";
   std::ofstream(source_docker / ("id-" + FakeDockerKey(retag))) << ContentText(retag) << "\n";
@@ -801,7 +801,7 @@ void TestPeerImageTransfer() {
     std::getline(victim_file, victim_content);
     Expect(victim_content == "victim content", "an archive from a peer replaced another local tag");
   }
-  Expect(!support.LoadFromPeers("registry.example.org/naim/hostd:latest", peer_source, 0s),
+  Expect(!support.LoadFromPeers("localhost:5000/naim/hostd:latest", peer_source, 0s),
          "a mutable tag was loaded from a peer");
   source->Stop();
   target->Stop();

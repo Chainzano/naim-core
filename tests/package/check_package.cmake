@@ -29,6 +29,9 @@ endif()
 
 if(toolchain AND pack_script)
   naim_package_check_run(bash "${pack_script}" "${parent_build}" "${work}/package")
+  if(EXISTS "${work}/package/scripts")
+    message(FATAL_ERROR "The installed SDK contains deployment scripts")
+  endif()
   set(prefix "${work}/package/naim")
   set(toolchain "${work}/package/vcpkg/scripts/buildsystems/vcpkg.cmake")
   # The consumer must not see the packages of the parent build.
@@ -39,6 +42,12 @@ else()
   naim_package_check_run("${CMAKE_COMMAND}" --install "${parent_build}" --prefix "${prefix}"
     --component Naim ${build_config})
 endif()
+
+foreach(notice LICENSE COPYING cpp-httplib/LICENSE)
+  if(NOT EXISTS "${prefix}/share/naim/licenses/${notice}")
+    message(FATAL_ERROR "The installed SDK lacks ${notice}")
+  endif()
+endforeach()
 
 set(configure_options
   -S "${consumer_source}" -B "${work}/build" -G "${generator}"

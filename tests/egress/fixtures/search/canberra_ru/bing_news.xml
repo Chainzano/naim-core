@@ -1,0 +1,22 @@
+<rss version="2.0">
+  <channel>
+    <item>
+      <title>Выставка о столице Австралии</title>
+      <link>https://www.bing.com/news/apiclick.aspx?url=https%3A%2F%2Fnews.example.com%2Fcanberra-exhibit</link>
+      <description>В зале показана карта города.</description>
+      <pubDate>Mon, 14 Dec 2026 10:00:00 GMT</pubDate>
+    </item>
+    <item>
+      <title>Урок о столице Австралии</title>
+      <link>https://www.bing.com/news/apiclick.aspx?url=https%3A%2F%2Fnews.example.com%2Fcanberra-lesson</link>
+      <description>На уроке участники читают план города.</description>
+      <pubDate>Sun, 13 Dec 2026 02:00:00 GMT</pubDate>
+    </item>
+    <item>
+      <title>Музей столицы Австралии</title>
+      <link>https://www.bing.com/news/apiclick.aspx?url=https%3A%2F%2Fnews.example.com%2Fcanberra-museum</link>
+      <description>Музей подготовил схему нового зала.</description>
+      <pubDate>Sat, 12 Dec 2026 08:00:00 GMT</pubDate>
+    </item>
+  </channel>
+</rss>

@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1.7
-FROM registry.example.org/naim/training-contract-tests@sha256:07e713a52e524c084b52b6a85938146aa31474717e4923a6d2096c46d3d6527a
+ARG TRAINING_BASE=naim/training-contract-tests:local
+FROM ${TRAINING_BASE}
 ARG FRAMEWORK_PACK
 # Triton compiles its CUDA driver extension when DPO first uses its GPU loss.
 # The extension needs a C compiler and the standard C headers at runtime.

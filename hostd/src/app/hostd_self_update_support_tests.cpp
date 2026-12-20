@@ -58,22 +58,22 @@ void TestComposeFileChange() {
   };
   const std::string digest = "@sha256:" + std::string(64, 'a');
   for (const std::string image :
-       {"registry.example.org/naim/naim-cli:old", "registry.example:5000/a/b/naim-cli:old",
-        "naim-cli", "registry.example.org/naim/naim-cli-vulkan"}) {
+       {"localhost:5000/naim/naim-cli:old", "registry.example:5000/a/b/naim-cli:old",
+        "naim-cli", "localhost:5000/naim/naim-cli-vulkan"}) {
     for (const auto& version : {std::string(), digest}) {
       const auto current = image.ends_with(":old") ? image : image + version;
       const auto changed =
-          UpdateComposeFile(file(current), "naim-cli", "registry.example.org/naim/naim-cli" + digest);
-      Expect(changed == file("registry.example.org/naim/naim-cli" + digest),
+          UpdateComposeFile(file(current), "naim-cli", "localhost:5000/naim/naim-cli" + digest);
+      Expect(changed == file("localhost:5000/naim/naim-cli" + digest),
              "the image " + current + " does not change correctly");
     }
   }
-  Expect(UpdateComposeFile(file("registry.example.org/naim/hostd-vulkan:old"), "hostd", "x/hostd:new") ==
+  Expect(UpdateComposeFile(file("localhost:5000/naim/hostd-vulkan:old"), "hostd", "x/hostd:new") ==
              file("x/hostd:new"),
          "the hostd of another backend does not change correctly");
-  Expect(!UpdateComposeFile(file("registry.example.org/naim/hostd:old"), "naim-cli", "x/naim-cli:new"),
+  Expect(!UpdateComposeFile(file("localhost:5000/naim/hostd:old"), "naim-cli", "x/naim-cli:new"),
          "the image of another program is accepted");
-  Expect(!UpdateComposeFile(file("registry.example.org/naim/my-naim-cli:old"), "naim-cli", "x/naim-cli:1"),
+  Expect(!UpdateComposeFile(file("localhost:5000/naim/my-naim-cli:old"), "naim-cli", "x/naim-cli:1"),
          "an image with a similar name is accepted");
 }
 
@@ -89,7 +89,7 @@ int hostd_self_update_support_tests() {
       "release/ABC@1234567890",
       "Storage 1",
       "hostd",
-      "registry.example.org/naim/hostd@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "localhost:5000/naim/hostd@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "/opt/naim/hostd",
       "/opt/naim/hostd/docker-compose.yml",
       "/opt/naim/hostd/install-state/registry-docker",
@@ -107,7 +107,7 @@ int hostd_self_update_support_tests() {
     "script should export registry config when available");
   Expect(
     Contains(plan.script_content,
-             "docker image inspect 'registry.example.org/naim/hostd@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'"
+             "docker image inspect 'localhost:5000/naim/hostd@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'"
              " >/dev/null 2>&1 || docker compose -f '/opt/naim/hostd/docker-compose.yml' pull naim-hostd"),
     "script should pull the hostd service image only when it is missing");
   Expect(
@@ -150,7 +150,7 @@ int hostd_self_update_support_tests() {
       "abc",
       "buildhost",
       "hostd",
-      "registry.example.org/naim/hostd:abc",
+      "localhost:5000/naim/hostd:abc",
       "/opt/naim/hostd",
       "/etc/naim/hostd/docker-compose.yml",
       "/run/naim/registry",

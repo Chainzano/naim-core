@@ -7,7 +7,7 @@
 namespace naim {
 namespace {
 
-constexpr std::string_view kNaimImageNamespace = "registry.example.org/naim/";
+constexpr std::string_view kNaimImageNamespace = "localhost:5000/naim/";
 constexpr std::size_t kMaxImageReferenceBytes = 256;
 constexpr std::size_t kMaxTagBytes = 128;
 

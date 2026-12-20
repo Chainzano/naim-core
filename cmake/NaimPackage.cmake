@@ -68,6 +68,11 @@ function(_naim_install_package_files)
       DESTINATION ${NAIM_PACKAGE_SHARE_DIR}/runtime/base COMPONENT Naim)
   endif()
 
+  install(FILES "${PROJECT_SOURCE_DIR}/LICENSE" "${PROJECT_SOURCE_DIR}/COPYING"
+    DESTINATION ${NAIM_PACKAGE_SHARE_DIR}/licenses COMPONENT Naim)
+  install(FILES "${naim_http_decoder_SOURCE_DIR}/LICENSE"
+    DESTINATION ${NAIM_PACKAGE_SHARE_DIR}/licenses/cpp-httplib COMPONENT Naim)
+
   # The tests of a consumer start a controller and an HTTP server.
   install(FILES "${PROJECT_SOURCE_DIR}/tests/api_routes/controller_fixture.py"
     DESTINATION ${NAIM_PACKAGE_SHARE_DIR}/tests COMPONENT Naim)

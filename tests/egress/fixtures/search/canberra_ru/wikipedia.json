@@ -1,0 +1,18 @@
+{
+  "query": {
+    "search": [
+      {
+        "title": "Канберра",
+        "snippet": "В примере <span class=\"searchmatch\">столица</span> Австралии отмечена на карте."
+      },
+      {
+        "title": "План Канберры",
+        "snippet": "План <span class=\"searchmatch\">столицы</span> показывает три условные улицы."
+      },
+      {
+        "title": "Музеи Канберры",
+        "snippet": "В примере два музея <span class=\"searchmatch\">столицы</span> обозначены синим цветом."
+      }
+    ]
+  }
+}

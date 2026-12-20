@@ -405,7 +405,7 @@ class RuntimeProxyRecorder final {
     naim::controller::KnowledgeVaultServiceRecord record;
     record.service_id = service_id;
     record.node_name = node;
-    record.image = "registry.example.org/naim/knowledge-runtime:latest";
+    record.image = "localhost:5000/naim/knowledge-runtime:latest";
     record.status = "ready";
     record.schema_version = "knowledge.v1";
     record.index_epoch = "idx_0";

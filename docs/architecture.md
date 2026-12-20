@@ -140,12 +140,3 @@ The architecture must support all of these as normal cases:
 
 In the co-located case, the machine participates in the node registry like any other managed node.
 Co-location is a supported deployment shape, not a special debug-only shortcut.
-
-## Related Long-Form Docs
-
-The long-form canonical architecture set lives in [`../naim-docs/`](../naim-docs):
-
-- [`overview/naim-node-overview.md`](../naim-docs/overview/naim-node-overview.md)
-- [`design/naim-node-design.md`](../naim-docs/design/naim-node-design.md)
-- [`architecture/detailed-architecture.md`](../naim-docs/architecture/detailed-architecture.md)
-- [`architecture/component-reference.md`](../naim-docs/architecture/component-reference.md)

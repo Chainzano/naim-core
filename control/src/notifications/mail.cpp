@@ -222,18 +222,29 @@ void Send(const std::filesystem::path &config_file,
   std::ifstream input(config_file);
   if (!input)
     throw DeliveryError("email_transport_not_configured", true);
-  nlohmann::json config;
+  std::string host, username, password, ca;
+  int port;
   try {
-    config = nlohmann::json::parse(input);
-  } catch (...) {
+    const auto config = nlohmann::json::parse(input);
+    host = config.at("host").get<std::string>();
+    username = config.at("username").get<std::string>();
+    password = config.at("password").get<std::string>();
+    const auto configured_port = config.value("port", nlohmann::json(587));
+    if (!configured_port.is_number_integer() || configured_port < 1 ||
+        configured_port > 65535)
+      throw DeliveryError("email_transport_invalid", true);
+    port = configured_port.get<int>();
+    ca = config.value("ca_file", "");
+  } catch (const nlohmann::json::exception &) {
     throw DeliveryError("email_transport_invalid", true);
   }
-  const auto host = config.value("host", "mail.registry.example.org");
-  const auto port = config.value("port", 587);
-  if (!std::regex_match(host, std::regex("[A-Za-z0-9.-]+")) || port < 1 ||
-      port > 65535 ||
-      config.value("username", "") != "notifications@registry.example.org")
+  static const std::regex host_pattern(
+      R"([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)"
+      R"((?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)");
+  if (host.size() > 253 || !std::regex_match(host, host_pattern) ||
+      !ValidAddress(username) || password.empty())
     throw DeliveryError("email_transport_invalid", true);
+  const auto sender_domain = username.substr(username.find('@') + 1);
   static std::once_flag initialized;
   std::call_once(initialized, [] {
     if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK)
@@ -244,7 +255,6 @@ void Send(const std::filesystem::path &config_file,
   if (!curl)
     throw DeliveryError("email_transport_unavailable", false);
   const auto url = "smtp://" + host + ":" + std::to_string(port);
-  const auto password = config.at("password").get<std::string>();
   const auto boundary = "naim-" + delivery_id;
   const std::time_t now = std::time(nullptr);
   std::tm utc{};
@@ -257,9 +267,9 @@ void Send(const std::filesystem::path &config_file,
   date << std::put_time(&utc, "%a, %d %b %Y %H:%M:%S +0000");
   const std::string data =
       "Date: " + date.str() +
-      "\r\nFrom: Service Notifications <notifications@registry.example.org>\r\nTo: " +
+      "\r\nFrom: Service Notifications <" + username + ">\r\nTo: " +
       recipient + "\r\nMessage-ID: <" + delivery_id +
-      "@registry.example.org>\r\nSubject: " + EncodedSubject(message.subject) +
+      "@" + sender_domain + ">\r\nSubject: " + EncodedSubject(message.subject) +
       "\r\nMIME-Version: 1.0\r\nAuto-Submitted: "
       "auto-generated\r\nContent-Type: multipart/alternative; boundary=\"" +
       boundary + "\"\r\n\r\n--" + boundary +
@@ -278,7 +288,7 @@ void Send(const std::filesystem::path &config_file,
   if (curl_easy_setopt(curl.get(), option, value) != CURLE_OK)                 \
   throw DeliveryError("email_transport_configuration_failed", true)
   MAIL_OPTION(CURLOPT_URL, url.c_str());
-  MAIL_OPTION(CURLOPT_USERNAME, "notifications@registry.example.org");
+  MAIL_OPTION(CURLOPT_USERNAME, username.c_str());
   MAIL_OPTION(CURLOPT_PASSWORD, password.c_str());
   MAIL_OPTION(CURLOPT_USE_SSL, static_cast<long>(CURLUSESSL_ALL));
   MAIL_OPTION(CURLOPT_SSL_VERIFYPEER, 1L);
@@ -286,12 +296,11 @@ void Send(const std::filesystem::path &config_file,
   MAIL_OPTION(CURLOPT_CONNECTTIMEOUT, 10L);
   MAIL_OPTION(CURLOPT_TIMEOUT, 30L);
   MAIL_OPTION(CURLOPT_NOSIGNAL, 1L);
-  MAIL_OPTION(CURLOPT_MAIL_FROM, "notifications@registry.example.org");
+  MAIL_OPTION(CURLOPT_MAIL_FROM, username.c_str());
   MAIL_OPTION(CURLOPT_MAIL_RCPT, recipients.get());
   MAIL_OPTION(CURLOPT_READFUNCTION, Read);
   MAIL_OPTION(CURLOPT_READDATA, &upload);
   MAIL_OPTION(CURLOPT_UPLOAD, 1L);
-  const auto ca = config.value("ca_file", "");
   if (!ca.empty()) {
     MAIL_OPTION(CURLOPT_CAINFO, ca.c_str());
   }

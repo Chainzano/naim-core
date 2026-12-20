@@ -1,0 +1,19 @@
+<rss version="2.0">
+  <channel>
+    <item>
+      <title>Ремонт велосипеда</title>
+      <link>https://unrelated.example.com/repair</link>
+      <description>Замена цепи по записи.</description>
+    </item>
+    <item>
+      <title>Садовые инструменты</title>
+      <link>https://unrelated.example.com/garden</link>
+      <description>Ручной инструмент для сада.</description>
+    </item>
+    <item>
+      <title>Курсы рисования</title>
+      <link>https://unrelated.example.com/drawing</link>
+      <description>Занятия проходят по средам.</description>
+    </item>
+  </channel>
+</rss>

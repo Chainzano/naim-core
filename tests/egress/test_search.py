@@ -1,8 +1,7 @@
-"""Broker web search tests with recorded provider responses (no network).
+"""Broker web search tests with synthetic provider responses.
 
-The fixtures in fixtures/search are real Bing News RSS, Wikipedia search API
-and Bing web RSS responses of 2026-12-15, cut to 3 items. Bing web RSS then
-returned pages that do not match the query (lms.umb.sk, bazos.sk).
+The fixtures in fixtures/search cover Bing News RSS, Wikipedia search API
+JSON, and unrelated Bing web RSS rows. The test reader serves them locally.
 """
 
 import json
@@ -27,7 +26,7 @@ PROVIDERS = (("https://www.bing.com/news/search?", "bing_news.xml"),
 
 
 class Reader:
-    """Serve one recorded case. A provider in `fail` raises, one in `bodies` returns those bytes."""
+    """Serve one synthetic case. A provider in `fail` raises, one in `bodies` returns those bytes."""
 
     def __init__(self, case, fail=(), bodies=None, before=None):
         self.case, self.fail, self.bodies, self.before, self.hits = case, set(fail), bodies or {}, before, []
@@ -74,16 +73,14 @@ class SearchBrokerTests(unittest.TestCase):
             "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=Artemis+II+mission+latest+news"
             "&srlimit=10&srprop=snippet&format=json&formatversion=2&utf8=1",
             "https://www.bing.com/search?format=rss&q=Artemis+II+mission+latest+news"])
-        # News and Wikipedia rows in turn. Bing web RSS gave only lms.umb.sk
-        # pages for this query; none of them is used.
+        # News and Wikipedia alternate. Unrelated web rows are absent.
         self.assertEqual(urls, [
-            "https://www.msn.com/en-ca/science/astronomy/"
-            "nasa-s-artemis-ii-rocket-tore-a-3-100-mile-hole-in-earth-s-upper-atmosphere/ar-AA2jwUvk",
-            "https://en.wikipedia.org/wiki/List_of_Starship_launches",
-            "https://www.nytimes.com/2026/12/13/science/artemis-ii-moon-science-results.html",
-            "https://en.wikipedia.org/wiki/List_of_missions_to_the_Moon",
-            "https://phys.org/news/2026-12-nasa-volunteers-tracked-artemis-ii.html",
-            "https://en.wikipedia.org/wiki/NASA"])
+            "https://news.example.com/artemis-rehearsal",
+            "https://en.wikipedia.org/wiki/Artemis_II_radio_rehearsal",
+            "https://news.example.com/artemis-camera",
+            "https://en.wikipedia.org/wiki/Artemis_II_camera_trial",
+            "https://news.example.com/artemis-schedule",
+            "https://en.wikipedia.org/wiki/Artemis_II_training_notes"])
         self.assertEqual(result["results"][2]["published"], "Sun, 13 Dec 2026 02:00:00 GMT")
         self.assertNotIn("published", result["results"][1])
         for row in result["results"]:
@@ -103,8 +100,7 @@ class SearchBrokerTests(unittest.TestCase):
         self.assertEqual(len(urls), 5)
         self.assertEqual(urls[1], "https://ru.wikipedia.org/wiki/%D0%9A%D0%B0%D0%BD%D0%B1%D0%B5%D1%80%D1%80%D0%B0")
         self.assertEqual(result["results"][1]["title"], "Канберра")
-        # Bing web RSS gave only bazos.sk advertisements for this query.
-        self.assertFalse([url for url in urls if "bazos.sk" in url])
+        self.assertFalse(any(url.startswith("https://unrelated.example.com/") for url in urls))
 
     def test_failed_or_invalid_provider_is_skipped(self):
         for reader in (Reader("canberra_ru", fail={"bing_news.xml"}),
@@ -114,7 +110,7 @@ class SearchBrokerTests(unittest.TestCase):
                 self.assertEqual((len(reader.hits), result["failedProviders"]), (3, 1))
                 self.assertEqual(self.audit()[-1]["outcome"], "allowed")
                 self.assertEqual([row["title"] for row in result["results"]],
-                                 ["Канберра", "Столица", "Список государств и зависимых территорий Австралии и Океании"])
+                                 ["Канберра", "План Канберры", "Музеи Канберры"])
 
     def test_search_fails_only_when_every_provider_fails(self):
         reader = Reader("canberra_ru", fail={name for _, name in PROVIDERS})
@@ -143,7 +139,7 @@ class SearchBrokerTests(unittest.TestCase):
         result = self.search(Reader("canberra_ru"), "latest news")
         urls = [row["url"] for row in result["results"]]
         self.assertEqual(len(urls), 6)
-        self.assertFalse([url for url in urls if "bazos.sk" in url])
+        self.assertFalse(any(url.startswith("https://unrelated.example.com/") for url in urls))
 
     def test_revocation_during_the_parallel_reads_stops_the_search(self):
         def revoke(url):

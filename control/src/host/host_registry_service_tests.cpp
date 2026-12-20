@@ -494,12 +494,12 @@ void TestStartManagedReleaseRollout() {
   {
     std::ofstream out(manifest_path);
     out << R"({
-  "registry": "registry.example.org",
+  "registry": "localhost:5000",
   "project": "naim",
   "tag": "abc123",
   "images": {
-    "naim-cli": "registry.example.org/naim/naim-cli@sha256:deadbeef",
-    "knowledge-runtime": "registry.example.org/naim/knowledge-runtime@sha256:cafebabe"
+    "naim-cli": "localhost:5000/naim/naim-cli@sha256:deadbeef",
+    "knowledge-runtime": "localhost:5000/naim/knowledge-runtime@sha256:cafebabe"
   }
 })";
   }
@@ -518,12 +518,12 @@ void TestStartManagedReleaseRollout() {
       naim::controller::KnowledgeVaultServiceRecord{
           "kv_default",
           "connected-b",
-          "registry.example.org/naim/knowledge-runtime:latest",
+          "localhost:5000/naim/knowledge-runtime:latest",
           "127.0.0.1",
           18200,
           json{{"service_id", "kv_default"},
                {"node_name", "connected-b"},
-               {"image", "registry.example.org/naim/knowledge-runtime:latest"},
+               {"image", "localhost:5000/naim/knowledge-runtime:latest"},
                {"endpoint_host", "127.0.0.1"},
                {"endpoint_port", 18200},
                {"storage_root", "/srv/connected-b"}}
@@ -556,7 +556,7 @@ void TestStartManagedReleaseRollout() {
       json::parse(connected_a_assignments.front().desired_state_json);
   Expect(
       connected_a_payload.at("cli_image").get<std::string>() ==
-          "registry.example.org/naim/naim-cli@sha256:deadbeef",
+          "localhost:5000/naim/naim-cli@sha256:deadbeef",
       "node image mismatch");
 
   Expect(payload.at("skipped_nodes") == json::array({{{"node_name", "disconnected-c"},
@@ -582,7 +582,7 @@ void TestStartManagedReleaseRollout() {
     const json knowledge_payload = json::parse(assignment.desired_state_json);
     Expect(
         knowledge_payload.at("image").get<std::string>() ==
-            "registry.example.org/naim/knowledge-runtime@sha256:cafebabe",
+            "localhost:5000/naim/knowledge-runtime@sha256:cafebabe",
         "knowledge runtime image mismatch");
   }
   Expect(found_knowledge_assignment, "expected knowledge-vault-apply assignment");
@@ -677,8 +677,8 @@ void TestManagedReleaseRolloutPerBackend() {
     out << R"({
   "tag": "abc123",
   "images": {
-    "naim-cli": "registry.example.org/naim/naim-cli@sha256:cuda",
-    "naim-cli-vulkan": "registry.example.org/naim/naim-cli@sha256:vulkan"
+    "naim-cli": "localhost:5000/naim/naim-cli@sha256:cuda",
+    "naim-cli-vulkan": "localhost:5000/naim/naim-cli@sha256:vulkan"
   }
 })";
   }
@@ -721,11 +721,11 @@ void TestManagedReleaseRolloutPerBackend() {
                      .at("cli_image")
                      .get<std::string>();
   };
-  Expect(image_of("cuda-a") == "registry.example.org/naim/naim-cli@sha256:cuda",
+  Expect(image_of("cuda-a") == "localhost:5000/naim/naim-cli@sha256:cuda",
          "a CUDA host must get the CUDA image");
-  Expect(image_of("vulkan-b") == "registry.example.org/naim/naim-cli@sha256:vulkan",
+  Expect(image_of("vulkan-b") == "localhost:5000/naim/naim-cli@sha256:vulkan",
          "a Vulkan host must get the Vulkan image");
-  Expect(image_of("old-d") == "registry.example.org/naim/naim-cli@sha256:cuda",
+  Expect(image_of("old-d") == "localhost:5000/naim/naim-cli@sha256:cuda",
          "a host that reports no backend must get the release backend");
   Expect(image_of("rocm-c").empty() && image_of("old-rocm-e").empty(),
          "a ROCm host must not get an image of another backend");

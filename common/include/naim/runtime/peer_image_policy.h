@@ -9,7 +9,7 @@ namespace naim {
 // transfer). Only an image of the NAIM registry namespace with an immutable
 // tag can go this way: the tag starts with 7 to 64 lowercase hexadecimal
 // characters (the release commit), optionally followed by "-<suffix>", for
-// example "registry.example.org/naim/hostd:<commit>-vulkan-amd64". A digest
+// example "localhost:5000/naim/hostd:<commit>-vulkan-amd64". A digest
 // reference cannot go this way, because `docker load` does not keep digests.
 // The accepted characters are also safe in a single-quoted shell word.
 class PeerImagePolicy final {

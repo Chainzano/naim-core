@@ -18,7 +18,7 @@
 - Plane-local binding metadata stays plane-scoped: `enabled`, `session_ids[]`, `naim_links[]`,
   `allowed_effects[]`.
 
-Design: naim-docs `NAIM/Architecture/Program Skills.md`.
+
 
 ## Controller APIs
 
@@ -214,7 +214,7 @@ card for each call.
 
 ## Skill creation by the model
 
-Design: naim-docs `NAIM/Architecture/Program Skills.md`, section "Создание скилла". Plane tools,
+Plane tools,
 results, progress, notices and the job API: "Skill creation" in `external-inference-contract.md`.
 Code: `control/src/skills/skill_authoring_service.cpp`.
 
@@ -265,8 +265,7 @@ Code: `control/src/skills/skill_authoring_service.cpp`.
   problems and `tests.report`, `tests.violation` and `tests.error`.
 - Job `attempts` counts the drafts that became versions; a draft that the input rules refused
   made no version. The bound of 5 drafts counts all `skill_draft` calls.
-- Office reflection (`office.reflection`; design: naim-docs `NAIM/Architecture/NAIM Agent
-  Office.md`, section "Reflection"):
+- Office reflection (`office.reflection`)
   - The skill auditor of the plane office starts a fix with the tool `naim_skill_fix`. The
     office sends it to `POST /api/v1/planes/<plane>/reflection`.
   - A fix is a background job. Its owner is `service_account:plane-office:<plane>`. Its task
@@ -369,8 +368,7 @@ explicit `userns` rule, `unix` sockets, the mounts of bubblewrap, the cgroup2 mo
 the Docker masks, it denies `/proc/keys`, `/proc/timer_list`, `/proc/interrupts`,
 `/proc/latency_stats`, `/proc/sched_debug`, `/proc/acpi`, `/proc/scsi` and `/proc/asound`.
 `naim-cli node install`, `naim-cli node security`,
-`scripts/security/install-gpu-apparmor-profile.sh` and
-`scripts/deploy/deploy-buildhost-hostd.sh` install both; the image of `naim-cli` contains the seccomp
+and `scripts/security/install-gpu-apparmor-profile.sh` install both; the image of `naim-cli` contains the seccomp
 profile, because Docker Compose reads it in
 hostd.
 

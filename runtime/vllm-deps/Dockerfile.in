@@ -11,7 +11,7 @@ ARG GPU_BASE_IMAGE=naim/gpu-base-runtime:dev
 #   Harbor with a retained- tag.
 # ROCm, CPU and Vulkan keep vLLM 0.26 from their backend wheel.
 ARG VLLM_CUDA_IMAGE_ARM64=vllm/vllm-openai:inkling-2-mini@sha256:c2dc759f5984f69c1e2418c6af7c26eb756f5ed2a8934c768ae1253645d1449e
-ARG VLLM_CUDA_IMAGE_AMD64=registry.example.org/naim/vllm-openai-inkling:retained-eb7981b5-sm120-amd64@sha256:01c36eae412448cc71d6e9fd21135774425517550a3aa545aff2af1dad6d47e2
+ARG VLLM_CUDA_IMAGE_AMD64=localhost/naim/vllm-openai-inkling:retained-eb7981b5-sm120-amd64@sha256:01c36eae412448cc71d6e9fd21135774425517550a3aa545aff2af1dad6d47e2
 ARG NAIM_VLLM_ARCH=
 
 FROM ${GPU_BASE_IMAGE} AS gpu-base

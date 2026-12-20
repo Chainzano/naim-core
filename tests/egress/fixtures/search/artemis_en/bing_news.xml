@@ -1,0 +1,22 @@
+<rss version="2.0">
+  <channel>
+    <item>
+      <title>Artemis II rehearsal starts</title>
+      <link>https://www.bing.com/news/apiclick.aspx?url=https%3A%2F%2Fnews.example.com%2Fartemis-rehearsal</link>
+      <description>The training team rehearses a planned radio call.</description>
+      <pubDate>Mon, 14 Dec 2026 10:00:00 GMT</pubDate>
+    </item>
+    <item>
+      <title>Artemis II team tests a camera</title>
+      <link>https://www.bing.com/news/apiclick.aspx?url=https%3A%2F%2Fnews.example.com%2Fartemis-camera</link>
+      <description>The team checks the camera with a printed target.</description>
+      <pubDate>Sun, 13 Dec 2026 02:00:00 GMT</pubDate>
+    </item>
+    <item>
+      <title>Artemis II training schedule</title>
+      <link>https://www.bing.com/news/apiclick.aspx?url=https%3A%2F%2Fnews.example.com%2Fartemis-schedule</link>
+      <description>The practice schedule lists a morning briefing.</description>
+      <pubDate>Sat, 12 Dec 2026 08:00:00 GMT</pubDate>
+    </item>
+  </channel>
+</rss>

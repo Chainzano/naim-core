@@ -103,7 +103,7 @@ int hostd_command_support_tests() {
       support, "docker", "naim-knowledge-vault-kv_default", "127.0.0.1", 18200,
       "/mnt/storage/knowledge-vault/kv_default", "kv_default", "store01",
       "/etc/naim/knowledge-vault/active/token",
-      "registry.example.org/naim/knowledge-runtime:test", "256", "local", "20m", "5",
+      "localhost:5000/naim/knowledge-runtime:test", "256", "local", "20m", "5",
       "true");
   Expect(kv_run_command.find("/etc/naim/knowledge-vault/active/token:/run/"
                              "secrets/naim-knowledge-service-token:ro") !=
@@ -153,7 +153,7 @@ int hostd_command_support_tests() {
       "127.0.0.1", 18201, "/mnt/storage/knowledge-vault/kv_sentinel_history",
       "kv_sentinel_history", "store01",
       "/etc/naim/knowledge-vault/active/token",
-      "registry.example.org/naim/knowledge-runtime:test", "256", "", "", "", "", "4",
+      "localhost:5000/naim/knowledge-runtime:test", "256", "", "", "", "", "4",
       "131072", true);
   Expect(archive_run_command.find("NAIM_KNOWLEDGE_READ_ONLY=1") != std::string::npos &&
              archive_run_command.find("/naim/knowledge:ro") != std::string::npos &&
@@ -175,7 +175,7 @@ int hostd_command_support_tests() {
         "10.102.0.4", 18201, "/mnt/storage/knowledge-vault/kv_sentinel_history",
         "kv_sentinel_history", "store01",
         "/etc/naim/knowledge-vault/active/token",
-        "registry.example.org/naim/knowledge-runtime:test", "256", "", "", "", "", "4",
+        "localhost:5000/naim/knowledge-runtime:test", "256", "", "", "", "", "4",
         "131072", true);
   } catch (const std::invalid_argument&) {
     rejected_public_archive = true;
@@ -186,7 +186,7 @@ int hostd_command_support_tests() {
       support, "docker", "naim-knowledge-vault-kv_default", "10.102.0.4", 18200,
       "/mnt/storage/knowledge-vault/kv_default", "kv_default", "store01",
       "/etc/naim/knowledge-vault/active/token",
-      "registry.example.org/naim/knowledge-runtime:test", "256", "", "", "", "", "4",
+      "localhost:5000/naim/knowledge-runtime:test", "256", "", "", "", "", "4",
       "131072", false, {"10.101.23.2"});
   Expect(private_run_command.find("10.102.0.4:18200:18200") != std::string::npos &&
              private_run_command.find("10.101.23.2:18200:18200") != std::string::npos,
@@ -197,7 +197,7 @@ int hostd_command_support_tests() {
         support, "docker", "naim-knowledge-vault-kv_default", "127.0.0.1",
         18200, "/mnt/storage/knowledge-vault/kv_default", "kv_default",
         "store01", "/etc/naim/knowledge-vault/active/token",
-        "registry.example.org/naim/knowledge-runtime:test", "256", "local", "20m", "5",
+        "localhost:5000/naim/knowledge-runtime:test", "256", "local", "20m", "5",
         "true", "unbounded", "131072");
   } catch (const std::runtime_error&) {
     rejected_invalid_allocator_limit = true;

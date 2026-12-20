@@ -58,7 +58,7 @@ naim::controller::KnowledgeVaultServiceRecord BuildServiceRecord() {
   naim::controller::KnowledgeVaultServiceRecord record;
   record.service_id = "kv_default";
   record.node_name = "store01";
-  record.image = "registry.example.org/naim/knowledge-runtime:latest";
+  record.image = "localhost:5000/naim/knowledge-runtime:latest";
   record.endpoint_host = "127.0.0.1";
   record.endpoint_port = 18200;
   record.status = "starting";
@@ -264,7 +264,7 @@ void TestApplyKeepsPinnedImage() {
   const auto db_path = MakeTempDbPath("apply-pinned-image");
   SeedStorageHost(db_path, "store01", "192.0.2.10", "/srv/store01");
   auto existing = BuildReadyServiceRecord();
-  existing.image = "registry.example.org/naim/knowledge-runtime@sha256:"
+  existing.image = "localhost:5000/naim/knowledge-runtime@sha256:"
                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
   naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(db_path, existing);
   HttpRequest request;

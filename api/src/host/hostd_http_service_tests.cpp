@@ -1071,7 +1071,7 @@ void TestImageTransferTicket() {
                                       {"image", image}}));
   };
   const std::string image =
-      "registry.example.org/naim/hostd:f4a823eae08ca3bd8ac650f48406352c0efca1bf-vulkan-amd64";
+      "localhost:5000/naim/hostd:f4a823eae08ca3bd8ac650f48406352c0efca1bf-vulkan-amd64";
   Expect(DecryptResponse(request(source.node_name, image), host.node_name, token,
                          "image-transfer-tickets/create")
                  .at("status") == "not_available",
@@ -1096,7 +1096,7 @@ void TestImageTransferTicket() {
                  json::array({"naim-image:" + image}),
          "the image ticket did not bind only the requested image");
   for (const auto &bad :
-       {"registry.example.org/naim/hostd:latest", "docker.io/library/busybox:f4a823e",
+       {"localhost:5000/naim/hostd:latest", "docker.io/library/busybox:f4a823e",
         "/var/lib/naim/secret"})
     Expect(request(source.node_name, bad).status_code == 400,
            "a mutable or foreign image obtained an image ticket");

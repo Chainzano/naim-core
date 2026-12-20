@@ -15,7 +15,7 @@
 
 namespace {
 
-constexpr const char* kImage = "registry.example.org/naim/hostd:f4a823eae08ca3bd8ac650f48406352c0efca1bf-arm64";
+constexpr const char* kImage = "localhost:5000/naim/hostd:f4a823eae08ca3bd8ac650f48406352c0efca1bf-arm64";
 
 void Expect(bool condition, const std::string& message) {
   if (!condition) {
@@ -83,7 +83,7 @@ void TestArchives(const std::filesystem::path& root) {
          {"index.json", good_index},
          {"manifest.json", Manifest("\"" + std::string(kImage) + "\"")},
          {"oci-layout", "{\"imageLayoutVersion\":\"1.0.0\"}"},
-         {"repositories", "{\"registry.example.org/naim/hostd\":{\"" + tag + "\":\"l\"}}"}});
+         {"repositories", "{\"localhost:5000/naim/hostd\":{\"" + tag + "\":\"l\"}}"}});
     for (const std::size_t block : {std::size_t{1}, std::size_t{7}, std::size_t{512},
                                     std::size_t{1024U * 1024U}}) {
       std::string out;
@@ -111,7 +111,7 @@ void TestArchives(const std::filesystem::path& root) {
            name + " with another image passed: " + error);
   };
   refused("manifest.json",
-          Manifest("\"" + std::string(kImage) + "\",\"registry.example.org/naim/controller:abcdef0\""),
+          Manifest("\"" + std::string(kImage) + "\",\"localhost:5000/naim/controller:abcdef0\""),
           "manifest.json names another image");
   refused("repositories", "{\"docker.io/library/ubuntu\":{\"latest\":\"l\"}}",
           "repositories names another image");
