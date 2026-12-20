@@ -578,7 +578,8 @@ void TestToolTextNeedsTools() {
                     {"json_schema", {{"name", "answer"}, {"schema", {{"type", "object"}}}}}};
   for (const bool provided_only : {false, true}) {
     for (const auto& format : {json(), object, schema}) {
-      json payload{{"messages", json::array({{{"role", "user"}, {"content", "count"}}})}};
+      // UserPayload has the client tool "weather".
+      auto payload = UserPayload("count");
       if (provided_only) {
         payload["context_mode"] = "provided_only";
         payload["store"] = false;
@@ -604,6 +605,10 @@ void TestToolTextNeedsTools() {
         Expect((body.find(text) != std::string::npos) == has_tools,
                std::string("the prompt has a wrong text about plane tools: ") + text);
       }
+      const auto upstream = json::parse(body);
+      Expect(HasTool(upstream, "weather") &&
+                 upstream.contains("response_format") == !has_tools,
+             "the body keeps the tool and the response format of the client");
       Expect(body.find("Be short.") != std::string::npos,
              "the instructions of a named skill stay in the prompt");
     }

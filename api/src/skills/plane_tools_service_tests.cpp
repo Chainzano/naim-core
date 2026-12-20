@@ -1868,6 +1868,22 @@ void TestJsonAnswerWithoutPlaneTools() {
              model.requests.at(0).contains("response_format") && model.structured.at(0),
          "a JSON answer request has the response format and no tools");
   Expect(result.content == R"({"tasks":[]})", "the answer is the JSON of the model");
+
+  // The tools of the client stay, and the plane adds none.
+  auto payload = UserPayload("plan");
+  payload["response_format"] = {{"type", "json_object"}};
+  InteractionRequestContext with_tools;
+  Expect(!InteractionRequestValidator{}.ValidateAndNormalizeRequest(world.resolution, payload,
+                                                                    &with_tools),
+         "a JSON answer request can have client tools");
+  with_tools.owner_kind = "user";
+  with_tools.plane_tools = world.Prepare(&with_tools, &error);
+  FakeModel client;
+  client.replies = {Text(R"({"tasks":[]})")};
+  client.Executor().Execute(world.resolution, with_tools);
+  Expect(client.requests.size() == 1 && client.requests.at(0).at("tools") == payload.at("tools") &&
+             client.requests.at(0).contains("response_format"),
+         "a JSON answer request has only the tools of the client");
   std::cout << "ok: plane-tools-json-answer" << '\n';
 }
 

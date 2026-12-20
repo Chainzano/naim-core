@@ -332,7 +332,9 @@ Plane selection and global catalog behavior for `SkillsFactory` are documented i
 When the plane has `skills.programs.enabled=true` and at least one attached, enabled program skill
 with an approved current version and no `blocked_reason`, the controller adds two hidden tools to
 each model call and a skill index to the system prompt (one line per skill: id, name, first text
-line of its usage). The tools of skill creation are in "Skill creation":
+line of its usage). A request with `response_format` (except a managed request) or with
+`tool_choice: "none"` or a named function gets neither the tools nor the index. The tools of skill
+creation are in "Skill creation":
 
 - `skill_read {"skillId"}` returns `{"skillId","version","name","usage","inputSchema","effects",
   "ctxGroups"}`.
