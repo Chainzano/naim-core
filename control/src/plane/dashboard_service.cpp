@@ -431,38 +431,17 @@ json BuildControllerSelfServicePayload(const UpstreamSettings& upstreams) {
   };
 }
 
-json BuildSkillsFactorySelfServicePayload(const std::string& upstream) {
-  if (upstream.empty()) {
-    return json{
-        {"id", "skills-factory"},
-        {"label", "Skills Factory"},
-        {"kind", "process"},
-        {"health", "healthy"},
-        {"state", "running"},
-        {"detail", "runs in the process of the controller"},
-        {"targets", json::array()},
-        {"updated_at", nullptr},
-    };
-  }
-
-  const auto probe = ProbeLocalJsonHealth(upstream, "/health");
-  const bool healthy = ProbeLooksHealthy(probe, "naim-skills-factory");
+// The Skills Factory runs in the process of the controller.
+json BuildSkillsFactorySelfServicePayload() {
   return json{
       {"id", "skills-factory"},
       {"label", "Skills Factory"},
       {"kind", "process"},
-      {"health", healthy ? json("healthy") : json("critical")},
-      {"state", healthy ? json("running") : json("unreachable")},
-      {"detail",
-       healthy ? json("health endpoint responded")
-               : json(!probe.error.empty() ? probe.error : "health endpoint probe failed")},
-      {"targets",
-       json::array({BuildServiceTargetPayload(
-           "local",
-           upstream,
-           probe.attempted ? std::optional<bool>(healthy) : std::nullopt,
-           !probe.error.empty() ? std::optional<std::string>(probe.error) : std::nullopt)})},
-      {"updated_at", probe.checked_at.empty() ? json(nullptr) : json(probe.checked_at)},
+      {"health", "healthy"},
+      {"state", "running"},
+      {"detail", "runs in the process of the controller"},
+      {"targets", json::array()},
+      {"updated_at", nullptr},
   };
 }
 
@@ -578,7 +557,7 @@ json BuildSelfServicesPayload(
     int stale_after_seconds) {
   json items = json::array();
   items.push_back(BuildControllerSelfServicePayload(settings.upstreams));
-  items.push_back(BuildSkillsFactorySelfServicePayload(settings.upstreams.skills_factory));
+  items.push_back(BuildSkillsFactorySelfServicePayload());
   items.push_back(
       BuildHostdSelfServicePayload(store, settings.node_names.node_agent, stale_after_seconds));
 

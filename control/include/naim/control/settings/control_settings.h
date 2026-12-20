@@ -17,8 +17,6 @@ namespace naim::controller {
 struct UpstreamSettings {
   std::string admin;
   std::string internal;
-  // A Skills Factory in another process.
-  std::string skills_factory;
 };
 
 struct KnowledgeSettings {

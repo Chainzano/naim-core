@@ -40,50 +40,8 @@ int VersionNumber(const std::string& text) {
 }  // namespace
 
 SkillsFactoryHttpService::SkillsFactoryHttpService(const ControllerRequestSupport& request_support,
-                                                   SkillsFactoryService service,
-                                                   std::optional<std::string> upstream_target)
-    : request_support_(request_support),
-      service_(std::move(service)),
-      upstream_target_(std::move(upstream_target)) {}
-
-std::string SkillsFactoryHttpService::BuildPathAndQuery(const HttpRequest& request) {
-  if (request.query_params.empty()) {
-    return request.path;
-  }
-  std::string path = request.path + "?";
-  bool first = true;
-  for (const auto& [key, value] : request.query_params) {
-    if (!first) {
-      path += "&";
-    }
-    first = false;
-    path += key + "=" + value;
-  }
-  return path;
-}
-
-std::vector<std::pair<std::string, std::string>> SkillsFactoryHttpService::BuildProxyHeaders(
-    const HttpRequest& request) {
-  std::vector<std::pair<std::string, std::string>> headers;
-  const auto content_type = request.headers.find("content-type");
-  if (content_type != request.headers.end() && !content_type->second.empty()) {
-    headers.emplace_back("Content-Type", content_type->second);
-  }
-  const auto accept = request.headers.find("accept");
-  if (accept != request.headers.end() && !accept->second.empty()) {
-    headers.emplace_back("Accept", accept->second);
-  }
-  return headers;
-}
-
-HttpResponse SkillsFactoryHttpService::ProxyRequest(const HttpRequest& request) const {
-  if (!upstream_target_.has_value()) {
-    throw std::runtime_error("skills factory upstream is not configured");
-  }
-  return SendControllerHttpRequest(ParseControllerEndpointTarget(*upstream_target_),
-                                   request.method, BuildPathAndQuery(request), request.body,
-                                   BuildProxyHeaders(request));
-}
+                                                   SkillsFactoryService service)
+    : request_support_(request_support), service_(std::move(service)) {}
 
 std::optional<HttpResponse> SkillsFactoryHttpService::HandleRequest(
     const std::string& db_path, const std::string& default_artifacts_root,
@@ -105,12 +63,6 @@ std::optional<HttpResponse> SkillsFactoryHttpService::HandleRequest(
   };
   if (!actions.HasPath(request)) {
     return std::nullopt;
-  }
-  if (upstream_target_.has_value()) {
-    try {
-      return ProxyRequest(request.http());
-    } catch (const std::exception&) {
-    }
   }
   return HandleLocal(db_path, default_artifacts_root, request, actions.Find(request));
 }

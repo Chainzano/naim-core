@@ -39,8 +39,7 @@ int ControlNode::Serve(std::stop_token stop) const {
   plane_http_service.SetModelLibrary([&model_library_service](const std::string& db_path) {
     return model_library_service.BuildPayload(db_path).at("items");
   });
-  auto skills_factory_http_service =
-      factory.CreateSkillsFactoryHttpService(options_.skills_factory_upstream);
+  auto skills_factory_http_service = factory.CreateSkillsFactoryHttpService();
   // The model creates skills through the same SkillsFactory route and plane
   // catalog as the operator.
   interaction_http_service.SetSkillAuthoring(

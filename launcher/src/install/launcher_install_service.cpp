@@ -87,8 +87,7 @@ std::string ControllerHostFromUrl(const std::string& url) {
 
 LauncherInstallService::LauncherInstallService(
     const InstallLayoutResolver& install_layout_resolver,
-    const ProcessRunner& process_runner,
-    const InstalledProgram)
+    const ProcessRunner& process_runner)
     : install_layout_resolver_(install_layout_resolver),
       process_runner_(process_runner) {}
 

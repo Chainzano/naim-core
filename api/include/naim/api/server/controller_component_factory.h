@@ -32,8 +32,7 @@ class ControllerComponentFactory final {
   TrainingService CreateTrainingService() const;
   KnowledgeVaultHttpService CreateKnowledgeVaultHttpService() const;
   PlaneHttpService CreatePlaneHttpService() const;
-  SkillsFactoryHttpService CreateSkillsFactoryHttpService(
-      const std::optional<std::string>& upstream_target = std::nullopt) const;
+  SkillsFactoryHttpService CreateSkillsFactoryHttpService() const;
   ReadModelService CreateReadModelService() const;
   ReadModelHttpService CreateReadModelHttpService(const ReadModelService& read_model_service,
                                                   const TelemetryLiveStore& telemetry) const;

@@ -165,8 +165,7 @@ void TestInstallation() {
     return fs::exists(computer.root() / "usr/lib/naim/security/runtime-network.py");
   };
   const auto text = [](const naim::launcher::InstallResult& result) {
-    return naim::launcher::InstallResultText::Of(result,
-                                                 naim::launcher::InstalledProgram::kNaimCli);
+    return naim::launcher::InstallResultText::Of(result);
   };
   const std::string command = "\nnext_step_security=sudo naim-cli node security\n";
 
