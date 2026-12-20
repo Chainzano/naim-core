@@ -68,6 +68,7 @@ if(NAIM_ENABLE_TESTS)
   set_source_files_properties(
     "${CMAKE_SOURCE_DIR}/control/src/plane/plane_schema_tests.cpp"
     "${CMAKE_SOURCE_DIR}/api/src/server/contracts_file_tests.cpp"
+    "${CMAKE_SOURCE_DIR}/launcher/src/install/node_security_files_tests.cpp"
     PROPERTIES COMPILE_DEFINITIONS "NAIM_SOURCE_DIR=\"${CMAKE_SOURCE_DIR}\"")
   set_source_files_properties("${CMAKE_SOURCE_DIR}/client/src/client_tests.cpp" PROPERTIES
     COMPILE_DEFINITIONS "NAIM_API_ROUTES_FILE=\"${CMAKE_SOURCE_DIR}/operations/routes.json\"")

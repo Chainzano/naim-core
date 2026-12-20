@@ -1,0 +1,17 @@
+#pragma once
+
+// The files are in scripts/. A C++ file has them here, because an installation has
+// only the program.
+namespace naim::launcher {
+
+inline constexpr char kRuntimeNetworkProgram[] =
+    R"NAIM_FILE(@NAIM_RUNTIME_NETWORK_PROGRAM@)NAIM_FILE";
+inline constexpr char kSkillRunnerCgroupProgram[] =
+    R"NAIM_FILE(@NAIM_SKILL_RUNNER_CGROUP_PROGRAM@)NAIM_FILE";
+inline constexpr char kSkillRunnerSeccomp[] = R"NAIM_FILE(@NAIM_SKILL_RUNNER_SECCOMP@)NAIM_FILE";
+inline constexpr char kGpuRuntimeProfile[] = R"NAIM_FILE(@NAIM_GPU_RUNTIME_PROFILE@)NAIM_FILE";
+inline constexpr char kContainerRuntimeProfile[] =
+    R"NAIM_FILE(@NAIM_CONTAINER_RUNTIME_PROFILE@)NAIM_FILE";
+inline constexpr char kSkillRunnerProfile[] = R"NAIM_FILE(@NAIM_SKILL_RUNNER_PROFILE@)NAIM_FILE";
+
+}  // namespace naim::launcher
