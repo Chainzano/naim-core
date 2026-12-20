@@ -3,6 +3,7 @@
 #include <set>
 #include <stdexcept>
 
+#include "naim/state/plane_request_refused.h"
 #include "naim/state/sqlite_store.h"
 #include "naim/state/state_json.h"
 
@@ -11,10 +12,7 @@ namespace naim::controller {
 using nlohmann::json;
 
 void PlaneApprovalGuard::Check(const std::string& db_path, const json& desired_state) {
-  const json next = desired_state.value("version", 0) == 2
-                        ? desired_state
-                        : json::parse(naim::SerializeDesiredStateV2Json(
-                              naim::DeserializeDesiredStateJson(desired_state.dump())));
+  const json next = RequestedState(desired_state);
   const json stored = StoredState(db_path, next.value("plane_name", std::string{}));
   CheckRules(stored, next);
   CheckTools(stored, next);
@@ -22,12 +20,31 @@ void PlaneApprovalGuard::Check(const std::string& db_path, const json& desired_s
   CheckSkillEffects(stored, next);
 }
 
+json PlaneApprovalGuard::RequestedState(const json& desired_state) {
+  if (desired_state.value("version", 0) == 2) {
+    return desired_state;
+  }
+  // This step reads only the desired state, so each error is an error in it.
+  try {
+    return json::parse(naim::SerializeDesiredStateV2Json(
+        naim::DeserializeDesiredStateJson(desired_state.dump())));
+  } catch (const std::exception& error) {
+    throw naim::PlaneRequestRefused(error.what());
+  }
+}
+
 json PlaneApprovalGuard::StoredState(const std::string& db_path, const std::string& plane_name) {
   naim::ControllerStore store(db_path);
   store.Initialize();
-  const auto stored = store.LoadDesiredState(plane_name);
-  return stored.has_value() ? json::parse(naim::SerializeDesiredStateV2Json(*stored))
-                            : json::object();
+  // A damaged stored state is not an error of the request.
+  try {
+    const auto stored = store.LoadDesiredState(plane_name);
+    return stored.has_value() ? json::parse(naim::SerializeDesiredStateV2Json(*stored))
+                              : json::object();
+  } catch (const std::exception& error) {
+    throw std::runtime_error("the stored state of plane '" + plane_name +
+                             "' is not readable: " + error.what());
+  }
 }
 
 void PlaneApprovalGuard::CheckRules(const json& stored, const json& next) {

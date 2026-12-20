@@ -1,6 +1,7 @@
 #include "naim/api/skills/skills_factory_http_service.h"
 #include "naim/api/http/route_actions.h"
 #include "naim/http/http_message_support.h"
+#include "naim/state/plane_request_refused.h"
 
 #include <cstdlib>
 #include <stdexcept>
@@ -110,6 +111,9 @@ HttpResponse SkillsFactoryHttpService::HandleLocal(const std::string& db_path,
         return ok(service_.RevokeVersion(db_path, skill_id(), version, body()));
     }
     throw std::logic_error("unknown skills factory action");
+  } catch (const naim::PlaneRequestRefused& error) {
+    // A plane that uses the skill cannot be saved without it.
+    return Error(409, "conflict", error.what(), request.path);
   } catch (const std::invalid_argument& error) {
     return Error(400, "bad_request", error.what(), request.path);
   } catch (const SkillsFactoryService::Conflict& error) {

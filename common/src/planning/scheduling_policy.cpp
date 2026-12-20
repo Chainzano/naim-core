@@ -6,8 +6,9 @@
 #include <map>
 #include <optional>
 #include <sstream>
-#include <stdexcept>
 #include <utility>
+
+#include "naim/state/plane_request_refused.h"
 
 namespace naim {
 
@@ -1045,7 +1046,7 @@ void RequireSchedulingPolicy(const DesiredState& state) {
   for (const auto& error : report.errors) {
     message << "\n- " << error;
   }
-  throw std::runtime_error(message.str());
+  throw PlaneRequestRefused(message.str());
 }
 
 }  // namespace naim

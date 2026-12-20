@@ -17,6 +17,8 @@ class PlaneApprovalGuard final {
   static void Check(const std::string& db_path, const nlohmann::json& desired_state);
 
  private:
+  // The new state as version 2.
+  static nlohmann::json RequestedState(const nlohmann::json& desired_state);
   static nlohmann::json StoredState(const std::string& db_path, const std::string& plane_name);
   // A plane that does not exist has no rules.
   static void CheckRules(const nlohmann::json& stored, const nlohmann::json& next);

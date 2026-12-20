@@ -72,7 +72,9 @@ public:
       if (payload.value("onboarding_key", "") != expected_onboarding_key)
         throw std::runtime_error("unexpected onboarding key");
       registered = true;
-      return nlohmann::json{{"status", "registered"}};
+      return nlohmann::json{
+          {"status", "registered"},
+          {"controller_public_key_fingerprint", registration_fingerprint}};
     }
     if (path == "/api/v1/hostd/session/open") {
       const auto client = payload.at("client_id").get<std::string>();
@@ -92,6 +94,7 @@ public:
           {"service", "naim-controller"}, {"node_name", "buildhost"},
           {"session_state", "connected"}, {"session_token", session_token},
           {"controller_sequence", 0},
+          {"controller_public_key_fingerprint", session_fingerprint},
       };
     }
     if (path == "/api/v1/hostd/session/heartbeat" &&
@@ -144,6 +147,8 @@ public:
   std::string expected_onboarding_key;
   bool session_open_requires_registration = false;
   mutable bool registered = false;
+  nlohmann::json registration_fingerprint;
+  nlohmann::json session_fingerprint;
   std::chrono::milliseconds request_delay{0};
   mutable std::atomic_int active_requests{0};
   mutable std::atomic_int max_active_requests{0};
@@ -320,24 +325,97 @@ void TestOnboardingFileIsConsumedAfterRegistration() {
   FakeHttpHostdBackendSupport support;
   support.expected_onboarding_key = "one-time-hostd-key";
   support.session_open_requires_registration = true;
+  const std::string own(64, 'a');
+  support.registration_fingerprint = own;
+  support.session_fingerprint = own;
   const auto secret_path =
       fs::temp_directory_path() / "naim-hostd-onboarding-key-test";
   {
     std::ofstream output(secret_path);
     output << support.expected_onboarding_key << '\n';
   }
-  naim::hostd::HttpHostdBackend backend(
-      "http://controller", keypair.private_key_base64, "",
+  naim::hostd::HttpHostdBackend refusing(
+      "http://controller", keypair.private_key_base64, std::string(64, 'b'),
       support.expected_onboarding_key, secret_path.string(), "buildhost", "/storage",
       support);
 
   naim::HostObservation observation;
   observation.node_name = "buildhost";
-  backend.UpsertHostObservation(observation);
-
+  bool refused = false;
+  try {
+    refusing.UpsertHostObservation(observation);
+  } catch (const std::runtime_error &) {
+    refused = true;
+  }
+  Expect(refused, "hostd should refuse a control node that it does not trust");
   Expect(support.registered, "hostd should register with the onboarding key");
   Expect(!fs::exists(secret_path),
-         "hostd should remove the onboarding key file after registration");
+         "hostd should remove a used onboarding key file, also if it refuses "
+         "the control node");
+
+  // The operator corrects the trusted fingerprint. The key is not necessary.
+  naim::hostd::HttpHostdBackend corrected("http://controller",
+                                          keypair.private_key_base64, own, "", "",
+                                          "buildhost", "/storage", support);
+  corrected.UpsertHostObservation(observation);
+  Expect(support.requests.back().path == "/api/v1/hostd/observations",
+         "hostd should report after the correction of its trusted fingerprint");
+}
+
+// The message of the refusal, or an empty text if the node reported.
+std::string ReportWithTrustedFingerprint(
+    const FakeHttpHostdBackendSupport &support, const std::string &trusted) {
+  const auto keypair = naim::GenerateSigningKeypair();
+  naim::hostd::HttpHostdBackend backend(
+      "http://controller", keypair.private_key_base64, trusted,
+      support.expected_onboarding_key, "", "buildhost", "/storage", support);
+  naim::HostObservation observation;
+  observation.node_name = "buildhost";
+  try {
+    backend.UpsertHostObservation(observation);
+  } catch (const std::runtime_error &error) {
+    return error.what();
+  }
+  return {};
+}
+
+void TestTrustedControlNodeFingerprint() {
+  const std::string own(64, 'a');
+  const std::string other(64, 'b');
+  const auto sent = [](const FakeHttpHostdBackendSupport &support) {
+    return support.requests.back().path;
+  };
+  for (const auto &given :
+       {nlohmann::json(own), nlohmann::json(), nlohmann::json("")}) {
+    FakeHttpHostdBackendSupport support;
+    support.session_fingerprint = given;
+    Expect(ReportWithTrustedFingerprint(support, "").empty(),
+           "a node without a trusted fingerprint must report");
+    const auto refusal = ReportWithTrustedFingerprint(support, other);
+    Expect(sent(support) == "/api/v1/hostd/session/open",
+           "the node used a session of a control node that it does not trust");
+    Expect(refusal.find(other) != std::string::npos &&
+               refusal.find(given == own ? own : "gave no key fingerprint") !=
+                   std::string::npos,
+           "the refusal must name the two fingerprints: " + refusal);
+  }
+  FakeHttpHostdBackendSupport trusted;
+  trusted.session_fingerprint = own;
+  Expect(ReportWithTrustedFingerprint(trusted, own).empty() &&
+             sent(trusted) == "/api/v1/hostd/observations",
+         "a node with the right fingerprint must report");
+
+  FakeHttpHostdBackendSupport onboarding;
+  onboarding.expected_onboarding_key = "one-time-hostd-key";
+  onboarding.session_open_requires_registration = true;
+  onboarding.session_fingerprint = own;
+  Expect(!ReportWithTrustedFingerprint(onboarding, own).empty() &&
+             sent(onboarding) == "/api/v1/hostd/register",
+         "a registration without a fingerprint must stop a node that trusts one");
+  onboarding.registered = false;
+  onboarding.registration_fingerprint = own;
+  Expect(ReportWithTrustedFingerprint(onboarding, own).empty(),
+         "a registration with the right fingerprint must continue");
 }
 
 } // namespace
@@ -355,5 +433,7 @@ int http_hostd_backend_tests() {
   std::cout << "ok: http-hostd-backend-concurrent-session-ordering\n";
   TestOnboardingFileIsConsumedAfterRegistration();
   std::cout << "ok: http-hostd-backend-consumes-onboarding-file\n";
+  TestTrustedControlNodeFingerprint();
+  std::cout << "ok: http-hostd-backend-trusted-control-node\n";
   return 0;
 }

@@ -11,6 +11,7 @@ TEMPLATES = "/api/v1/plane-editor/templates/"
 TOKEN = "/api/v1/planes/{}/service-tokens/sampleapp"
 CONVERSATIONS = "/api/v1/planes/{}/service-conversations/id-plane-key"
 RENDERING = "/api/v1/planes/{}/rendering/{}"
+SKILLS = "/api/v1/skills-factory"
 ADMIN_CALLERS = ("", "viewer", "writer-key", "admin")
 PLANE_CALLERS = ("", "viewer", "plane-key", "admin")
 PLANE = {
@@ -38,6 +39,17 @@ OBSERVATION = {
         "items": [{"disk_name": "storage-root", "mount_point": "/storage",
                    "total_bytes": 500 << 30, "free_bytes": 400 << 30}]}),
 }
+
+NO_MODE = {"version": 2, "plane_name": "demo", "plane_mode": "",
+           "placement": PLANE["placement"], "runtime": {"engine": "custom", "workers": 1}}
+SHARED_GPU = {"worker": {"share_mode": "shared", "gpu_fraction": 0.45, "memory_cap_mb": 10000}}
+# The node has one GPU.
+NO_PLACE = {"runtime": {"engine": "llama.cpp", "workers": 2}, "infer": {"replicas": 2}}
+
+
+def with_second_model(name, settings):
+    return {**PLANE, "plane_name": name, "resources": SHARED_GPU,
+            "models": [{"name": "second", "model": PLANE["model"], **settings}]}
 
 
 def create_plane():
@@ -92,6 +104,26 @@ def steps():
     result += [
         Step("create invalid", "admin", "POST", "/api/v1/planes",
              {"desired_state_v2": {**PLANE, "plane_mode": "wrong"}}),
+        Step("create without a model reference", "admin", "POST", "/api/v1/planes",
+             {"desired_state_v2": {**PLANE, "model": {"source": {"type": "library"}}}}),
+        Step("create without plane_mode", "admin", "POST", "/api/v1/planes",
+             {"desired_state_v2": NO_MODE}),
+        Step("create with a wrong type of version", "admin", "POST", "/api/v1/planes",
+             {**PLANE, "version": "2"}),
+        Step("create on an unknown node", "admin", "POST", "/api/v1/planes",
+             {"desired_state_v2": {**PLANE, "placement": {"execution_node": "ghost"}}}),
+        Step("create with too many workers", "admin", "POST", "/api/v1/planes",
+             {"desired_state_v2": {**PLANE, "plane_name": "large",
+                                   "runtime": {"engine": "llama.cpp", "workers": 2},
+                                   "infer": {"replicas": 2}}}),
+        Step("replace with another name", "admin", "PUT", "/api/v1/planes/demo",
+             {"desired_state_v2": {**PLANE, "plane_name": "other"}}),
+        Step("replace without plane_mode", "admin", "PUT", "/api/v1/planes/demo",
+             {"desired_state_v2": NO_MODE}),
+        Step("replace on an unknown node", "admin", "PUT", "/api/v1/planes/demo",
+             {"desired_state_v2": {**PLANE, "placement": {"execution_node": "ghost"}}}),
+        Step("patch to an unknown node", "admin", "PATCH", "/api/v1/planes/demo",
+             {"patch": {"placement": {"execution_node": "ghost"}}}),
         Step("list", "viewer", "GET", "/api/v1/planes"),
         Step("read", "viewer", "GET", "/api/v1/planes/demo"),
         Step("dashboard", "viewer", "GET", "/api/v1/planes/demo/dashboard"),
@@ -157,10 +189,33 @@ def steps():
              {"expected_sessions": 1}),
         Step("delete no conversations with naim-cli", "admin-console", "DELETE",
              CONVERSATIONS.format("demo"), {"expected_sessions": 1}),
+        Step("create a plane with two models", "admin", "POST", "/api/v1/planes",
+             {"desired_state_v2": with_second_model("pair", {"resources": SHARED_GPU})}),
+        Step("replace with a model that has no place", "admin", "PUT", "/api/v1/planes/pair",
+             {"desired_state_v2": with_second_model("pair", NO_PLACE)}),
+        Step("the refused model left the generation", "admin", "PATCH", "/api/v1/planes/pair",
+             {"patch": {}, "expected_generation": 1}),
+        Step("create with a model that has no place", "admin", "POST", "/api/v1/planes",
+             {"desired_state_v2": with_second_model("trio", NO_PLACE)}),
+        Step("the refused model left no plane", "admin", "GET", "/api/v1/planes/trio"),
+        Step("create with a model in a system folder", "admin", "POST", "/api/v1/planes",
+             {"desired_state_v2": {**PLANE, "plane_name": "system", "model": {
+                 **PLANE["model"],
+                 "materialization": {"mode": "reference", "local_path": "/run/demo"}}}}),
+        Step("create a plane without skills", "admin", "POST", "/api/v1/planes",
+             {"desired_state_v2": {**PLANE, "plane_name": "plain", "resources": SHARED_GPU,
+                                   "skills": {"enabled": False}}}),
+        Step("create a skill", "admin", "POST", SKILLS, {"id": "note", "name": "Note"}),
+        Step("attach the skill", "admin", "POST", "/api/v1/planes/pair/skills/note/attach", {}),
+        Step("delete one model of a plane", "admin", "DELETE", "/api/v1/planes/pair--second"),
         # Without its node, the plane stops but it cannot start.
         Step("start again", "admin", "POST", "/api/v1/planes/demo/start", {}),
         Step("revoke the node", "admin", "POST", "/api/v1/hostd/hosts/" + NODE + "/revoke", {}),
         Step("restart without a node", "admin", "POST", "/api/v1/planes/demo/restart", {}),
+        # These requests are good, but the plane has no place now.
+        Step("attach the skill without a node", "admin", "POST",
+             "/api/v1/planes/plain/skills/note/attach", {}),
+        Step("delete the skill without a node", "admin", "DELETE", SKILLS + "/note"),
         Step("read the stopped plane", "admin", "GET", "/api/v1/planes/demo"),
         Step("delete", "writer-key", "DELETE", "/api/v1/planes/demo"),
         Step("read deleted", "admin", "GET", "/api/v1/planes/demo"),

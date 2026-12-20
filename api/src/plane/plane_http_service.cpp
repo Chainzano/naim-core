@@ -25,6 +25,7 @@
 #include "naim/control/skills/plane_skills_service.h"
 #include "naim/control/voice/plane_voice_service.h"
 #include "naim/http/controller_http_server_support.h"
+#include "naim/state/plane_request_refused.h"
 #include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
@@ -150,10 +151,34 @@ HttpResponse PlaneHttpService::CreatePlane(
     const std::string &db_path, const std::string &default_artifacts_root,
     const RoutedRequest &routed) const {
   const auto &request = routed.http();
+  const auto refused = [&](const std::exception &error) {
+    return support_.build_json_response(400,
+                                        json{{"status", "bad_request"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
+  };
+  const auto failed = [&](const std::exception &error) {
+    return support_.build_json_response(500,
+                                        json{{"status", "internal_error"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
+  };
+  json body;
+  naim::controller::PlaneStateChanges::Upsert parsed_request;
   try {
-    const json body = support_.parse_json_request_body(request);
-    const auto parsed_request =
+    body = support_.parse_json_request_body(request);
+    parsed_request =
         naim::controller::PlaneStateChanges(db_path).Create(body, AuthorOf(request));
+  } catch (const json::exception &error) {
+    return refused(error);
+  } catch (const std::invalid_argument &error) {
+    return refused(error);
+  } catch (const std::exception &error) {
+    return failed(error);
+  }
+  try {
     const std::string artifacts_root = support_.resolve_artifacts_root(
         body.contains("artifacts_root") && body["artifacts_root"].is_string()
             ? std::optional<std::string>(
@@ -172,18 +197,10 @@ HttpResponse PlaneHttpService::CreatePlane(
     return support_.build_json_response(
         PlaneGenerationConflictReply::kStatus,
         PlaneGenerationConflictReply::Payload(conflict), {});
-  } catch (const std::invalid_argument &error) {
-    return support_.build_json_response(400,
-                                        json{{"status", "bad_request"},
-                                             {"message", error.what()},
-                                             {"path", request.path}},
-                                        {});
+  } catch (const naim::PlaneRequestRefused &error) {
+    return refused(error);
   } catch (const std::exception &error) {
-    return support_.build_json_response(500,
-                                        json{{"status", "internal_error"},
-                                             {"message", error.what()},
-                                             {"path", request.path}},
-                                        {});
+    return failed(error);
   }
 }
 
@@ -479,6 +496,13 @@ HttpResponse PlaneHttpService::HandleSkills(
                                     default_artifacts_root));
     }
     throw std::logic_error("unknown skills action");
+  } catch (const naim::PlaneRequestRefused &error) {
+    // The request is good, but the plane cannot be saved with it.
+    return support_.build_json_response(409,
+                                        json{{"status", "conflict"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
   } catch (const std::invalid_argument &error) {
     return support_.build_json_response(400,
                                         json{{"status", "bad_request"},
@@ -873,11 +897,20 @@ HttpResponse PlaneHttpService::DeletePlane(
   const auto &request = routed.http();
   const std::string &plane_name = routed.Argument("id");
   try {
+    if (!FindPlane(db_path, plane_name).has_value()) {
+      return PlaneNotFound(plane_name);
+    }
     return support_.build_json_response(
         200,
         support_.build_controller_action_payload(
             support_.delete_plane_action(db_path, plane_name)),
         {});
+  } catch (const naim::PlaneRequestRefused &error) {
+    return support_.build_json_response(400,
+                                        json{{"status", "bad_request"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
   } catch (const std::exception &error) {
     return support_.build_json_response(500,
                                         json{{"status", "internal_error"},

@@ -14,6 +14,7 @@
 #include "naim/control/knowledge/knowledge_vault_service.h"
 #include "naim/control/plane/plane_start_refused.h"
 #include "naim/state/desired_state_v2_model_members.h"
+#include "naim/state/plane_request_refused.h"
 #include "naim/state/state_json.h"
 
 namespace naim::controller {
@@ -98,9 +99,9 @@ int PlaneService::DeletePlane(std::ostream& out, const std::string& plane_name) 
       state.has_value() && !state->parent_plane.empty()) {
     const auto parent = StoredModelMemberPlanes(store, state->parent_plane);
     if (std::find(parent.begin(), parent.end(), plane_name) != parent.end())
-      throw std::runtime_error("plane '" + plane_name + "' is a model of plane '" +
-                               state->parent_plane +
-                               "'; remove the model from that plane instead");
+      throw naim::PlaneRequestRefused("plane '" + plane_name + "' is a model of plane '" +
+                                      state->parent_plane +
+                                      "'; remove the model from that plane instead");
   }
   const auto members = StoredModelMemberPlanes(store, plane_name);
   const int result = DeleteSinglePlane(out, plane_name);

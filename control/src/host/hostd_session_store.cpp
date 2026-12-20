@@ -70,8 +70,7 @@ HostdSession HostdSessionStore::Open(const std::string &node,
                                      const std::string &public_key,
                                      const std::string &client, bool rotate,
                                      const std::string &now,
-                                     const std::string &expires_at,
-                                     const std::string &message) {
+                                     const std::string &expires_at) {
   if (!std::regex_match(client, std::regex("[a-f0-9]{32}")))
     throw std::invalid_argument("Use a signed worker client identifier.");
   Transaction transaction(db_.get());
@@ -155,15 +154,14 @@ HostdSession HostdSessionStore::Open(const std::string &node,
   Statement touch(
       db_.get(),
       "UPDATE registered_hosts SET "
-      "session_token=?2,session_state='connected',last_session_at=?3,session_"
-      "expires_at=?4,status_message=?5 WHERE node_name=?1 AND "
-      "public_key_base64=?6 AND registration_state='registered'");
+      "session_token=?2,last_session_at=?3,session_expires_at=?4 "
+      "WHERE node_name=?1 AND "
+      "public_key_base64=?5 AND registration_state='registered'");
   touch.BindText(1, node);
   touch.BindText(2, epoch);
   touch.BindText(3, now);
   touch.BindText(4, expires_at);
-  touch.BindText(5, message);
-  touch.BindText(6, public_key);
+  touch.BindText(5, public_key);
   touch.StepDone();
   transaction.Commit();
   return *current;

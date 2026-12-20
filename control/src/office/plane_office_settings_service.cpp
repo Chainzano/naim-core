@@ -9,6 +9,7 @@
 #include "naim/control/office/plane_office_service.h"
 #include "naim/control/plane/plane_state_lock.h"
 #include "naim/state/desired_state_v2_validator.h"
+#include "naim/state/plane_request_refused.h"
 #include "naim/state/sqlite_store.h"
 #include "naim/state/state_json.h"
 
@@ -126,16 +127,14 @@ ServiceResult PlaneOfficeSettingsService::Change(const std::string& db_path,
   }
   const bool changed = state.at("office") != before;
   if (changed) {
-    const auto text = state.dump();
     try {
-      planes_.CheckPlaneState(db_path, text, artifacts_root, plane_name, "api/v2");
-    } catch (const std::exception& error) {
+      const auto saved = planes_.ExecuteUpsertPlaneStateAction(
+          db_path, state.dump(), artifacts_root, plane_name, "api/v2");
+      if (saved.exit_code != 0) {
+        throw std::runtime_error("the save of the plane failed: " + saved.output);
+      }
+    } catch (const naim::PlaneRequestRefused& error) {
       return Refusal(ServiceOutcome::Conflict, "change_refused", error.what());
-    }
-    const auto saved = planes_.ExecuteUpsertPlaneStateAction(db_path, text, artifacts_root,
-                                                             plane_name, "api/v2");
-    if (saved.exit_code != 0) {
-      throw std::runtime_error("the save of the plane failed: " + saved.output);
     }
   }
   return {ServiceOutcome::Ok,

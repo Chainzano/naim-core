@@ -3,10 +3,10 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <stdexcept>
 #include <string_view>
 
 #include "naim/state/desired_state_placement_resolver.h"
+#include "naim/state/plane_request_refused.h"
 #include "naim/state/worker_group_topology.h"
 
 namespace naim::controller {
@@ -122,7 +122,7 @@ void DesiredStatePolicyService::ValidateNodeGpuBackends(
       continue;
     }
     if (reported->second != expected) {
-      throw std::invalid_argument(
+      throw naim::PlaneRequestRefused(
           "'" + instance.name + "' needs GPU backend '" + expected +
           "', but hostd on node '" + instance.node_name + "' runs '" +
           reported->second + "'; set runtime.gpu_backend_by_node." +
@@ -142,29 +142,29 @@ void DesiredStatePolicyService::ValidateDesiredStateForControllerAdmission(
                                            const std::string& node_name) {
       const auto host = store.LoadRegisteredHost(node_name);
       if (!host.has_value()) {
-        throw std::invalid_argument(
+        throw naim::PlaneRequestRefused(
             "model.materialization." + field_name + " '" + node_name +
             "' is not registered in naim");
       }
       if (host->registration_state != "registered") {
-        throw std::invalid_argument(
+        throw naim::PlaneRequestRefused(
             "model.materialization." + field_name + " '" + node_name +
             "' is not ready for model-library placement");
       }
       if (!(host->storage_role_enabled || host->derived_role == "storage" ||
             host->derived_role == "compute")) {
-        throw std::invalid_argument(
+        throw naim::PlaneRequestRefused(
             "model.materialization." + field_name + " '" + node_name +
             "' must have storage_role_enabled or derived_role storage/compute");
       }
     };
     if (!bootstrap_model.source_node_name.has_value() ||
         bootstrap_model.source_node_name->empty()) {
-      throw std::invalid_argument(
+      throw naim::PlaneRequestRefused(
           "prepare_on_worker requires model.materialization.source_node_name");
     }
     if (bootstrap_model.source_paths.empty()) {
-      throw std::invalid_argument(
+      throw naim::PlaneRequestRefused(
           "prepare_on_worker requires model.materialization.source_paths");
     }
     validate_storage_node("source_node_name", *bootstrap_model.source_node_name);
@@ -194,24 +194,24 @@ void DesiredStatePolicyService::ValidateDesiredStateForControllerAdmission(
                                                                     : "placement.services";
       const auto host = store.LoadRegisteredHost(node.name);
       if (!host.has_value()) {
-        throw std::invalid_argument(
+        throw naim::PlaneRequestRefused(
             field + " '" + node.name + "' is not registered in naim");
       }
       if (host->registration_state != "registered") {
-        throw std::invalid_argument(
+        throw naim::PlaneRequestRefused(
             field + " '" + node.name + "' is not ready for plane placement");
       }
       if (host->session_state != "connected") {
-        throw std::invalid_argument(
+        throw naim::PlaneRequestRefused(
             field + " '" + node.name + "' is not currently connected");
       }
       if (gpu_node && host->derived_role != "compute") {
-        throw std::invalid_argument(
+        throw naim::PlaneRequestRefused(
             field + " '" + node.name + "' runs GPU services and must have derived_role=compute");
       }
       if (!gpu_node && host->derived_role != "compute" && host->derived_role != "storage" &&
           !host->storage_role_enabled) {
-        throw std::invalid_argument(
+        throw naim::PlaneRequestRefused(
             field + " '" + node.name + "' must have derived_role=compute or storage");
       }
     }
@@ -220,7 +220,7 @@ void DesiredStatePolicyService::ValidateDesiredStateForControllerAdmission(
     if (const auto detail =
             DescribeUnsupportedControllerLocalRuntime(desired_state, node.name);
         detail.has_value()) {
-      throw std::invalid_argument(*detail);
+      throw naim::PlaneRequestRefused(*detail);
     }
   }
 }
@@ -256,7 +256,7 @@ void DesiredStatePolicyService::ValidateDesiredStateExecutionModes(
       continue;
     }
     if (!NodeAllowsInstanceRole(node_it->second, instance.role)) {
-      throw std::invalid_argument(
+      throw naim::PlaneRequestRefused(
           "instance '" + instance.name + "' role '" +
           naim::ToString(instance.role) + "' is not allowed on node '" +
           instance.node_name + "' execution_mode='" +
@@ -687,7 +687,7 @@ void DesiredStatePolicyService::ResolveDesiredStateDynamicPlacements(
     const bool has_gpu_device =
         instance.gpu_device.has_value() && !instance.gpu_device->empty();
     if (instance.placement_mode == naim::PlacementMode::Manual && !has_gpu_device) {
-      throw std::runtime_error(
+      throw naim::PlaneRequestRefused(
           "worker '" + instance.name +
           "' uses placement_mode=manual but does not specify gpu_device");
     }
@@ -707,13 +707,13 @@ void DesiredStatePolicyService::ResolveDesiredStateDynamicPlacements(
         std::nullopt);
     if (!placement.has_value()) {
       if (requested_node_name.has_value()) {
-        throw std::runtime_error(
+        throw naim::PlaneRequestRefused(
             "worker '" + instance.name +
             "' could not be assigned to any GPU on node '" +
             *requested_node_name +
             "'; wait for fresh host GPU telemetry or free capacity");
       }
-      throw std::runtime_error(
+      throw naim::PlaneRequestRefused(
           "worker '" + instance.name +
           "' could not be assigned to any GPU; wait for fresh host GPU telemetry or free capacity");
     }

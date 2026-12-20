@@ -16,6 +16,7 @@
 #include "naim/control/plane/plane_mutation_service.h"
 #include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/plane_generation_conflict.h"
+#include "naim/state/plane_request_refused.h"
 #include "naim/state/sqlite_store.h"
 
 namespace {
@@ -70,8 +71,10 @@ json Plane(bool with_member) {
   return plane;
 }
 
-// A mutation service that stores staged states and records member deletions.
-naim::controller::PlaneMutationService MakeService(std::set<std::string>* staged) {
+// A mutation service that stores staged states and records member deletions. The
+// check refuses each plane that `refused` names.
+naim::controller::PlaneMutationService MakeService(std::set<std::string>* staged,
+                                                   const std::string* refused = nullptr) {
   naim::controller::PlaneMutationService::Deps deps;
   deps.apply_desired_state = [staged](std::ostream&, const std::string& db_path,
                                       const naim::DesiredState& desired_state,
@@ -82,6 +85,12 @@ naim::controller::PlaneMutationService MakeService(std::set<std::string>* staged
     store.ReplaceDesiredState(desired_state);
     staged->insert(desired_state.plane_name);
     return 0;
+  };
+  deps.check_desired_state = [refused](const std::string&, const naim::DesiredState& state,
+                                       const std::string&) {
+    if (refused != nullptr && state.plane_name == *refused) {
+      throw naim::PlaneRequestRefused("no place for " + state.plane_name);
+    }
   };
   deps.make_plane_service = [](const std::string&) -> naim::controller::PlaneService {
     throw std::runtime_error("delete member plane requested");
@@ -124,6 +133,34 @@ void TestMembersAreStagedWithTheirPlane() {
   (void)service.ExecuteUpsertPlaneStateAction(fixture.db_path, changed.dump(), "/tmp/artifacts",
                                               std::nullopt, "api/v2");
   Expect(staged.contains("sampleapp-demo-shared--planner"), "a changed member is staged again");
+}
+
+void TestRefusedModelSavesNothing() {
+  Fixture fixture;
+  std::set<std::string> staged;
+  const std::string refused = "sampleapp-demo-shared--planner";
+  const auto service = MakeService(&staged, &refused);
+  const auto save = [&](const json& plane) {
+    try {
+      (void)service.ExecuteUpsertPlaneStateAction(fixture.db_path, plane.dump(), "/tmp/artifacts",
+                                                  std::nullopt, "api/v2");
+    } catch (const naim::PlaneRequestRefused& error) {
+      return std::string(error.what());
+    }
+    return std::string();
+  };
+  naim::ControllerStore store(fixture.db_path);
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    Expect(save(Plane(true)) == "no place for " + refused, "the reason of the model");
+    Expect(staged.empty() && store.LoadPlanes().empty(), "a refused model leaves a plane");
+  }
+  Expect(save(Plane(false)).empty(), "the plane without the model");
+  const auto generation = store.LoadPlane("sampleapp-demo-shared")->generation;
+  staged.clear();
+  Expect(save(Plane(true)) == "no place for " + refused, "the reason in a change");
+  Expect(staged.empty() && store.LoadPlanes().size() == 1 &&
+             store.LoadPlane("sampleapp-demo-shared")->generation == generation,
+         "a refused model changes its plane");
 }
 
 void TestRemovedModelDeletesItsMember() {
@@ -184,6 +221,8 @@ void TestExpectedGenerationReachesTheSave() {
     saves.emplace_back(state.plane_name, expected);
     return 0;
   };
+  deps.check_desired_state = [](const std::string&, const naim::DesiredState&,
+                                const std::string&) {};
   deps.enable_runtime_sync_after_apply = false;
   const naim::controller::PlaneMutationService service(
       std::move(deps), naim::test::kDefaultSettings.control.node_names);
@@ -204,7 +243,7 @@ void TestMemberCannotChangeAlone() {
   try {
     (void)service.ExecuteUpsertPlaneStateAction(fixture.db_path, member.dump(), "/tmp/artifacts",
                                                 std::nullopt, "api/v2");
-  } catch (const std::exception& error) {
+  } catch (const naim::PlaneRequestRefused& error) {
     Expect(std::string(error.what()).find("is a model of plane 'sampleapp-demo-shared'") !=
                std::string::npos,
            std::string("unexpected error: ") + error.what());
@@ -228,12 +267,10 @@ void TestCheckReadsMembersAndSavesNothing() {
   const naim::controller::PlaneMutationService service(
       std::move(deps), naim::test::kDefaultSettings.control.node_names);
   const auto check = [&](const json& plane, const std::optional<std::string>& expected) {
-    try {
-      service.CheckPlaneState(fixture.db_path, plane.dump(), "/tmp/artifacts", expected, "api/v2");
-    } catch (const std::exception& error) {
-      return std::string(error.what());
-    }
-    return std::string();
+    const auto answer = service.ValidatePlaneState(fixture.db_path, plane.dump(),
+                                                   "/tmp/artifacts", expected, "api/v2");
+    return answer.at("valid") == true ? std::string()
+                                      : answer.at("errors").at(0).get<std::string>();
   };
   Expect(check(Plane(false), std::nullopt).empty(), "a good plane passes");
   Expect(check(Plane(true), std::nullopt) == "no place for the planner",
@@ -349,6 +386,7 @@ void TestRestartRequired() {
 
 int plane_model_members_tests() {
   TestMembersAreStagedWithTheirPlane();
+  TestRefusedModelSavesNothing();
   TestRemovedModelDeletesItsMember();
   TestMemberCannotChangeAlone();
   TestOneSaveForEachGeneration();

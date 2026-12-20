@@ -14,6 +14,7 @@
 #include "naim/core/platform_compat.h"
 #include "naim/install/install/install_options_error.h"
 #include "naim/install/install/node_security_files.h"
+#include "naim/security/control_node_key.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 
@@ -139,7 +140,7 @@ InstallResult LauncherInstallService::InstallController(ControllerInstallOptions
 
   const auto keys_root = layout.state_root / "keys";
   const auto controller_private_key = keys_root / "controller.key.b64";
-  const auto controller_public_key = keys_root / "controller.pub.b64";
+  const auto controller_public_key = naim::ControlNodeKey::PublicKeyFile(layout.state_root);
   const auto hostd_private_key = keys_root / "hostd.key.b64";
   const auto hostd_public_key = keys_root / "hostd.pub.b64";
   std::optional<NodeSecurityState> security;
@@ -151,8 +152,7 @@ InstallResult LauncherInstallService::InstallController(ControllerInstallOptions
   if (options.agent) {
     EnsureKeypair(hostd_private_key, hostd_public_key);
   }
-  const std::string controller_fingerprint =
-      ComputePublicKeyFingerprint(controller_public_key);
+  const std::string controller_fingerprint = naim::ControlNodeKey::Fingerprint(layout.state_root);
   std::optional<HostdInstallOptions> local_hostd_options;
   if (options.agent) {
     local_hostd_options = HostdInstallOptions{
@@ -252,7 +252,7 @@ InstallResult LauncherInstallService::InstallHostd(HostdInstallOptions options) 
 
   const auto keys_root = layout.state_root / "keys";
   const auto controller_private_key = keys_root / "controller.key.b64";
-  const auto controller_public_key = keys_root / "controller.pub.b64";
+  const auto controller_public_key = naim::ControlNodeKey::PublicKeyFile(layout.state_root);
   const auto hostd_private_key = keys_root / "hostd.key.b64";
   const auto hostd_public_key = keys_root / "hostd.pub.b64";
   MakeFolders(layout);
@@ -260,9 +260,7 @@ InstallResult LauncherInstallService::InstallHostd(HostdInstallOptions options) 
   const std::string controller_fingerprint =
       !connection.controller_fingerprint.empty()
           ? connection.controller_fingerprint
-          : (std::filesystem::exists(controller_public_key)
-                 ? ComputePublicKeyFingerprint(controller_public_key)
-                 : "");
+          : naim::ControlNodeKey::Fingerprint(layout.state_root);
   WriteTextFile(
       layout.config_path,
       RenderConfigToml(
@@ -681,11 +679,6 @@ void LauncherInstallService::EnsureKeypair(
       private_key_path,
       std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
       std::filesystem::perm_options::replace);
-}
-
-std::string LauncherInstallService::ComputePublicKeyFingerprint(
-    const std::filesystem::path& public_key_path) const {
-  return naim::ComputeKeyFingerprintHex(Trim(ReadTextFile(public_key_path)));
 }
 
 std::string LauncherInstallService::ReadTextFile(
