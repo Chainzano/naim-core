@@ -406,6 +406,15 @@ def read_record(name):
     return row
 
 
+def read_record_or_none(name):
+    """Read a record that the caller writes again. It is no proof, so a damaged one is as none."""
+    try:
+        return read_record(name)
+    except (OSError, ValueError, TypeError) as error:
+        print(f"runtime guard record of {name} is not usable: {error}", file=sys.stderr)
+        return None
+
+
 def write_private_file(destination, text):
     descriptor, temporary = tempfile.mkstemp(dir=STATE, prefix=".pending-")
     try:
@@ -498,21 +507,22 @@ def guard_docker_networks(result):
             with admission_lock(name):
                 network = inspect_network(name)
                 purpose = (network.get("Labels") or {}).get(PURPOSE_LABEL, "")
-                previous = read_record(name)
+                control = purpose == "control"
+                table, rules = network_guard(network, purpose=purpose, for_removal=control)
+                # The guard comes first: a wrong record must not leave the network open.
+                if not control and not has_table(table):
+                    run([NFT, "-f", "-"], input=rules)
+                    result["restored"] += 1
+                previous = read_record_or_none(name)
                 made_again = previous is not None and previous["id"] != network["Id"]
                 if rules_path(name).exists() and previous and not made_again:
                     continue
-                control = purpose == "control"
-                table, rules = network_guard(network, purpose=purpose, for_removal=control)
                 if control:
                     result["missing_rules"] += 1
-                elif not has_table(table):
-                    run([NFT, "-f", "-"], input=rules)
-                    result["restored"] += 1
                 if made_again:
                     remove_deleted_guard(previous["id"])
                     rules_path(name).unlink(missing_ok=True)
-                if made_again or not control:
+                if made_again or not control or os.path.lexists(record_path(name)):
                     store_record(network, purpose)
                 if not control:
                     store_rules(name, rules)
@@ -624,7 +634,8 @@ def execute(args):
         validate_model_arguments(args)
         prepare_model_state(args)
         return
-    previous = read_record(args.network)
+    # For a removal the record is the proof, so a damaged one stops it.
+    previous = (read_record if args.remove else read_record_or_none)(args.network)
     if args.remove:
         if args.ensure:
             raise ValueError("network removal cannot also create a network")
