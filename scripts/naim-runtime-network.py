@@ -485,29 +485,37 @@ def restore_stored_guards(result):
 
 
 def guard_docker_networks(result):
-    """Give a guard to each model network of Docker that has none and no stored rules.
+    """Give a guard to each model network of Docker that has no stored rules for its ID.
 
-    Networks made before the guard rules were stored lose their guard at a host restart. A control
-    mesh needs its controller address, so it gets its guard at the next plane start.
+    Networks made before the guard rules were stored lose their guard at a host restart. The same
+    is true for a network that was made again: its record names the old network. A control mesh
+    needs its controller address, so it gets its guard at the next plane start.
     """
     names = run(DOCKER + ["network", "ls", "--filter", "label=" + PURPOSE_LABEL,
                           "--format", "{{.Name}}"]).stdout.split()
     for name in names:
         try:
-            network = inspect_network(name)
-            purpose = (network.get("Labels") or {}).get(PURPOSE_LABEL, "")
             with admission_lock(name):
-                if rules_path(name).exists():
+                network = inspect_network(name)
+                purpose = (network.get("Labels") or {}).get(PURPOSE_LABEL, "")
+                previous = read_record(name)
+                made_again = previous is not None and previous["id"] != network["Id"]
+                if rules_path(name).exists() and previous and not made_again:
                     continue
-                if purpose == "control":
+                control = purpose == "control"
+                table, rules = network_guard(network, purpose=purpose, for_removal=control)
+                if control:
                     result["missing_rules"] += 1
-                    continue
-                table, rules = network_guard(network, purpose=purpose)
-                if not has_table(table):
+                elif not has_table(table):
                     run([NFT, "-f", "-"], input=rules)
                     result["restored"] += 1
-                store_record(network, purpose)
-                store_rules(name, rules)
+                if made_again:
+                    remove_deleted_guard(previous["id"])
+                    rules_path(name).unlink(missing_ok=True)
+                if made_again or not control:
+                    store_record(network, purpose)
+                if not control:
+                    store_rules(name, rules)
         except (OSError, ValueError, KeyError, TypeError, IndexError, json.JSONDecodeError,
                 subprocess.CalledProcessError) as error:
             result["failed"] += 1

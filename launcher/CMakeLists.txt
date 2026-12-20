@@ -9,7 +9,8 @@ list(FILTER NAIM_LAUNCHER_CORE_SOURCES EXCLUDE REGEX "_tests\\.cpp$")
 
 add_library(naim-launcher-core ${NAIM_LAUNCHER_CORE_SOURCES})
 target_include_directories(naim-launcher-core PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>")
-# "naim-cli node install" writes these files, and it has no other file than the program.
+# "naim-cli node install" and "naim-cli node security" write these files, and they have no
+# other file than the program.
 foreach(file IN ITEMS
     "NAIM_RUNTIME_NETWORK_PROGRAM=naim-runtime-network.py"
     "NAIM_SKILL_RUNNER_CGROUP_PROGRAM=naim-skill-runner-cgroup.py"

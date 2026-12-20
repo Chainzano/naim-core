@@ -213,9 +213,12 @@ void HostdComposeRuntimeSupport::RemoveComposeMeshNetworkIfUnused(
     const auto model_name = "naim-" + plane_name + "-" + purpose + "-private-mesh-v1";
     const auto inspect_model = command_support_.ResolvedDockerCommand() + " network inspect " +
         command_support_.ShellQuote(model_name) + " >/dev/null 2>&1";
-    const auto admission = std::filesystem::path("/run/naim/runtime-networks") /
+    const auto admission = std::filesystem::path(kRuntimeNetworkRecords) /
         (naim::ComputeSha256Hex(model_name) + ".json");
-    if (command_support_.RunCommandOk(inspect_model) || std::filesystem::exists(admission)) {
+    // Only root can read the records, and only hostd of root makes these networks.
+    std::error_code no_access;
+    if (command_support_.RunCommandOk(inspect_model) ||
+        std::filesystem::exists(admission, no_access)) {
       const auto cleanup = RuntimeNetworkCommand() + " " +
           command_support_.ShellQuote(model_name) + " --purpose " + purpose + " --remove";
       if (!command_support_.RunCommandOk(cleanup))

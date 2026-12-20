@@ -32,6 +32,15 @@ def network(identifier="a" * 64):
             "Containers": {}, "Labels": {"io.naim.model-boundary-purpose": "voice-model"}}
 
 
+class RecordFolderTests(unittest.TestCase):
+    def test_hostd_looks_for_the_records_where_the_program_keeps_them(self):
+        hostd = SOURCE.parents[1] / "hostd"
+        header = (hostd / "include/naim/host/app/hostd_compose_runtime_support.h").read_text()
+        self.assertIn(f'kRuntimeNetworkRecords = "{boundary.STATE}";', header)
+        self.assertNotIn(str(boundary.LEGACY_STATE),
+                         (hostd / "src/app/hostd_compose_runtime_support.cpp").read_text())
+
+
 class RuntimeImageDependencyTests(unittest.TestCase):
     def test_alignment_runtime_packages_are_declared(self):
         root = Path(__file__).resolve().parents[1]
@@ -141,28 +150,93 @@ class GuardRestoreTests(unittest.TestCase):
             self.assertTrue(boundary.restore_guards())
         self.assertEqual(calls, [])
 
+    def on_docker_host(self, networks, tables, action):
+        """Run the action on a host with these Docker networks and nft tables. It changes the two."""
+        def run(args, **kwargs):
+            if args[:5] == boundary.DOCKER + ["network", "ls"]:
+                selected = args[args.index("--filter") + 1]
+                rows = [row for row in networks if not selected.startswith("id=") or row["Id"] == selected[3:]]
+                return SimpleNamespace(stdout="\n".join(
+                    row["Name" if args[-1] == "{{.Name}}" else "Id"] for row in rows))
+            if args[:5] == boundary.DOCKER + ["network", "rm"]:
+                networks[:] = [row for row in networks if row["Id"] != args[5]]
+            elif args == [boundary.NFT, "-f", "-"]:
+                tables[boundary.GUARD_RULES.fullmatch(kwargs["input"])["table"]] = kwargs["input"]
+            elif args[:4] == [boundary.NFT, "delete", "table", "inet"]:
+                del tables[args[4]]
+            else:
+                self.fail("unexpected command: " + " ".join(args))
+            return SimpleNamespace(stdout="")
+
+        def read_record(name):
+            path = boundary.record_path(name)
+            return json.loads(path.read_text()) if path.exists() else None
+        with mock.patch.object(boundary, "admission_lock", return_value=mock.MagicMock()), \
+                mock.patch.object(boundary, "read_record", side_effect=read_record), \
+                mock.patch.object(boundary, "read_rules", side_effect=lambda name, table: (
+                    boundary.rules_path(name).read_text() if boundary.rules_path(name).exists() else None)), \
+                mock.patch.object(boundary, "inspect_network", side_effect=lambda key: next(
+                    row for row in networks if key in (row["Name"], row["Id"]))), \
+                mock.patch.object(boundary, "has_table", side_effect=lambda table: table in tables), \
+                mock.patch.object(boundary, "run", side_effect=run):
+            return action()
+
+    def restore_with_docker(self, networks, tables):
+        self.assertTrue(self.on_docker_host(
+            networks, tables, lambda: boundary.restore_guards(from_docker=True)))
+
+    def remove(self, networks, tables, name, purpose):
+        self.on_docker_host(networks, tables, lambda: boundary.execute(SimpleNamespace(
+            network=name, remove=True, ensure=False, network_id=None, purpose=purpose)))
+
     def test_docker_network_without_stored_rules_gets_its_guard(self):
         boundary.rules_path(self.name).unlink()
         control = dict(network("c" * 64), Name="naim-synthetic-control-mesh-v1",
                        Labels={boundary.PURPOSE_LABEL: "control"})
-        networks = {self.name: network(), control["Name"]: control}
-        calls = []
-
-        def run(args, **kwargs):
-            calls.append((args, kwargs))
-            if args[-2:] == ["--format", "{{.Name}}"]:
-                return SimpleNamespace(stdout="\n".join(networks))
-            return SimpleNamespace(stdout="")
-        with mock.patch.object(boundary, "admission_lock", return_value=mock.MagicMock()), \
-                mock.patch.object(boundary, "restore_stored_guards"), \
-                mock.patch.object(boundary, "inspect_network", side_effect=networks.get), \
-                mock.patch.object(boundary, "has_table", return_value=False), \
-                mock.patch.object(boundary, "run", side_effect=run):
-            self.assertTrue(boundary.restore_guards(from_docker=True))
-        self.assertIn(([boundary.NFT, "-f", "-"], {"input": self.rules}), calls)
+        tables = {}
+        self.restore_with_docker([network(), control], tables)
+        self.assertEqual(tables, {self.table: self.rules})
         self.assertEqual(boundary.rules_path(self.name).read_text(), self.rules)
         # A control mesh needs its controller address: the next plane start makes its guard.
         self.assertFalse(boundary.rules_path(control["Name"]).exists())
+
+    def test_network_that_was_made_again_gets_its_own_guard(self):
+        networks, tables = [network("b" * 64)], {}
+        table, rules = boundary.network_guard(networks[0], purpose="voice-model")
+        self.restore_with_docker(networks, tables)
+        self.assertEqual(tables, {table: rules})
+        self.assertEqual(json.loads(boundary.record_path(self.name).read_text())["id"], "b" * 64)
+        self.assertEqual(boundary.rules_path(self.name).read_text(), rules)
+        # The next restart of the host needs only the stored files.
+        tables.clear()
+        self.on_docker_host(networks, tables, boundary.restore_guards)
+        self.assertEqual(tables, {table: rules})
+
+    def test_network_that_was_made_again_is_removed(self):
+        networks, tables = [network("b" * 64)], {}
+        self.restore_with_docker(networks, tables)
+        self.remove(networks, tables, self.name, "voice-model")
+        self.assertEqual((networks, tables), ([], {}))
+        self.assertFalse(boundary.record_path(self.name).exists())
+
+    def test_control_network_that_was_made_again_is_removed(self):
+        name = "naim-synthetic-control-mesh-v1"
+        boundary.forget_network(self.name)
+        boundary.record_path(name).write_text(json.dumps(
+            {"id": "a" * 64, "name": name, "purpose": "control"}))
+        boundary.rules_path(name).write_text(self.rules)
+        networks, tables = [dict(network("b" * 64), Name=name,
+                                 Labels={boundary.PURPOSE_LABEL: "control"})], {}
+        self.restore_with_docker(networks, tables)
+        self.assertEqual(tables, {})
+        self.assertFalse(boundary.rules_path(name).exists())
+        self.remove(networks, tables, name, "control")
+        self.assertEqual(networks, [])
+
+    def test_stored_rules_of_the_same_network_stay(self):
+        boundary.rules_path(self.name).write_text(self.rules + "\n")
+        self.restore_with_docker([network()], {self.table: self.rules})
+        self.assertEqual(boundary.rules_path(self.name).read_text(), self.rules + "\n")
 
     def test_boot_restore_does_not_use_docker(self):
         with mock.patch.object(boundary, "guard_docker_networks") as docker, \

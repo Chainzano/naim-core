@@ -73,9 +73,8 @@ PlaneHttpService ControllerComponentFactory::CreatePlaneHttpService() const {
       planes_.skill_catalog);
 }
 
-SkillsFactoryHttpService ControllerComponentFactory::CreateSkillsFactoryHttpService(
-    const std::optional<std::string>& upstream_target) const {
-  return SkillsFactoryHttpService(core_.request_support, planes_.skills_factory, upstream_target);
+SkillsFactoryHttpService ControllerComponentFactory::CreateSkillsFactoryHttpService() const {
+  return SkillsFactoryHttpService(core_.request_support, planes_.skills_factory);
 }
 
 ReadModelService ControllerComponentFactory::CreateReadModelService() const {

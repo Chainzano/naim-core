@@ -280,6 +280,51 @@ int compose_renderer_tests() {
   Expect(control_url(local_controller_plans) == "http://controller.internal:18080",
          "a host-local controller should keep the default controller port");
 
+  struct ControllerAddress {
+    std::string internal_host;
+    std::string controller_url;
+    std::string alias;
+    std::string container_url;
+  };
+  for (const auto& [internal_host, url, alias, container_url] : {
+           // The values of installed nodes.
+           ControllerAddress{"10.102.0.1", "http://10.102.0.1:18084", "10.102.0.1",
+                             "http://controller.internal:18084"},
+           ControllerAddress{"192.0.2.80", "http://192.0.2.80:18080", "192.0.2.80",
+                             "http://controller.internal:18080"},
+           ControllerAddress{"10.101.22.19", "http://10.101.22.19:18080", "10.101.22.19",
+                             "http://controller.internal:18080"},
+           ControllerAddress{"10.101.22.19", "", "10.101.22.19",
+                             "http://controller.internal:18080"},
+           ControllerAddress{"", "http://10.101.23.2:28080", "10.101.23.2",
+                             "http://controller.internal:28080"},
+           // Docker refuses a DNS name as the address of an alias.
+           ControllerAddress{"control.example", "http://control.example:18084", "host-gateway",
+                             "http://control.example:18084"},
+           ControllerAddress{"control.example", "http://10.102.0.1:18084", "10.102.0.1",
+                             "http://controller.internal:18084"},
+           ControllerAddress{"control.example", "", "host-gateway",
+                             "http://control.example:18080"},
+           ControllerAddress{"", "http://control.example", "host-gateway",
+                             "http://control.example:18080"},
+           // The control node and the agent are on one computer.
+           ControllerAddress{"", "http://127.0.0.1:18084", "host-gateway",
+                             "http://controller.internal:18084"},
+           ControllerAddress{"10.101.22.19", "http://localhost:18084", "10.101.22.19",
+                             "http://controller.internal:18084"},
+           ControllerAddress{"10.101.22.19", "http://127.0.0.1", "10.101.22.19",
+                             "http://controller.internal:18080"},
+       }) {
+    const naim::ComposeSettings address{.controller_internal_host = internal_host,
+                                        .controller_url = url};
+    const auto address_plans = naim::BuildNodeComposePlans(control_state, address);
+    const auto& hosts = control_hosts(address_plans);
+    Expect(std::ranges::find(hosts, "controller.internal:" + alias) != hosts.end() &&
+               control_url(address_plans) == container_url,
+           "wrong address of the controller for internal host '" + internal_host + "' and URL '" +
+               url + "': " + control_url(address_plans));
+  }
+
   auto llama_state = naim::BuildDemoState();
   llama_state.inference.runtime_engine = "llama.cpp";
   const auto llama_plans = naim::BuildNodeComposePlans(llama_state, {});

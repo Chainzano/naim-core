@@ -368,7 +368,8 @@ explicit `userns` rule, `unix` sockets, the mounts of bubblewrap, the cgroup2 mo
 `/proc/sys/user` (the user namespace limit of bubblewrap). Because `systempaths=unconfined` removes
 the Docker masks, it denies `/proc/keys`, `/proc/timer_list`, `/proc/interrupts`,
 `/proc/latency_stats`, `/proc/sched_debug`, `/proc/acpi`, `/proc/scsi` and `/proc/asound`.
-`naim-cli node install`, `scripts/security/install-gpu-apparmor-profile.sh` and
+`naim-cli node install`, `naim-cli node security`,
+`scripts/security/install-gpu-apparmor-profile.sh` and
 `scripts/deploy/deploy-buildhost-hostd.sh` install both; the image of `naim-cli` contains the seccomp
 profile, because Docker Compose reads it in
 hostd.

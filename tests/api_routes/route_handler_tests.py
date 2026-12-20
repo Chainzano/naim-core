@@ -47,8 +47,6 @@ PATH_USES = {
     "api/src/office/plane_office_http_service.cpp": {
         "request.http().path.substr(kPlanes.size()": "the forwarded rest"},
     "api/src/skills/skills_factory_http_service.cpp": {
-        "return request.path;": "link of an answer",
-        'std::string path = request.path + "?"': "link of an answer",
         "error.what(), request.path);": "field of an answer"},
     "api/src/server/control_node.cpp": {
         '"no SkillsFactory route for " + request.path': "text of an error"},

@@ -12,6 +12,9 @@ struct InstallLayout {
   fs::path state_root = "/var/lib/naim-node";
   fs::path log_root = "/var/log/naim-node";
   fs::path systemd_dir = "/etc/systemd/system";
+  // The root folder of the computer that gets the files for the isolation of containers.
+  // Empty: the installation cannot write there.
+  std::optional<fs::path> host_root;
 };
 
 class InstallLayoutResolver {

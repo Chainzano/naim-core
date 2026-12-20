@@ -7,7 +7,6 @@
 #include "naim/install/config/install_layout.h"
 #include "naim/install/config/install_options.h"
 #include "naim/install/config/install_result.h"
-#include "naim/install/config/installed_program.h"
 #include "naim/install/config/service_state.h"
 #include "naim/install/platform/process_runner.h"
 
@@ -19,8 +18,7 @@ class LauncherInstallService {
  public:
   LauncherInstallService(
       const InstallLayoutResolver& install_layout_resolver,
-      const ProcessRunner& process_runner,
-      InstalledProgram = InstalledProgram::kNaimCli);
+      const ProcessRunner& process_runner);
 
   // Each installation replaces the configuration file. NodeInstallService checks
   // the roles first. Throws InstallOptionsError before it changes a file.
@@ -56,6 +54,7 @@ class LauncherInstallService {
   // Throws for a character that a service file cannot have.
   static void CheckAddresses(const std::string& list, const std::string& name);
   static void MakeFolders(const InstallLayout& layout);
+  static NodeSecurityState InstallSecurityFiles(const InstallTarget& target);
   std::string StatusCommand(const InstallLayout& layout, const std::string& service) const;
   // Copies the key to a file that only the owner can read.
   void StoreOnboardingKey(const InstallLayout& layout, ControlNodeConnection& connection) const;

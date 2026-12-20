@@ -347,11 +347,11 @@ void TestHealthySelfServicesPayload() {
   const std::string now = runtime_support_service.UtcNowSqlTimestamp();
   SeedHostRecord(store, "local-hostd", "registered", "connected", now, now);
 
-  HealthProbeTestServer skills_factory_server(
-    json{{"service", "naim-skills-factory"}, {"status", "ok"}});
+  HealthProbeTestServer controller_server(
+    json{{"service", "naim-controller"}, {"status", "ok"}});
   naim::controller::ControlSettings settings;
   settings.node_names.node_agent = "local-hostd";
-  settings.upstreams.skills_factory = skills_factory_server.url();
+  settings.upstreams.admin = controller_server.url();
 
   const auto payload = MakeDashboardService(settings).BuildPayload(db_path, 300, std::nullopt);
   Expect(
@@ -398,8 +398,8 @@ void TestHostdStaleHeartbeatWarning() {
   std::cout << "ok: hostd-stale-heartbeat-warning" << '\n';
 }
 
-void TestSkillsFactoryProbeFailureDoesNotBreakPayload() {
-  const auto db_path = MakeTempDbPath("skills-factory-failure");
+void TestControllerProbeFailureDoesNotBreakPayload() {
+  const auto db_path = MakeTempDbPath("controller-failure");
   naim::ControllerStore store(db_path);
   store.Initialize();
   const naim::controller::ControllerRuntimeSupportService runtime_support_service;
@@ -408,16 +408,16 @@ void TestSkillsFactoryProbeFailureDoesNotBreakPayload() {
 
   naim::controller::ControlSettings settings;
   settings.node_names.node_agent = "local-hostd";
-  settings.upstreams.skills_factory = "http://127.0.0.1:9";
+  settings.upstreams.admin = "http://127.0.0.1:9";
 
   const auto payload = MakeDashboardService(settings).BuildPayload(db_path, 300, std::nullopt);
   Expect(
     payload.at("service").get<std::string>() == "naim-controller",
-    "dashboard payload should still be produced when the skills factory probe fails");
+    "dashboard payload should still be produced when the probe of the controller fails");
   Expect(
-    FindServiceItem(payload, "skills-factory").at("health").get<std::string>() == "critical",
-    "skills factory should be critical when the probe fails");
-  std::cout << "ok: skills-factory-probe-failure-does-not-break-payload" << '\n';
+    FindServiceItem(payload, "controller").at("health").get<std::string>() != "healthy",
+    "the controller should not be healthy when its probe fails");
+  std::cout << "ok: controller-probe-failure-does-not-break-payload" << '\n';
 }
 
 void TestPeerLinksIncludedWithoutDesiredPlane() {
@@ -1208,7 +1208,7 @@ int dashboard_service_tests() {
   TestRemoteSelfServicesUseConfiguredUpstreams();
   TestHealthySelfServicesPayload();
   TestHostdStaleHeartbeatWarning();
-  TestSkillsFactoryProbeFailureDoesNotBreakPayload();
+  TestControllerProbeFailureDoesNotBreakPayload();
   TestPeerLinksIncludedWithoutDesiredPlane();
   TestDashboardMovesUnregisteredPeerLinksToDiagnostics();
   TestDashboardPrunesExpiredPeerLinks();

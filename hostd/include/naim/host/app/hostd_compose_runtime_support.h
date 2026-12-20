@@ -70,6 +70,8 @@ class HostdComposeRuntimeSupport final {
 
  private:
   static constexpr const char* kRuntimeNetworkProgram = "/usr/lib/naim/security/runtime-network.py";
+  // The program keeps its record of each model network here.
+  static constexpr const char* kRuntimeNetworkRecords = "/var/lib/naim-node/runtime-networks";
   static constexpr const char* kSkillRunnerCgroupProgram =
       "/usr/lib/naim/security/skill-runner-cgroup.py";
   void RequireTrustedRuntimeProgram(const std::filesystem::path& path) const;

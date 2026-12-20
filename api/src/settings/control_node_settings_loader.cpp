@@ -23,8 +23,7 @@ ControlNodeSettings ControlNodeSettingsLoader::Load() const {
                         .node_agent = env.Text("NAIM_HOSTD_NODE_NAME"),
                         .host = env.Text("HOSTNAME")};
   control.upstreams = {.admin = env.Text("NAIM_CONTROLLER_ADMIN_UPSTREAM"),
-                       .internal = env.Text("NAIM_CONTROLLER_INTERNAL_UPSTREAM"),
-                       .skills_factory = env.Text("NAIM_SKILLS_FACTORY_UPSTREAM")};
+                       .internal = env.Text("NAIM_CONTROLLER_INTERNAL_UPSTREAM")};
   control.direct_runtime.routes = env.Text("NAIM_CONTROLLER_DIRECT_RUNTIME_ROUTES");
   control.links = Links();
   control.knowledge = {.token_file = shared.KnowledgeTokenFile(),

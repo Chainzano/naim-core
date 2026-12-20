@@ -134,34 +134,44 @@ bool IsIpAddress(const std::string& host) {
          inet_pton(AF_INET6, host.c_str(), &address) == 1;
 }
 
-// The IP address for the alias controller.internal: Docker refuses a DNS name.
-std::string ControllerInternalHost(const ComposeSettings& settings) {
-  if (!settings.controller_internal_host.empty() &&
-      !IsLoopbackHost(settings.controller_internal_host)) {
-    return settings.controller_internal_host;
-  }
-  std::string derived = HostFromUrl(settings.controller_url);
-  return IsLoopbackHost(derived) || !IsIpAddress(derived) ? std::string{} : derived;
+bool IsDnsName(const std::string& host) {
+  return !host.empty() && !IsLoopbackHost(host) && !IsIpAddress(host);
 }
 
-// A remote node reaches the controller at the port of its hostd controller URL.
-// A container finds a controller with a DNS name by that name. A host-local
-// controller keeps the default port behind the host gateway.
+// The IP address for the alias controller.internal: Docker refuses a DNS name.
+std::string ControllerInternalHost(const ComposeSettings& settings) {
+  for (const auto& host : {settings.controller_internal_host, HostFromUrl(settings.controller_url)}) {
+    if (IsIpAddress(host) && !IsLoopbackHost(host)) {
+      return host;
+    }
+  }
+  return {};
+}
+
+// A container uses the port of the controller URL of its node, also when the
+// controller runs on the same computer. The agent uses 18080 for a URL without a
+// port. Without an IP address a container finds the controller by its DNS name.
 std::string ControllerUrlForNode(const std::string& value, const ComposeSettings& settings) {
   if (value != "http://controller.internal:18080") {
     return value;
   }
+  const bool http = settings.controller_url.starts_with("http://");
   const std::string host = HostFromUrl(settings.controller_url);
-  const std::string port = PortFromUrl(settings.controller_url);
-  if (settings.controller_url.starts_with("http://") && !host.empty() && !IsLoopbackHost(host) &&
-      !IsIpAddress(host) && ControllerInternalHost(settings).empty()) {
-    return "http://" + host + ":" + (port.empty() ? "80" : port);
+  const std::string explicit_port = PortFromUrl(settings.controller_url);
+  const std::string port = explicit_port.empty() ? "18080" : explicit_port;
+  const std::string internal_host = ControllerInternalHost(settings);
+  if (internal_host.empty()) {
+    if (http && IsDnsName(host)) {
+      return "http://" + host + ":" + port;
+    }
+    if (IsDnsName(settings.controller_internal_host)) {
+      return "http://" + settings.controller_internal_host + ":" + port;
+    }
   }
-  if (host.empty() || IsLoopbackHost(host) || port.empty() ||
-      host != ControllerInternalHost(settings)) {
-    return value;
-  }
-  return "http://controller.internal:" + port;
+  const bool same_computer = http && IsLoopbackHost(host);
+  return same_computer || (!host.empty() && host == internal_host)
+             ? "http://controller.internal:" + port
+             : value;
 }
 
 std::vector<std::string> DefaultComposeExtraHosts(const ComposeSettings& settings) {
