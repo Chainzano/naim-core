@@ -4,6 +4,7 @@ set -euo pipefail
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "${script_dir}/naim-live-v2-lib.sh"
 build_dir="$("${script_dir}/print-build-dir.sh")"
+web_ui_image="${NAIM_WEB_UI_IMAGE:-registry.example.org/naim/web-ui:latest-root}"
 
 skip_build=0
 skip_image_build=0
@@ -20,7 +21,7 @@ if [[ "${skip_build}" -eq 0 ]]; then
 fi
 
 if [[ "${skip_image_build}" -eq 0 ]]; then
-  docker build -f "${PWD}/runtime/web-ui/Dockerfile" -t naim/web-ui:dev "${PWD}" >/dev/null
+  docker pull "${web_ui_image}" >/dev/null
 fi
 
 base="${PWD}/var/live-phase-h"
@@ -98,7 +99,7 @@ controller_upstream="$(detect_controller_upstream "${controller_port}")"
 echo "phase-h-live: controller_upstream=${controller_upstream}"
 
 echo "phase-h-live: start web ui"
-NAIM_WEB_UI_IMAGE=naim/web-ui:dev NAIM_WEB_UI_LISTEN="${ui_port}" NAIM_CONTROLLER_UPSTREAM="${controller_upstream}" \
+NAIM_WEB_UI_IMAGE="${web_ui_image}" NAIM_WEB_UI_LISTEN="${ui_port}" NAIM_CONTROLLER_UPSTREAM="${controller_upstream}" \
   docker compose -p naim-live-phase-h -f "${web_ui_compose}" up -d naim-web-ui >/dev/null
 wait_for_http "http://127.0.0.1:${ui_port}/health"
 

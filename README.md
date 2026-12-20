@@ -98,11 +98,14 @@ For replica-parallel `llama.cpp`, the effective instance topology is:
 - `common/`: shared state models, JSON/projector/renderer code, planning, importing, SQLite support
 - `controller/`: controller HTTP surface, auth, model library, interaction proxying, rollout orchestration
 - `hostd/`: host agent, telemetry collection, disk lifecycle, local realization logic
-- `runtime/`: runtime images and binaries for controller, hostd, infer, worker, skills, webgateway, base, and web UI
-- `ui/operator-react/`: operator frontend
+- `runtime/`: runtime images and binaries for controller, hostd, infer, worker, skills, webgateway, and base
 - `config/`: shipped example plane configs and runtime examples
 - `scripts/`: build, smoke, benchmark, and convenience scripts
 - `docs/`: benchmark notes and design/process documents
+
+The Web UI is in the repository [`naim-web-ui`](https://github.com/Chainzano/naim-web-ui).
+`runtime/web-ui/docker-compose.yml` is the same file as `docker-compose.yml` there.
+`scripts/install-single-node.sh --with-web-ui` starts the published image with it.
 
 ## Canonical Plane Format
 
@@ -130,7 +133,6 @@ The repo ships runtime Dockerfiles for the current stack:
 - [`runtime/worker/Dockerfile`](./runtime/worker/Dockerfile)
 - [`runtime/skills/Dockerfile`](./runtime/skills/Dockerfile)
 - [`runtime/browsing/Dockerfile`](./runtime/browsing/Dockerfile)
-- [`runtime/web-ui/Dockerfile`](./runtime/web-ui/Dockerfile)
 
 Build local dev images with:
 
@@ -147,7 +149,6 @@ The common dev image names are:
 - `naim/worker-runtime:dev`
 - `naim/skills-runtime:dev`
 - `naim/webgateway-runtime:dev`
-- `naim/web-ui:dev`
 
 ## Dependencies
 

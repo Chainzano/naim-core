@@ -8,9 +8,9 @@ Usage:
 
 Builds naim-node on the current Linux host, installs controller+local-hostd as systemd services,
 and starts them. With --with-web-ui it also starts the Web UI from
-runtime/web-ui/docker-compose.yml. It builds the image naim/web-ui:dev from this repository. To use a
-published image, set NAIM_WEB_UI_IMAGE, for example to registry.example.org/naim/web-ui:latest-root. Its base
-path must be "/".
+runtime/web-ui/docker-compose.yml. It pulls the image registry.example.org/naim/web-ui:latest-root, so the
+registry can need a "docker login" of root. To use another image, for example a local one, set
+NAIM_WEB_UI_IMAGE. Its base path must be "/".
 
 By default the installer builds CUDA runtime artifacts for the local GPU architecture only.
 Set NAIM_CUDA_NATIVE=OFF and NAIM_CUDA_ARCHITECTURES=<list> before running the installer if you
@@ -370,12 +370,8 @@ run_as_invoking_user "${script_dir}/build-host.sh" "${build_type}"
 
 if [[ "${skip_image_build}" != "yes" ]]; then
   echo "[install-single-node] building runtime images"
-  image_build_args=()
-  if [[ "${with_web_ui}" != "yes" || -n "${NAIM_WEB_UI_IMAGE:-}" ]]; then
-    image_build_args+=(--skip-web-ui)
-  fi
   export NAIM_RUNTIME_BUILD_TYPE="${build_type}"
-  run_as_invoking_user "${script_dir}/build-runtime-images.sh" "${image_build_args[@]}"
+  run_as_invoking_user "${script_dir}/build-runtime-images.sh"
 fi
 
 build_dir="$("${script_dir}/print-build-dir.sh")"
@@ -419,12 +415,15 @@ if [[ "${with_web_ui}" == "yes" ]]; then
   controller_upstream="$(sed -n 's/^controller_internal_url=//p' <<<"${install_output}")"
   web_ui_compose=(
     run_as_root env
-    NAIM_WEB_UI_IMAGE="${NAIM_WEB_UI_IMAGE:-naim/web-ui:dev}"
+    NAIM_WEB_UI_IMAGE="${NAIM_WEB_UI_IMAGE:-registry.example.org/naim/web-ui:latest-root}"
     NAIM_CONTROLLER_UPSTREAM="${controller_upstream/127.0.0.1/host.docker.internal}"
     NAIM_WEB_UI_LISTEN=18081
     docker compose -f "${repo_root}/runtime/web-ui/docker-compose.yml"
   )
-  "${web_ui_compose[@]}" pull --policy missing
+  # Each release of the Web UI moves the tag of the default image.
+  pull_policy=always
+  [[ -z "${NAIM_WEB_UI_IMAGE:-}" ]] || pull_policy=missing
+  "${web_ui_compose[@]}" pull --policy "${pull_policy}"
   # Containers of an older version have the same name but another project. It also
   # had the container naim-mcp: now the controller serves MCP.
   run_as_root docker rm -f naim-web-ui naim-mcp >/dev/null 2>&1 || true

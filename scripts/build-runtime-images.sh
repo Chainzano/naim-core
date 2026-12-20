@@ -5,7 +5,6 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd -- "${script_dir}/.." && pwd)"
 source "${script_dir}/build-context.sh"
 
-skip_web_ui="no"
 skip_training="no"
 skip_vllm="no"
 inference_only="no"
@@ -19,10 +18,6 @@ while [[ "${1:-}" == --* ]]; do
       ;;
     --inference-only)
       inference_only="yes"
-      shift
-      ;;
-    --skip-web-ui)
-      skip_web_ui="yes"
       shift
       ;;
     --skip-training)
@@ -164,7 +159,7 @@ vllm_chain_available() {
 base_tag="${1:-naim/base-runtime:dev}"
 infer_tag="${2:-naim/infer-runtime:dev}"
 worker_tag="${3:-naim/worker-runtime:dev}"
-web_ui_tag="${4:-naim/web-ui:dev}"
+# 4 was the image of the Web UI. The repository naim-web-ui builds it.
 skills_tag="${5:-naim/skills-runtime:dev}"
 webgateway_tag="${6:-naim/webgateway-runtime:dev}"
 interaction_tag="${7:-naim/interaction-runtime:dev}"
@@ -890,13 +885,6 @@ else
     echo "Skipping ${maglev_service_tag}: Dockerfile not found"
 fi
 
-if [[ "${skip_web_ui}" != "yes" ]]; then
-  echo "building ${web_ui_tag}"
-  build_runtime_image -f "${repo_root}/runtime/web-ui/Dockerfile" \
-    --build-arg "NAIM_WEB_UI_BASE_PATH=${NAIM_WEB_UI_BASE_PATH:-/}" \
-    -t "${web_ui_tag}" "${repo_root}"
-fi
-
 # The outbound broker of the plane (webgateway.outbound_broker). Python only,
 # so it does not use the native build artifacts.
 echo "building ${outbound_broker_tag}"
@@ -928,6 +916,3 @@ echo "  voice_maker_deps=${voice_maker_deps_tag}"
 echo "  training=${training_tag}"
 echo "  training_deps=${training_deps_tag}"
 echo "  maglev_service=${maglev_service_tag}"
-if [[ "${skip_web_ui}" != "yes" ]]; then
-  echo "  web_ui=${web_ui_tag}"
-fi

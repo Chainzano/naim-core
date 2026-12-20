@@ -721,8 +721,8 @@ def rollback(args: argparse.Namespace) -> None:
 
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(
-        epilog="A source installation builds the image of the Web UI. Set NAIM_WEB_UI_IMAGE to use a "
-        "published image with the base path /, for example registry.example.org/naim/web-ui:latest-root.")
+        epilog="A source installation pulls the image registry.example.org/naim/web-ui:latest-root. Set "
+        "NAIM_WEB_UI_IMAGE to use another image with the base path /.")
     result.add_argument("operation", choices=["plan", "install", "upgrade", "repair", "status", "rollback"])
     result.add_argument("--controller-url", default=DEFAULT_CONTROLLER_URL)
     result.add_argument("--controller-token-file", type=pathlib.Path)

@@ -4,6 +4,7 @@ set -euo pipefail
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "${script_dir}/naim-live-v2-lib.sh"
 build_dir="$("${script_dir}/print-build-dir.sh")"
+web_ui_image="${NAIM_WEB_UI_IMAGE:-registry.example.org/naim/web-ui:latest-root}"
 
 skip_build=0
 skip_image_build=0
@@ -29,9 +30,9 @@ require_image() {
 }
 
 if [[ "${skip_image_build}" -eq 0 ]]; then
-  docker build -f "${PWD}/runtime/web-ui/Dockerfile" -t naim/web-ui:dev "${PWD}" >/dev/null
+  docker pull "${web_ui_image}" >/dev/null
 else
-  require_image "naim/web-ui:dev"
+  require_image "${web_ui_image}"
 fi
 
 wait_for_http() {
@@ -98,7 +99,7 @@ auth_token="phase-l-v2-session"
 naim_live_seed_admin_session "${db_path}" "${auth_token}"
 auth_header=(-H "X-Naim-Session-Token: ${auth_token}")
 controller_upstream="$(sed -n 's/^controller_internal_url=//p' <<<"${install_output}")"
-NAIM_WEB_UI_IMAGE=naim/web-ui:dev NAIM_CONTROLLER_UPSTREAM="${controller_upstream/127.0.0.1/host.docker.internal}" \
+NAIM_WEB_UI_IMAGE="${web_ui_image}" NAIM_CONTROLLER_UPSTREAM="${controller_upstream/127.0.0.1/host.docker.internal}" \
   docker compose -p naim-live-phase-l -f "${web_ui_compose}" up -d naim-web-ui >/dev/null
 wait_for_http "http://127.0.0.1:18081/health"
 
