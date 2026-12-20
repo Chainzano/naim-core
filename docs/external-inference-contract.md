@@ -64,7 +64,8 @@ Controller-owned normalization:
 - `response_format`
   - supported only as `{"type":"json_object"}`
   - unsupported variants are rejected explicitly
-  - a request with `response_format` gets no plane tools (skills); its own `tools` stay. A managed
+  - a request with `response_format` gets no plane tools, no skill index and no rules of skill
+    creation; its own `tools` and the instructions of its `skill_ids` stay. A managed
     request calls the skills without the schema and then gets a schema round
 
 Ignored or normalized internally:
@@ -331,7 +332,9 @@ Plane selection and global catalog behavior for `SkillsFactory` are documented i
 When the plane has `skills.programs.enabled=true` and at least one attached, enabled program skill
 with an approved current version and no `blocked_reason`, the controller adds two hidden tools to
 each model call and a skill index to the system prompt (one line per skill: id, name, first text
-line of its usage). The tools of skill creation are in "Skill creation":
+line of its usage). A request with `response_format` (except a managed request) or with
+`tool_choice: "none"` or a named function gets neither the tools nor the index. The tools of skill
+creation are in "Skill creation":
 
 - `skill_read {"skillId"}` returns `{"skillId","version","name","usage","inputSchema","effects",
   "ctxGroups"}`.

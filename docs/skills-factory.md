@@ -512,7 +512,8 @@ client runs it again with the longer journal (the same replay as the plane).
   system prompt: `Skill: <name>`, `Instructions:` and the usage text.
 - Program skills are never added to the prompt as instructions. With
   `skills.programs.enabled=true` the model gets the skill index and the plane tools `skill_read`
-  and `skill_run` (see "Plane Tools" in `external-inference-contract.md`). An explicit
+  and `skill_run`, except in a request with `response_format` or `tool_choice: "none"` (see "Plane
+  Tools" in `external-inference-contract.md`). An explicit
   `skill_ids[]` item that names a program skill is skipped without an error.
 - A plane with `interaction.response_protocol: public-v1` needs its response skill: an attached,
   enabled instructions skill named by `interaction.response_skill_id` with an approved current

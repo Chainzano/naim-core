@@ -292,10 +292,7 @@ PlaneSession StartPlaneSession(const InteractionRequestContext& context,
   plane.keep_text = keep_text;
   plane.managed = context.managed_inference;
   plane.background = context.plane_tools && context.plane_tools->background();
-  // A client that asks for a JSON answer gets no plane tools: constrained
-  // decoding cannot emit a tool call, and llama.cpp refuses response_format
-  // together with tools. A managed request has its own schema round.
-  if (context.plane_tools && (context.managed_inference || !context.structured_output_json)) {
+  if (context.plane_tools) {
     plane.loop.emplace(context.plane_tools, std::move(progress));
   }
   return plane;

@@ -615,6 +615,10 @@ std::shared_ptr<const PlaneTools> PlaneTools::Prepare(
   if (!tools->has_naim_ctx_ && ((choice.is_string() && choice == "none") || choice.is_object())) {
     return nullptr;
   }
+  // A client that asks for a JSON answer gets none either: constrained decoding
+  // cannot emit a tool call, and llama.cpp refuses response_format together
+  // with tools. A managed request has its own schema round.
+  if (context.structured_output_json && !tools->managed_) return nullptr;
   return tools;
 }
 
