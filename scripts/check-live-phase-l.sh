@@ -30,7 +30,7 @@ require_image() {
 }
 
 if [[ "${skip_image_build}" -eq 0 ]]; then
-  docker pull "${web_ui_image}" >/dev/null
+  docker pull "${web_ui_image}" >/dev/null || docker image inspect "${web_ui_image}" >/dev/null
 else
   require_image "${web_ui_image}"
 fi

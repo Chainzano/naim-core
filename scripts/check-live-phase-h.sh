@@ -21,7 +21,7 @@ if [[ "${skip_build}" -eq 0 ]]; then
 fi
 
 if [[ "${skip_image_build}" -eq 0 ]]; then
-  docker pull "${web_ui_image}" >/dev/null
+  docker pull "${web_ui_image}" >/dev/null || docker image inspect "${web_ui_image}" >/dev/null
 fi
 
 base="${PWD}/var/live-phase-h"
