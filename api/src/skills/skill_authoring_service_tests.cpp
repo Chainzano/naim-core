@@ -18,6 +18,9 @@
 #include "default_settings.h"
 #include "naim/api/interaction/interaction_http_service.h"
 #include "naim/api/interaction/interaction_http_support.h"
+#include "naim/control/interaction/interaction_completion_policy_support.h"
+#include "naim/control/interaction/interaction_payload_builder.h"
+#include "naim/control/skills/plane_skills_service.h"
 #include "naim/control/skills/plane_tools_service.h"
 #include "naim/control/skills/skill_authoring_service.h"
 #include "naim/state/desired_state_v2_renderer.h"
@@ -562,6 +565,50 @@ void ExecSqlite(const std::string& db_path, const std::string& sql) {
 
 bool BodyHasSystemText(const json& body, const std::string& text) {
   return body.dump().find(text) != std::string::npos;
+}
+
+// The text about plane tools is in the prompt only when the request gets the
+// tools. The instructions of the skills in skill_ids are always there.
+void TestToolTextNeedsTools() {
+  World world("tool-text", true, true);
+  JobService jobs(world);
+  const std::string named = "Skill: Notes\nInstructions:\nBe short.";
+  const json object{{"type", "json_object"}};
+  const json schema{{"type", "json_schema"},
+                    {"json_schema", {{"name", "answer"}, {"schema", {{"type", "object"}}}}}};
+  for (const bool provided_only : {false, true}) {
+    for (const auto& format : {json(), object, schema}) {
+      json payload{{"messages", json::array({{{"role", "user"}, {"content", "count"}}})}};
+      if (provided_only) {
+        payload["context_mode"] = "provided_only";
+        payload["store"] = false;
+        payload["web_lookup_disabled"] = true;
+      }
+      if (!format.is_null()) payload["response_format"] = format;
+      InteractionRequestContext context;
+      Expect(!InteractionRequestValidator{}.ValidateAndNormalizeRequest(world.resolution, payload,
+                                                                        &context),
+             "the request is valid");
+      context.owner_kind = "user";
+      context.payload[PlaneSkillsService::kSystemInstructionPayloadKey] = named;
+      Expect(!jobs.service.ResolveRequestPlaneTools(world.resolution, &context),
+             "plane tools are ready");
+      const auto policy = InteractionCompletionPolicySupport{}.ResolvePolicy(
+          world.resolution.desired_state, context.payload);
+      const auto body = BuildInteractionUpstreamBodyPayload(
+          world.resolution, context.payload, false, policy, context.structured_output_json);
+      const bool has_tools = format.is_null();
+      Expect((context.plane_tools != nullptr) == has_tools,
+             "only a request without response_format gets plane tools");
+      for (const auto* text : {"Skills of this plane.", "kv-count", "skill_read", "skill_draft"}) {
+        Expect((body.find(text) != std::string::npos) == has_tools,
+               std::string("the prompt has a wrong text about plane tools: ") + text);
+      }
+      Expect(body.find("Be short.") != std::string::npos,
+             "the instructions of a named skill stay in the prompt");
+    }
+  }
+  std::cout << "ok: skill-tool-text-needs-tools" << '\n';
 }
 
 void TestAuthoringJobs() {
@@ -1225,6 +1272,7 @@ int skill_authoring_service_tests() {
   TestAuthoringBackgroundOnly();
   TestAuthoringContinuesUnfinished();
   TestAuthoringChild();
+  TestToolTextNeedsTools();
   TestAuthoringJobs();
   TestAuthoringWorkerThread();
   TestAuthoringJobTimeLimit();

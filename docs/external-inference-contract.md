@@ -64,7 +64,8 @@ Controller-owned normalization:
 - `response_format`
   - supported only as `{"type":"json_object"}`
   - unsupported variants are rejected explicitly
-  - a request with `response_format` gets no plane tools (skills); its own `tools` stay. A managed
+  - a request with `response_format` gets no plane tools, no skill index and no rules of skill
+    creation; its own `tools` and the instructions of its `skill_ids` stay. A managed
     request calls the skills without the schema and then gets a schema round
 
 Ignored or normalized internally:

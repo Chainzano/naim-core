@@ -1860,7 +1860,7 @@ void TestJsonAnswerWithoutPlaneTools() {
   context.structured_output_json = true;
   std::optional<InteractionValidationError> error;
   context.plane_tools = world.Prepare(&context, &error);
-  Expect(!error && context.plane_tools, "the plane has tools for this request");
+  Expect(!error && !context.plane_tools, "a JSON answer request gets no plane tools");
   FakeModel model;
   model.replies = {Text(R"({"tasks":[]})")};
   const auto result = model.Executor().Execute(world.resolution, context);
