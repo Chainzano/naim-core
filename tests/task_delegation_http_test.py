@@ -198,8 +198,10 @@ def run(controller, connector):
                 seed(database)
                 listen = port()
                 log = cleanup.enter_context((directory / "controller.log").open("w"))
+                # setpriv: a test that is killed leaves no server.
                 process = subprocess.Popen(
-                    [str(controller), "serve", "--db", str(database),
+                    ["setpriv", "--pdeathsig", "KILL",
+                     str(controller), "serve", "--db", str(database),
                      "--listen-host", "127.0.0.1", "--listen-port", str(listen)],
                     cwd=directory, stdout=log, stderr=log,
                     env={**os.environ, "NAIM_HOSTD_NODE_NAME": "test-" + name},
@@ -325,7 +327,8 @@ def run(controller, connector):
             relay_port = port()
             relay_log = cleanup.enter_context((work / "connector.log").open("w"))
             relay = subprocess.Popen(
-                [str(connector), "--listen-host", "127.0.0.1", "--listen-port", str(relay_port),
+                ["setpriv", "--pdeathsig", "KILL",
+                 str(connector), "--listen-host", "127.0.0.1", "--listen-port", str(relay_port),
                  "--db", str(work / "connector.sqlite")], cwd=work,
                 stdout=relay_log, stderr=relay_log,
                 env={**os.environ, "NAIM_CONNECTOR_ROUTES_FILE": str(route_file)},

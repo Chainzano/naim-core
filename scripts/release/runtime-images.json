@@ -26,13 +26,11 @@
     "runtime/asr/Dockerfile": "No script, plane default or release step builds this recipe.",
     "runtime/connector-server/Dockerfile.in": "Connector image of scripts/build-connector-image.sh. It is not a plane runtime image.",
     "runtime/knowledge/Dockerfile.minimal": "No script, plane default or release step builds this recipe. The release builds runtime/knowledge/Dockerfile.",
-    "runtime/naim-cli/Dockerfile": "naim-cli has its own release: scripts/ci/cli-release.sh.",
     "runtime/serving_gateway/Dockerfile": "No script, plane default or release step builds this recipe.",
     "runtime/training/Dockerfile.contract-tests": "Training test image on a digest-pinned training-runtime. It is not a plane runtime image.",
     "runtime/training/Dockerfile.executors": "Training test image on a digest-pinned base. It is not a plane runtime image.",
     "runtime/training/Dockerfile.framework": "Framework test image of the PR gate (scripts/ci/server-pr-gate.sh). It is not a plane runtime image.",
     "runtime/training/Dockerfile.speech-cuda": "Training test image. It is not a plane runtime image.",
-    "runtime/vllm/flash-next/Dockerfile": "vLLM variant on a pinned upstream image. No script, plane default or release step builds it.",
-    "runtime/web-ui/Dockerfile": "The Web UI has its own release: scripts/ci/web-ui-release.sh."
+    "runtime/vllm/flash-next/Dockerfile": "vLLM variant on a pinned upstream image. No script, plane default or release step builds it."
   }
 }

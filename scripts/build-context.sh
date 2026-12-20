@@ -167,8 +167,6 @@ naim_sync_source_mirror() {
     --exclude '/build-*/' \
     --exclude '/dist/' \
     --exclude '/var/' \
-    --exclude '/ui/operator-react/dist/' \
-    --exclude '/ui/operator-react/node_modules/' \
     "${NAIM_ORIGINAL_REPO_DIR}/" \
     "${NAIM_SOURCE_MIRROR_DIR}/"
 }

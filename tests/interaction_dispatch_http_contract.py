@@ -55,7 +55,9 @@ def finish(connection):
 environment = dict(os.environ)
 with tempfile.TemporaryDirectory(prefix="naim-dispatch-http-") as root:
     with (Path(root) / "server.log").open("wb") as log:
-        process = subprocess.Popen([sys.argv[1], base, "dispatch-server"],
+        # setpriv: a test that is killed leaves no server.
+        process = subprocess.Popen(["setpriv", "--pdeathsig", "KILL", sys.argv[1], base,
+                                    "dispatch-server"],
                                    env=environment, stdout=log, stderr=log)
         held = queued = other = None
         try:

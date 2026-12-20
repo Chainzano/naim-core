@@ -239,7 +239,6 @@ sync_remote() {
     --exclude '.codex/' \
     --exclude '.idea/' \
     --exclude '.vscode/' \
-    --exclude 'ui/operator-react/node_modules/' \
     --exclude 'node_modules/' \
     -e "${rsync_rsh}" \
     "${repo_root}/" "${remote_host}:${remote_repo}/"
