@@ -67,6 +67,7 @@ int plane_desired_state_request_parser_tests();
 int desired_state_v2_validator_tests();
 int plane_registry_service_tests();
 int process_runner_tests();
+int node_security_files_tests();
 int node_lock_tests();
 int read_model_service_tests();
 int runtime_status_tests();
@@ -419,6 +420,7 @@ int main(int argc, char** argv) {
         {"http_hostd_backend_tests", http_hostd_backend_tests},
         {"node_lock_tests", node_lock_tests},
         {"process_runner_tests", process_runner_tests},
+        {"node_security_files_tests", node_security_files_tests},
         {"bundle_cli_service_tests", bundle_cli_service_tests},
         {"connector_store_tests", connector_store_tests},
         {"controller_composition_support_tests",
@@ -637,6 +639,7 @@ int main(int argc, char** argv) {
     desired_state_v2_validator_tests();
     plane_registry_service_tests();
     process_runner_tests();
+    node_security_files_tests();
     node_lock_tests();
     read_model_service_tests();
     runtime_status_tests();

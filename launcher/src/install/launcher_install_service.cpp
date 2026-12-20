@@ -13,6 +13,7 @@
 
 #include "naim/core/platform_compat.h"
 #include "naim/install/install/install_options_error.h"
+#include "naim/install/install/node_security_files.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 
@@ -136,6 +137,9 @@ InstallResult LauncherInstallService::InstallController(ControllerInstallOptions
   const auto controller_public_key = keys_root / "controller.pub.b64";
   const auto hostd_private_key = keys_root / "hostd.key.b64";
   const auto hostd_public_key = keys_root / "hostd.pub.b64";
+  if (options.agent) {
+    NodeSecurityFiles(process_runner_).Install(layout, !skip_systemctl);
+  }
   MakeFolders(layout);
   EnsureKeypair(controller_private_key, controller_public_key);
   if (options.agent) {
@@ -236,6 +240,7 @@ InstallResult LauncherInstallService::InstallHostd(HostdInstallOptions options) 
   if (connection.controller_internal_host.empty()) {
     connection.controller_internal_host = ControllerHostFromUrl(connection.controller_url);
   }
+  NodeSecurityFiles(process_runner_).Install(layout, !skip_systemctl);
   StoreOnboardingKey(layout, connection);
 
   const auto keys_root = layout.state_root / "keys";

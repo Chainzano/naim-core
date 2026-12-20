@@ -368,15 +368,15 @@ explicit `userns` rule, `unix` sockets, the mounts of bubblewrap, the cgroup2 mo
 `/proc/sys/user` (the user namespace limit of bubblewrap). Because `systempaths=unconfined` removes
 the Docker masks, it denies `/proc/keys`, `/proc/timer_list`, `/proc/interrupts`,
 `/proc/latency_stats`, `/proc/sched_debug`, `/proc/acpi`, `/proc/scsi` and `/proc/asound`.
-`scripts/security/install-gpu-apparmor-profile.sh` and `scripts/deploy/deploy-buildhost-hostd.sh`
-install both; the hostd image contains the seccomp profile, because Docker Compose reads it in
+`naim-cli node install`, `scripts/security/install-gpu-apparmor-profile.sh` and
+`scripts/deploy/deploy-buildhost-hostd.sh` install both; the hostd image contains the seccomp profile, because Docker Compose reads it in
 hostd.
 
 Call cgroups. The entrypoint runs the service in `unshare --user --map-root-user --mount
 --cgroup`; the service mounts a new cgroup2 file system at `/run/naim-cgroup`. Its root is the
 container cgroup. After `compose up`, hostd runs the root-owned helper
 `/usr/lib/naim/security/skill-runner-cgroup.py <container>` (installed by
-`scripts/install-runtime-security.py`, also in the hostd image). It checks that the container is a
+`naim-cli node install` and `scripts/install-runtime-security.py`, also in the hostd image). It checks that the container is a
 confined `skill-runner` service and changes the owner of the container cgroup directory and of its
 `cgroup.procs`, `cgroup.threads` and `cgroup.subtree_control` to uid 18170 (kernel cgroup v2
 delegation). The service then moves all its processes to `supervisor/`, enables
