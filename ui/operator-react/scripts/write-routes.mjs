@@ -3,8 +3,9 @@
 import { writeFile } from "node:fs/promises";
 import { createServer } from "vite";
 
+// The controller does not know the base path of the Web UI, so the list has no base path.
 const server = await createServer({
-  appType: "custom", logLevel: "error", optimizeDeps: { noDiscovery: true },
+  base: "/", appType: "custom", logLevel: "error", optimizeDeps: { noDiscovery: true },
   server: { middlewareMode: true, hmr: false, watch: null, ws: false },
 });
 try {
@@ -16,6 +17,10 @@ try {
   // The contract test has the same limit.
   if (routes.length < 100) {
     throw new Error(`the source has only ${routes.length} routes`);
+  }
+  const wrong = routes.find((route) => !route.split(" ")[1].startsWith("/api/v1/"));
+  if (wrong) {
+    throw new Error(`${wrong} is not a route of the controller`);
   }
   const text = JSON.stringify({ contract_version: 1, routes }, null, 1);
   await writeFile(new URL("../dist/naim-routes.json", import.meta.url), `${text}\n`);
