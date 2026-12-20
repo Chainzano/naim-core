@@ -23,7 +23,6 @@ if(NAIM_ENABLE_TESTS)
     "${CMAKE_SOURCE_DIR}/control/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/operations/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/client/src/*_tests.cpp"
-    "${CMAKE_SOURCE_DIR}/cli/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/api/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/controller/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/hostd/src/*_tests.cpp"
@@ -81,7 +80,6 @@ if(NAIM_ENABLE_TESTS)
       naim-controller-app
       naim-api
       naim-client
-      naim-cli-core
       naim-operations
       naim-control
       naim-hostd-core
@@ -262,11 +260,6 @@ if(NAIM_ENABLE_TESTS)
           --controller $<TARGET_FILE:naim-controller>
           --connector $<TARGET_FILE:naim-server-connector>)
       set_tests_properties(task-delegation-http PROPERTIES TIMEOUT 120)
-      add_test(NAME mcp-stdio
-        COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/mcp/stdio_tests.py"
-          --controller $<TARGET_FILE:naim-controller>
-          --cli $<TARGET_FILE:naim-cli>)
-      set_tests_properties(mcp-stdio PROPERTIES TIMEOUT 120)
       foreach(group IN ITEMS
           auth interaction keys knowledge library mesh nodes office planes system
           training)
@@ -341,12 +334,6 @@ if(NAIM_ENABLE_TESTS)
       set_tests_properties(interaction-required-auth-startup PROPERTIES TIMEOUT 10)
     endif()
     if(UNIX AND NOT APPLE)
-      add_test(NAME naim-cli-node COMMAND "${Python3_EXECUTABLE}" -I
-        "${CMAKE_CURRENT_SOURCE_DIR}/naim_cli_node_tests.py" "$<TARGET_FILE:naim-cli>")
-      set_tests_properties(naim-cli-node PROPERTIES TIMEOUT 180)
-      add_test(NAME node-record-script COMMAND "${Python3_EXECUTABLE}" -I
-        "${CMAKE_CURRENT_SOURCE_DIR}/node_record_script_tests.py" "$<TARGET_FILE:naim-cli>")
-      set_tests_properties(node-record-script PROPERTIES TIMEOUT 180)
       add_test(NAME unicode-runtime-artifacts COMMAND "${Python3_EXECUTABLE}" -I
         "${CMAKE_CURRENT_SOURCE_DIR}/unicode_runtime_artifact_tests.py")
       set_tests_properties(unicode-runtime-artifacts PROPERTIES TIMEOUT 120)

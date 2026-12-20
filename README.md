@@ -103,7 +103,9 @@ For replica-parallel `llama.cpp`, the effective instance topology is:
 - `scripts/`: build, smoke, benchmark, and convenience scripts
 - `docs/`: benchmark notes and design/process documents
 
-The Web UI is in the repository [`naim-web-ui`](https://github.com/Chainzano/naim-web-ui).
+The program `naim-cli`, its image and its release are in the repository
+[`naim-cli`](https://github.com/Chainzano/naim-cli). The Web UI is in the repository
+[`naim-web-ui`](https://github.com/Chainzano/naim-web-ui).
 `runtime/web-ui/docker-compose.yml` is the same file as `docker-compose.yml` there.
 `scripts/install-single-node.sh --with-web-ui` starts the published image with it.
 
