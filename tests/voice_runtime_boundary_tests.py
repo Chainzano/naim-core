@@ -4,7 +4,9 @@ Run only after source review. No model, GPU or production operation is needed.
 Network lifecycle uses controlled command results; real bind tests are explicit.
 """
 import ast
+import contextlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -162,6 +164,8 @@ class GuardRestoreTests(unittest.TestCase):
                 networks[:] = [row for row in networks if row["Id"] != args[5]]
             elif args == [boundary.NFT, "-f", "-"]:
                 tables[boundary.GUARD_RULES.fullmatch(kwargs["input"])["table"]] = kwargs["input"]
+            elif args[:5] == [boundary.NFT, "-j", "list", "table", "inet"]:
+                return SimpleNamespace(stdout=json.dumps({"nftables": [args[5]] if args[5] in tables else []}))
             elif args[:4] == [boundary.NFT, "delete", "table", "inet"]:
                 del tables[args[4]]
             else:
@@ -170,7 +174,10 @@ class GuardRestoreTests(unittest.TestCase):
 
         def read_record(name):
             path = boundary.record_path(name)
-            return json.loads(path.read_text()) if path.exists() else None
+            row = json.loads(path.read_text()) if path.exists() else None
+            if row is not None and set(row) != {"id", "name", "purpose"}:
+                raise ValueError("runtime guard admission is invalid")
+            return row
         with mock.patch.object(boundary, "admission_lock", return_value=mock.MagicMock()), \
                 mock.patch.object(boundary, "read_record", side_effect=read_record), \
                 mock.patch.object(boundary, "read_rules", side_effect=lambda name, table: (
@@ -232,6 +239,54 @@ class GuardRestoreTests(unittest.TestCase):
         self.assertFalse(boundary.rules_path(name).exists())
         self.remove(networks, tables, name, "control")
         self.assertEqual(networks, [])
+
+    def test_damaged_record_does_not_leave_the_network_without_its_guard(self):
+        record = boundary.record_path(self.name)
+        good = json.loads(record.read_text())
+        for rules_stay in (False, True):
+            for text in ("{", "{}"):
+                with self.subTest(text=text, rules_stay=rules_stay):
+                    record.write_text(text)
+                    boundary.rules_path(self.name).write_text(self.rules)
+                    if not rules_stay:
+                        boundary.rules_path(self.name).unlink()
+                    tables = {}
+                    with contextlib.redirect_stderr(io.StringIO()) as messages:
+                        self.on_docker_host([network()], tables,
+                                            lambda: boundary.restore_guards(from_docker=True))
+                    self.assertEqual(tables, {self.table: self.rules})
+                    self.assertIn(self.name, messages.getvalue())
+                    self.assertEqual(json.loads(record.read_text()), good)
+                    self.assertEqual(boundary.rules_path(self.name).read_text(), self.rules)
+
+    def test_plane_start_repairs_a_damaged_record(self):
+        record = boundary.record_path(self.name)
+        good = json.loads(record.read_text())
+        record.write_text("{}")
+        boundary.rules_path(self.name).unlink()
+        networks = [network(), dict(network("c" * 64), Name="naim-synthetic-mesh")]
+        tables = {}
+        args = SimpleNamespace(network=self.name, remove=False, ensure=True, network_id=None,
+                               purpose="voice-model", plane="synthetic", controller_host=None,
+                               controller_port=None)
+        with mock.patch.object(boundary, "prepare_model_state"), \
+                mock.patch.object(boundary.Path, "is_dir", return_value=True), \
+                contextlib.redirect_stderr(io.StringIO()) as messages:
+            self.on_docker_host(networks, tables, lambda: boundary.execute(args))
+        self.assertEqual(tables, {self.table: self.rules})
+        self.assertIn(self.name, messages.getvalue())
+        self.assertEqual(json.loads(record.read_text()), good)
+        self.assertEqual(boundary.rules_path(self.name).read_text(), self.rules)
+
+    def test_guard_comes_before_the_record(self):
+        boundary.rules_path(self.name).unlink()
+        tables, seen = {}, []
+
+        def restore():
+            with mock.patch.object(boundary, "read_record", side_effect=lambda name: seen.append(dict(tables))):
+                boundary.guard_docker_networks({"restored": 0, "failed": 0, "missing_rules": 0})
+        self.on_docker_host([network()], tables, restore)
+        self.assertEqual(seen, [{self.table: self.rules}])
 
     def test_stored_rules_of_the_same_network_stay(self):
         boundary.rules_path(self.name).write_text(self.rules + "\n")
