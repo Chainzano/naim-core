@@ -32,6 +32,15 @@ def network(identifier="a" * 64):
             "Containers": {}, "Labels": {"io.naim.model-boundary-purpose": "voice-model"}}
 
 
+class RecordFolderTests(unittest.TestCase):
+    def test_hostd_looks_for_the_records_where_the_program_keeps_them(self):
+        hostd = SOURCE.parents[1] / "hostd"
+        header = (hostd / "include/naim/host/app/hostd_compose_runtime_support.h").read_text()
+        self.assertIn(f'kRuntimeNetworkRecords = "{boundary.STATE}";', header)
+        self.assertNotIn(str(boundary.LEGACY_STATE),
+                         (hostd / "src/app/hostd_compose_runtime_support.cpp").read_text())
+
+
 class RuntimeImageDependencyTests(unittest.TestCase):
     def test_alignment_runtime_packages_are_declared(self):
         root = Path(__file__).resolve().parents[1]
