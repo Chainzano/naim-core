@@ -51,17 +51,9 @@ class PlaneMutationService {
       const std::string& source_label,
       std::optional<int> expected_generation = std::nullopt) const;
 
-  // Does the checks of ExecuteUpsertPlaneStateAction and saves nothing.
-  // Throws the reason of a refusal.
-  void CheckPlaneState(
-      const std::string& db_path,
-      const std::string& desired_state_json,
-      const std::string& artifacts_root,
-      const std::optional<std::string>& expected_plane_name,
-      const std::string& source_label) const;
-
-  // The answer of a check: `valid`, the `errors` of a refusal and the
-  // `warnings` (see PlaneWarnings).
+  // Does the checks of ExecuteUpsertPlaneStateAction and saves nothing. The
+  // answer has `valid`, the `errors` of a refusal and the `warnings` (see
+  // PlaneWarnings).
   nlohmann::json ValidatePlaneState(
       const std::string& db_path,
       const std::string& desired_state_json,
@@ -99,12 +91,19 @@ class PlaneMutationService {
     nlohmann::json state_v2;
   };
 
+  // Throws PlaneRequestRefused.
   static PlaneStateUpdate ReadPlaneState(
       const std::string& desired_state_json,
       const std::optional<std::string>& expected_plane_name,
       const std::string& source_label);
-  void CheckPlaneState(const std::string& db_path, const PlaneStateUpdate& update,
-                       const std::string& artifacts_root) const;
+  static PlaneStateUpdate ParsePlaneState(
+      const std::string& desired_state_json,
+      const std::optional<std::string>& expected_plane_name,
+      const std::string& source_label);
+  // Checks the member planes that a save of the plane would change. Each member
+  // is checked alone: the check does not add the GPUs of the other planes.
+  void CheckModelMembers(const std::string& db_path, const nlohmann::json& parent_v2,
+                         const std::string& artifacts_root) const;
   static std::vector<naim::DesiredState> ModelMembers(const nlohmann::json& parent_v2);
   static bool IsStored(const std::string& db_path, const naim::DesiredState& desired_state);
 

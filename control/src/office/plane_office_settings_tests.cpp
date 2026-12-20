@@ -11,6 +11,7 @@
 #include "default_settings.h"
 #include "naim/control/office/plane_office_settings_service.h"
 #include "naim/state/desired_state_v2_renderer.h"
+#include "naim/state/plane_request_refused.h"
 #include "naim/state/sqlite_store.h"
 #include "naim/state/state_json.h"
 
@@ -103,9 +104,12 @@ class Fixture {
  private:
   PlaneMutationService MakePlanes() {
     PlaneMutationService::Deps deps;
-    deps.apply_desired_state = [](std::ostream&, const std::string& path,
-                                  const naim::DesiredState& state, const std::string&,
-                                  const std::string&, std::optional<int>) {
+    deps.apply_desired_state = [this](std::ostream&, const std::string& path,
+                                      const naim::DesiredState& state, const std::string&,
+                                      const std::string&, std::optional<int>) {
+      if (!refusal.empty()) {
+        throw naim::PlaneRequestRefused(refusal);
+      }
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
       naim::ControllerStore store(path);
       store.Initialize();
@@ -115,12 +119,6 @@ class Fixture {
     };
     deps.make_plane_service = [](const std::string&) -> naim::controller::PlaneService {
       throw std::logic_error("a change of the office needs no plane service");
-    };
-    deps.check_desired_state = [this](const std::string&, const naim::DesiredState&,
-                                      const std::string&) {
-      if (!refusal.empty()) {
-        throw std::runtime_error(refusal);
-      }
     };
     deps.enable_runtime_sync_after_apply = false;
     return PlaneMutationService(std::move(deps), naim::test::kDefaultSettings.control.node_names);

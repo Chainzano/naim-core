@@ -169,6 +169,15 @@ void TestOperatorUpdateValidationBoundary() {
                response.headers.at("X-Test-Common-Header") == "preserved",
            "unexpected apply failures must remain HTTP 500 regardless of type or message");
   }
+  const auto refused = HandlePlaneDesiredStateUpdate(
+      UpdateRequest(json{{"desired_state_v2", valid}}.dump()),
+      [&](const auto&, const auto&) -> json {
+        throw naim::PlaneRequestRefused("the node is not registered");
+      }, TestUpdateResponse);
+  const auto refused_error = json::parse(refused.body).at("error");
+  Expect(refused.status_code == 400 && refused_error.at("code") == "bad_request" &&
+             refused_error.at("message") == "the node is not registered",
+         "a refused state must be HTTP 400 with its reason");
   const auto conflict = HandlePlaneDesiredStateUpdate(
       UpdateRequest(json{{"desired_state_v2", valid}, {"expected_generation", 4}}.dump()),
       [&](const auto&, const auto& parsed) -> json {

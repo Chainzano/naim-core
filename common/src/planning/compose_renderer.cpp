@@ -9,6 +9,8 @@
 #include <string_view>
 #include <vector>
 
+#include "naim/state/plane_request_refused.h"
+
 namespace naim {
 
 namespace {
@@ -310,7 +312,8 @@ std::string RenderComposeYaml(const NodeComposePlan& plan) {
       for (const auto& volume : service.volumes) {
         // Alias and actual filesystem admission is performed on the host before startup.
         if (IsForbiddenVoiceMount(volume.source))
-          throw std::invalid_argument("isolated voice has an unsafe host mount");
+          throw PlaneRequestRefused("a model or voice service cannot use the host folder '" +
+                                    volume.source + "'");
       }
       out << "    user: \"" << (inference_model ? "10004:10004" :
           service.voice_maker_component == VoiceMakerComponent::Model ? "10003:10003" : "10002:10002") << "\"\n";
@@ -406,7 +409,7 @@ std::string RenderComposeYaml(const NodeComposePlan& plan) {
         !vulkan_drm) {
       for (const auto& device : gpu_devices)
         if (!std::regex_match(device, kNvidiaDevice))
-          throw std::invalid_argument(
+          throw PlaneRequestRefused(
               "Use explicit DRM render nodes or NVIDIA device selectors for "
               "Vulkan.");
     }

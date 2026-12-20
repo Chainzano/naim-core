@@ -24,8 +24,14 @@ PlaneStateChanges::Upsert PlaneStateChanges::Create(const json& body, Author aut
 std::optional<json> PlaneStateChanges::Patch(const ControllerStateService& state,
                                              const std::string& plane_name,
                                              const std::string& body, Author author) const {
-  const json current =
-      state.BuildPayload(db_path_, plane_name).value("desired_state_v2", json());
+  json current;
+  // A damaged stored state is not an error of the request.
+  try {
+    current = state.BuildPayload(db_path_, plane_name).value("desired_state_v2", json());
+  } catch (const std::exception& error) {
+    throw std::runtime_error("the stored state of plane '" + plane_name +
+                             "' is not readable: " + error.what());
+  }
   if (!current.is_object()) {
     return std::nullopt;
   }

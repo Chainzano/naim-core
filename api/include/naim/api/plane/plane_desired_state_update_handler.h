@@ -9,6 +9,7 @@
 #include "naim/control/plane/plane_desired_state_request_parser.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
+#include "naim/state/plane_request_refused.h"
 
 namespace naim::controller {
 
@@ -47,8 +48,10 @@ HttpResponse HandlePlaneDesiredStateUpdate(
   } catch (const naim::PlaneGenerationConflict& conflict) {
     return response(PlaneGenerationConflictReply::kStatus,
                     PlaneGenerationConflictReply::Payload(conflict));
+  } catch (const naim::PlaneRequestRefused& error) {
+    return error_response(400, error);
   } catch (const std::exception& error) {
-    // Even JSON and invalid_argument exceptions in this phase are server errors.
+    // Even JSON and other invalid_argument exceptions in this phase are server errors.
     return error_response(500, error);
   }
 }

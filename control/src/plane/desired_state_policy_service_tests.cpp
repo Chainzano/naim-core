@@ -11,6 +11,7 @@
 
 #include "naim/runtime/runtime_status.h"
 #include "naim/state/desired_state_v2_renderer.h"
+#include "naim/state/plane_request_refused.h"
 #include "naim/state/sqlite_store.h"
 
 namespace {
@@ -61,7 +62,7 @@ std::string AdmissionError(naim::ControllerStore& store, const json& plane) {
   try {
     naim::controller::DesiredStatePolicyService{}.ValidateDesiredStateForControllerAdmission(
         store, state);
-  } catch (const std::invalid_argument& error) {
+  } catch (const naim::PlaneRequestRefused& error) {
     return error.what();
   }
   return {};

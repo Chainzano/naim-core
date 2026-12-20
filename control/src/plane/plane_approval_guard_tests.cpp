@@ -5,6 +5,7 @@
 #include <string>
 
 #include <nlohmann/json.hpp>
+#include <sqlite3.h>
 
 #include "naim/control/plane/plane_approval_guard.h"
 #include "naim/state/desired_state_v2_renderer.h"
@@ -148,6 +149,24 @@ int plane_approval_guard_tests() {
   refused(with_effects("new", {"read", "device", "write"}), effects_field);
   Expect(Refusal(db_path, with_effects("demo", {"read", "device"})).empty(),
          "the default effects in another order are no change");
+
+  Expect(!Refusal(db_path, {{"plane_mode", "llm"}}).empty(),
+         "a wrong state in the old format is not refused");
+
+  sqlite3* db = nullptr;
+  Expect(sqlite3_open(db_path.c_str(), &db) == SQLITE_OK &&
+             sqlite3_exec(db, "UPDATE planes SET desired_state_json = '{damaged';", nullptr, nullptr,
+                          nullptr) == SQLITE_OK,
+         "the stored state was not changed");
+  sqlite3_close(db);
+  std::string failure;
+  try {
+    (void)Refusal(db_path, PlaneState("demo", rules));
+  } catch (const std::runtime_error& error) {
+    failure = error.what();
+  }
+  Expect(failure.starts_with("the stored state of plane 'demo' is not readable"),
+         "a damaged stored state must not be an error of the request: '" + failure + "'");
 
   std::error_code ignored;
   std::filesystem::remove_all(directory, ignored);

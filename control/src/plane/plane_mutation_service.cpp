@@ -10,6 +10,7 @@
 #include "naim/state/desired_state_v2_model_members.h"
 #include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/desired_state_v2_validator.h"
+#include "naim/state/plane_request_refused.h"
 #include "naim/state/sqlite_store.h"
 #include "naim/state/state_json.h"
 
@@ -82,6 +83,9 @@ ControllerActionResult PlaneMutationService::ExecuteUpsertPlaneStateAction(
       "upsert-plane-state",
       [&](std::ostream& out) {
         const auto& [desired_state, desired_state_v2] = update;
+        // The save of the plane checks the plane. A refusal of one of its
+        // models must also come before that save.
+        CheckModelMembers(db_path, desired_state_v2, artifacts_root);
         const int result = deps_.apply_desired_state(
             out,
             db_path,
@@ -108,21 +112,10 @@ ControllerActionResult PlaneMutationService::ExecuteUpsertPlaneStateAction(
       });
 }
 
-void PlaneMutationService::CheckPlaneState(
-    const std::string& db_path,
-    const std::string& desired_state_json,
-    const std::string& artifacts_root,
-    const std::optional<std::string>& expected_plane_name,
-    const std::string& source_label) const {
-  CheckPlaneState(db_path, ReadPlaneState(desired_state_json, expected_plane_name, source_label),
-                  artifacts_root);
-}
-
-void PlaneMutationService::CheckPlaneState(const std::string& db_path,
-                                           const PlaneStateUpdate& update,
-                                           const std::string& artifacts_root) const {
-  deps_.check_desired_state(db_path, update.state, artifacts_root);
-  for (const auto& member : ModelMembers(update.state_v2)) {
+void PlaneMutationService::CheckModelMembers(const std::string& db_path,
+                                             const nlohmann::json& parent_v2,
+                                             const std::string& artifacts_root) const {
+  for (const auto& member : ModelMembers(parent_v2)) {
     if (!IsStored(db_path, member)) {
       deps_.check_desired_state(db_path, member, artifacts_root);
     }
@@ -143,7 +136,8 @@ nlohmann::json PlaneMutationService::ValidatePlaneState(
     store.Initialize();
     warnings = PlaneWarnings::Of(
         store.LoadDesiredState(update.state.plane_name), update.state, update.state_v2);
-    CheckPlaneState(db_path, update, artifacts_root);
+    deps_.check_desired_state(db_path, update.state, artifacts_root);
+    CheckModelMembers(db_path, update.state_v2, artifacts_root);
   } catch (const std::exception& error) {
     errors.push_back(error.what());
   }
@@ -151,6 +145,18 @@ nlohmann::json PlaneMutationService::ValidatePlaneState(
 }
 
 PlaneMutationService::PlaneStateUpdate PlaneMutationService::ReadPlaneState(
+    const std::string& desired_state_json,
+    const std::optional<std::string>& expected_plane_name,
+    const std::string& source_label) {
+  // This step reads only the desired state, so each error is an error in it.
+  try {
+    return ParsePlaneState(desired_state_json, expected_plane_name, source_label);
+  } catch (const std::exception& error) {
+    throw naim::PlaneRequestRefused(error.what());
+  }
+}
+
+PlaneMutationService::PlaneStateUpdate PlaneMutationService::ParsePlaneState(
     const std::string& desired_state_json,
     const std::optional<std::string>& expected_plane_name,
     const std::string& source_label) {
