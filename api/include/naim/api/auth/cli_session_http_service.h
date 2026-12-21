@@ -12,8 +12,7 @@
 
 namespace naim::controller {
 
-// The sign-in of naim-cli (CliSessions). The session has the rights of the user,
-// but it cannot change credentials: see Restrict.
+// SSH sign-in creates a personal session with the rights of its user.
 class CliSessionHttpService final {
  public:
   explicit CliSessionHttpService(const AuthHttpSupport& support);
@@ -21,12 +20,6 @@ class CliSessionHttpService final {
   // nullopt: the route is not for the sign-in of naim-cli.
   std::optional<HttpResponse> HandleRequest(const std::string& db_path,
                                             const naim::controller::RoutedRequest& routed) const;
-  // The answer 403 when a session of naim-cli changes SSH keys, invites,
-  // access keys, installation grants, secured connections or the links to other
-  // controllers. The routes of UserAdminHttpService take a change only from a
-  // browser session.
-  std::optional<HttpResponse> Restrict(const std::string& db_path,
-                                       const naim::controller::RoutedRequest& routed) const;
 
  private:
   using Action = HttpResponse (CliSessionHttpService::*)(naim::ControllerStore& store,

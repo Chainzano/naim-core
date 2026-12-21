@@ -35,34 +35,6 @@ std::optional<HttpResponse> CliSessionHttpService::HandleRequest(
   }
 }
 
-std::optional<HttpResponse> CliSessionHttpService::Restrict(const std::string& db_path,
-                                                            const RoutedRequest& routed) const {
-  // One name for each path.
-  static const naim::controller::RouteList<bool> credential_paths{
-      {"access.ssh-keys.list", true},     {"access.ssh-keys.delete", true},
-      {"access.invites.list", true},      {"access.invites.revoke", true},
-      {"keys.access.list", true},         {"keys.access.rotate", true},
-      {"keys.access.revoke", true},       {"keys.grants.list", true},
-      {"keys.grants.revoke", true},       {"access.connections.list", true},
-      {"access.connections.update", true}, {"training.links.list", true},
-      {"training.links.revoke", true},     {"delegation.peers.list", true},
-      {"delegation.peers.revoke", true},
-  };
-  const auto& method = routed.http().method;
-  if (method == "GET" || method == "HEAD" || credential_paths.FindPath(routed) == nullptr) {
-    return std::nullopt;
-  }
-  naim::ControllerStore store(db_path);
-  store.Initialize();
-  const auto session = support_.authenticate_controller_user_session(store, routed.http());
-  if (!session || session->second.session_kind != "cli") {
-    return std::nullopt;
-  }
-  return Refuse(403, "browser_session_required",
-                "naim-cli cannot change sign-in methods, invites, keys, connections or links of "
-                "controllers. Use the Web UI.");
-}
-
 HttpResponse CliSessionHttpService::Challenge(naim::ControllerStore& store,
                                               const HttpRequest& request) const {
   const auto host = support_.address().OwnHostName(request);

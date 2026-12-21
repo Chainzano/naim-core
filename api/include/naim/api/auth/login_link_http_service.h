@@ -16,9 +16,7 @@
 
 namespace naim::controller {
 
-// The routes of the login links (LoginLinks). Only a passkey browser session
-// makes and revokes the links of its user. A session of naim-cli can read them.
-// A session of a link cannot use the routes of RestrictLinkSession.
+// A user who signs in with a passkey or SSH key can manage personal login links.
 class LoginLinkHttpService final {
  public:
   explicit LoginLinkHttpService(const AuthHttpSupport &support);
@@ -46,12 +44,9 @@ class LoginLinkHttpService final {
   HttpResponse HandleRedeem(naim::ControllerStore &store,
                             const HttpRequest &request) const;
   HttpResponse Respond(int status, const nlohmann::json &payload) const;
-  // The answer when the session cannot change the login links, or with `read`,
-  // when it cannot read them.
   std::optional<HttpResponse> RefuseNonOwnerSession(
       const std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
-          &session,
-      bool read) const;
+          &session) const;
   naim::controller::LoginLinks Links(naim::ControllerStore &store) const;
   HttpResponse Answer(const naim::controller::ServiceResult &result) const;
 

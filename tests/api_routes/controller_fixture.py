@@ -153,6 +153,8 @@ class ControllerFixture:
             return {"X-Naim-Host-Session": NODE_TOKEN, "X-Naim-Host-Node": NODE}
         if caller.endswith("-key"):
             return {"Authorization": "Bearer naim_key_" + caller}
+        if caller.endswith("-console"):
+            return {"X-Naim-Session-Token": "session-" + caller}
         if caller.startswith("bearer:"):
             return {"Authorization": "Bearer " + caller.removeprefix("bearer:")}
         return {"Cookie": "naim.sid=session-" + caller}
