@@ -11609,6 +11609,7 @@
          "y": 0
         },
         "settings": {
+         "max_test_wer": 0.25,
          "name": "Trained model",
          "storage_node": ""
         },
@@ -11781,6 +11782,7 @@
          "y": 0
         },
         "settings": {
+         "max_test_wer": 0.25,
          "name": "Trained model",
          "storage_node": ""
         },
