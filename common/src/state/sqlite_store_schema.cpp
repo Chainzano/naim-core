@@ -313,6 +313,19 @@ void InitializeSchema(sqlite3* db, std::string_view bootstrap_sql) {
       "ON host_peer_links(peer_node_name, observer_node_name);");
   Exec(
       db,
+      "CREATE TABLE IF NOT EXISTS network_snapshots("
+      "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+      "captured_at_ms INTEGER NOT NULL,"
+      "controller_name TEXT NOT NULL,"
+      "payload_json TEXT NOT NULL,"
+      "created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP"
+      ");");
+  Exec(
+      db,
+      "CREATE INDEX IF NOT EXISTS idx_network_snapshots_latest "
+      "ON network_snapshots(captured_at_ms DESC, id DESC);");
+  Exec(
+      db,
       "CREATE TABLE IF NOT EXISTS file_transfer_tickets("
       "ticket_id TEXT PRIMARY KEY,"
       "source_node_name TEXT NOT NULL,"
