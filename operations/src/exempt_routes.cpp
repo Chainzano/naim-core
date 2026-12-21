@@ -24,6 +24,8 @@ std::vector<ExemptRoute> ExemptRoutes::Collect() {
       "Container and load balancer checks call it. system.status gives the same data.";
   const std::string kRuntimeCallback =
       "Only the office of the plane calls it, with the token of the plane runtime.";
+  const std::string kLeaderDiagnostics =
+      "Operator diagnostics of the leader election: the leader identity and the journal aggregates, with no platform action.";
   return {
       {.name = "node-agent.register",
        .category = "node-agent",
@@ -150,6 +152,31 @@ std::vector<ExemptRoute> ExemptRoutes::Collect() {
        .method = "POST",
        .path = "/api/v1/training/controller-links/exchange",
        .reason = kPeer},
+      {.name = "peer.gossip",
+       .category = "peer",
+       .method = "POST",
+       .path = "/api/v1/gossip/exchange",
+       .reason = kPeer},
+      {.name = "peer.leader.target",
+       .category = "peer",
+       .method = "POST",
+       .path = "/api/v1/leader/target",
+       .reason = kPeer},
+      {.name = "peer.leader.confirm",
+       .category = "peer",
+       .method = "POST",
+       .path = "/api/v1/leader/confirm",
+       .reason = kPeer},
+      {.name = "peer.leader.pair",
+       .category = "peer",
+       .method = "POST",
+       .path = "/api/v1/leader/pair",
+       .reason = kPeer},
+      {.name = "leader.state",
+       .category = "leader",
+       .method = "GET",
+       .path = "/api/v1/leader/state",
+       .reason = kLeaderDiagnostics},
       {.name = "installer.grant.exchange",
        .category = "installer",
        .method = "POST",

@@ -214,6 +214,15 @@ int network_snapshot_tests();
 int peer_node_load_exchange_tests();
 int delegation_target_tests();
 int policy_overrides_tests();
+int gossip_service_tests();
+int local_node_selector_tests();
+int controller_network_snapshot_store_tests();
+int gossip_snapshot_network_integration_tests();
+int host_placement_handoff_tests();
+int leader_pairing_tests();
+int leader_route_tests();
+int leader_api_tests();
+int plane_executor_catalog_tests();
 
 namespace {
 
@@ -310,6 +319,15 @@ int main(int argc, char** argv) {
         {"peer_node_load_exchange_tests", peer_node_load_exchange_tests},
         {"delegation_target_tests", delegation_target_tests},
         {"policy_overrides_tests", policy_overrides_tests},
+        {"gossip_service_tests", gossip_service_tests},
+        {"local_node_selector_tests", local_node_selector_tests},
+        {"controller_network_snapshot_store_tests", controller_network_snapshot_store_tests},
+        {"gossip_snapshot_network_integration_tests", gossip_snapshot_network_integration_tests},
+        {"host_placement_handoff_tests", host_placement_handoff_tests},
+        {"leader_pairing_tests", leader_pairing_tests},
+        {"leader_route_tests", leader_route_tests},
+        {"leader_api_tests", leader_api_tests},
+        {"plane_executor_catalog_tests", plane_executor_catalog_tests},
         {"interaction_public_response_tests",
          interaction_public_response_tests},
         {"interaction_text_post_processor_tests",
@@ -560,6 +578,15 @@ int main(int argc, char** argv) {
     peer_node_load_exchange_tests();
     delegation_target_tests();
     policy_overrides_tests();
+    gossip_service_tests();
+    local_node_selector_tests();
+    controller_network_snapshot_store_tests();
+    gossip_snapshot_network_integration_tests();
+    host_placement_handoff_tests();
+    leader_pairing_tests();
+    leader_route_tests();
+    leader_api_tests();
+    plane_executor_catalog_tests();
     model_adapter_tests();
     desired_state_v2_projector_tests();
     desired_state_v2_model_members_tests();

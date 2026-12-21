@@ -1,11 +1,14 @@
 #include "naim/control/delegation/task_delegation.h"
 
+#include "naim/planning/node_freshness.h"
+#include "naim/planning/node_snapshot_exchange.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store_support.h"
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <iostream>
 #include <limits>
 #include <set>
 
@@ -73,9 +76,12 @@ TaskDelegationError::TaskDelegationError(std::string code,
     : std::runtime_error(message), code_(std::move(code)) {}
 
 TaskDelegation::TaskDelegation(const std::string &database, Adapter adapter,
-                               Exchange exchange, Clock clock)
-    : adapter_(std::move(adapter)), exchange_(std::move(exchange)),
-      clock_(clock ? std::move(clock) : Clock(Now)) {
+                               Exchange exchange, Clock clock,
+                               naim::NodeLoadRegistry *peer_loads)
+    : adapter_(std::move(adapter)),
+      exchange_(std::move(exchange)),
+      clock_(clock ? std::move(clock) : Clock(Now)),
+      peer_loads_(peer_loads) {
   if (database != ":memory:" && std::filesystem::exists(database)) {
     if (!std::filesystem::is_regular_file(
             std::filesystem::symlink_status(database)) ||
@@ -146,6 +152,12 @@ void TaskDelegation::Shutdown() {
   for (auto &worker : workers_)
     if (worker.thread.joinable())
       worker.thread.join();
+}
+
+void TaskDelegation::SetLeaderPairingResolver(
+    std::function<Json(const Json &)> resolver) {
+  std::lock_guard lock(mutex_);
+  leader_pairing_resolver_ = std::move(resolver);
 }
 
 std::string TaskDelegation::PrivateKey() {
@@ -706,7 +718,18 @@ TaskDelegation::Json TaskDelegation::Handle(const std::string &peer,
     for (const auto &capability : adapter_.capabilities(operation))
       if (Allowed(policy, "receive_operations", capability.at("operation")))
         capabilities.push_back(capability);
-    return {{"capabilities", capabilities}, {"observed_at_ms", clock_()}};
+    Json response = {{"capabilities", capabilities},
+                     {"observed_at_ms", clock_()}};
+    // ADDITIVE per-node load report: the local controller's own
+    // self-report. Absent or non-object when the adapter does not provide
+    // one — the peer then behaves as an old peer, and the consumer keeps
+    // its controller-level fallback.
+    if (adapter_.node_load_report) {
+      const auto report = adapter_.node_load_report();
+      if (report.is_object() && !report.is_null())
+        response["node_load_report"] = std::move(report);
+    }
+    return response;
   }
   const auto id = payload.at("id").get<std::string>();
   std::lock_guard lock(mutex_);
@@ -745,6 +768,47 @@ TaskDelegation::Json TaskDelegation::Handle(const std::string &peer,
     return result;
   }
   Fail("operation_denied", "The task exchange action is not supported.");
+}
+
+void TaskDelegation::RecordPeerNodeLoadReport(const std::string &peer,
+                                              const Json &raw) {
+  // The only gate between a peer's untrusted load claims and any consumer:
+  // parse (structural) -> validate (semantic) -> record the ACCEPTED
+  // claims. Everything that is malformed is logged with a stable reason
+  // code and dropped; a rejection never crashes and never affects the
+  // task flow that called this.
+  const auto report = naim::ParsePeerNodeLoadReport(raw);
+  if (!report) {
+    std::cerr << "delegation node_load_report dropped peer=" << peer
+              << " reason=parse malformed or non-object report\n";
+    return;
+  }
+  const auto result = naim::ValidatePeerNodeLoadReport(
+      *report, clock_(), naim::kPeerNodeLoadWindowMs);
+  if (result.report_rejected) {
+    std::cerr << "delegation node_load_report rejected peer=" << peer
+              << " reason=" << result.report_rejection_reason << "\n";
+    return;
+  }
+  for (const auto &rejection : result.rejected) {
+    std::cerr << "delegation node_load_report rejected peer=" << peer
+              << " node=" << (rejection.node_name.empty()
+                                  ? std::string("<unnamed>")
+                                  : rejection.node_name)
+              << " reason=" << rejection.reason << "\n";
+  }
+  for (const auto &load : result.accepted) {
+    naim::NodeLoadSnapshot snapshot;
+    snapshot.node_name = load.node_name;
+    snapshot.cpu = load.cpu;
+    snapshot.gpu = load.gpu;
+    snapshot.disk = load.disk;
+    snapshot.min = load.min;
+    snapshot.max = load.max;
+    snapshot.observed_at_ms = load.observed_at_ms;
+    // Keyed by the node name the L2 snapshot source looks peers up by.
+    peer_loads_->Update(load.node_name, std::move(snapshot));
+  }
 }
 
 TaskDelegation::Json TaskDelegation::LocalState(const std::string &owner,
@@ -845,6 +909,28 @@ TaskDelegation::Json TaskDelegation::Submit(const std::string &owner,
       throw;
     }
   }
+  // L2 dynamic delegation: the local controller is full, so ask the elected
+  // network leader whom to delegate to and pair with the proposed controller
+  // through the existing approval API. Any failure (unknown leader, no
+  // target, unreachable peer, refused pair) falls through to the
+  // administrator-approved peer loop below, unchanged.
+  {
+    std::function<Json(const Json &)> resolver;
+    {
+      std::lock_guard lock(mutex_);
+      resolver = leader_pairing_resolver_;
+    }
+    if (resolver) {
+      try {
+        const auto approval = resolver(remote_task);
+        if (approval.is_object() && approval.contains("identity") &&
+            approval.contains("endpoint") && approval.contains("policy"))
+          Approve(approval);
+      } catch (const std::exception &) {
+        // Leader pairing unavailable: the approved-peer loop still runs.
+      }
+    }
+  }
   const auto discovery_deadline =
       std::chrono::steady_clock::now() + std::chrono::seconds(5);
   for (const auto &entry : Peers()) {
@@ -883,6 +969,13 @@ TaskDelegation::Json TaskDelegation::Submit(const std::string &owner,
       // A malformed discovery response cannot claim or execute this task.
       continue;
     }
+    // ADDITIVE per-node load report: untrusted peer data. Its
+    // acceptance never changes the legacy fit decision above; accepted
+    // claims are recorded for the snapshot source, rejections are
+    // logged and dropped (never crash, never select).
+    if (peer_loads_ && capabilities.contains("node_load_report"))
+      RecordPeerNodeLoadReport(
+          fingerprint, capabilities.at("node_load_report"));
     if (!fits)
       continue;
     {

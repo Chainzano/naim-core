@@ -254,7 +254,17 @@ void TestCampusPayload() {
          "the campus inbox is wrong: " + snapshot.inbox.dump());
 
   naim::controller::CampusService service;
+  // Leader-election integration: the payload reports the elected leader.
+  service.SetNetworkLeaderProvider(
+      []() -> std::optional<std::string> { return std::string("ctrl-leader"); });
   const auto full = service.BuildPayload(db_path, 300, std::nullopt, std::nullopt);
+  Expect(full.at("network_leader") == "ctrl-leader",
+         "the campus payload reports the elected network leader: " + full.dump());
+  naim::controller::CampusService plain_service;
+  const auto plain = plain_service.BuildPayload(db_path, 300, std::nullopt,
+                                                std::nullopt);
+  Expect(plain.at("network_leader").is_null(),
+         "without a leader provider the campus reports null: " + plain.dump());
   Expect(full.at("contract") == "naim-campus/1" && full.at("full") == true,
          "the first answer is not a full campus");
   const auto& totals = full.at("totals");

@@ -7497,6 +7497,11 @@
    ]
   },
   {
+   "exempt": "peer.gossip",
+   "method": "POST",
+   "path": "/api/v1/gossip/exchange"
+  },
+  {
    "method": "GET",
    "operations": [
     "system.status"
@@ -7856,6 +7861,26 @@
     "knowledge.forward"
    ],
    "path": "/api/v1/knowledge-vault/{path*}"
+  },
+  {
+   "exempt": "peer.leader.confirm",
+   "method": "POST",
+   "path": "/api/v1/leader/confirm"
+  },
+  {
+   "exempt": "peer.leader.pair",
+   "method": "POST",
+   "path": "/api/v1/leader/pair"
+  },
+  {
+   "exempt": "leader.state",
+   "method": "GET",
+   "path": "/api/v1/leader/state"
+  },
+  {
+   "exempt": "peer.leader.target",
+   "method": "POST",
+   "path": "/api/v1/leader/target"
   },
   {
    "method": "GET",

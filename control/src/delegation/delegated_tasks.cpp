@@ -6,6 +6,8 @@
 #include <utility>
 
 #include "naim/http/peer_controller_client.h"
+#include "naim/planning/node_load.h"
+#include "naim/planning/node_snapshot_exchange.h"
 
 namespace naim::controller {
 
@@ -15,6 +17,8 @@ DelegatedTasks::DelegatedTasks(const std::string& database, const LocalControlle
                                const TelemetryLiveStore& telemetry)
     : profiles_(database),
       executor_(database, profiles_, controller, telemetry),
+      telemetry_(telemetry),
+      peer_loads_(std::make_unique<naim::NodeLoadRegistry>()),
       tasks_(database + ".delegation",
              {[this](const std::string& operation) { return executor_.Capabilities(operation); },
               [this](const json&, const json& capability,
@@ -24,11 +28,45 @@ DelegatedTasks::DelegatedTasks(const std::string& database, const LocalControlle
               [this](const json& task, const json& capability, const TaskDelegation::Emit& emit,
                      const TaskDelegation::Cancelled& cancelled) {
                 return executor_.Execute(task, capability, emit, cancelled);
-              }},
+              },
+              // The controller's own per-node load report, attached to the
+              // capabilities response as the ADDITIVE `node_load_report`
+              // field. Unset or non-object -> the peer behaves as an old
+              // peer and the consumer keeps its controller-level fallback.
+              [this] { return NodeLoadReport(); }},
              [](const std::string& endpoint, const json& envelope) {
                return PeerControllerClient::Send(endpoint, PeerControllerClient::kDelegationPath,
                                                  envelope, 2000);
-             }) {}
+             },
+             /*clock=*/{}, peer_loads_.get()) {}
+
+json DelegatedTasks::NodeLoadReport() {
+  // Self-report for the per-node load exchange: one node — this
+  // controller itself, named by its own routing identity (the delegation
+  // fingerprint, the name its consumers know it by) — carrying the same
+  // fleet aggregate the capabilities derive available_slots from.
+  // observed_at_ms is on THIS controller's clock; the consumer
+  // sanity-checks it against its own before trusting it.
+  const naim::NodeLoadSnapshot self = naim::ToNodeLoadSnapshot(
+      telemetry_.BuildTotalWorkload(),
+      /*node_name=*/std::string{},
+      /*observed_at_ms=*/0);
+  naim::PeerNodeLoadReport report;
+  report.controller_name = tasks_.Identity().at("fingerprint").get<std::string>();
+  naim::PeerNodeLoad load;
+  load.node_name = report.controller_name;
+  load.cpu = self.cpu;
+  load.gpu = self.gpu;
+  load.disk = self.disk;
+  load.min = self.min;
+  load.max = self.max;
+  load.observed_at_ms =
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::system_clock::now().time_since_epoch())
+          .count();
+  report.nodes.push_back(load);
+  return naim::SerializePeerNodeLoadReport(report);
+}
 
 json DelegatedTasks::List(const std::string& owner) {
   auto tasks = tasks_.List(owner);

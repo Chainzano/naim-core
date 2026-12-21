@@ -12,6 +12,10 @@ public:
   void Shutdown() { tasks_.Shutdown(); }
   void SetLocalRequest(TaskDelegationHttp::LocalRequest request);
   std::optional<HttpResponse> HandleRequest(const RoutedRequest &request);
+  // The underlying task-delegation service (identity, approvals, the leader
+  // pairing resolver): the controller wiring needs it to register the
+  // leader-driven dynamic delegation routes.
+  TaskDelegationHttp &delegation() { return tasks_; }
 
 private:
   TaskDelegationHttp tasks_;

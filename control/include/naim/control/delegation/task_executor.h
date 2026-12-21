@@ -1,13 +1,16 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
 #include "naim/control/delegation/executor_profiles.h"
 #include "naim/control/delegation/local_executor.h"
+#include "naim/control/delegation/plane_executor_catalog.h"
 #include "naim/control/delegation/task_delegation.h"
 #include "naim/control/telemetry/telemetry_live_store.h"
+#include "naim/planning/node_selection_config.h"
 
 namespace naim::controller {
 
@@ -27,9 +30,29 @@ class TaskExecutor final {
                          const TaskDelegation::Emit& emit,
                          const TaskDelegation::Cancelled& cancelled) const;
 
+  // The executor list this Controller advertises: the saved manual profiles
+  // first, then the plane-derived catalog behind them (a manual profile with
+  // the same runtime id wins). `left_out` collects the manual profiles that
+  // are not valid.
+  nlohmann::json Executors(nlohmann::json* left_out = nullptr) const;
+  // The overload threshold the capabilities derive available_slots from: the
+  // single policy source (NodeSelectionPolicyConfig), set at wiring time.
+  void SetOverloadThreshold(double threshold) { overload_threshold_ = threshold; }
+  // The plane-derived local executors and their runtime kill switch (wiring
+  // sets both; disabled by default so an unwired Controller keeps the manual
+  // registry as the only executor source).
+  void SetPlaneExecutorPolicy(naim::PlaneExecutorPolicyConfig policy) {
+    plane_executors_.SetPolicy(std::move(policy));
+  }
+  void SetPlaneExecutorsEnabled(bool enabled) { plane_executors_enabled_ = enabled; }
+
  private:
   bool IsReady(const nlohmann::json& profile) const;
   bool AreNodesConnected(const nlohmann::json& nodes) const;
+  // The manual profiles merged with the plane-derived catalog (behind the
+  // manual ones, deduplicated by runtime id; a derivation failure degrades
+  // to the manual registry only).
+  std::vector<nlohmann::json> MergedProfiles(nlohmann::json* left_out = nullptr) const;
   static nlohmann::json ExecuteOnRuntime(const nlohmann::json& task,
                                          const nlohmann::json& profile,
                                          const nlohmann::json& body,
@@ -41,6 +64,11 @@ class TaskExecutor final {
   std::string database_;
   const TelemetryLiveStore& telemetry_;
   const ExecutorProfiles& profiles_;
+  // The plane-derived executor catalog and its kill switch.
+  PlaneExecutorCatalog plane_executors_;
+  bool plane_executors_enabled_ = false;
+  // The single overload-threshold source (NodeSelectionPolicyConfig default).
+  double overload_threshold_ = naim::kDefaultOverloadThreshold;
   LocalExecutor local_;
 };
 

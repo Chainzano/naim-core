@@ -95,7 +95,7 @@ HttpResponse TaskDelegationHttp::RevokePeer(const RoutedRequest &routed, const C
 
 HttpResponse TaskDelegationHttp::ListExecutors(const RoutedRequest &, const Caller &) {
   auto left_out = Json::array();
-  Json body = {{"executors", delegated_.profiles().Load(&left_out)}};
+  Json body = {{"executors", delegated_.Executors(&left_out)}};
   if (!left_out.empty())
     body["left_out"] = left_out;
   return Reply(200, body);
