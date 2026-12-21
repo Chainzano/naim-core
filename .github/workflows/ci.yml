@@ -37,7 +37,8 @@ jobs:
       CC: gcc-13
       CXX: g++-13
       VCPKG_REVISION: 58950f88544e4637524dbd6a01d0317cf4cb77fc
-      VCPKG_MAX_CONCURRENCY: '2'
+      VCPKG_MAX_CONCURRENCY: '3'
+      CCACHE_MAXSIZE: 1500M
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -47,12 +48,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            gcc-13 g++-13 ninja-build libssl-dev pkg-config autoconf automake libtool
+            gcc-13 g++-13 ccache ninja-build libssl-dev pkg-config autoconf automake libtool
           echo "VCPKG_ROOT=$RUNNER_TEMP/naim-vcpkg" >> "$GITHUB_ENV"
           echo "VCPKG_DEFAULT_BINARY_CACHE=$RUNNER_TEMP/vcpkg-binaries" >> "$GITHUB_ENV"
-          mkdir -p "$RUNNER_TEMP/vcpkg-binaries"
+          echo "CCACHE_DIR=$RUNNER_TEMP/ccache" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/vcpkg-binaries" "$RUNNER_TEMP/ccache"
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - id: dependencies
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ runner.temp }}/vcpkg-binaries
           key: vcpkg-ubuntu2404-x64-gcc13-${{ env.VCPKG_REVISION }}-${{ hashFiles('vcpkg.json') }}
@@ -65,15 +68,38 @@ jobs:
           git -C "$VCPKG_ROOT" checkout --detach FETCH_HEAD
           "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
 
-      - name: Configure and build
+      - name: Configure and install dependencies
         run: |
           cmake -S . -B build-sdk -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
             -DVCPKG_TARGET_TRIPLET=x64-linux -DNAIM_ENABLE_LLAMA_RUNTIME=OFF \
             -DNAIM_ENABLE_VOICE_MODULE=OFF -DNAIM_ENABLE_CEF_BROWSING=OFF \
             -DNAIM_ENABLE_TESTS=ON
-          cmake --build build-sdk --parallel 2
-          cmake --build build-sdk --target naim-package --parallel 2
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: steps.dependencies.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/vcpkg-binaries
+          key: ${{ steps.dependencies.outputs.cache-primary-key }}
+
+      - id: objects
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: core-ubuntu2404-gcc13-${{ github.sha }}
+          restore-keys: core-ubuntu2404-gcc13-
+
+      - name: Build libraries and tests
+        run: |
+          cmake --build build-sdk --parallel 3
+          cmake --build build-sdk --target naim-package --parallel 3
+          ccache --show-stats
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: steps.objects.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ${{ steps.objects.outputs.cache-primary-key }}
 
       - name: Test the build and installed SDK
         run: ctest --test-dir build-sdk --output-on-failure --no-tests=error

@@ -535,7 +535,7 @@ case "$1" in
         if ! tar -C "$dir" -xf - 2>/dev/null || [ ! -f "$dir/manifest.json" ]; then
           rm -rf "$dir"; exit 1
         fi
-        for tag in $(grep -o 'chainzano[.]com/naim/[^"]*' "$dir/manifest.json"); do
+        for tag in $(grep -o 'localhost:5000/naim/[^"]*' "$dir/manifest.json"); do
           printf 'linux/amd64 ["%s"]\n' "$tag" >"$state/id-$(key "$tag")"
         done
         rm -rf "$dir"; exit 0 ;;
