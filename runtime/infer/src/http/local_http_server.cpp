@@ -119,12 +119,13 @@ void LocalHttpServer::HandleClient(int client_fd) {
         upstream = runtime_support::ResolveRuntimeUpstreamTarget(config_);
       }
       bool proxied = false;
+      bool response_started = false;
       std::string timings;
       try {
         proxied = upstream.has_value() &&
                   runtime_support::ProxyHttpRequest(
                       config_, client_fd, request_data, *upstream,
-                      lease.empty() ? nullptr : &timings);
+                      lease.empty() ? nullptr : &timings, &response_started);
       } catch (...) {
         affinity_router_.Release(lease);
         throw;
@@ -146,10 +147,15 @@ void LocalHttpServer::HandleClient(int client_fd) {
         }
         std::cerr << " replica_upstreams=" << config_.replica_upstreams.size();
         std::cerr << std::endl;
-        runtime_support::SendErrorResponse(client_fd, 503, "upstream runtime is unavailable");
+        if (!response_started) {
+          runtime_support::SendErrorResponse(client_fd, 503, "upstream runtime is unavailable");
+        }
       }
     } else if (upstream_.has_value()) {
-      if (!runtime_support::ProxyHttpRequest(config_, client_fd, request_data, *upstream_)) {
+      bool response_started = false;
+      if (!runtime_support::ProxyHttpRequest(
+              config_, client_fd, request_data, *upstream_, nullptr, &response_started) &&
+          !response_started) {
         runtime_support::SendErrorResponse(client_fd, 503, "upstream runtime is unavailable");
       }
     } else {

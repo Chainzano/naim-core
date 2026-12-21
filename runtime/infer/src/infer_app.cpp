@@ -1329,7 +1329,21 @@ bool ProxyHttpRequest(
     int client_fd,
     const std::string& request_data,
     const UpstreamTarget& upstream,
-    std::string* timings_json) {
+    std::string* timings_json,
+    bool* response_started) {
+  if (response_started != nullptr) {
+    *response_started = false;
+  }
+  const auto mark_response_started = [&] {
+    if (response_started != nullptr) {
+      *response_started = true;
+    }
+  };
+  const auto send_response = [&](const SimpleResponse& response) {
+    mark_response_started();
+    SendResponse(client_fd, response);
+  };
+
   HttpRequest request =
       naim::infer::runtime_support::ParseHttpRequest(request_data);
   // The interaction layer sets this flag only for a requested reasoning trace
@@ -1361,10 +1375,8 @@ bool ProxyHttpRequest(
       if (!counted || counted->status_code != 200 || !result.is_object() ||
           !result.contains("count") ||
           !result.at("count").is_number_integer()) {
-        SendResponse(client_fd, BuildJsonResponse(
-                                    503, {{"error",
-                                           {{"code", "token_count_unavailable"},
-                                            {"retryable", true}}}}));
+        send_response(BuildJsonResponse(
+            503, {{"error", {{"code", "token_count_unavailable"}, {"retryable", true}}}}));
         return true;
       }
       const auto count = result.at("count").get<std::int64_t>();
@@ -1375,22 +1387,19 @@ bool ProxyHttpRequest(
               : config.max_model_len;
       const auto output = payload.value("max_tokens", 512);
       if (count < 0 || maximum <= 0 || output <= 0) {
-        SendResponse(client_fd, BuildJsonResponse(
-                                    503, {{"error",
-                                           {{"code", "token_count_unavailable"},
-                                            {"retryable", true}}}}));
+        send_response(BuildJsonResponse(
+            503, {{"error", {{"code", "token_count_unavailable"}, {"retryable", true}}}}));
         return true;
       }
       if (count > limit || count + output + 256 > maximum) {
-        SendResponse(client_fd, BuildJsonResponse(
-                                    400, {{"error",
-                                           {{"code", "context_length_exceeded"},
-                                            {"retryable", false},
-                                            {"details",
-                                             {{"prompt_tokens", count},
-                                              {"max_prompt_tokens", limit},
-                                              {"max_model_len", maximum},
-                                              {"max_tokens", output}}}}}}));
+        const json details{{"prompt_tokens", count},
+                           {"max_prompt_tokens", limit},
+                           {"max_model_len", maximum},
+                           {"max_tokens", output}};
+        send_response(BuildJsonResponse(
+            400, {{"error", {{"code", "context_length_exceeded"},
+                              {"retryable", false},
+                              {"details", details}}}}));
         return true;
       }
     }
@@ -1421,7 +1430,7 @@ bool ProxyHttpRequest(
       } catch (const std::exception&) {
       }
     }
-    SendResponse(client_fd, *response);
+    send_response(*response);
     return true;
   }
 
@@ -1454,7 +1463,7 @@ bool ProxyHttpRequest(
                 << upstream.host << ":" << upstream.port << std::endl;
       shutdown(upstream_fd, SHUT_RDWR);
       close(upstream_fd);
-      return true;
+      return false;
     }
     const ssize_t read_count = recv(upstream_fd, buffer.data(), buffer.size(), 0);
     if (read_count < 0) {
@@ -1463,8 +1472,7 @@ bool ProxyHttpRequest(
                 << " errno=" << errno << std::endl;
       shutdown(upstream_fd, SHUT_RDWR);
       close(upstream_fd);
-      // Do not write a second HTTP response after a partial upstream response.
-      return received_any_response;
+      return false;
     }
     if (read_count == 0) {
       break;
@@ -1477,12 +1485,13 @@ bool ProxyHttpRequest(
         stream_tail.erase(0, stream_tail.size() - 32768);
       }
     }
+    mark_response_started();
     if (!SendAll(client_fd, std::string(buffer.data(), static_cast<std::size_t>(read_count)))) {
       std::cerr << "[naim-infer] proxy send-to-client failed upstream="
                 << upstream.host << ":" << upstream.port << std::endl;
       shutdown(upstream_fd, SHUT_RDWR);
       close(upstream_fd);
-      return true;
+      return false;
     }
   }
 
@@ -2043,8 +2052,10 @@ bool ProxyHttpRequest(
     int client_fd,
     const std::string& request_data,
     const UpstreamTarget& upstream,
-    std::string* timings_json) {
-  return ::ProxyHttpRequest(config, client_fd, request_data, upstream, timings_json);
+    std::string* timings_json,
+    bool* response_started) {
+  return ::ProxyHttpRequest(config, client_fd, request_data, upstream, timings_json,
+                            response_started);
 }
 
 std::optional<SimpleResponse> ForwardHttpRequest(
