@@ -301,6 +301,7 @@ std::vector<std::pair<std::string, std::string>> JsonHeaders() {
 struct DisclosureResult {
   std::string body;
   std::optional<HttpResponse> completed;
+  std::optional<HttpResponse> rejected;
   bool active = false;
 };
 
@@ -308,15 +309,18 @@ DisclosureResult ResolveToolDisclosure(
     const std::string& body,
     const naim::DesiredState& state,
     const naim::controller::ControllerEndpointTarget& upstream) {
-  DisclosureResult result{body, std::nullopt, false};
+  DisclosureResult result{body, std::nullopt, std::nullopt, false};
   const auto request = nlohmann::json::parse(body, nullptr, false);
   const bool enabled = state.tool_disclosure.has_value() &&
                        state.tool_disclosure->enabled;
   const int minimum = enabled ? state.tool_disclosure->minimum_schema_bytes : 12288;
   ToolDisclosureService disclosure(request, enabled, minimum);
   if (!disclosure.active()) return result;
+  auto initial_body = disclosure.initial_request().dump();
+  result.rejected = InteractionPromptBudget{upstream}.Prepare(&initial_body);
+  if (result.rejected) return result;
   const HttpResponse first = SendControllerHttpRequest(
-      upstream, "POST", "/chat/completions", disclosure.initial_request().dump(),
+      upstream, "POST", "/chat/completions", initial_body,
       {{"Accept", "application/json"}});
   if (first.status_code != 200) return result;
   const auto payload = nlohmann::json::parse(first.body, nullptr, false);
@@ -715,6 +719,7 @@ HttpResponse InteractionRuntimeServer::ExecuteNonStream(const HttpRequest& reque
   const auto prompt_finished_at = std::chrono::steady_clock::now();
   auto disclosure = ResolveToolDisclosure(
       upstream_body, execution.resolution.desired_state, UpstreamTarget());
+  if (disclosure.rejected) return *disclosure.rejected;
   if (!disclosure.completed) {
     if (const auto error = InteractionPromptBudget{UpstreamTarget()}.Prepare(&disclosure.body)) return *error;
   }
@@ -906,6 +911,11 @@ void InteractionRuntimeServer::ExecuteStream(
   const auto prompt_finished_at = std::chrono::steady_clock::now();
   auto disclosure = ResolveToolDisclosure(
       upstream_body, execution.resolution.desired_state, UpstreamTarget());
+  if (disclosure.rejected) {
+    naim::controller::ControllerNetworkManager::SendHttpResponse(client_fd, *disclosure.rejected);
+    naim::controller::ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
+    return;
+  }
   if (disclosure.completed.has_value()) {
     const auto payload = nlohmann::json::parse(disclosure.completed->body, nullptr, false);
     if (payload.is_object() && payload.contains("choices") &&

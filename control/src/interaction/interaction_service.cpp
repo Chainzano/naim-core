@@ -803,7 +803,11 @@ InteractionRequestValidator::ValidateAndNormalizeRequest(
         !served_model_name.empty() && requested_model == served_model_name;
     const bool matches_root =
         !active_model_id.empty() && requested_model == active_model_id;
-    if (!requested_model.empty() && !matches_served && !matches_root) {
+    const auto& state = resolution.desired_state;
+    const bool matches_member =
+        !state.parent_plane.empty() &&
+        state.plane_name == naim::ModelMemberPlaneName(state.parent_plane, requested_model);
+    if (!requested_model.empty() && !matches_served && !matches_root && !matches_member) {
       return InteractionValidationError{
           "model_mismatch",
           "requested model does not match the active model for this plane",
@@ -2670,10 +2674,7 @@ InteractionStreamSegmentExecutor::ExecuteAttempt(
       int reasoning_deltas = 0;
       std::string transport_buffer = std::move(stream.initial_body);
       std::string sse_buffer;
-      if (stream.chunked_transfer) {
-        upstream_event_parser.DecodeAvailableChunkedHttpBody(
-            transport_buffer, &sse_buffer, &upstream_stream_finished);
-      } else {
+      if (!stream.chunked_transfer) {
         sse_buffer = std::move(transport_buffer);
       }
 
@@ -2897,27 +2898,23 @@ InteractionStreamSegmentExecutor::ExecuteAttempt(
       };
 
       const auto drain_frames = [&](bool final_chunk) {
-        if (stream.chunked_transfer) {
+        if (stream.chunked_transfer && !upstream_stream_finished) {
           upstream_event_parser.DecodeAvailableChunkedHttpBody(
               transport_buffer, &sse_buffer, &upstream_stream_finished);
         }
-        if (final_chunk && !sse_buffer.empty() &&
-            sse_buffer.find("\n\n") == std::string::npos) {
+        if (final_chunk && !sse_buffer.empty()) {
           sse_buffer.append("\n\n");
         }
         InteractionSseFrame frame;
         while (upstream_event_parser.TryConsumeSseFrame(sse_buffer, &frame)) {
           if (!handle_frame(frame)) {
-            break;
+            return false;
           }
         }
+        return true;
       };
 
-      while (true) {
-        drain_frames(false);
-        if (saw_complete && sse_buffer.find("[DONE]") != std::string::npos) {
-          break;
-        }
+      while (drain_frames(false)) {
         if (stream.chunked_transfer && upstream_stream_finished) {
           drain_frames(true);
           break;

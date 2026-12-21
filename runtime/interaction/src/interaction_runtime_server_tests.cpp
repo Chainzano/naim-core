@@ -286,6 +286,8 @@ class ProvidedPayloadCaptureServer final {
 
   int port() const { return port_; }
   bool request_received() const { return request_received_.load(); }
+  int chat_requests() const { return chat_requests_.load(); }
+  int tokenizer_requests() const { return tokenizer_requests_.load(); }
   bool connection_pending() const {
     naim::platform::PollFd pending{};
     pending.fd = listen_fd_;
@@ -347,6 +349,10 @@ class ProvidedPayloadCaptureServer final {
       request_body_ = request.substr(headers_end + 4, length);
     }
     request_received_.store(true);
+    if (request_line_.starts_with("POST /v1/chat/completions "))
+      ++chat_requests_;
+    if (request_line_.starts_with("POST /tokenize "))
+      ++tokenizer_requests_;
     if (mode_ == -3 && request_line_.starts_with("POST /tokenize ")) {
       const std::string body = R"({"count":42,"max_model_len":8192})";
       const std::string reply = "HTTP/1.1 200 OK\r\nContent-Type: "
@@ -465,6 +471,8 @@ class ProvidedPayloadCaptureServer final {
   int mode_ = 0;
   std::atomic<bool> request_received_{false};
   std::atomic<bool> connection_received_{false};
+  std::atomic<int> chat_requests_{0};
+  std::atomic<int> tokenizer_requests_{0};
   bool json_reply_ = true;
   std::string request_body_;
   std::atomic<bool> client_disconnected_{false};
@@ -1594,6 +1602,55 @@ void TestToolDisclosureLoadsOnlySelectedSchemas() {
          "large schemas should be omitted from the first model request");
 }
 
+void TestNonStreamToolDisclosureMeasuresTheFirstModelRequest() {
+  using nlohmann::json;
+  TempDir temp;
+  auto state = BuildDesiredState();
+  state.skills.reset();
+  state.browsing.reset();
+  state.tool_disclosure = naim::ToolDisclosureFeatureSpec{true, 1024};
+  json request = {
+      {"messages", json::array({{{"role", "user"}, {"content", "Answer OK"}}})},
+      {"tools", json::array()}};
+  for (const auto* name : {"find_note", "list_notes"}) {
+    request["tools"].push_back(
+        {{"type", "function"},
+         {"function",
+          {{"name", name},
+           {"parameters", {{"type", "object"},
+                           {"description", std::string(1024, 'x')}}}}}});
+  }
+
+  for (const bool admitted : {false, true}) {
+    state.interaction->max_prompt_tokens = admitted ? 64 : 41;
+    WriteSnapshot(temp.path(), state);
+    ProvidedPayloadCaptureServer upstream(admitted ? -3 : -1);
+    auto runtime = BuildServer(temp.path());
+    runtime.config_.upstream_base =
+        "http://127.0.0.1:" + std::to_string(upstream.port()) + "/v1";
+    const auto response = runtime.ExecuteNonStream(RawChatRequest(request.dump()));
+    upstream.Wait();
+    Expect(upstream.tokenizer_requests() == 1,
+           "the reduced disclosure request must be measured once before dispatch");
+    Expect(upstream.chat_requests() == (admitted ? 1 : 0),
+           "a prompt refused by the tokenizer must not reach generation");
+    if (admitted) {
+      Expect(response.status_code == 200 &&
+                 response.headers.at("x-naim-tool-disclosure") == "active",
+             "an admitted disclosure request must return the direct answer");
+    } else {
+      Expect(response.status_code == 400 &&
+                 json::parse(response.body).at("error").at("code") == "context_length_exceeded",
+             "disclosure must return the original budget refusal");
+    }
+    const auto captured = json::parse(upstream.request_body());
+    Expect(captured.at("tools").size() == 1 &&
+               captured.at("tools").at(0).at("function").at("name") == "naim_tool_search" &&
+               !captured.contains("__naim_max_prompt_tokens"),
+           "the tokenizer and generator must receive the reduced tool request");
+  }
+}
+
 void TestProvidedRuntimePreservesPayloadAndAcknowledges() {
 #ifndef _WIN32
   using nlohmann::json;
@@ -1903,6 +1960,7 @@ int interaction_runtime_server_tests() {
   TestPlaneOwnedBrowsingHonorsExplicitRequestPolicy();
   TestStreamRequestRespectsTargetBasePath();
   TestToolDisclosureLoadsOnlySelectedSchemas();
+  TestNonStreamToolDisclosureMeasuresTheFirstModelRequest();
   std::cout << "ok: interaction-runtime-server-fast-path-tests\n";
   return 0;
 }
