@@ -118,9 +118,6 @@ AuthHttpService::HandleRequest(const std::string &db_path,
     return response;
   }
   const CliSessionHttpService cli_sessions(support_);
-  if (auto restricted = cli_sessions.Restrict(db_path, request)) {
-    return restricted;
-  }
   if (auto response = cli_sessions.HandleRequest(db_path, request)) {
     return response;
   }

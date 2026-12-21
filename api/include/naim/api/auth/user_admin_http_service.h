@@ -9,9 +9,7 @@
 
 namespace naim::controller {
 
-// Administration of controller users under /api/v1/auth/users. An administrator
-// changes them in a browser session. An administrator can read them also in a
-// session of naim-cli. Access keys and MCP requests cannot use these routes.
+// Only administrators with a personal session can manage controller users.
 class UserAdminHttpService {
 public:
   explicit UserAdminHttpService(const AuthHttpSupport &support);
@@ -21,9 +19,6 @@ public:
 
 private:
   enum class Resource { kUsers, kUser, kSessions, kPasskeys, kRecovery };
-
-  static bool AcceptsSession(Resource resource, const HttpRequest &request,
-                             const naim::AuthSessionRecord &session);
 
   const AuthHttpSupport &support_;
 };

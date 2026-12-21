@@ -60,10 +60,9 @@ UserAdminHttpService::HandleRequest(const std::string &db_path,
       return respond(401, {{"status", "unauthorized"},
                            {"message", "authentication required"}});
     }
-    if (session->first.role != "admin" ||
-        !AcceptsSession(*resource, request, session->second)) {
+    if (session->first.role != "admin" || !session->second.IsPersonal()) {
       return respond(403, {{"status", "forbidden"},
-                           {"message", "administrator browser session required"}});
+                           {"message", "personal administrator session required"}});
     }
     const auto actor = support_.ActorOf(*session, request);
     naim::controller::UserAccounts accounts(store);
@@ -132,16 +131,6 @@ UserAdminHttpService::HandleRequest(const std::string &db_path,
   } catch (const std::exception &error) {
     return respond(500, {{"status", "internal_error"}, {"message", error.what()}});
   }
-}
-
-bool UserAdminHttpService::AcceptsSession(Resource resource, const HttpRequest &request,
-                                          const naim::AuthSessionRecord &session) {
-  if (session.session_kind == "web") {
-    return true;
-  }
-  // The ID of a session is the hash of its token, so naim-cli does not get it.
-  return session.session_kind == "cli" && request.method == "GET" &&
-         resource != Resource::kSessions;
 }
 
 }  // namespace naim::controller

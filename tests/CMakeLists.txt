@@ -276,7 +276,12 @@ if(NAIM_ENABLE_TESTS)
             "${CMAKE_CURRENT_SOURCE_DIR}/api_routes/api_routes_characterization.py"
             --controller $<TARGET_FILE:naim-control-server-fixture>
             --group "${group}")
-        set_tests_properties("api-routes-${group}" PROPERTIES TIMEOUT 300)
+        add_test(NAME "session-parity-${group}"
+          COMMAND ${Python3_EXECUTABLE}
+            "${CMAKE_CURRENT_SOURCE_DIR}/api_routes/session_parity.py"
+            --controller $<TARGET_FILE:naim-control-server-fixture>
+            --group "${group}")
+        set_tests_properties("api-routes-${group}" "session-parity-${group}" PROPERTIES TIMEOUT 300)
       endforeach()
       add_test(NAME torch-backend-selection
         COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/torch_backend_installer_test.py")
