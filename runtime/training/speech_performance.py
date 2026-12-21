@@ -1,6 +1,7 @@
 """Paired end-to-end PCM timing on one device, without feature-cache inputs."""
 import gc
 import hashlib
+import os
 import time
 from pathlib import Path
 
@@ -85,6 +86,8 @@ def main():
     from progress import atomic_json
     from collections import Counter
     report = {"kind": "report", "complete": True, "passed": True, "load_verified": True,
+        "evidence_version": 2, "node_name": os.environ.get("NAIM_EXECUTOR_NODE", ""),
+        "gpu_ids": value["resources"]["gpu_ids"],
         "candidate_id": models["model"]["sha256"], "baseline_id": models["baseline"]["sha256"],
         "acceptance_eligible": not any(model.get("profile_only", False) for model in models.values()),
         "dataset_manifest_sha256": data["sha256"], "split": value["parameters"]["split"],

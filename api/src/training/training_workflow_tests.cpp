@@ -1993,10 +1993,47 @@ int training_workflow_tests() {
                 .at("measurements")
                 .size() == 1,
         "model report rejected exact native measurements");
-  Check(naim::controller::TrainingModelAcceptance(package,
-                                                  json::array({measured_check}))
-                .at("status") == "accepted",
-        "complete passing model checks did not accept the package");
+  auto current = measured_check;
+  current.update({{"evidence_version", 2}, {"node_name", "gpu"},
+                  {"gpu_ids", json::array({"0"})}, {"split", "test"},
+                  {"dataset_manifest_sha256", "data"},
+                  {"evaluation", {{"rows", 3}, {"wer", 0.1}}},
+                  {"coverage", {{"source_rows", 3}, {"evaluated_rows", 3},
+                                {"sampled", false}, {"overlap_rows", 0}}}});
+  auto decision = measured_check;
+  decision["evidence_version"] = 2;
+  decision["policy"] = {{"target_node", "gpu"}};
+  decision["evidence"] = {{"quality", current}, {"device", current}};
+  decision["checks"] = json::array({json{{"input", "quality"}, {"passed", true},
+                                         {"metric", "evaluation.wer"}, {"operator", "lte"},
+                                         {"actual", 0.1}, {"target", 0.2}}});
+  auto accepted = [](const json &model, const json &checks) {
+    return naim::controller::TrainingModelAcceptance(model, checks)
+        .at("automatic_selection_eligible").get<bool>();
+  };
+  Check(accepted(package, json::array({decision})),
+        "current independent check did not qualify");
+  Check(!accepted(package, json::array({measured_check})),
+        "an old development goal granted new acceptance");
+  for (const auto &bad : json::array({
+           json{{"split", "validation"}}, json{{"evidence_version", 1}},
+           json{{"coverage", json::object()}}, json{{"passed", false}}})) {
+    auto changed = decision;
+    changed["evidence"]["quality"].update(bad);
+    Check(!accepted(package, json::array({changed})),
+          "invalid quality evidence qualified");
+  }
+  auto speech = package;
+  speech["max_test_wer"] = 0.2;
+  speech["dataset_manifest_sha256"] = "data";
+  auto accented = current;
+  accented["split"] = "accented-test";
+  Check(!accepted(speech, json::array({current})) &&
+            accepted(speech, json::array({current, accented})),
+        "speech acceptance requires both held-out tests");
+  accented["evaluation"]["wer"] = 0.4;
+  Check(!accepted(speech, json::array({current, accented})),
+        "speech acceptance ignored excessive WER");
   auto unchecked = package;
   unchecked.erase("goal");
   unchecked["calibration"] = {{"eligible", true}};
@@ -2007,12 +2044,12 @@ int training_workflow_tests() {
   auto missed = package;
   missed["goal"] = {{"passed", false}, {"actual", 19}, {"target", 20}};
   const auto experimental = naim::controller::TrainingModelAcceptance(
-      missed, json::array({measured_check}));
+      missed, json::array({decision}));
   Check(experimental.at("status") == "experimental" &&
             !experimental.at("automatic_selection_eligible").get<bool>() &&
             !experimental.at("reasons").empty(),
         "missed quality goal did not retain an experimental model");
-  auto failed_check = measured_check;
+  auto failed_check = decision;
   failed_check["passed"] = false;
   Check(naim::controller::TrainingModelAcceptance(package,
                                                   json::array({failed_check}))

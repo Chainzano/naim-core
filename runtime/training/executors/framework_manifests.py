@@ -11,6 +11,10 @@ def common():
             "checkpoint_steps": field("Checkpoint interval", "Save a framework checkpoint after this many updates.", "integer", default=50, minimum=1)}
 
 
+DPO_METRICS = [("pair_accuracy", "DPO reward accuracy", "maximize"),
+               ("pair_margin", "DPO reward margin", "maximize")]
+
+
 def pack(image, name, label, family, module, training, columns, model_format, gpu_memory, evaluation=None, dataset=True, required=None):
     model = port("model", "model", "Model", "A verified base model or the trained model package.")
     data = port("dataset", "dataset", "Dataset", "Map source columns before this action.",
@@ -73,7 +77,7 @@ def pack(image, name, label, family, module, training, columns, model_format, gp
                       [port("report", "report", "Model checks", "Complete measured quality and model loading results.")], check_parameters,
                       category="evaluate", gpu=True, entrypoint=["python3", "-m", module])
     measured = {
-        "text": [("eval_loss", "Language loss", "minimize")],
+        "text": [("eval_loss", "Language loss", "minimize"), *DPO_METRICS],
         "embeddings": [("spearman", "Similarity agreement · Spearman", "maximize")],
         "vision": [("eval_accuracy", "Classification accuracy · fraction", "maximize")],
         "tts": [("eval_loss", "Speech target loss", "minimize")],
@@ -88,7 +92,7 @@ def pack(image, name, label, family, module, training, columns, model_format, gp
     check["metrics"] = [{"key": key, "label": label, "direction": direction, "unit": ""} for key, label, direction in measured]
     for op in [train, check]:
         op["resources"].update(min_gpu_memory_mb=gpu_memory, min_host_memory_mb=4096, min_disk_mb=8192)
-    manifest = {"schema_version": 1, "id": name, "version": "5", "label": label,
+    manifest = {"schema_version": 1, "id": name, "version": "6", "label": label,
             "description": "Framework methods for " + label + ". Registration does not establish that a model or method passed GPU acceptance.",
             "image": image, "families": [family], "operations": [train, check]}
     from executors.framework_plans import build, saved_dataset
@@ -103,10 +107,22 @@ def huggingface(image):
                                    enum=["pretrain", "sft_full", "sft_lora", "sft_qlora", "dpo_full"], default="sft_lora"),
                    "precision": field("Compute precision", "BF16 reduces model memory. FP32 needs more memory.", enum=["bf16", "fp32"], default="bf16"),
                    "input_format": field("Language records", "Use text records or structured role messages. Preference training uses prompt, chosen and rejected columns.", enum=["text", "messages"], default="text"),
-                   "max_tokens": field("Token limit per record", "Explicitly truncate each record at this limit for both training and final checks.", "integer", default=256, minimum=8),
+                   "max_tokens": field("Token limit per record", "Optional cap. If empty, use the smaller context limit of the model and tokenizer.", "integer", minimum=8),
+                   "loss_scope": field("Chat SFT loss", "Use assistant tokens from the chat template, or explicitly include all tokens. This setting applies to message records in SFT.", enum=["assistant", "all_tokens"], default="assistant"),
                    "lora_rank": field("LoRA rank", "Number of low-rank adapter channels. A larger rank needs more memory.", "integer", default=8, minimum=1, maximum=1024),
                    "gradient_accumulation_steps": field("Gradient accumulation", "Number of batches combined for one optimizer update.", "integer", default=1, minimum=1)})
     text = pack(image, "naim-text", "Causal language models", "text", "executors.hf_text", params, [], "transformers-causal-lm-v1", 2048)
+    text["operations"][1]["inputs"].append(port("base_model", "model", "Original DPO base model",
+        "Connect the original base model when checking a DPO export. The check compares both completions with this reference.",
+        required=False))
+    from executors.framework_plans import dpo_plan, saved_dataset
+    dpo = dpo_plan(text["plans"][0])
+    for plan in text["plans"]:
+        settings = plan["parameters"]["properties"]
+        settings["training"]["properties"]["method"]["enum"].remove("dpo_full")
+        settings["quality_metric"]["oneOf"] = [settings["quality_metric"]["oneOf"][0]]
+        plan["parameters"]["allOf"] = plan["parameters"]["allOf"][:1]
+    text["plans"].extend([dpo, saved_dataset(dpo)])
     embedding = pack(image, "naim-embeddings", "Sentence embeddings", "embeddings", "executors.embeddings", common(),
                      ["sentence1", "sentence2", "score"], "sentence-transformers-v1", 2048)
     vision = pack(image, "naim-vision", "Image classifiers", "vision", "executors.hf_vision",

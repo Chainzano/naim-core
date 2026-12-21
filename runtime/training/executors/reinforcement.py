@@ -1,5 +1,7 @@
 """CUDA policy training and independent episode checks with Stable Baselines3."""
+import hashlib
 import json
+import os
 from pathlib import Path
 import time
 
@@ -72,6 +74,9 @@ def main():
         training = json.loads((Path(package["path"]) / "training.json").read_text())
         if training["gymnasium_version"] != gym.__version__:
             raise ValueError("evaluation needs the same environment runtime as training")
+        first = params["seed"]
+        if first <= training["parameters"]["seed"] < first + params["episodes"]:
+            raise ValueError("evaluation episode seeds overlap the training seed")
         model = PPO.load(Path(package["path"]) / "policy.zip", device="cuda:0")
         if model.device.type != "cuda":
             raise ValueError("PPO loading did not use CUDA")
@@ -94,9 +99,15 @@ def main():
                 emit("metrics", evaluated_episodes=len(scores), total_episodes=params["episodes"], mean_reward=float(np.mean(scores)))
         finally:
             environment.close()
-        result({"report": {"kind": "report", "complete": True, "passed": True, "load_verified": True,
+        result({"report": {"evidence_version": 2, "node_name": os.environ.get("NAIM_EXECUTOR_NODE", ""),
+                            "gpu_ids": value["resources"]["gpu_ids"],
+                            "dataset_manifest_sha256": hashlib.sha256(json.dumps(
+                                [training["environment"], gym.__version__, first, params["episodes"]]).encode()).hexdigest(),
+                            "coverage": {"source_rows": params["episodes"], "evaluated_rows": len(scores),
+                                         "sampled": False, "overlap_rows": 0},
+                            "kind": "report", "complete": True, "passed": True, "load_verified": True,
                             "acceptance_eligible": not package.get("profile_only", False),
-                            "candidate_id": package["sha256"], "split": "test", "environment": training["environment"],
+                            "candidate_id": package["sha256"], "split": params["split"], "environment": training["environment"],
                             "evaluation": {"episodes": len(scores), "mean_reward": float(np.mean(scores)),
                                            "reward_std": float(np.std(scores)), "latency_p50_seconds": float(np.median(latencies))}}})
 

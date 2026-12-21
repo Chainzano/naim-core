@@ -43,6 +43,34 @@ def saved_dataset(plan, dataset_format="naim-records-v1"):
     return plan
 
 
+def dpo_plan(text_plan):
+    """Check DPO on held-out pairs against the original base model."""
+    plan = copy.deepcopy(text_plan)
+    plan["id"] = "dpo_source_to_model"
+    plan["label"] = "Language preference training (DPO)"
+    plan["description"] = "Train on preference pairs and check the saved model against the original base model on the test split."
+    schema = plan["parameters"]
+    fields = schema["properties"]
+    training = fields["training"]
+    training["properties"]["method"].update(enum=["dpo_full"], default="dpo_full")
+    for unused in ("input_format", "loss_scope", "lora_rank"):
+        training["properties"].pop(unused)
+    measure = fields["quality_metric"]
+    language_loss, *pair_metrics = measure["oneOf"]
+    measure["oneOf"] = [*pair_metrics, {**language_loss, "title": "Held-out DPO loss"}]
+    fields["quality_metric"]["default"] = "evaluation.pair_accuracy"
+    fields["quality_operator"]["default"] = "gte"
+    accuracy_rule = next(rule for rule in schema["allOf"]
+                         if rule["if"]["properties"]["quality_metric"]["const"] == measure["default"])
+    accuracy_rule["then"]["properties"]["quality_target"] = {"minimum": 0, "maximum": 1}
+    fields["quality_target"].update(default=.55, description="For DPO reward accuracy, the default is 55 percent. Set the limit for the selected measure.")
+    graph = plan["graph"]
+    train = next(node for node in graph["nodes"] if node["id"] == "train")
+    train["settings"]["parameters"] = {"$merge": [{"$input": "training"}, {"method": "dpo_full"}]}
+    graph["edges"].append({"source": "model-ready", "sourceHandle": "output", "target": "test", "targetHandle": "base_model"})
+    return plan
+
+
 def input_references(value):
     if isinstance(value, dict):
         if isinstance(value.get("$input"), str):
@@ -168,7 +196,7 @@ def build(manifest, dataset=True, base_model=True, feature_stage=None, extra_mod
         edges.extend([edge("model-source", "output", "model-ready", "artifact"), edge("model-ready", "output", "train", "model")])
     nodes.extend([node("test", "runtime.self.evaluate", {**compute, "parameters": {"split": "test"}}),
                   node("acceptance", "runtime.naim-checks.acceptance", {"node_name": binding("node"),
-                      "parameters": {"limits": [{"input": "quality", "metric": binding("quality_metric"), "operator": binding("quality_operator"), "target": binding("quality_target")}]}}),
+                      "parameters": {"target_node": binding("node"), "limits": [{"input": "quality", "metric": binding("quality_metric"), "operator": binding("quality_operator"), "target": binding("quality_target")}]}}),
                   node("save", "register_model", {"name": {"$context": "/experiment/output_name"}})])
     edges.extend([edge("train", "model", "test", "model"), edge("train", "model", "acceptance", "model"),
                   edge("test", "report", "acceptance", "quality"), edge("test", "report", "acceptance", "device"),

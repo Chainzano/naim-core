@@ -111,7 +111,7 @@ def prepare_data(parameters, root, progress):
             raise ValueError("every punctuation split must contain every selected language")
         summary[split] = {"rows": len(items), "languages": dict(counts), "question_rows": dict(Counter(
             item["language"] for item in items if "?" in item["text_original"]))}
-    metadata = {"sources": sources, "splits": summary, "exclusions": dict(exclusions),
+    metadata = {"sources": sources, "splits": summary, "cross_split_matches": {}, "exclusions": dict(exclusions),
                 "split_policy": "test first; exclude development overlap; exclude training overlap and duplicate text"}
     atomic_json(root / "data-quality.json", metadata)
     return metadata

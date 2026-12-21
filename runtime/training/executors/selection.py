@@ -52,8 +52,10 @@ def select(candidates, devices, policy):
                 raise ValueError("unsupported development constraint")
             checks.append({**limit, "actual": actual, "passed": passed})
         eligible = (all(check["passed"] for check in checks) and candidate.get("passed") is True
-                    and candidate.get("acceptance_eligible") is not False
-                    and (not device or (device.get("passed") is True and device.get("acceptance_eligible") is not False)))
+                    and candidate.get("acceptance_eligible") is not False and not candidate.get("profile_only")
+                    and (not device or (device.get("passed") is True
+                        and device.get("acceptance_eligible") is not False
+                        and not device.get("profile_only"))))
         measured.append({**origin, "candidate_id": candidate["candidate_id"],
             "value": numeric(measurement(view, policy["metric"])), "eligible": eligible,
             "tie_breaker": numeric(measurement(view, policy["tie_breaker"])) if policy.get("tie_breaker") else 0,

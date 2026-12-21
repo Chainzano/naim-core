@@ -41,8 +41,11 @@ class AcceptanceTests(unittest.TestCase):
 
     def test_quality_failure_saves_experimental_but_bad_evidence_is_an_error(self):
         model = {"sha256": "model-a", "workflow_result_id": "result-a"}
-        quality = {"complete": True, "candidate_id": "model-a", "evaluation": {"wer": .2}}
-        device = {"complete": True, "candidate_id": "model-a", "load_verified": True, "passed": True}
+        quality = {"complete": True, "candidate_id": "model-a", "evaluation": {"wer": .2, "rows": 1},
+                   "passed": True, "evidence_version": 2, "split": "test", "dataset_manifest_sha256": "data",
+                   "coverage": {"source_rows": 1, "evaluated_rows": 1, "sampled": False, "overlap_rows": 0}}
+        device = {"complete": True, "candidate_id": "model-a", "load_verified": True, "passed": True,
+                  "node_name": "cuda", "gpu_ids": ["0"], "evidence_version": 2}
         policy = {"limits": [{"input": "quality", "metric": "evaluation.wer", "operator": "lte", "target": .1}]}
         result = evaluate(model, {"quality": quality, "device": device}, policy)
         self.assertTrue(result["complete"])
