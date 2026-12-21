@@ -34,7 +34,7 @@ def build(catalogue, trials=2):
         node('selection','select_model',{'desired_wer_reduction_percent':bind('quality_goal')}),
         node('ordinary','evaluate',{**compute,'method':'ctc_evaluate','split':'test'}),
         node('accented','evaluate',{**compute,'method':'ctc_evaluate','split':'accented-test'}),
-        node('save','publish',{'name':{'$context':'/experiment/output_name'},'storage_node':{'$context':'/experiment/storage_node'}})]
+        node('save','publish',{'max_test_wer':bind('max_test_wer'),'name':{'$context':'/experiment/output_name'},'storage_node':{'$context':'/experiment/storage_node'}})]
     edges = [edge('data','inputs','dataset'),edge('reader','training','model'),edge('inputs','training','dataset'),
         edge('training','calibration','model'),edge('inputs','calibration','dataset'),edge('reference','calibration','baseline'),
         edge('calibration','selection','candidate'),edge('reference','selection','baseline'),
@@ -83,7 +83,8 @@ def build(catalogue, trials=2):
         'gpus':field('CUDA GPUs','Explicit device indices or GPU UUIDs. Only these devices are exposed to the run.','array',items={'type':'string','minLength':1},minItems=1,maxItems=1,uniqueItems=True,default=['0']),
         'training_minutes':field('Training time limit · minutes','Maximum time for each reader trial. Loading and validation count toward this limit. Calibration and final tests run until complete and use the shared GPU budget.','number',minimum=1,maximum=10080,default=30),
         'training_steps':field('Maximum optimizer steps','A second training limit. Training stops when either its step or time limit is reached.','integer',minimum=1,default=1000),
-        'checkpoint_interval':field('Reader snapshot interval','Save a small reader snapshot at this many optimizer steps. Native resume checkpoints remain bounded. Up to 31 reader snapshots can be compared after calibration.','integer',minimum=1,default=250),
+        'checkpoint_interval':field('Reader snapshot interval','Save a small reader snapshot at this many optimizer steps. Native resume checkpoints remain bounded. Calibration compares up to 31 retained snapshots. It keeps the initial snapshot when enabled and fills the remaining slots with the newest snapshots. Snapshot capacity does not limit training steps.','integer',minimum=1,default=250),
+        'max_test_wer':field('Maximum test WER','Both held-out tests must meet this error limit. Use a fraction.','number',minimum=0,default=0.25),
         'quality_goal':field('Desired WER reduction (%)','Compare mean development WER with the reference. A missed goal is reported. It does not hide the complete held-out test results.','number',minimum=0,maximum=100,default=20),
     }
     properties = {key:properties[key] for key in ['dataset','node','reader','reference'] + [key for key in properties if key not in {'dataset','node','reader','reference'}]}
@@ -91,5 +92,5 @@ def build(catalogue, trials=2):
     properties['search_space'] = search_manifest('example.invalid/runtime@sha256:'+'a'*64)['operations'][0]['parameters']['properties']['space']
     return {'budget_hint_hours':round(trials * 1.5 + 16/60 + .5,2),'id':'embeddinggemma2_reader_' + str(trials),'label':'EmbeddingGemma 2 · ' + str(trials) + ' bounded trial' + ('s' if trials != 1 else ''),
         'description':'Continue a frozen-encoder speech reader, compare saved checkpoints after calibration, run both full held-out tests and save the checked package.',
-        'parameters':{'type':'object','x-naim-order':['dataset','node','reader','reference','gpus','search_space','training_minutes','training_steps','checkpoint_interval','quality_goal'],'properties':properties,'required':['reader','reference','dataset','node','gpus'],'additionalProperties':False},
+        'parameters':{'type':'object','x-naim-order':['dataset','node','reader','reference','gpus','search_space','training_minutes','training_steps','checkpoint_interval','quality_goal','max_test_wer'],'properties':properties,'required':['reader','reference','dataset','node','gpus'],'additionalProperties':False},
         'graph':{'nodes':nodes,'edges':edges,'auto_layout':True}}

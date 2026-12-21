@@ -1558,6 +1558,14 @@ R"CATALOG({
           "help": "Storage node for the final verified archive. Select the same node used by the upstream publication."
         },
         {
+          "key": "max_test_wer",
+          "label": "Maximum test WER",
+          "type": "number",
+          "min": 0,
+          "default": 0.25,
+          "help": "Both ordinary and accented test WER must meet this limit. Use a fraction."
+        },
+        {
           "key": "name",
           "label": "Model name",
           "type": "string",

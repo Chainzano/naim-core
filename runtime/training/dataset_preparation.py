@@ -55,8 +55,16 @@ def write_prepared(sources, params, target, source_root, progress=None):
     media_columns = set(params.get("file_columns", []))
     dedup_columns = params.get("dedup_columns", [])
     counts = {split: 0 for split in ["train", "validation", "test"]}
-    seen_train = set()
-    held_out = set()
+    identities = {name: set() for name in counts}
+    overlaps = {}
+
+    def record_split(identity, split):
+        for other, values in identities.items():
+            if other != split and identity in values:
+                pair = "/".join(sorted([other, split]))
+                overlaps[pair] = overlaps.get(pair, 0) + 1
+        identities[split].add(identity)
+
     held_out_groups = {}
     excluded = 0
     def prepared(row):
@@ -81,11 +89,10 @@ def write_prepared(sources, params, target, source_root, progress=None):
                         if previous and previous != split:
                             raise ValueError("group overlap between source splits; select disjoint official splits or create grouped splits")
                         if split != "train": held_out_groups[group_id] = split
-                    if split == "train" and params.get("deduplicate", True) and (identity in held_out or identity in seen_train):
+                    if split == "train" and params.get("deduplicate", True) and any(identity in values for values in identities.values()):
                         excluded += 1
                         continue
-                    if split == "train": seen_train.add(identity)
-                    else: held_out.add(identity)
+                    record_split(identity, split)
                     streams[split].write(json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n")
                     counts[split] += 1
                     if progress and counts[split] % 1000 == 0: progress(split, counts[split])
@@ -95,17 +102,16 @@ def write_prepared(sources, params, target, source_root, progress=None):
                 if order not in rows.column_names: raise ValueError("select an existing time column")
                 rows = rows.sort(order)
             if group and group not in rows.column_names: raise ValueError("select an existing group column")
-            seen = set()
             for index, row in enumerate(rows):
                 if stopped(): raise InterruptedError("dataset preparation stopped")
                 record, identity = prepared(row)
-                if params.get("deduplicate", True) and identity in seen:
+                if params.get("deduplicate", True) and any(identity in values for values in identities.values()):
                     excluded += 1
                     continue
-                seen.add(identity)
                 split_identity = str(row[group]) if group else identity
                 position = (index + .5) / len(rows) if order else int(hashlib.sha256((str(params["seed"]) + ":" + split_identity).encode()).hexdigest()[:16], 16) / (16 ** 16)
                 split = "train" if position < 1 - validation - test else "validation" if position < 1 - test else "test"
+                record_split(identity, split)
                 streams[split].write(json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n")
                 counts[split] += 1
                 if progress and index % 1000 == 0: progress(split, index + 1)
@@ -113,6 +119,6 @@ def write_prepared(sources, params, target, source_root, progress=None):
         for stream in streams.values(): stream.close()
     if not counts["train"] or not counts["validation"] or not counts["test"]:
         raise ValueError("provide nonempty training, development and final test data")
-    return {"splits": counts, "field_mapping": mapping, "split_mode": params.get("split_mode", "preserve"),
+    return {"cross_split_matches": overlaps, "splits": counts, "field_mapping": mapping, "split_mode": params.get("split_mode", "preserve"),
             "excluded_training_rows": excluded, "seed": params["seed"],
             "group_column": group, "time_column": order}

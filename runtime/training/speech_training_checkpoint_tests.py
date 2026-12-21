@@ -10,7 +10,10 @@ import unittest
 from unittest.mock import patch
 
 from executor_sdk import artifact, checksum
-from speech_training_checkpoint import FORMAT, STATE, SpeechTrainingCheckpoint, recovery_callback
+from speech_training_checkpoint import (
+    BASELINE_WEIGHTS, FORMAT, SELECTION, STATE, SpeechTrainingCheckpoint,
+    load_baseline, read_selection, recovery_callback, save_baseline,
+)
 from reader_candidates import copy_candidate
 from training_checkpoint_tests import native_files
 import training_checkpoint_tests as fixtures
@@ -85,14 +88,18 @@ class SpeechTrainingCheckpointTests(unittest.TestCase):
             with self.subTest(best_is_latest=best_is_latest), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp).resolve()
                 value = fixtures.TrainingCheckpointTests().value(root)
+                value["parameters"]["selection_baseline_constraints"] = ["eval_wer"]
                 native = Path(value["output_root"]) / "native"
                 asr = native / "asr"; asr.mkdir(parents=True)
                 (asr / "words.json").write_text('["<unk>", "hello"]')
                 (asr / "reader.safetensors").write_bytes(b"baseline-reader")
+                (native / BASELINE_WEIGHTS).write_bytes(b"original-initialized-state")
                 (asr / "prototypes.safetensors").write_bytes(b"vocabulary-vectors")
-                selection = {"constraints": {"eval_wer": .2}, "objective_best": .19,
-                             "checks_without_improvement": 2, "selected_step": 1}
-                (native / "model-selection.json").write_text(json.dumps(selection))
+                selection = {"policy": "strict", "constraints": {"eval_wer": .2},
+                             "baseline_metrics": {"eval_wer": .2}, "objective_best": .19,
+                             "checks_without_improvement": 2, "selected_step": 3 if best_is_latest else 1,
+                             "baseline_weights_sha256": checksum(native / BASELINE_WEIGHTS)}
+                (native / SELECTION).write_text(json.dumps(selection))
                 candidate = native / "reader-candidates/step-1"
                 candidate.mkdir(parents=True)
                 (candidate / "model.safetensors").write_bytes(b"candidate-reader")
@@ -130,8 +137,59 @@ class SpeechTrainingCheckpointTests(unittest.TestCase):
                 self.assertEqual(Path(row["path"]), restored.native / "reader-candidates/step-1/model.safetensors")
                 self.assertEqual(checksum(row["path"]), row["sha256"])
                 self.assertEqual((restored.native / "asr/reader.safetensors").read_bytes(), b"baseline-reader")
+                self.assertEqual((restored.native / BASELINE_WEIGHTS).read_bytes(), b"original-initialized-state")
                 self.assertEqual(checksum(canonical / "trainer_state.json"), canonical_hash)
                 self.assertEqual(artifact("checkpoint", canonical, format=FORMAT, dependencies=selected["dependencies"])["sha256"], selected["sha256"])
+
+                invalid_value = {**value, "output_root": str(root / "invalid")}
+                invalid = SpeechTrainingCheckpoint(invalid_value)
+                (canonical / STATE / SELECTION).unlink()
+                with self.assertRaisesRegex(ValueError, "missing its original selection state"):
+                    invalid.restore(canonical)
+                self.assertFalse(invalid.native.exists())
+
+
+    def test_strict_resume_checks_baseline_constraints_and_exact_fallback_tensors(self):
+        import torch
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            model = torch.nn.Module()
+            model.encoder = torch.nn.Sequential(torch.nn.Linear(2, 2), torch.nn.Linear(2, 2))
+            model.encoder[0].requires_grad_(False)
+            model.reader = torch.nn.Linear(2, 1)
+            model.register_buffer("prototypes", torch.ones(3))
+            original = {key: value.clone() for key, value in model.state_dict().items()}
+            config = {"selection_baseline_constraints": ["eval_cer"]}
+            selection = {"policy": "strict", "selected_step": 0, "constraints": {"eval_cer": .09},
+                         "baseline_metrics": {"eval_wer": .25, "eval_cer": .09}, "objective_best": .25,
+                         "baseline_weights_sha256": save_baseline(model, root)}
+            (root / SELECTION).write_text(json.dumps(selection))
+            def load_selection():
+                return read_selection(root, config, strict_baseline=True, needs_baseline=True)
+            self.assertEqual(load_selection(), selection)
+            with torch.no_grad():
+                model.encoder[1].weight.add_(1)
+                model.reader.weight.add_(1)
+                model.prototypes.zero_()
+            load_baseline(model, root)
+            for name, value in model.state_dict().items():
+                self.assertTrue(torch.equal(value, original[name]), name)
+            for updates, error in [
+                ({"baseline_metrics": {}}, "finite original baseline"),
+                ({"baseline_metrics": {"eval_wer": float("inf"), "eval_cer": .09}}, "finite original baseline"),
+                ({"constraints": {"eval_cer": .20}}, "constraints differ"),
+                ({"objective_best": .26}, "invalid selection objective"),
+            ]:
+                (root / SELECTION).write_text(json.dumps({**selection, **updates}))
+                with self.assertRaisesRegex(ValueError, error):
+                    load_selection()
+            (root / SELECTION).write_text(json.dumps(selection))
+            (root / BASELINE_WEIGHTS).write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "checked original baseline weights"):
+                load_selection()
+            (root / SELECTION).unlink()
+            with self.assertRaisesRegex(ValueError, "missing its original selection state"):
+                load_selection()
 
 
 if __name__ == "__main__": unittest.main()

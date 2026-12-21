@@ -49,7 +49,7 @@ class ExecutorRuntimeTests(unittest.TestCase):
                "gpu_lease_deadline_monotonic_ms": 80000}
         self.assertIsNone(finalization_deadline(job, operation, 0))
         operation["resources"]["gpu"] = True
-        self.assertIsNone(finalization_deadline(job, operation, 0))
+        self.assertEqual(finalization_deadline(job, operation, 0), 50)
         operation["outputs"].append({"key": "state", "type": "checkpoint"})
         self.assertEqual(finalization_deadline(job, operation, 0), 40)
         job["gpu_lease_deadline_monotonic_ms"] = 200000

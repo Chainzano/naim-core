@@ -2,6 +2,7 @@
 import hashlib
 import itertools
 import json
+import math
 import os
 import re
 import shutil
@@ -362,7 +363,7 @@ def build_training_arguments(config, root, device, has_validation):
         seed=int(config.get("seed", 42)))
 
 
-def initialize_selection(trainer, config, selection, constraints, progress):
+def initialize_selection(trainer, config, selection, constraints, progress, *, selection_path=None):
     if config.get("checkpoint_selection") == "post_calibration" and not config.get("selection_baseline_constraints"):
         # The connected reference and mandatory calibration provide retention scores.
         # A full cached-feature baseline cannot select the calibrated winner here.
@@ -372,13 +373,19 @@ def initialize_selection(trainer, config, selection, constraints, progress):
         progress.emit("events", phase="evaluating-baseline")
         baseline = trainer.evaluate()
         selection["baseline_metrics"] = baseline
-        selection["objective_best"] = baseline["eval_" + config.get("selection_metric", "wer").removeprefix("eval_")]
-        for name in config.get("selection_baseline_constraints", []):
+        objective = "eval_" + config.get("selection_metric", "wer").removeprefix("eval_")
+        derived = config.get("selection_baseline_constraints", [])
+        for name in [objective, *derived]:
+            value = baseline.get(name)
+            if type(value) not in (int, float) or not math.isfinite(value):
+                raise ValueError("the original speech baseline has no finite metric: " + name)
+        selection["objective_best"] = baseline[objective]
+        for name in derived:
             constraints[name] = baseline[name]
     selection["constraints"] = constraints
     selection["selected_step"] = 0
     if trainer.is_world_process_zero():
-        atomic_json(progress.root / "model-selection.json", selection)
+        atomic_json(selection_path or progress.root / "model-selection.json", selection)
 
 
 def initialize_reader(model, path, config):
@@ -478,6 +485,25 @@ def train(job, progress=None, recovery=None):
     if {row["audio_path"] for row in rows} & {row["audio_path"] for row in validation}:
         raise ValueError("training and validation audio overlap")
     resume = config.get("resume_from_checkpoint")
+    from speech_training_checkpoint import SELECTION, load_baseline, read_selection, recovery_callback, save_baseline
+    selection_path = root / SELECTION
+    strict_baseline = not deferred_selection and bool(periodic_rows)
+    needs_baseline = needs_baseline or strict_baseline
+    if needs_baseline and not periodic_rows:
+        raise ValueError("speech baseline evaluation requires validation recordings")
+    selection = {"policy": "post_calibration" if deferred_selection else "strict", "selected_step": 0}
+    constraints = dict(config.get("selection_constraints", {}))
+    if resume:
+        selection = read_selection(root, config, strict_baseline=strict_baseline, needs_baseline=needs_baseline)
+        selection.pop("training_stop_reason", None)
+        constraints = selection["constraints"]
+        trainer_state = json.loads((Path(resume) / "trainer_state.json").read_text(encoding="utf-8"))
+        best_path = trainer_state.get("best_model_checkpoint")
+        selected_step = selection["selected_step"]
+        if (selected_step > trainer_state["global_step"]
+                or (best_path and Path(best_path).name != "checkpoint-" + str(selected_step))
+                or (selected_step > 0 and not best_path)):
+            raise ValueError("speech selection differs from the native Trainer state")
     if progress.rank == 0 and not resume:
         initial_reader = config.get("initial_reader_path") or config.get("vocabulary_root")
         if initial_reader:
@@ -600,10 +626,6 @@ def train(job, progress=None, recovery=None):
         data_collator = feature_collator(data_collator)
     from speech_sampling import EpochWeightedSampler, eligible, sampling_summary, sampling_weights
     sample_weights = sampling_weights(rows, config.get("sampling_sources", config.get("dataset_sources")), config)
-    selection_path = root / "model-selection.json"
-    selection = json.loads(selection_path.read_text()) if resume and selection_path.exists() else {}
-    constraints = dict(config.get("selection_constraints", {}))
-    selection["policy"] = "post_calibration" if deferred_selection else "strict"
 
     class SpeechTrainer(Trainer):
         def create_optimizer(self):
@@ -621,18 +643,12 @@ def train(job, progress=None, recovery=None):
                 if (deferred_selection and job["method"] == "ctc_head"
                         and (self.state.global_step % self.args.save_steps == 0
                              or self.control.should_training_stop)):
-                    if retain_candidate(self.state.global_step):
-                        self.control.should_training_stop = True
-                        progress.emit("events", phase="candidate-limit", message="The declared reader-candidate limit was reached.")
+                    retain_candidate(self.state.global_step)
                 if recovery:
                     recovery.mark(Path(self.args.output_dir) / ("checkpoint-" + str(self.state.global_step)),
                                   bool(getattr(self.args, "fp16", False)))
             native_save = super()._save_checkpoint
             save_before_rotation(self, lambda: native_save(model, trial), complete)
-            if torch.distributed.is_initialized():
-                stop = torch.tensor(int(self.control.should_training_stop), device=self.args.device)
-                torch.distributed.all_reduce(stop, op=torch.distributed.ReduceOp.MAX)
-                self.control.should_training_stop = bool(stop.item())
 
         def compute_loss(self, model, inputs, return_outputs=False, **kwargs):
             selected = inputs.pop("reference_retention", None)
@@ -669,14 +685,16 @@ def train(job, progress=None, recovery=None):
             selection["objective_best"] = value if improved else selection.get("objective_best", value)
             selection["checks_without_improvement"] = 0 if improved else selection.get("checks_without_improvement", 0) + 1
             allowed = eligible(measured, constraints)
-            baseline_value = selection.get("baseline_metrics", {}).get(metric, float("inf"))
-            selected = super()._determine_best_metric(measured, trial) if deferred_selection or (allowed and value < baseline_value) else False
+            selected = False
+            if deferred_selection or (allowed and value < selection["baseline_metrics"][metric]):
+                selected = super()._determine_best_metric(measured, trial)
             if selected:
                 selection.update(selected_step=self.state.global_step, selected_metrics=measured)
             selection.update(last_metrics=measured, last_feasible=allowed, constraints=constraints)
             patience = int(config.get("early_stopping_patience", 0))
             if patience and selection["checks_without_improvement"] >= patience:
                 self.control.should_training_stop = True
+                selection["training_stop_reason"] = "early_stopping"
             if self.is_world_process_zero():
                 atomic_json(selection_path, selection)
                 progress.emit("events", phase="checkpoint-selection", selected_step=selection.get("selected_step", 0),
@@ -684,37 +702,41 @@ def train(job, progress=None, recovery=None):
             return selected
 
     def retain_candidate(step):
-        from reader_candidates import save_candidate, saved_candidates
-        entry = save_candidate(model, root, step)
+        from reader_candidates import save_candidate
+        entry = save_candidate(model, root, step, limit=int(config.get("max_reader_candidates", 31)))
         progress.emit("events", phase="reader-candidate-saved", **entry)
-        return len(saved_candidates(root)) >= int(config.get("max_reader_candidates", 31))
 
     if config.get("retain_initial_reader") and not resume and progress.rank == 0:
         # A new optimizer must still compare against the connected trained
         # weights when choosing its calibrated result.
         if not deferred_selection or job["method"] != "ctc_head":
             raise ValueError("retaining initial reader weights requires frozen-reader calibrated selection")
-        if int(config.get("max_reader_candidates", 31)) < 2:
-            raise ValueError("retain capacity for the initial reader and a trained candidate")
         retain_candidate(0)
 
-    from speech_training_checkpoint import recovery_callback
     trainer = SpeechTrainer(model=model, args=arguments, train_dataset=train_dataset,
                       eval_dataset=periodic_validation, data_collator=data_collator,
                       compute_metrics=metrics,
                       preprocess_logits_for_metrics=lambda logits, labels: (logits[0] if isinstance(logits, tuple) else logits).argmax(-1),
                       callbacks=[trainer_callback(progress), recovery_callback(config.get("recovery_save_steps", 1000))])
     frozen_before = frozen_parameter_hash(model.encoder) if progress.rank == 0 else None
-    if config.get("dataset_sources") and not resume:
-        initialize_selection(trainer, config, selection, constraints, progress)
-    elif resume:
-        constraints = selection.get("constraints", constraints)
+    if not resume:
+        if strict_baseline and trainer.is_world_process_zero():
+            selection["baseline_weights_sha256"] = save_baseline(model, root)
+        if needs_baseline or deferred_selection:
+            initialize_selection(trainer, config, selection, constraints, progress, selection_path=selection_path)
+        elif trainer.is_world_process_zero():
+            selection["constraints"] = constraints
+            atomic_json(selection_path, selection)
     progress.emit("events", phase="training")
     stop_detail = train_reader(trainer, config, progress)
-    if config.get("dataset_sources") and not deferred_selection and not trainer.state.best_model_checkpoint:
-        # A failed constraint must never replace the original selected reader.
-        from safetensors.torch import load_file
-        model.load_state_dict(load_file(str(artifact / "reader.safetensors")), strict=False)
+    training_stop_reason = progress.stop_reason or selection.get("training_stop_reason") or (
+        "step_limit" if arguments.max_steps > 0 else "epoch_limit")
+    training_checkpoint = recovery.output(trainer) if recovery and trainer.is_world_process_zero() else None
+    restored_baseline = strict_baseline and not trainer.state.best_model_checkpoint
+    if restored_baseline:
+        load_baseline(model, root)
+        selection.update(selected_step=0, selected_metrics=selection["baseline_metrics"],
+                         selection_state="no_improvement")
     evaluation = {}
     if evaluations and not progress.stop_reason and not deferred_selection:
         progress.emit("events", phase="evaluating")
@@ -733,13 +755,12 @@ def train(job, progress=None, recovery=None):
             evaluation.update(measured)
     if trainer.is_world_process_zero():
         progress.emit("events", phase="exporting")
-        checkpoint = trainer.state.best_model_checkpoint or config.get("initial_reader_path")
+        checkpoint = trainer.state.best_model_checkpoint
         if deferred_selection and not trainer.state.best_model_checkpoint:
             selection.update(selected_step=trainer.state.global_step, selected_metrics={},
                              selection_state="unmeasured_trained_state")
             saved = root / ("checkpoint-" + str(trainer.state.global_step))
             checkpoint = str(saved) if saved.is_dir() else None
-        training_checkpoint = recovery.output(trainer) if recovery else None
         frozen_after = frozen_parameter_hash(model.encoder)
         if frozen_after != frozen_before:
             raise ValueError("frozen audio encoder parameters changed during training")
@@ -765,7 +786,8 @@ def train(job, progress=None, recovery=None):
         from speech_dataset import digest
         if selection:
             atomic_json(provenance / "model-selection.json", {**selection,
-                "checkpoint": checkpoint})
+                "checkpoint": checkpoint, "training_stop_reason": training_stop_reason,
+                "stop_reason": progress.stop_reason or training_stop_reason})
         atomic_json(provenance / "training.json", {"job_id": job["job_id"], "assignment_id": job.get("assignment_id"),
             "world_size": int(os.environ.get("WORLD_SIZE", "1")), "gpu_ids": config.get("gpu_ids", []),
             "encoder_sha256": frozen_after, "base_model_revision": config.get("base_model_revision"),
@@ -798,7 +820,8 @@ def train(job, progress=None, recovery=None):
         progress.report("stopped" if progress.stop_reason else "completed", artifact_type="asr",
                         artifact_path=str(artifact), model_size_bytes=sum(p.stat().st_size for p in artifact.rglob("*") if p.is_file()),
                         quantization=quantization, step=trainer.state.global_step, evaluation=evaluation, stop_detail=stop_detail,
-                        requires_calibration=deferred_selection,
+                        requires_calibration=deferred_selection, training_stop_reason=training_stop_reason,
+                        stop_reason=progress.stop_reason or training_stop_reason,
                         frozen_parameters_unchanged=True, frozen_parameter_sha256=frozen_after,
                         encoder_training_mode={"ctc_lora": "lora", "ctc_partial_encoder": "upper_layers"}.get(job["method"], "frozen"),
                         trainable_parameters=trainable_count, periodic_validation_rows=len(periodic_rows),

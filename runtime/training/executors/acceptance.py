@@ -4,6 +4,7 @@ import json
 import math
 
 from executors.search import pointer
+from executors.quality_evidence import independent
 
 
 def evaluate(model, reports, policy):
@@ -39,16 +40,28 @@ def evaluate(model, reports, policy):
         if not passed:
             reasons.append(f"{limit['input']} · {limit['metric']}: {actual} did not meet {limit['operator']} {target}.")
     for name, report in reports.items():
-        if report.get("acceptance_eligible") is False:
-            reasons.append("The " + name + " report is a resource profile, not a final acceptance check.")
-        if report.get("passed") is False:
+        if name in {"quality", "additional_quality"}:
+            if not independent(report):
+                reasons.append(f"The {name} report needs complete independent test data.")
+            expected = model.get("quality_dataset_id", model.get("dataset_manifest_sha256"))
+            if expected and report.get("dataset_manifest_sha256") != expected:
+                reasons.append(f"The {name} dataset differs from the planned dataset.")
+        if report.get("profile_only"):
+            reasons.append(f"The {name} report is a resource profile.")
+        elif report.get("acceptance_eligible") is False:
+            reasons.append(f"The {name} report is not eligible for acceptance.")
+        if report.get("passed") is not True:
             reasons.append("The completed " + name + " check did not pass.")
     device = reports.get("device", {})
     loaded = device.get("load_verified") is True and device.get("passed") is True
+    loaded = (loaded and device.get("evidence_version") == 2
+              and bool(device.get("node_name")) and bool(device.get("gpu_ids")))
+    if policy.get("target_node") and policy["target_node"] != device.get("node_name"):
+        loaded = False
     if not loaded:
         reasons.append("Target model loading has not passed verification.")
     policy_sha = hashlib.sha256(json.dumps(policy, sort_keys=True, allow_nan=False).encode()).hexdigest()
-    return {"kind": "report", "complete": True, "passed": not reasons, "candidate_id": model_id,
+    return {"kind": "report", "evidence_version": 2, "complete": True, "passed": not reasons, "candidate_id": model_id,
             "load_verified": loaded, "status": "experimental" if reasons else "accepted",
             "automatic_selection_eligible": not reasons, "reasons": reasons,
             "policy": policy, "policy_sha256": policy_sha, "checks": checks,

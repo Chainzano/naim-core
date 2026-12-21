@@ -77,6 +77,12 @@ def convert(value, output_root):
     atomic_json(target / "words.json", ["<unk>"] + [word for word, _ in vocabulary.most_common(params["vocabulary_size"]) if word != "<unk>"])
     quality = {"valid": True, "splits": {key: len(rows) for key, rows in splits.items()},
                "duplicate_texts": duplicate_texts}
+    source_manifest = source_root / "dataset.json"
+    manifest = json.loads(source_manifest.read_text(encoding="utf-8")) if source_manifest.is_file() else {}
+    if "cross_split_matches" not in manifest:
+        quality["sampled_splits"] = list(splits)
+    quality["source_sampling"] = manifest.get("source_sampling", {})
+    quality["split_mode"] = manifest.get("split_mode", "preserve")
     atomic_json(target / "quality.json", quality)
     atomic_json(target / "sources.json", {"source_artifact_id": source["sha256"], "parameters": params})
     measured = artifact("dataset", target)

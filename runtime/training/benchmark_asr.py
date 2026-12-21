@@ -80,6 +80,13 @@ def run_job(job, progress):
     torch.cuda.reset_peak_memory_stats()
     result = measure(rows, engine.transcribe, progress)
     from speech_quality import error_summary
+    result["rows"] = len(result["records"])
+    if result["records"]:
+        result["wer"] = jiwer.wer([r["reference"] for r in result["records"]],
+                                  [r["hypothesis"] for r in result["records"]])
+    from executors.quality_evidence import speech_coverage
+    source = Path(job["dataset_source"])
+    coverage = speech_coverage(source.parent, source.stem, result["rows"])
     result["errors"] = error_summary(result["records"], set(engine.vocabulary.words) if hasattr(engine.vocabulary, "words") else None)
     result["word_vocabulary"] = int(hasattr(engine.vocabulary, "words"))
     if job["training_config"].get("selection_subsets") and result["complete"]:
@@ -100,6 +107,8 @@ def run_job(job, progress):
     progress.emit("metrics", step=1, **{f"eval_{key}_wer": value["wer"] for key, value in result["subsets"].items()})
     from model_artifact import model_precision, model_quantization
     progress.report("stopped" if progress.stop_reason else "completed", artifact_type="speech_evaluation",
+                    coverage=coverage, evidence_version=2, passed=result["complete"],
+                    gpu_ids=job["training_config"].get("gpu_ids", []),
                     quantization=model_quantization(engine.model.encoder),
                     precision=model_precision(engine.model), hardware=hardware,
                     process_peak_rss_bytes=result["process_peak_rss_bytes"],

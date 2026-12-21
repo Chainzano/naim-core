@@ -10997,6 +10997,14 @@
        "type": "node"
       },
       {
+       "default": 0.25,
+       "help": "Both ordinary and accented test WER must meet this limit. Use a fraction.",
+       "key": "max_test_wer",
+       "label": "Maximum test WER",
+       "min": 0,
+       "type": "number"
+      },
+      {
        "default": "Trained model",
        "help": "Name shown in Model Library. Production planes are changed only by a separate deployment action.",
        "key": "name",
@@ -11601,6 +11609,7 @@
          "y": 0
         },
         "settings": {
+         "max_test_wer": 0.25,
          "name": "Trained model",
          "storage_node": ""
         },
@@ -11773,6 +11782,7 @@
          "y": 0
         },
         "settings": {
+         "max_test_wer": 0.25,
          "name": "Trained model",
          "storage_node": ""
         },

@@ -41,10 +41,16 @@ def distributions(space):
     return values
 
 
+def require_current_study(study):
+    if study.get("schema_version") != 2:
+        raise ValueError("start a new search to verify trial eligibility")
+
+
 def ask(parameters, previous=None):
     import optuna
     specification, digest = policy(parameters)
-    study_data = copy.deepcopy(previous) if previous else {"schema_version":1, "policy":specification, "policy_sha256":digest, "trials":[]}
+    study_data = copy.deepcopy(previous) if previous else {"schema_version":2, "policy":specification, "policy_sha256":digest, "trials":[]}
+    require_current_study(study_data)
     if study_data["policy_sha256"] != digest or study_data["policy"] != specification:
         raise ValueError("search limits cannot change between trial versions")
     if study_data.get("pending") is not None: raise ValueError("finish the pending trial before asking for another")
@@ -62,6 +68,7 @@ def ask(parameters, previous=None):
 
 
 def tell(study, candidate):
+    require_current_study(study)
     value = copy.deepcopy(study)
     pending = value.pop("pending", None)
     if pending is None: raise ValueError("the study has no pending trial")
@@ -76,7 +83,10 @@ def tell(study, candidate):
     measured = pointer(candidate, value["policy"]["metric"])
     if isinstance(measured, bool) or not isinstance(measured, (float, int)) or not math.isfinite(measured):
         raise ValueError("the selection metric must be finite and numeric")
-    eligible = True
+    eligible = (candidate.get("passed", True) is True
+                and candidate.get("acceptance_eligible", True) is True
+                and not candidate.get("profile_only", False)
+                and candidate.get("calibration", {}).get("eligible", True) is True)
     checked = []
     for constraint in value["policy"]["constraints"]:
         actual = pointer(candidate, constraint["metric"])
@@ -97,6 +107,7 @@ def tell(study, candidate):
 
 
 def best(study, baseline=None):
+    require_current_study(study)
     if study.get("pending") is not None: raise ValueError("finish every pending trial before selection")
     eligible = [record for record in study["trials"] if record["eligible"]]
     if baseline is not None:

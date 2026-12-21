@@ -54,9 +54,9 @@ def run_job(job, progress):
         if progress.should_stop():
             break
         audio = read_audio(row["audio_path"])
-        hypothesis = normalize(transcribe(audio, "en")["text"])
+        hypothesis = normalize(transcribe(audio, row["language"])["text"])
         records.append({"source": row.get("dataset_source_name"), "source_id": row["source_id"],
-            "audio_path": row["audio_path"], "reference": row["text"], "teacher": hypothesis,
+            "audio_path": row["audio_path"], "language": row["language"], "reference": row["text"], "teacher": hypothesis,
             "disagreement_wer": jiwer.wer(row["text"], hypothesis), "duration_seconds": row["duration_seconds"]})
         if index % 10 == 0:
             progress.emit("metrics", phase="auditing", processed_rows=index + 1, total_rows=len(selected))

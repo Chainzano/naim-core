@@ -109,7 +109,7 @@ def build(image, catalogue):
          port("candidate", "report", "Candidate check", "Complete speech evaluation on the same data.")],
         [port("report", "report", "Measured quality change", "Per-language relative WER reduction and absolute WER change as fractions.")],
         category="evaluate", entrypoint=["python3", "-m", "speech_quality"])
-    manifest = {"schema_version": 1, "id": "naim-speech", "version": "54", "label": "Gemma audio readers",
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "55", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
                 "image": image, "families": ["stt"], "operations": [train, check, cache, calibration, comparison]}
     from executors.framework_plans import build as plan
@@ -129,7 +129,7 @@ def build(image, catalogue):
         if edge["source"] == "prepare" and edge["target"] == "data-ready": edge.update(source="speech-data", sourceHandle="dataset")
     graph["edges"].append({"source": "prepare", "sourceHandle": "dataset", "target": "speech-data", "targetHandle": "dataset"})
     generated["parameters"]["properties"]["calibration"] = {**calibration["parameters"], "title": "Calibration and retention limits", "description": calibration["description"], "default": {}}
-    generated["parameters"]["properties"]["calibration"]["x-naim-primary"] = [key for key in ["checkpoint_mode", "max_candidates"] if key in calibration["parameters"]["properties"]]
+    generated["parameters"]["properties"]["calibration"]["x-naim-primary"] = [key for key in ["checkpoint_mode", "max_checkpoint_candidates"] if key in calibration["parameters"]["properties"]]
     order = generated["parameters"]["x-naim-order"]
     order.insert(order.index("training"), "speech_data")
     order[order.index("quality_metric"):order.index("quality_metric")] = ["calibration"]

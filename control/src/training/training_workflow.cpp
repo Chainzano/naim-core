@@ -3803,6 +3803,8 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             result["publication_checks"][port] = check;
             checks.push_back(check);
           }
+          if (settings.contains("max_test_wer"))
+            result["max_test_wer"] = settings.at("max_test_wer");
           result["acceptance"] = TrainingModelAcceptance(result, checks);
           result["library_name"] = settings.at("name");
           result["library_run_id"] = raw.at("id");
@@ -3968,7 +3970,8 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                                           "must remain to start this action.");
             config["workflow_deadline_seconds"] = deadline;
             if (timed)
-              config["max_runtime_seconds"] = std::max(1.0, deadline - 30);
+              config["max_runtime_seconds"] = config.contains("executor_manifest")
+                  ? deadline : deadline - std::min(30.0, deadline / 2);
             config["workflow_reserved_hours"] = allowance;
             config["workflow_limit_reason"] =
                 !timed || allowance + 1e-12 < requested_allowance ? "gpu_budget" : "time_limit";

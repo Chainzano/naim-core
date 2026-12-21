@@ -90,7 +90,7 @@ int training_report_reuse_tests() {
        {{"report",
          {{"kind", "report"},
           {"complete", true},
-          {"load_verified", true},
+          {"evidence_version", 2}, {"load_verified", true},
           {"candidate_id", model},
           {"evaluation", {{"wer", .125}}},
           {"model_source",
@@ -142,6 +142,10 @@ int training_report_reuse_tests() {
     check(!FindReusableTrainingReport(store, run, changed),
           "changed computation reused an incompatible report");
   }
+  auto profile = current;
+  profile["training_config"]["executor_inputs"]["model"]["profile_only"] = true;
+  check(!FindReusableTrainingReport(store, run, profile),
+        "a resource profile reused a final acceptance report");
   auto other_owner = run;
   other_owner["operator"]["user_id"] = 8;
   check(!FindReusableTrainingReport(store, other_owner, current),

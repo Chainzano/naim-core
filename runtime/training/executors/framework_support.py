@@ -54,6 +54,9 @@ def model_output(value, path, family, model_format, **metadata):
                             peak_allocated_fraction=observations["torch_peak_allocated_bytes"] / total)
     if "training_process_memory_measured" in metadata:
         observations["training_process_memory_measured"] = metadata.pop("training_process_memory_measured")
+    dataset = value.get("inputs", {}).get("dataset", {})
+    if dataset.get("sha256") and dataset.get("format") == "naim-records-v1":
+        metadata["quality_dataset_id"] = dataset["sha256"]
     return artifact("model", path, format=model_format, family=family,
                     runtime_image=value["resources"]["image"],
                     profile_only=profiled,
@@ -61,7 +64,11 @@ def model_output(value, path, family, model_format, **metadata):
 
 
 def evaluation(value, model, dataset, split, metrics, **metadata):
+    from executors.quality_evidence import coverage
     return {"kind": "report", "complete": True, "candidate_id": model["sha256"],
+            "evidence_version": 2, "coverage": coverage(dataset, split, metrics),
+            "node_name": os.environ.get("NAIM_EXECUTOR_NODE", ""),
+            "gpu_ids": value.get("resources", {}).get("gpu_ids", []),
             "model_source": {"source_stage_id": model.get("workflow_stage_id"),
                              "source_result_id": model.get("workflow_result_id"),
                              "source_handle": model.get("workflow_output_key", "output")},

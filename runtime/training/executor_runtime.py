@@ -15,12 +15,13 @@ SCHEMA = Path(__file__).parent / "contracts/executor.schema.json"
 
 def finalization_deadline(job, operation, started):
     """Reserve native save time inside the original GPU execution window."""
-    if not operation["resources"]["gpu"] or not any(
-        port["type"] == "checkpoint" for port in operation["outputs"]
-    ):
+    if not operation["resources"]["gpu"]:
         return None
+    checkpoint = any(port["type"] == "checkpoint" for port in operation["outputs"])
     ends = []
     limit = float(job["training_config"].get("max_runtime_seconds", 0))
+    if not checkpoint and limit <= 0:
+        return None
     if limit > 0:
         ends.append(started + limit)
     lease = job.get("gpu_lease_deadline_monotonic_ms")
@@ -29,7 +30,7 @@ def finalization_deadline(job, operation, started):
     if not ends:
         return None
     end = min(ends)
-    reserve = min(120.0, max(0.0, end - started) / 2)
+    reserve = min(120.0 if checkpoint else 30.0, max(0.0, end - started) / 2)
     return end - reserve
 
 

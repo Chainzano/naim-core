@@ -22,6 +22,8 @@ Json InputIdentity(const Json &input) {
     return {{"artifact_contract_version", 2},
             {"sha256", input.at("sha256")},
             {"kind", input.at("kind")},
+            {"profile_only", input.value("profile_only", false)},
+            {"quality_dataset_id", input.value("quality_dataset_id", std::string{})},
             {"format", input.at("format")}};
   }
   if (input.is_object()) {
@@ -187,7 +189,9 @@ std::optional<Json> FindReusableTrainingReport(ControllerStore &store,
                    output.value("kind", std::string{}) == "report" &&
                    output.value("complete", false) &&
                    !output.contains("path") &&
-                   output.value("load_verified", true);
+                   (!output.contains("load_verified") ||
+                    (output.value("evidence_version", 0) == 2 &&
+                     output.value("load_verified", false)));
           }))
         continue;
       BindReportOrigins(report["outputs"],

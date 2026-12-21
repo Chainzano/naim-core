@@ -63,8 +63,93 @@ def check_reader(decoder, root):
         raise AssertionError("impossible CTC alignment must fail")
 
 
+def test_fresh_strict_selection_exports_exact_baseline():
+    from unittest.mock import Mock, patch
+    from safetensors.torch import load_file
+    import audio_ctc
+    from executor_sdk import artifact
+    from speech_training_checkpoint import BASELINE_WEIGHTS, SpeechTrainingCheckpoint
+    from training_checkpoint_tests import TrainingCheckpointTests
+
+    class CPUTraining:
+        cuda = SimpleNamespace(is_available=lambda: True)
+        device = staticmethod(lambda _: torch.device("cpu"))
+
+        def __getattr__(self, name):
+            return getattr(torch, name)
+
+    class Vocabulary:
+        decoder = "subword"
+        size = 3
+
+        def encode(self, text):
+            return [1]
+
+        def decode(self, ids):
+            return "right" if torch.equal(self.head.weight, self.initial_head) else "wrong"
+
+    def reader(encoder, vocabulary, config):
+        model = CTCReader(encoder, vocabulary, config)
+        vocabulary.head = model.head
+        vocabulary.initial_head = model.head.weight.detach().clone()
+        return model
+
+    def corpus(path, *args):
+        return [{"audio_path": str(path), "text": "right", "language": "en", "duration_seconds": 1.0,
+                 "dataset_source_name": "fixture"}]
+
+    def batch(rows):
+        count = len(rows)
+        return {"input_features": torch.ones(count, 4, 8),
+                "input_features_mask": torch.ones(count, 4, dtype=torch.bool),
+                "labels": torch.ones(count, 1, dtype=torch.long)}
+
+    with tempfile.TemporaryDirectory() as temp:
+        value = TrainingCheckpointTests().value(Path(temp))
+        data = Path(value["inputs"]["dataset"]["path"])
+        (data / "validation.jsonl").touch()
+        value["inputs"]["dataset"] = artifact("dataset", data)
+        recovery = SpeechTrainingCheckpoint(value)
+        config = {"checkpoint_selection": "strict", "max_steps": 1, "save_steps": 1,
+                  "selection_baseline_constraints": ["eval_wer"], "selection_constraints": {"eval_cer": 0.0},
+                  "reader_hidden_size": 8, "gradient_accumulation_steps": 1, "warmup_steps": 0,
+                  "dataset_sources": [{"name": "fixture", "sampling_weight": 1}]}
+        job = {"job_id": "strict-baseline", "method": "ctc_head", "output_root": str(recovery.native),
+               "base_model_path": value["inputs"]["model"]["path"], "dataset_source": str(data / "train.jsonl"),
+               "training_config": config}
+        progress = Progress({"job_id": job["job_id"], "output_root": value["output_root"]})
+        encoder = Encoder()
+        encoder.save_pretrained = Mock()
+        with (
+            patch("audio_ctc.torch", CPUTraining()),
+            patch("audio_ctc.load_manifest", side_effect=corpus),
+            patch("audio_ctc.load_encoder", return_value=encoder),
+            patch("audio_ctc.Vocabulary", return_value=Vocabulary()),
+            patch("audio_ctc.CTCReader", side_effect=reader),
+            patch("audio_ctc.build_vocabulary", side_effect=lambda base, rows, out, *args: out.mkdir(parents=True)),
+            patch("audio_ctc.read_audio", return_value=torch.zeros(16)),
+            patch("speech_diagnostics.sample_id", return_value=0),
+            patch("audio_ctc.collator", return_value=batch),
+            patch("transformers.AutoFeatureExtractor.from_pretrained"),
+            patch("speech_alignment.raw_frame_counter", return_value=lambda row: 4),
+            patch("speech_alignment.filter_training_alignment", return_value={}),
+        ):
+            audio_ctc.train(job, progress, recovery)
+        selected = json.loads((recovery.native / "asr/provenance/model-selection.json").read_text())
+        assert selected["selection_state"] == "no_improvement" and selected["selected_step"] == 0
+        assert selected["last_feasible"] is False and selected["training_stop_reason"] == "step_limit"
+        assert selected["constraints"] == {"eval_wer": 0.0, "eval_cer": 0.0}
+        assert selected["last_metrics"]["eval_wer"] == 1.0
+        baseline = load_file(str(recovery.native / BASELINE_WEIGHTS))
+        exported = load_file(str(recovery.native / "asr/reader.safetensors"))
+        optimized = load_file(str(recovery.native / "checkpoint-1/model.safetensors"))
+        assert all(torch.equal(value, exported[key]) for key, value in baseline.items())
+        assert any(not torch.equal(value, optimized[key]) for key, value in baseline.items())
+
+
 def main():
     torch.set_num_threads(1)
+    test_fresh_strict_selection_exports_exact_baseline()
     with tempfile.TemporaryDirectory(prefix="naim-ctc-") as directory:
         root = Path(directory)
         arguments = build_training_arguments({"warmup_steps": 0.03,

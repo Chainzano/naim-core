@@ -58,11 +58,16 @@ def prepare_mixture(job, progress, *, publish_package=True, initial_words=None):
     if len(dictionaries) != 1:
         raise ValueError("mixture requires exactly one source dictionary")
     vocabulary_source = dictionaries[0]
+    from executors.quality_evidence import sampled_split
+    sampled = set()
     splits, source_info = {}, []
     for source in sources:
         progress.emit("events", phase="verifying-source", source=source["name"])
         source_root = verify_source(source, progress)
+        source_quality = json.loads((source_root / "dataset-version.json").read_text())["quality"]
         for split in source.get("splits", ["train", "validation", "test"]):
+            if sampled_split(source_quality, split):
+                sampled.add(split)
             with (source_root / (split + ".jsonl")).open(encoding="utf-8") as stream:
                 for line in stream:
                     row = json.loads(line)
@@ -104,7 +109,7 @@ def prepare_mixture(job, progress, *, publish_package=True, initial_words=None):
             summary[split][name] = {"rows": len(selected), "hours": sum(row["duration_seconds"] for row in selected) / 3600,
                 "speakers": len({row["speaker_id"] for row in selected}) if selected and all(row.get("speaker_id") for row in selected) else None,
                 "oov_rate": sum(count for word, count in tokens.items() if word not in vocabulary) / max(1, tokens.total())}
-    quality = {"valid": True, "splits": summary, "training_exclusions": exclusions,
+    quality = {"valid": True, "splits": summary, "sampled_splits": sorted(sampled), "training_exclusions": exclusions,
                "official_evaluation_sets_preserved": True, "word_count": len(words), "vocabulary_policy": policy}
     atomic_json(root / "quality.json", quality)
     atomic_json(root / "sources.json", {"sources": source_info, "sampling_unit": "example", "recipe": recipe.get("training", {})})
