@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  source:
+    name: Source checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Check shell syntax and API routes
+        run: |
+          git ls-files -z -- '*.sh' | xargs -0 -r -n1 bash -n
+          python3 tests/api_routes/route_handler_tests.py
+          python3 tests/api_routes/query_field_tests.py
+
+  linux:
+    name: Linux CPU build and tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CC: gcc-13
+      CXX: g++-13
+      VCPKG_REVISION: 58950f88544e4637524dbd6a01d0317cf4cb77fc
+      VCPKG_MAX_CONCURRENCY: '2'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-13 g++-13 ninja-build libssl-dev pkg-config autoconf automake libtool
+          echo "VCPKG_ROOT=$RUNNER_TEMP/naim-vcpkg" >> "$GITHUB_ENV"
+          echo "VCPKG_DEFAULT_BINARY_CACHE=$RUNNER_TEMP/vcpkg-binaries" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/vcpkg-binaries"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/vcpkg-binaries
+          key: vcpkg-ubuntu2404-x64-gcc13-${{ env.VCPKG_REVISION }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: vcpkg-ubuntu2404-x64-gcc13-${{ env.VCPKG_REVISION }}-
+
+      - name: Prepare vcpkg
+        run: |
+          git init "$VCPKG_ROOT"
+          git -C "$VCPKG_ROOT" fetch --depth 1 https://github.com/microsoft/vcpkg.git "$VCPKG_REVISION"
+          git -C "$VCPKG_ROOT" checkout --detach FETCH_HEAD
+          "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+
+      - name: Configure and build
+        run: |
+          cmake -S . -B build-sdk -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+            -DVCPKG_TARGET_TRIPLET=x64-linux -DNAIM_ENABLE_LLAMA_RUNTIME=OFF \
+            -DNAIM_ENABLE_VOICE_MODULE=OFF -DNAIM_ENABLE_CEF_BROWSING=OFF \
+            -DNAIM_ENABLE_TESTS=ON
+          cmake --build build-sdk --parallel 2
+          cmake --build build-sdk --target naim-package --parallel 2
+
+      - name: Test the build and installed SDK
+        run: ctest --test-dir build-sdk --output-on-failure --no-tests=error
