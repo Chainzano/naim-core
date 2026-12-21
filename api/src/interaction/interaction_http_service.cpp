@@ -359,7 +359,7 @@ void InteractionHttpService::RunSkillAuthoringJob(
     const std::string& db_path, const naim::SkillAuthoringJobRecord& job,
     const std::shared_ptr<naim::controller::SkillAuthoring>& authoring) const {
   const auto resolution = ResolvePlane(db_path, job.plane_name);
-  if (!resolution.status_payload.value("ready", false) || !resolution.target.has_value()) {
+  if (!resolution.CanServe()) {
     throw std::runtime_error("the plane interaction target is not ready");
   }
   RunSkillAuthoringJobOn(resolution, job, authoring);

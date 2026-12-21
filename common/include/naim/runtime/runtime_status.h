@@ -47,6 +47,17 @@ struct OfficeRuntimeSummary {
   std::vector<OfficeInboxItem> inbox;
 };
 
+struct ReplicaHealthStatus {
+  int expected = 0;
+  int ready = 0;
+  int degraded = 0;
+  bool active_model_ready = false;
+  bool gateway_ready = false;
+  bool inference_ready = false;
+  bool launch_ready = false;
+  std::int64_t observed_at_unix_ms = 0;
+};
+
 struct RuntimeProcessStatus {
   std::string instance_name;
   std::string instance_role;
@@ -63,6 +74,7 @@ struct RuntimeProcessStatus {
   std::string status_reason;
   std::string failure_detail;
   std::optional<OfficeRuntimeSummary> office;
+  std::optional<ReplicaHealthStatus> replica_health;
 };
 
 struct GpuProcessTelemetry {
@@ -248,6 +260,8 @@ struct RuntimeStatus {
   int enabled_gpu_nodes = 0;
   int data_parallel_size = 0;
   int data_parallel_size_local_max = 0;
+  bool replica_health_managed = false;
+  std::int64_t replica_health_unix_ms = 0;
   int replica_groups_expected = 0;
   int replica_groups_ready = 0;
   int replica_groups_degraded = 0;

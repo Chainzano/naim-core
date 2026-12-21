@@ -1,51 +1,17 @@
 #include "naim/runtime/infer/http/local_http_server.h"
 
-#include <algorithm>
-#include <array>
-#include <atomic>
 #include <cerrno>
+#include <exception>
 #include <iostream>
 #include <string>
 #include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 
 #include "naim/runtime/infer/runtime/infer_runtime_support.h"
 
 namespace naim::infer {
-
-namespace {
-
-std::optional<UpstreamTarget> ResolveStaticReplicaUpstream(const RuntimeConfig& config) {
-  if (config.replica_upstreams.empty()) {
-    return std::nullopt;
-  }
-  static std::atomic<std::uint64_t> next_replica{0};
-  const std::uint64_t slot = next_replica.fetch_add(1, std::memory_order_relaxed);
-  const std::string& base_url =
-      config.replica_upstreams[slot % config.replica_upstreams.size()];
-  constexpr std::string_view kHttpPrefix = "http://";
-  std::string authority =
-      base_url.rfind(std::string(kHttpPrefix), 0) == 0 ? base_url.substr(kHttpPrefix.size()) : base_url;
-  const std::size_t slash = authority.find('/');
-  if (slash != std::string::npos) {
-    authority = authority.substr(0, slash);
-  }
-  const std::size_t colon = authority.rfind(':');
-  if (colon == std::string::npos || colon == 0 || colon + 1 >= authority.size()) {
-    return std::nullopt;
-  }
-  try {
-    return UpstreamTarget{
-        authority.substr(0, colon),
-        std::stoi(authority.substr(colon + 1)),
-    };
-  } catch (const std::exception&) {
-    return std::nullopt;
-  }
-}
-
-}  // namespace
 
 LocalHttpServer::LocalHttpServer(
     std::string host,
@@ -71,6 +37,7 @@ LocalHttpServer::~LocalHttpServer() {
 
 void LocalHttpServer::Start() {
   listen_fd_ = runtime_support::CreateListenSocket(host_, port_);
+  running_ = true;
   worker_ = std::thread([this]() { AcceptLoop(); });
 }
 
@@ -78,26 +45,24 @@ void LocalHttpServer::Stop() {
   running_ = false;
   if (listen_fd_ >= 0) {
     shutdown(listen_fd_, SHUT_RDWR);
-    close(listen_fd_);
-    listen_fd_ = -1;
   }
   if (worker_.joinable()) {
     worker_.join();
   }
+  if (listen_fd_ >= 0) {
+    close(listen_fd_);
+    listen_fd_ = -1;
+  }
 }
 
 void LocalHttpServer::AcceptLoop() {
-  running_ = true;
   while (running_ && !signal_service_.StopRequested()) {
     const int client_fd = accept(listen_fd_, nullptr, nullptr);
     if (client_fd < 0) {
-      if (!running_) {
-        return;
-      }
-      if (errno == EINTR) {
+      if (running_ && errno == EINTR) {
         continue;
       }
-      return;
+      break;
     }
     if (!connection_limiter_.TryAcquire()) {
       runtime_support::SendErrorResponse(client_fd, 503,
@@ -111,6 +76,7 @@ void LocalHttpServer::AcceptLoop() {
       HandleClient(client_fd);
     }).detach();
   }
+  running_ = false;
 }
 
 void LocalHttpServer::HandleClient(int client_fd) {
@@ -140,25 +106,24 @@ void LocalHttpServer::HandleClient(int client_fd) {
       std::optional<UpstreamTarget> upstream;
       if (!config_.replica_upstreams.empty() && request.method == "POST" &&
           request.path.rfind("/v1/chat/completions", 0) == 0) {
-        lease = affinity_router_.Acquire(
-            runtime_support::RoutableReplicaUpstreams(config_), request.body);
-        try {
-          upstream = runtime_support::ParseUpstreamUrl(lease);
-        } catch (const std::exception&) {
-          upstream.reset();
+        const auto snapshot = runtime_support::SnapshotReplicaHealth(config_);
+        lease = affinity_router_.Acquire(snapshot.ready_upstreams, request.body);
+        if (!lease.empty()) {
+          try {
+            upstream = runtime_support::ParseUpstreamUrl(lease);
+          } catch (const std::exception&) {
+            upstream.reset();
+          }
         }
-      }
-      if (!upstream.has_value()) {
+      } else {
         upstream = runtime_support::ResolveRuntimeUpstreamTarget(config_);
       }
-      const auto fallback_upstream =
-          upstream.has_value() ? upstream : ResolveStaticReplicaUpstream(config_);
       bool proxied = false;
       std::string timings;
       try {
-        proxied = fallback_upstream.has_value() &&
+        proxied = upstream.has_value() &&
                   runtime_support::ProxyHttpRequest(
-                      config_, client_fd, request_data, *fallback_upstream,
+                      config_, client_fd, request_data, *upstream,
                       lease.empty() ? nullptr : &timings);
       } catch (...) {
         affinity_router_.Release(lease);
@@ -174,8 +139,8 @@ void LocalHttpServer::HandleClient(int client_fd) {
       affinity_router_.Release(lease);
       if (!proxied) {
         std::cerr << "[naim-infer] dynamic proxy failed path=" << request.path;
-        if (fallback_upstream.has_value()) {
-          std::cerr << " upstream=" << fallback_upstream->host << ":" << fallback_upstream->port;
+        if (upstream.has_value()) {
+          std::cerr << " upstream=" << upstream->host << ":" << upstream->port;
         } else {
           std::cerr << " upstream=(unresolved)";
         }

@@ -96,6 +96,16 @@ RuntimeStatus HostdModelStatusAdmission::Admit(
   if (instance.role == InstanceRole::Infer) {
     const auto config = nlohmann::json::parse(
         RenderInferRuntimeConfigJsonForInstance(state, instance.name));
+    if (status.replica_health_managed) {
+      const auto expected = static_cast<int>(config.at("replica_upstreams").size());
+      if (status.replica_groups_expected != expected) {
+        status.replica_groups_expected = status.api_endpoints_expected = expected;
+        status.replica_groups_ready = status.api_endpoints_ready = 0;
+        status.replica_groups_degraded = 0;
+        status.replica_health_unix_ms = 0;
+        status.ready = status.launch_ready = status.inference_ready = false;
+      }
+    }
     const auto api = "http://127.0.0.1:" +
         std::to_string(config.at("inference").at("api_port").get<int>());
     const auto gateway = "http://127.0.0.1:" +

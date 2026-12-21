@@ -193,11 +193,28 @@ InteractionRuntimeSupportService::BuildPlaneScopedRuntimeStatus(
     runtime.runtime_backend = desired_state.inference.runtime_engine;
   }
   runtime.runtime_phase = infer_status->runtime_phase;
-  runtime.replica_groups_expected = replica_summary.expected_replica_groups;
-  runtime.replica_groups_ready = replica_summary.ready_replica_groups;
-  runtime.replica_groups_degraded = replica_summary.degraded_replica_groups;
-  runtime.api_endpoints_expected = replica_summary.expected_api_endpoints;
-  runtime.api_endpoints_ready = replica_summary.ready_api_endpoints;
+  // A host can run several planes. The host-wide status describes only one.
+  if (infer_status->replica_health &&
+      infer_status->plane_name == desired_state.plane_name) {
+    const auto& health = *infer_status->replica_health;
+    runtime.replica_health_managed = true;
+    runtime.replica_health_unix_ms = health.observed_at_unix_ms;
+    runtime.replica_groups_expected = runtime.api_endpoints_expected = health.expected;
+    runtime.replica_groups_ready = runtime.api_endpoints_ready = health.ready;
+    runtime.replica_groups_degraded = health.degraded;
+    runtime.active_model_ready = health.active_model_ready;
+    runtime.gateway_ready = health.gateway_ready;
+    runtime.inference_ready = health.inference_ready;
+    runtime.ready = runtime.launch_ready = health.launch_ready;
+    runtime.status_reason = infer_status->status_reason;
+  }
+  if (!runtime.replica_health_managed) {
+    runtime.replica_groups_expected = replica_summary.expected_replica_groups;
+    runtime.replica_groups_ready = replica_summary.ready_replica_groups;
+    runtime.replica_groups_degraded = replica_summary.degraded_replica_groups;
+    runtime.api_endpoints_expected = replica_summary.expected_api_endpoints;
+    runtime.api_endpoints_ready = replica_summary.ready_api_endpoints;
+  }
   runtime.enabled_gpu_nodes = static_cast<int>(worker_instance_names.size());
   runtime.registry_entries = replica_summary.ready_worker_members;
   runtime.runtime_pid = infer_status->runtime_pid;
@@ -235,6 +252,11 @@ InteractionRuntimeSupportService::BuildPlaneScopedRuntimeStatus(
       "http://127.0.0.1:" + std::to_string(desired_state.gateway.listen_port) +
       "/v1/models";
   runtime.inference_health_url = runtime.gateway_health_url;
+  // The gateway owns the explicit upstream list. Process state and a
+  // successful listener probe say nothing about individual replicas.
+  if (runtime.replica_health_managed) {
+    return runtime;
+  }
   runtime.active_model_ready = true;
   runtime.gateway_plan_ready = true;
   const auto target =

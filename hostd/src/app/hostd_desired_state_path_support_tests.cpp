@@ -226,6 +226,23 @@ int hostd_desired_state_path_support_tests() {
                admitted.runtime_pid == 0 && admitted.engine_pid == 0 && admitted.supervisor_pid == 0 &&
                admitted.ready,
            "model observations must retain readiness without selecting endpoints, keys, identities or PIDs");
+
+    state.instances.front().environment["NAIM_REPLICA_UPSTREAMS"] =
+        "http://127.0.0.1:8001,http://127.0.0.1:8002";
+    planted.replica_health_managed = true;
+    planted.replica_groups_expected = planted.replica_groups_ready = 1;
+    planted.replica_health_unix_ms = 1234;
+    const auto mismatch = naim::hostd::HostdModelStatusAdmission{}.Admit(
+        planted, state, state.instances.front());
+    Expect(!mismatch.ready && mismatch.replica_groups_expected == 2 &&
+               mismatch.replica_groups_ready == 0 && mismatch.replica_health_unix_ms == 0,
+           "a snapshot for one endpoint cannot establish readiness for two");
+    planted.replica_groups_expected = 2;
+    planted.ready = false;
+    const auto partial = naim::hostd::HostdModelStatusAdmission{}.Admit(
+        planted, state, state.instances.front());
+    Expect(partial.replica_groups_ready == 1 && partial.replica_health_unix_ms == 1234,
+           "a matching snapshot must retain the observed capacity and time");
   }
 
 #if defined(__linux__)

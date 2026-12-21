@@ -201,6 +201,11 @@ int hostd_local_state_support_tests() {
   webgateway_status.ready = true;
   webgateway_status.launch_ready = true;
   webgateway_status.inference_ready = true;
+  webgateway_status.replica_health_managed = true;
+  webgateway_status.replica_health_unix_ms = 1797880000123;
+  webgateway_status.replica_groups_expected = 2;
+  webgateway_status.replica_groups_ready = 1;
+  webgateway_status.replica_groups_degraded = 1;
   naim::SaveRuntimeStatusJson(
     webgateway_status,
     (fs::path(webgateway_disk.host_path) / "webgateway-runtime-status.json").string());
@@ -222,6 +227,8 @@ int hostd_local_state_support_tests() {
                status.ready;
       }),
     "webgateway runtime status should be collected from its private disk");
+  Expect(!telemetry_statuses.front().replica_health,
+         "non-infer instances must not report managed inference replica health");
 
   const std::string partial_plane = "plane-partial";
   const naim::DesiredState partial_state =

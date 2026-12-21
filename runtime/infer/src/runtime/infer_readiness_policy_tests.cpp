@@ -4,6 +4,8 @@
 #include "naim/runtime/infer/runtime/vllm_launch_argument_builder.h"
 
 #include <algorithm>
+#include <chrono>
+#include <filesystem>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -65,16 +67,74 @@ void LlamaReplicaTopologyFollowsLocalInference() {
   std::cout << "ok: infer-topology-llama-replica\n";
 }
 
-void LlamaGatewayTopologyCountsUpstreams() {
+void LlamaGatewayTopologyUsesObservedHealth() {
+  using naim::infer::replica_support::InspectReplicaTopology;
   naim::infer::RuntimeConfig config;
   config.runtime_engine = "llama.cpp";
   config.replica_upstreams = {"http://infer-a:18285", "http://infer-b:18286"};
 
-  const auto topology = naim::infer::replica_support::InspectReplicaTopology(config, false);
-  Expect(topology.replica_groups_expected == 2 && topology.replica_groups_ready == 2 &&
-             topology.api_endpoints_expected == 2 && topology.api_endpoints_ready == 2,
-         "the llama.cpp gateway must count its replica upstreams");
-  std::cout << "ok: infer-topology-llama-gateway\n";
+  const auto unknown = InspectReplicaTopology(config, true);
+  Expect(unknown.replica_groups_expected == 2 && unknown.replica_groups_observed == 0 &&
+             unknown.replica_groups_ready == 0 && unknown.replica_groups_degraded == 0,
+         "configured but unobserved replicas are not ready or degraded");
+  Expect(unknown.degraded_reasons == std::vector<std::string>{"replica_health_unobserved"},
+         "gateway reports unknown before its first probe");
+
+  const auto first_probe = InspectReplicaTopology(config, true, {{config.replica_upstreams[1]}, 1, 1});
+  Expect(first_probe.replica_groups_ready == 1 && first_probe.replica_groups_degraded == 0,
+         "an unobserved endpoint must not count as unhealthy");
+
+  const auto none = InspectReplicaTopology(config, false, {{}, 2, 1});
+  Expect(none.replica_groups_ready == 0 && none.replica_groups_degraded == 2 &&
+             none.api_endpoints_expected == 2 && none.api_endpoints_ready == 0,
+         "both observed unavailable replicas must count as degraded");
+  Expect(none.degraded_reasons == std::vector<std::string>{"no_ready_replicas"},
+         "zero ready replicas have a distinct status reason");
+
+  const auto partial = InspectReplicaTopology(config, true, {{config.replica_upstreams[1]}, 2, 1});
+  Expect(partial.replica_groups_ready == 1 && partial.replica_groups_degraded == 1 &&
+             partial.api_endpoints_ready == 1 &&
+             partial.ready_replica_base_urls == std::vector<std::string>{config.replica_upstreams[1]},
+         "only the observed healthy endpoint is ready");
+
+  const auto full = InspectReplicaTopology(config, true, {config.replica_upstreams, 2, 1});
+  Expect(full.replica_groups_ready == 2 && full.replica_groups_degraded == 0 &&
+             full.api_endpoints_ready == 2 && full.degraded_reasons.empty(),
+         "both healthy endpoints restore full readiness");
+  std::cout << "ok: infer-topology-llama-gateway-observed-health\n";
+}
+
+void LlamaGatewayLoadsOnlyFreshMatchingHealth() {
+  namespace fs = std::filesystem;
+  using naim::infer::replica_support::LoadReplicaHealthSnapshot;
+  using naim::infer::replica_support::SaveReplicaHealthSnapshot;
+  const auto suffix = std::chrono::steady_clock::now().time_since_epoch().count();
+  const auto path = fs::temp_directory_path() / ("naim-replica-health-" + std::to_string(suffix));
+  Expect(fs::create_directory(path), "cannot make the replica health fixture directory");
+  naim::infer::RuntimeConfig config;
+  config.control_root = path.string();
+  config.replica_upstreams = {"http://infer-a:18285", "http://infer-b:18286"};
+  const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
+  Expect(LoadReplicaHealthSnapshot(config).observed_replicas == 0,
+         "a missing snapshot leaves the gateway health unobserved");
+  SaveReplicaHealthSnapshot(config, {{config.replica_upstreams[1]}, 2, now});
+  const auto fresh = LoadReplicaHealthSnapshot(config);
+  Expect(fresh.observed_replicas == 2 &&
+             fresh.ready_upstreams == std::vector<std::string>{config.replica_upstreams[1]},
+         "the saved health snapshot must preserve the identity of the ready replica");
+  auto different = config;
+  different.replica_upstreams[0] = "http://infer-c:18287";
+  Expect(LoadReplicaHealthSnapshot(different).observed_replicas == 0,
+         "a changed replica configuration must not inherit stale health");
+  SaveReplicaHealthSnapshot(config, {{"http://infer-c:18287"}, 2, now});
+  Expect(LoadReplicaHealthSnapshot(config).observed_replicas == 0,
+         "a snapshot with an unconfigured endpoint must be rejected");
+  SaveReplicaHealthSnapshot(config, {config.replica_upstreams, 2, now - 10000});
+  Expect(LoadReplicaHealthSnapshot(config).observed_replicas == 0,
+         "an expired snapshot must not report ready replicas");
+  fs::remove(path / "replica-health.json");
+  fs::remove(path);
 }
 
 void LocalRuntimeRequiresReplicaTopologyByDefault() {
@@ -326,7 +386,8 @@ int infer_readiness_policy_tests() {
   LlamaReplicaDoesNotRequireReplicaTopology();
   LlamaGatewayRequiresReplicaTopology();
   LlamaReplicaTopologyFollowsLocalInference();
-  LlamaGatewayTopologyCountsUpstreams();
+  LlamaGatewayTopologyUsesObservedHealth();
+  LlamaGatewayLoadsOnlyFreshMatchingHealth();
   LocalRuntimeRequiresReplicaTopologyByDefault();
   VllmMpRuntimeDoesNotRequireNaimReplicaTopology();
   VllmLaunchArgumentsAreUnique();
