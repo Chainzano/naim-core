@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -29,7 +30,7 @@ class ReplicaServer(ThreadingHTTPServer):
         self.pause_models = threading.Event()
         self.probe_arrived = threading.Event()
         self.release_probe = threading.Event()
-        self.release_stream = threading.Event()
+        self.interrupted_streams = {marker: threading.Event() for marker in ("cut-a", "reset-a")}
         super().__init__((HOST, port), ReplicaHandler)
         self.thread = threading.Thread(
             target=self.serve_forever, kwargs={"poll_interval": 0.02})
@@ -43,7 +44,8 @@ class ReplicaServer(ThreadingHTTPServer):
         self.shutdown()
         self.server_close()
         self.release_probe.set()
-        self.release_stream.set()
+        for release in self.interrupted_streams.values():
+            release.set()
         self.thread.join()
 
 
@@ -97,8 +99,15 @@ class ReplicaHandler(BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
         self.chunk(f'data: {{"replica":"{replica}","delta":"fixture"}}\n\n'.encode())
-        if marker == "cut-a":
-            self.server.release_stream.wait(30)
+        release = self.server.interrupted_streams.get(marker)
+        if release is not None:
+            release.wait(30)
+            if marker == "reset-a":
+                # Linux linger with a zero timeout sends a TCP RST.
+                self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER,
+                                           struct.pack("ii", 1, 0))
+                self.rfile.close()
+                self.connection.close()
         else:
             self.chunk(b'data: {"finish_reason":"stop"}\n\ndata: [DONE]\n\n')
             self.wfile.write(b"0\r\n\r\n")
@@ -191,11 +200,40 @@ def assert_cli_status(inferctl, root, ready):
     assert not missing, (missing, result.stdout)
 
 
-def chat(connection, marker, prompt, stream=False):
+def send_chat_request(connection, marker, prompt, stream):
     body = {"model": MODEL, "messages": [{"role": "user", "content": prompt}], "stream": stream}
     connection.request("POST", CHAT_PATH, json.dumps(body),
                        {"Content-Type": "application/json", "X-Test-Id": marker})
+
+
+def chat(connection, marker, prompt, stream=False):
+    send_chat_request(connection, marker, prompt, stream)
     return connection.getresponse()
+
+
+def assert_interrupted_stream(gateway, marker, prompt, interrupt):
+    connection = http.client.HTTPConnection(HOST, gateway, timeout=4)
+    try:
+        send_chat_request(connection, marker, prompt, stream=True)
+        # Read the wire to see any second HTTP status after the first chunk.
+        with connection.sock.makefile("rb") as wire:
+            status = wire.readline()
+            assert status.startswith(b"HTTP/1.1 200 "), (marker, status)
+            for header in wire:
+                if header == b"\r\n":
+                    break
+            else:
+                raise AssertionError(f"{marker}: incomplete response headers")
+
+            chunk_size = int(wire.readline(), 16)
+            delta = wire.read(chunk_size)
+            assert delta == b'data: {"replica":"A","delta":"fixture"}\n\n', (marker, delta)
+            assert wire.read(2) == b"\r\n", marker
+            interrupt()
+            tail = wire.read()
+            assert tail == b"", (marker, tail)
+    finally:
+        connection.close()
 
 
 def assert_health(port, expected):
@@ -259,23 +297,14 @@ def check_transitions(inferctl, gateway, root, process, replicas, ledger):
             break
     assert set(prompts) == {"A", "B"}, prompts
 
-    connection = http.client.HTTPConnection(HOST, gateway, timeout=4)
-    try:
-        response = chat(connection, "cut-a", prompts["A"], stream=True)
-        assert response.status == 200, response.status
-        first = response.readline()
-        assert b'"replica":"A"' in first, first
-        a.stop()
-        replicas[0] = None
-        try:
-            remainder = response.read()
-        except http.client.IncompleteRead as error:
-            remainder = error.partial
-        assert b"[DONE]" not in remainder, remainder
-        assert b'"finish_reason":"stop"' not in remainder, remainder
-        forwarded["cut-a"] = "A"
-    finally:
-        connection.close()
+    if sys.platform == "linux":
+        assert_interrupted_stream(gateway, "reset-a", prompts["A"],
+                                  a.interrupted_streams["reset-a"].set)
+        forwarded["reset-a"] = "A"
+
+    assert_interrupted_stream(gateway, "cut-a", prompts["A"], a.stop)
+    replicas[0] = None
+    forwarded["cut-a"] = "A"
 
     wait_status(root, process, urls, (False, True))
     assert_cli_status(inferctl, root, 1)

@@ -20,13 +20,15 @@ std::optional<UpstreamTarget> ResolveRuntimeUpstreamTarget(const RuntimeConfig& 
 replica_support::ReplicaHealthSnapshot SnapshotReplicaHealth(const RuntimeConfig& config);
 UpstreamTarget ParseUpstreamUrl(const std::string& url);
 // timings_json, when set, gets the llama-server timings object of a chat
-// response (empty when the response has none).
+// response (empty when the response has none). response_started, when set,
+// reports whether the proxy started writing a response to the client.
 bool ProxyHttpRequest(
     const RuntimeConfig& config,
     int client_fd,
     const std::string& request_data,
     const UpstreamTarget& upstream,
-    std::string* timings_json = nullptr);
+    std::string* timings_json = nullptr,
+    bool* response_started = nullptr);
 // A valid client_fd is watched while the upstream works. When that client
 // closes, the upstream connection closes and the result is empty.
 std::optional<SimpleResponse> ForwardHttpRequest(
