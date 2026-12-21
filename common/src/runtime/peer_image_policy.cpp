@@ -7,7 +7,8 @@
 namespace naim {
 namespace {
 
-constexpr std::string_view kNaimImageNamespace = "localhost:5000/naim/";
+constexpr std::string_view kLocalNamespace = "localhost:5000/naim/";
+constexpr std::string_view kReleaseNamespace = "chainzano.com/naim/";
 constexpr std::size_t kMaxImageReferenceBytes = 256;
 constexpr std::size_t kMaxTagBytes = 128;
 
@@ -22,10 +23,10 @@ constexpr bool IsHex(const char ch) {
 }  // namespace
 
 bool PeerImagePolicy::IsTransferable(const std::string_view image) {
-  if (image.size() > kMaxImageReferenceBytes || !image.starts_with(kNaimImageNamespace)) {
-    return false;
-  }
-  const std::string_view rest = image.substr(kNaimImageNamespace.size());
+  if (image.size() > kMaxImageReferenceBytes) return false;
+  const auto prefix = image.starts_with(kReleaseNamespace) ? kReleaseNamespace : kLocalNamespace;
+  if (!image.starts_with(prefix)) return false;
+  const std::string_view rest = image.substr(prefix.size());
   const std::size_t colon = rest.rfind(':');
   if (colon == std::string_view::npos || !IsImmutableTag(rest.substr(colon + 1))) {
     return false;
