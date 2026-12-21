@@ -32,6 +32,7 @@ class LocalHttpServer final {
 
   void Start();
   void Stop();
+  bool Running() const { return running_.load(); }
 
  private:
   void AcceptLoop();

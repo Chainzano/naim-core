@@ -137,6 +137,45 @@ void OfficeSummarySurvivesTheCodecs() {
   std::cout << "ok: office-summary-codecs\n";
 }
 
+void ReplicaHealthSurvivesBothStatusCodecs() {
+  constexpr std::int64_t observed_at = 1797880000123;
+  naim::RuntimeStatus status;
+  status.replica_health_managed = true;
+  status.replica_health_unix_ms = observed_at;
+  status.replica_groups_expected = 2;
+  status.replica_groups_ready = 1;
+  status.replica_groups_degraded = 1;
+  const auto restored =
+      naim::DeserializeRuntimeStatusJson(naim::SerializeRuntimeStatusJson(status));
+  Expect(restored.replica_health_managed && restored.replica_health_unix_ms == observed_at &&
+             restored.replica_groups_expected == 2 && restored.replica_groups_ready == 1 &&
+             restored.replica_groups_degraded == 1,
+         "the infer status lost the replica counts or their observation time");
+
+  naim::RuntimeProcessStatus gateway;
+  gateway.instance_name = "infer-a";
+  gateway.plane_name = "plane-a";
+  gateway.replica_health = naim::ReplicaHealthStatus{
+      .expected = 2, .ready = 1, .degraded = 1, .active_model_ready = true,
+      .gateway_ready = true, .inference_ready = true, .launch_ready = false,
+      .observed_at_unix_ms = observed_at,
+  };
+  naim::RuntimeProcessStatus other;
+  other.instance_name = "ordinary-replica";
+  other.plane_name = "plane-b";
+  const auto processes = naim::DeserializeRuntimeStatusListJson(
+      naim::SerializeRuntimeStatusListJson({gateway, other}));
+  Expect(processes.size() == 2 && processes.front().replica_health &&
+             !processes.back().replica_health && processes.front().plane_name == "plane-a",
+         "per-plane replica health must stay with its reporting infer instance");
+  const auto& health = *processes.front().replica_health;
+  Expect(health.expected == 2 && health.ready == 1 && health.degraded == 1 &&
+             health.active_model_ready && health.gateway_ready && health.inference_ready &&
+             !health.launch_ready && health.observed_at_unix_ms == observed_at,
+         "the instance status lost partial replica health");
+  std::cout << "ok: replica-health-codecs\n";
+}
+
 }  // namespace
 
 int runtime_status_tests() {
@@ -145,6 +184,7 @@ int runtime_status_tests() {
     PartialRuntimeStatusFilesAreTreatedAsMissing();
     ValidRuntimeStatusFilesStillLoad();
     OfficeSummarySurvivesTheCodecs();
+    ReplicaHealthSurvivesBothStatusCodecs();
     return 0;
   } catch (const std::exception& error) {
     std::cerr << "runtime_status_tests failed: " << error.what() << "\n";

@@ -33,6 +33,16 @@ struct PlaneInteractionResolution {
   std::optional<naim::RuntimeStatus> runtime_status;
   std::optional<ControllerEndpointTarget> target;
   nlohmann::json status_payload;
+
+  bool CanServe() const {
+    return target.has_value() &&
+           status_payload.value("available", status_payload.value("ready", false));
+  }
+
+  bool NoReadyReplicas() const {
+    return runtime_status && runtime_status->replica_health_managed &&
+           status_payload.value("reason", "") == "no_ready_replicas";
+  }
 };
 
 struct InteractionCompletionPolicy {

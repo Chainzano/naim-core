@@ -343,6 +343,7 @@ naim::RuntimeProcessStatus ReadyInstance(
   status.instance_role = role;
   status.node_name = node;
   status.ready = true;
+  status.runtime_phase = "running";
   return status;
 }
 
@@ -436,6 +437,61 @@ void TestLlamaReplicasOnTwoNodesAreReady() {
   Expect(resolution.status_payload.value("reason", "") != "worker_group_partial",
          "replicas on two nodes must not be partial: " +
              resolution.status_payload.value("reason", ""));
+
+  // Both workers stay up even when the gateway loses all model endpoints.
+  naim::RuntimeStatus runtime;
+  runtime.plane_name = state.plane_name;
+  runtime.instance_name = "infer-remote-plane";
+  runtime.active_model_ready = true;
+  runtime.gateway_ready = true;
+  runtime.replica_health_managed = true;
+  const auto now_ms = [] {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+  };
+  runtime.replica_health_unix_ms = now_ms();
+  runtime.replica_groups_expected = 2;
+  const auto resolve = [&](int healthy, int failed) {
+    runtime.replica_groups_ready = healthy;
+    runtime.replica_groups_degraded = failed;
+    runtime.inference_ready = healthy > 0;
+    runtime.ready = runtime.launch_ready = healthy == 2;
+    primary.runtime_status_json = naim::SerializeRuntimeStatusJson(runtime);
+    store.UpsertHostObservation(primary);
+    return resolver.Resolve(db_path, state.plane_name);
+  };
+  for (const int healthy : {2, 1, 0, 2}) {
+    const auto result = resolve(healthy, 2 - healthy);
+    const auto& status = result.status_payload;
+    Expect(status.at("replica_groups_ready") == healthy &&
+               status.at("replica_groups_degraded") == 2 - healthy &&
+               status.at("ready") == (healthy == 2) &&
+               result.CanServe() == (healthy > 0) &&
+               result.NoReadyReplicas() == (healthy == 0),
+           "gateway counts must override worker liveness: " + status.dump());
+  }
+  const auto pending = resolve(0, 0);
+  Expect(!pending.CanServe() && pending.status_payload.at("replica_groups_degraded") == 0,
+         "unobserved replicas must not count as healthy or failed");
+  Expect(!resolve(3, 0).CanServe(), "invalid replica counts must fail closed");
+  runtime.gateway_ready = false;
+  Expect(!resolve(1, 1).CanServe(), "partial capacity requires a working gateway");
+  runtime.gateway_ready = true;
+  runtime.active_model_ready = false;
+  Expect(!resolve(1, 1).CanServe(), "partial capacity requires an active model");
+  runtime.active_model_ready = true;
+  runtime.replica_health_unix_ms = now_ms() - 60000;
+  Expect(!resolve(2, 0).CanServe(), "expired health must not enable routing");
+
+  runtime.plane_name = "other-plane";
+  auto infer = ReadyInstance("infer-remote-plane", "infer", "buildhost");
+  infer.plane_name = state.plane_name;
+  infer.replica_health = naim::ReplicaHealthStatus{2, 1, 1, true, true, true, false, now_ms()};
+  primary.instance_runtime_json = naim::SerializeRuntimeStatusListJson({infer});
+  const auto scoped = resolve(2, 0);
+  Expect(scoped.CanServe() && !scoped.status_payload.at("ready").get<bool>() &&
+             scoped.status_payload.at("replica_groups_ready") == 1,
+         "each plane must keep its own gateway observations: " + scoped.status_payload.dump());
   std::cout << "ok: interaction-plane-resolver-llama-replicas-two-nodes" << '\n';
 }
 

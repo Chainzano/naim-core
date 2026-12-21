@@ -923,8 +923,11 @@ HttpResponse PlaneInteractionHttpService::Complete(
           409, "interaction_disabled",
           "interaction is available only for plane_mode=llm", false);
     }
-    if (!resolution.status_payload.value("ready", false) ||
-        !resolution.target.has_value()) {
+    if (resolution.NoReadyReplicas()) {
+      return build_plane_error(503, "no_ready_replicas",
+                               "no inference replicas are ready", true);
+    }
+    if (!resolution.CanServe()) {
       return build_plane_error(409, "plane_not_ready",
                                "plane interaction target is not ready", true);
     }

@@ -31,6 +31,8 @@ target_link_libraries(
   PUBLIC
     naim-common
     llama
+  PRIVATE
+    CURL::libcurl
 )
 naim_enable_strict_warnings(naim-infer-runtime)
 # llama.cpp is built in this tree and is not part of the installed package,
@@ -50,6 +52,11 @@ if(NOT WIN32)
           "${CMAKE_CURRENT_SOURCE_DIR}/tests/replica_readiness.py"
           "$<TARGET_FILE:naim-inferctl>")
       set_tests_properties(infer-replica-readiness PROPERTIES TIMEOUT 30)
+      add_test(NAME infer-replica-failover
+        COMMAND "${Python3_EXECUTABLE}"
+          "${CMAKE_CURRENT_SOURCE_DIR}/tests/replica_failover.py"
+          "$<TARGET_FILE:naim-inferctl>")
+      set_tests_properties(infer-replica-failover PROPERTIES TIMEOUT 90)
     endif()
   endif()
 
