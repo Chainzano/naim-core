@@ -305,17 +305,24 @@ naim::RuntimeStatus BuildRuntimeStatus(
   return status;
 }
 
-naim::RuntimeStatus MergeWithObservedRuntimeStatus(
-    naim::RuntimeStatus status,
+naim::RuntimeStatus BuildMergedRuntimeStatus(
+    const RuntimeConfig& config,
+    const std::string& backend,
     const std::string& path) {
-  const std::optional<naim::RuntimeStatus> observed = naim::LoadRuntimeStatusJson(path);
+  const auto observed = naim::LoadRuntimeStatusJson(path);
+  const bool use_observed_health =
+      observed.has_value() && IsLiveRuntimePhase(observed->runtime_phase);
+  const auto& runtime_backend = observed && !observed->runtime_backend.empty()
+                                    ? observed->runtime_backend
+                                    : backend;
+  // Calculate topology and both readiness fields from the same health inputs.
+  auto status = BuildRuntimeStatus(config, runtime_backend, "planned",
+                                   use_observed_health && observed->inference_ready,
+                                   use_observed_health && observed->gateway_ready, 0, "");
   if (!observed.has_value()) {
     return status;
   }
 
-  if (!observed->runtime_backend.empty()) {
-    status.runtime_backend = observed->runtime_backend;
-  }
   if (!observed->runtime_phase.empty()) {
     status.runtime_phase = observed->runtime_phase;
   }
@@ -365,12 +372,6 @@ naim::RuntimeStatus MergeWithObservedRuntimeStatus(
     status.started_at = observed->started_at;
   }
 
-  if (IsLiveRuntimePhase(observed->runtime_phase) || observed->runtime_phase == "stopped") {
-    status.inference_ready = observed->inference_ready;
-    status.gateway_ready = observed->gateway_ready;
-    status.launch_ready =
-        status.active_model_ready && status.inference_ready && status.gateway_ready;
-  }
   if (observed->kv_cache_bytes.has_value()) {
     status.kv_cache_bytes = observed->kv_cache_bytes;
   }
@@ -428,9 +429,7 @@ int PrintGatewayStatus(const RuntimeConfig& config) {
 
 int PrintStatus(const RuntimeConfig& config, const std::string& backend, bool apply) {
   const auto paths = BuildControlPaths(config);
-  naim::RuntimeStatus status =
-      BuildRuntimeStatus(config, backend, "planned", false, false, 0, "");
-  status = MergeWithObservedRuntimeStatus(std::move(status), paths.runtime_status_path.string());
+  const auto status = BuildMergedRuntimeStatus(config, backend, paths.runtime_status_path.string());
   std::cout << "[runtime]\n";
   std::cout << "plane=" << status.plane_name << "\n";
   std::cout << "control_root=" << status.control_root << "\n";
