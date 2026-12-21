@@ -535,7 +535,7 @@ case "$1" in
         if ! tar -C "$dir" -xf - 2>/dev/null || [ ! -f "$dir/manifest.json" ]; then
           rm -rf "$dir"; exit 1
         fi
-        for tag in $(grep -o 'localhost:5000/naim/[^"]*' "$dir/manifest.json"); do
+        for tag in $(grep -o '[^"]*/naim/[^"]*' "$dir/manifest.json"); do
           printf 'linux/amd64 ["%s"]\n' "$tag" >"$state/id-$(key "$tag")"
         done
         rm -rf "$dir"; exit 0 ;;
@@ -655,7 +655,7 @@ void TestPeerImageTransfer() {
   std::filesystem::permissions(bin / "docker", std::filesystem::perms::owner_all);
 
   const std::string image =
-      "localhost:5000/naim/hostd:f4a823eae08ca3bd8ac650f48406352c0efca1bf-vulkan-amd64";
+      "chainzano.com/naim/naim-cli:f4a823eae08ca3bd8ac650f48406352c0efca1bf-vulkan-amd64";
   const std::string other = "localhost:5000/naim/infer-runtime:f4a823e-arm64";
   const std::string forged = "localhost:5000/naim/web-ui:f4a823e-arm64";
   // The source of `retag` adds the name of `victim` to its archive.

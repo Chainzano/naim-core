@@ -14,14 +14,21 @@ void Expect(const bool condition, const std::string& message) {
 
 int peer_image_policy_tests() {
   for (const auto* image :
-       {"localhost:5000/naim/hostd:f4a823eae08ca3bd8ac650f48406352c0efca1bf-vulkan-amd64",
+       {"chainzano.com/naim/naim-cli:f4a823eae08ca3bd8ac650f48406352c0efca1bf-vulkan-amd64",
+        "chainzano.com/naim/training-runtime:0123456789abcdef",
+        "localhost:5000/naim/hostd:f4a823eae08ca3bd8ac650f48406352c0efca1bf-vulkan-amd64",
         "localhost:5000/naim/infer-runtime:f4a823eae08ca3bd8ac650f48406352c0efca1bf",
         "localhost:5000/naim/maglev-owner:7512cce-arm64",
         "localhost:5000/naim/apps/office_ui:0123456789abcdef"}) {
     Expect(naim::PeerImagePolicy::IsTransferable(image), std::string("image must be accepted: ") + image);
   }
   for (const auto* image :
-       {"localhost:5000/naim/maglev-owner:latest-arm64",
+       {"chainzano.com/naim/naim-cli:latest",
+        "chainzano.com/naim/naim-cli@sha256:0123456789abcdef",
+        "chainzano.com/naim-extra/naim-cli:abcdef0",
+        "chainzano.com.example/naim/naim-cli:abcdef0",
+        "chainzano.com/naim/../naim-cli:abcdef0",
+        "localhost:5000/naim/maglev-owner:latest-arm64",
         "localhost:5000/naim/hostd:dev",
         "localhost:5000/naim/hostd:abc123",
         "localhost:5000/naim/hostd@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",

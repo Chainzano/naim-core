@@ -6,8 +6,8 @@
 namespace naim {
 
 // Hosts send NAIM release images to each other over the LAN (peer image
-// transfer). Only an image of the NAIM registry namespace with an immutable
-// tag can go this way: the tag starts with 7 to 64 lowercase hexadecimal
+// transfer). Accept only chainzano.com/naim/ and localhost:5000/naim/
+// with an immutable tag. The tag starts with 7 to 64 lowercase hexadecimal
 // characters (the release commit), optionally followed by "-<suffix>", for
 // example "localhost:5000/naim/hostd:<commit>-vulkan-amd64". A digest
 // reference cannot go this way, because `docker load` does not keep digests.
