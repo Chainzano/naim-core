@@ -3,7 +3,7 @@
 Repository tree and what lives where.
 
 ```
-naim-node/
+naim-core/
 ├── CMakeLists.txt          Root build: options, toolchain (vcpkg), llama.cpp, CEF, voice
 ├── vcpkg.json              Third-party dependencies (sqlite3, rocksdb, curl, boost-*)
 ├── cmake/                  Build helpers: GIT, ccache, CEF, runtime library paths, Naim package

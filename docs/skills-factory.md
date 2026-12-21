@@ -440,7 +440,7 @@ other runtimes. An update of a plane starts only after the claimed proxy request
 ### Client executors
 
 The same runner (`naim_skill`, `naim_skill_runner`, `locks/`) runs programs on client devices; a
-client copies these folders from naim-node by commit. The trusted runner runs outside the
+client copies these folders from naim-core by commit. The trusted runner runs outside the
 sandbox:
 
     python3.13 -S -s -P -m naim_skill_runner run --launcher <name> -

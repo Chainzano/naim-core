@@ -1,18 +1,18 @@
 ![Chainzano — NAIM Core](docs/brand/cover.png)
 
-[Wiki](https://github.com/Chainzano/naim-node/wiki) · [NAIM CLI](https://github.com/Chainzano/naim-cli) · [NAIM Web UI](https://github.com/Chainzano/naim-web-ui) · [Chainzano](https://chainzano.com/products/naim) · [LGPL v3](LICENSE)
+[Wiki](https://github.com/Chainzano/naim-core/wiki) · [NAIM CLI](https://github.com/Chainzano/naim-cli) · [NAIM Web UI](https://github.com/Chainzano/naim-web-ui) · [Chainzano](https://chainzano.com/products/naim) · [LGPL v3](LICENSE)
 
 # NAIM Core
 
 NAIM Core is the C++ library behind NAIM. The controller schedules workloads, places models and tracks the state of each node. A managed host reports its resources and applies the assignments it receives.
 
-Start with the [Linux SDK](#build-the-linux-sdk) to build the CLI. To deploy a model, [choose a plane example](https://github.com/Chainzano/naim-node/wiki/Select-a-plane-example). A plane describes a group of services and the resources they need.
+Start with the [Linux SDK](#build-the-linux-sdk) to build the CLI. To deploy a model, [choose a plane example](https://github.com/Chainzano/naim-core/wiki/Select-a-plane-example). A plane describes a group of services and the resources they need.
 
 ## Build the Linux SDK
 
 Use a Linux x64 build host with GCC 13, CMake 3.22 or later, Ninja, Git, and Python 3. Use a bootstrapped vcpkg checkout and set `VCPKG_ROOT` to its path. The reference vcpkg revision is `58950f88544e4637524dbd6a01d0317cf4cb77fc`.
 
-When you build for `naim-cli`, use the `naim-node` commit in the CLI repository's `library.lock.json`. Use the same compiler version and target architecture for both builds.
+When you build for `naim-cli`, use the `naim-core` commit in the CLI repository's `library.lock.json`. Use the same compiler version and target architecture for both builds.
 
 From the root of this repository, run the following command.
 
