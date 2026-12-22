@@ -164,8 +164,9 @@ void TestReplicaStatusRequiresLiveFrame() {
   store.ResetForTests();
   store.ConfigurePersistence(db_path.string());
   Expect(store.LatestSequence() == frame.sequence, "frame should reload from SQLite");
-  Expect(!store.LatestReplicaStatus("node-a", "plane-a", "infer-a").process,
-         "reloaded history should not establish live replica health");
+  const auto replay = store.LatestReplicaStatus("node-a", "plane-a", "infer-a");
+  Expect(!replay.process && replay.inventory_cutoff_ms >= frame.sequence,
+         "reloaded history must block older inventory without establishing live health");
 
   ++frame.sequence;
   Expect(store.Upsert(frame), "a new frame should update after history replay");

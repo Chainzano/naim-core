@@ -493,14 +493,17 @@ naim::RuntimeStatus RuntimeFromDesiredState(
     runtime.model_path = runtime.cached_local_model_path;
     runtime.active_model_ready = !runtime.active_model_id.empty();
   }
+  const int gateway_port = infer_instance_name
+      ? naim::InferGatewayPort(desired_state, *infer_instance_name)
+      : desired_state.gateway.listen_port;
   runtime.gateway_listen =
       desired_state.gateway.listen_host + ":" +
-      std::to_string(desired_state.gateway.listen_port);
+      std::to_string(gateway_port);
   runtime.gateway_health_url =
-      "http://127.0.0.1:" + std::to_string(desired_state.gateway.listen_port) +
+      "http://127.0.0.1:" + std::to_string(gateway_port) +
       "/health";
   runtime.upstream_models_url =
-      "http://127.0.0.1:" + std::to_string(desired_state.gateway.listen_port) +
+      "http://127.0.0.1:" + std::to_string(gateway_port) +
       "/v1/models";
   runtime.inference_health_url = runtime.upstream_models_url;
   runtime.gateway_plan_ready = true;

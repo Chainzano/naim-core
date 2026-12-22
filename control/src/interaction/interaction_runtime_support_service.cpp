@@ -1,4 +1,5 @@
 #include "naim/control/interaction/interaction_runtime_support_service.h"
+#include "naim/runtime/infer_runtime_config.h"
 #include "naim/runtime/readiness_policy.h"
 #include "naim/state/worker_group_topology.h"
 
@@ -252,13 +253,14 @@ InteractionRuntimeSupportService::BuildPlaneScopedRuntimeStatus(
   runtime.gpu_device = infer_status->gpu_device;
   runtime.started_at = infer_status->started_at;
   runtime.last_activity_at = infer_status->last_activity_at;
+  const int gateway_port = naim::InferGatewayPort(desired_state, *infer_instance_name);
   runtime.gateway_listen =
-      "0.0.0.0:" + std::to_string(desired_state.gateway.listen_port);
+      "0.0.0.0:" + std::to_string(gateway_port);
   runtime.gateway_health_url =
-      "http://127.0.0.1:" + std::to_string(desired_state.gateway.listen_port) +
+      "http://127.0.0.1:" + std::to_string(gateway_port) +
       "/health";
   runtime.upstream_models_url =
-      "http://127.0.0.1:" + std::to_string(desired_state.gateway.listen_port) +
+      "http://127.0.0.1:" + std::to_string(gateway_port) +
       "/v1/models";
   runtime.inference_health_url = runtime.gateway_health_url;
   // The gateway owns the explicit upstream list. Process state and a

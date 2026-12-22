@@ -84,9 +84,6 @@ TelemetryLiveStore::ReplicaStatusLookup TelemetryLiveStore::LatestReplicaStatus(
   }
 
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!live_nodes_.contains(node_name)) {
-    return {};
-  }
   const auto node = std::find_if(
       state_->nodes.begin(), state_->nodes.end(),
       [&](const TelemetryNodeBuffer& buffer) {
@@ -130,7 +127,8 @@ TelemetryLiveStore::ReplicaStatusLookup TelemetryLiveStore::LatestReplicaStatus(
     result.inventory_cutoff_ms = std::max(
         frame.sequence, static_cast<std::uint64_t>(match->replica_health->observed_at_unix_ms));
   }
-  if (!expired) {
+  // Replayed frames can invalidate older inventory but cannot enable routing.
+  if (!expired && live_nodes_.contains(node_name)) {
     result.process = *match;
   }
   return result;

@@ -515,7 +515,8 @@ void TestLiveReplicaHealthOverridesInventory() {
   const auto db_path = MakeTempDbPath("live-replica-health");
   naim::ControllerStore store(db_path);
   store.Initialize();
-  const auto state = TwoNodeReplicaState();
+  auto state = TwoNodeReplicaState();
+  state.instances.front().environment["NAIM_GATEWAY_PORT"] = "49421";
   store.ReplaceDesiredState(state, 1);
   store.UpdatePlaneState(state.plane_name, "running");
 
@@ -581,6 +582,8 @@ void TestLiveReplicaHealthOverridesInventory() {
   Expect(!resolve().CanServe(), "the configured gateway must wait for a probe");
   publish(frame_with(1, now_ms - 1900));
   expect_health(1, 1, "the first fast frame must work before the host inventory");
+  Expect(resolve().runtime_status->gateway_listen.ends_with(":49421"),
+         "the gateway must use its configured port");
   inventory.instance_runtime_json = naim::SerializeRuntimeStatusListJson({
       ReadyInstance("worker-remote-plane", "worker", "buildhost"),
   });
@@ -596,6 +599,8 @@ void TestLiveReplicaHealthOverridesInventory() {
   Expect(!resolve().CanServe(), "the first frame must match the configured topology");
   publish(frame_with(2, now_ms - 1800));
   expect_health(2, 0, "the first fast frame must supply managed health");
+  Expect(resolve().runtime_status->gateway_listen.ends_with(":49421"),
+         "the gateway must use its configured port");
 
   inventory_at(now_ms - 60000);
   publish(frame_with(2, now_ms - 1600));
