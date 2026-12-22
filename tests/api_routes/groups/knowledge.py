@@ -16,7 +16,7 @@ FORWARDED = (
 def steps():
     result = []
     for path in ("", "/status", "/candidates", "/elect", "/apply", "/attach", "/stop",
-                 "/unknown", "/searching") + FORWARDED:
+                 "/unregister", "/unknown", "/searching") + FORWARDED:
         result += matrix("/api/v1/knowledge-vault" + path,
                          ("", "viewer", "reader-key", "writer-key", "admin"))
     result += create_plane()

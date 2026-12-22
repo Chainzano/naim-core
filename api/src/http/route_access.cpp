@@ -29,6 +29,7 @@ RouteAccess::Check RouteAccess::Of(const RoutedRequest& request) {
       {"office.forward", Check::kPlaneOffice},
       {"browsing.forward", Check::kPlaneBrowsing},
       {"runtime-callback.reflection", Check::kPlaneReflection},
+      {"knowledge.unregister", Check::kKnowledgeVault},
       {"knowledge.forward", Check::kKnowledgeVault},
       {"knowledge.plane.forward", Check::kKnowledgeVault},
       {"chat.status", Check::kHandler},

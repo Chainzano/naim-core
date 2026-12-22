@@ -102,6 +102,7 @@ class PlaneVaultAccessSuite {
     PurgeNeedsTheDeleteScope();
     OtherFormsWithoutAPlaneAreNotOpen();
     AccessIsCheckedFirst();
+    UnregisterNeedsAnAdministrator();
     AdministratorControlsTheVault();
     AccessSessionsAreBoundToThePlane();
   }
@@ -114,7 +115,8 @@ class PlaneVaultAccessSuite {
   void ControlRoutesAreNotOpen(const std::string& caller) {
     const std::string body = R"({"service_id":"kv_other","node_name":"node-a"})";
     for (const std::string plane : {"alpha", "bare"}) {
-      for (const std::string action : {"/candidates", "/elect", "/apply", "/attach", "/stop"}) {
+      for (const std::string action :
+           {"/candidates", "/elect", "/apply", "/attach", "/stop", "/unregister"}) {
         for (const std::string method : {"GET", "POST", "PUT", "DELETE"}) {
           if (caller == "key" && method == "DELETE") {
             continue;  // The key has no knowledge:delete.
@@ -328,6 +330,64 @@ class PlaneVaultAccessSuite {
     }
   }
 
+  void UnregisterNeedsAnAdministrator() {
+    const std::string service_id = "kv_orphan";
+    const std::string path = "/api/v1/knowledge-vault/unregister";
+    AddVault(service_id, R"({"placement_mode":"external"})");
+    const naim::controller::KnowledgeVaultServiceRepository repository;
+    const auto record = repository.LoadService(db_path_, service_id);
+    Expect(record.has_value(), "the test vault must be registered");
+
+    json body{{"service_id", service_id},
+              {"expected_node_name", record->node_name},
+              {"expected_updated_at", record->updated_at},
+              {"confirm", true}};
+    for (const std::string caller : {"", "key", "reconciler"}) {
+      const auto response = Send(caller, "POST", path, body.dump());
+      Expect(response.status_code == 401, caller + " must need a personal session");
+    }
+    Expect(Send("viewer", "POST", path, body.dump()).status_code == 403,
+           "a viewer must not unregister a vault");
+    ExpectNotFound("admin", "GET", path, body.dump());
+    ExpectNotFound("admin", "POST", Path("alpha", "/unregister"), body.dump());
+
+    const auto preview = Send("admin", "POST", path,
+                              json{{"service_id", service_id}, {"confirm", false}}.dump());
+    Expect(preview.status_code == 200, "an administrator must get a preview: " + preview.body);
+    const auto eligible = json::parse(preview.body);
+    Expect(eligible.value("status", "") == "eligible" &&
+               eligible.value("node_name", "") == record->node_name &&
+               eligible.value("updated_at", "") == record->updated_at,
+           "the preview must include the current registration identity");
+    Expect(repository.LoadService(db_path_, service_id).has_value(),
+           "the preview must keep the vault registration");
+    Expect(Send("admin", "POST", path, json{{"service_id", service_id}}.dump()).status_code == 400,
+           "a request must specify confirmation");
+    auto incomplete = body;
+    incomplete.erase("expected_node_name");
+    Expect(Send("admin", "POST", path, incomplete.dump()).status_code == 400,
+           "confirmation requires the current node name");
+    auto stale = body;
+    stale["expected_node_name"] = "previous-node";
+    Expect(Send("admin", "POST", path, stale.dump()).status_code == 409,
+           "confirmation must match the current node name");
+    stale = body;
+    stale["expected_updated_at"] = "2000-01-01 00:00:00";
+    Expect(Send("admin", "POST", path, stale.dump()).status_code == 409,
+           "a stale request must not unregister the current vault");
+    Expect(repository.LoadService(db_path_, service_id).has_value(),
+           "the refused requests must keep the vault registration");
+
+    const auto response = Send("admin", "POST", path, body.dump());
+    Expect(response.status_code >= 200 && response.status_code < 300,
+           "an administrator must unregister the vault: " + response.body);
+    Expect(!repository.LoadService(db_path_, service_id).has_value(),
+           "unregister must remove the controller registration");
+    Expect(Send("admin", "POST", path, body.dump()).status_code == 404,
+           "a second confirmation must report the missing registration");
+    Expect(AssignmentCount() == 0, "unregister must not queue a host assignment");
+  }
+
   void AdministratorControlsTheVault() {
     const auto response =
         Send("admin", "POST", "/api/v1/knowledge-vault/stop", R"({"service_id":"kv_other"})");
@@ -402,8 +462,10 @@ class PlaneVaultAccessSuite {
 
   // A key opens all planes. A session of a plane has its own token.
   static std::string Token(const std::string& caller, const std::string& plane) {
-    return caller == "key" || caller == "archive" ? "naim_key_" + caller
-                                                  : "token-" + caller + "-" + plane;
+    if (caller == "key" || caller == "archive" || caller == "reconciler") {
+      return "naim_key_" + caller;
+    }
+    return "token-" + caller + "-" + plane;
   }
 
   static naim::DesiredState Plane(const std::string& name, const std::string& vault) {
@@ -441,6 +503,7 @@ class PlaneVaultAccessSuite {
     AddSecuredUser(store);
     AddKey(store, "key", R"(["plane:access","knowledge:read","knowledge:write"])");
     AddKey(store, "archive", R"(["knowledge:archive:read"])");
+    AddKey(store, "reconciler", R"(["knowledge:reconcile","knowledge:write","knowledge:delete"])");
     store.ReplaceDesiredState(Plane("alpha", "kv_alpha"), 1);
     store.ReplaceDesiredState(Plane("other", "kv_other"), 1);
     store.ReplaceDesiredState(Plane("bare", ""), 1);

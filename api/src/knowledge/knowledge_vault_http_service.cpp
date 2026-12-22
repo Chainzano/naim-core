@@ -244,6 +244,7 @@ std::optional<HttpResponse> KnowledgeVaultHttpService::HandleRequest(
       {"knowledge.apply", Action::kApply},
       {"knowledge.attach", Action::kAttach},
       {"knowledge.stop", Action::kStop},
+      {"knowledge.unregister", Action::kUnregister},
   };
   if (!forwarded.HasPath(routed)) {
     return std::nullopt;
@@ -299,6 +300,9 @@ HttpResponse KnowledgeVaultHttpService::Control(Action action,
     case Action::kStop:
       return KnowledgeVaultHttpReply::Of(
           service_.StopService(db_path, HttpMessageSupport::ParseJsonBody(request)));
+    case Action::kUnregister:
+      return KnowledgeVaultHttpReply::Of(
+          service_.Unregister(db_path, HttpMessageSupport::ParseJsonBody(request)));
   }
   throw std::logic_error("unknown Knowledge Vault action");
 }

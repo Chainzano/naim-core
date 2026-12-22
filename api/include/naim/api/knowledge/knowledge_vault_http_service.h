@@ -56,7 +56,7 @@ class KnowledgeVaultHttpService final {
       const std::string& plane_name);
 
  private:
-  enum class Action { kStatus, kCandidates, kElect, kApply, kAttach, kStop };
+  enum class Action { kStatus, kCandidates, kElect, kApply, kAttach, kStop, kUnregister };
 
   HttpResponse Control(Action action, const std::string& db_path,
                        const HttpRequest& request) const;

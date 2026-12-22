@@ -310,7 +310,10 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
       static const RouteList<bool> control_routes{
           {"knowledge.status", true}, {"knowledge.candidates", true},
           {"knowledge.elect", true},  {"knowledge.apply", true},
-          {"knowledge.attach", true}, {"knowledge.stop", true}};
+          {"knowledge.attach", true}, {"knowledge.stop", true},
+          {"knowledge.unregister", true}};
+      static const RouteList<bool> personal_admin_routes{
+          {"knowledge.unregister", true}};
       static const RouteList<bool> reconcile_routes{
           {"knowledge.elect", true},
           {"knowledge.apply", true},
@@ -373,6 +376,14 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
               401,
               json{{"status", "unauthorized"},
                    {"message", "knowledge vault authentication required"}},
+              {});
+        }
+        if (personal_admin_routes.Find(routed) &&
+            (!authenticated->second.IsPersonal() || authenticated->first.role != "admin")) {
+          return deps_.build_json_response(
+              403,
+              json{{"status", "forbidden"},
+                   {"message", "administrator role required for knowledge vault changes"}},
               {});
         }
         // An administrator (not a service account of one).
