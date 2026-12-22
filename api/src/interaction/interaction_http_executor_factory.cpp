@@ -147,7 +147,8 @@ InteractionPlaneResolver InteractionHttpExecutorFactory::MakePlaneResolver() con
           const std::string& node_name) {
         return support_.DescribeUnsupportedControllerLocalRuntime(
             desired_state, node_name);
-      });
+      },
+      support_.telemetry());
 }
 
 InteractionSessionExecutor InteractionHttpExecutorFactory::MakeSessionExecutor() const {

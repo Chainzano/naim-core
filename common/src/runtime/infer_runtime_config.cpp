@@ -294,6 +294,21 @@ std::string InferRuntimeStatusControlPath(
       .string();
 }
 
+int InferGatewayPort(const DesiredState& state, const std::string& instance_name) {
+  for (const auto& instance : state.instances) {
+    if (instance.role == InstanceRole::Infer && instance.name == instance_name) {
+      return ResolveInferPort(instance, "NAIM_GATEWAY_PORT", state.gateway.listen_port);
+    }
+  }
+  return state.gateway.listen_port;
+}
+
+std::vector<std::string> InferReplicaUpstreams(const InstanceSpec& infer) {
+  const auto it = infer.environment.find("NAIM_REPLICA_UPSTREAMS");
+  return it == infer.environment.end() ? std::vector<std::string>{}
+                                       : SplitCommaSeparated(it->second);
+}
+
 std::string RenderInferRuntimeConfigJson(const DesiredState& state) {
   const auto& infer = RequireDefaultInferInstance(state);
   return RenderInferRuntimeConfigJsonForInstance(state, infer.name);
@@ -304,13 +319,9 @@ std::string RenderInferRuntimeConfigJsonForInstance(
     const std::string& infer_instance_name) {
   const auto& infer = RequireInferInstanceByName(state, infer_instance_name);
   const int api_port = ResolveInferPort(infer, "NAIM_INFERENCE_PORT", state.inference.api_port);
-  const int gateway_listen_port =
-      ResolveInferPort(infer, "NAIM_GATEWAY_PORT", state.gateway.listen_port);
+  const int gateway_listen_port = InferGatewayPort(state, infer.name);
   const int llama_port = ResolveInferPort(infer, "NAIM_LLAMA_PORT", state.inference.llama_port);
-  const std::vector<std::string> replica_upstreams =
-      infer.environment.count("NAIM_REPLICA_UPSTREAMS") == 0
-          ? std::vector<std::string>{}
-          : SplitCommaSeparated(infer.environment.at("NAIM_REPLICA_UPSTREAMS"));
+  const auto replica_upstreams = InferReplicaUpstreams(infer);
 
   const json value = {
       {"naim_version", "0.1.0"},

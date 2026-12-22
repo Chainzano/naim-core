@@ -1,4 +1,5 @@
 #include "naim/control/interaction/interaction_runtime_support_service.h"
+#include "naim/runtime/infer_runtime_config.h"
 #include "naim/runtime/readiness_policy.h"
 #include "naim/state/worker_group_topology.h"
 
@@ -16,6 +17,25 @@ bool IsVllmTurboQuantKvCacheDtype(const std::string& value) {
 }
 
 }  // namespace
+
+void ApplyReplicaHealth(naim::RuntimeStatus& runtime,
+                        const naim::RuntimeProcessStatus& process) {
+  if (!process.replica_health) {
+    return;
+  }
+  runtime.runtime_phase = process.runtime_phase;
+  const auto& health = *process.replica_health;
+  runtime.replica_health_managed = true;
+  runtime.replica_health_unix_ms = health.observed_at_unix_ms;
+  runtime.replica_groups_expected = runtime.api_endpoints_expected = health.expected;
+  runtime.replica_groups_ready = runtime.api_endpoints_ready = health.ready;
+  runtime.replica_groups_degraded = health.degraded;
+  runtime.active_model_ready = health.active_model_ready;
+  runtime.gateway_ready = health.gateway_ready;
+  runtime.inference_ready = health.inference_ready;
+  runtime.ready = runtime.launch_ready = health.launch_ready;
+  runtime.status_reason = process.status_reason;
+}
 
 std::string InteractionRuntimeSupportService::NormalizeInteractionHost(
     const std::string& host) const {
@@ -196,17 +216,7 @@ InteractionRuntimeSupportService::BuildPlaneScopedRuntimeStatus(
   // A host can run several planes. The host-wide status describes only one.
   if (infer_status->replica_health &&
       infer_status->plane_name == desired_state.plane_name) {
-    const auto& health = *infer_status->replica_health;
-    runtime.replica_health_managed = true;
-    runtime.replica_health_unix_ms = health.observed_at_unix_ms;
-    runtime.replica_groups_expected = runtime.api_endpoints_expected = health.expected;
-    runtime.replica_groups_ready = runtime.api_endpoints_ready = health.ready;
-    runtime.replica_groups_degraded = health.degraded;
-    runtime.active_model_ready = health.active_model_ready;
-    runtime.gateway_ready = health.gateway_ready;
-    runtime.inference_ready = health.inference_ready;
-    runtime.ready = runtime.launch_ready = health.launch_ready;
-    runtime.status_reason = infer_status->status_reason;
+    ApplyReplicaHealth(runtime, *infer_status);
   }
   if (!runtime.replica_health_managed) {
     runtime.replica_groups_expected = replica_summary.expected_replica_groups;
@@ -243,13 +253,14 @@ InteractionRuntimeSupportService::BuildPlaneScopedRuntimeStatus(
   runtime.gpu_device = infer_status->gpu_device;
   runtime.started_at = infer_status->started_at;
   runtime.last_activity_at = infer_status->last_activity_at;
+  const int gateway_port = naim::InferGatewayPort(desired_state, *infer_instance_name);
   runtime.gateway_listen =
-      "0.0.0.0:" + std::to_string(desired_state.gateway.listen_port);
+      "0.0.0.0:" + std::to_string(gateway_port);
   runtime.gateway_health_url =
-      "http://127.0.0.1:" + std::to_string(desired_state.gateway.listen_port) +
+      "http://127.0.0.1:" + std::to_string(gateway_port) +
       "/health";
   runtime.upstream_models_url =
-      "http://127.0.0.1:" + std::to_string(desired_state.gateway.listen_port) +
+      "http://127.0.0.1:" + std::to_string(gateway_port) +
       "/v1/models";
   runtime.inference_health_url = runtime.gateway_health_url;
   // The gateway owns the explicit upstream list. Process state and a

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <filesystem>
 #include <iostream>
 #include <limits>
@@ -16,6 +17,8 @@
 
 #include "naim/api/interaction/interaction_http_service.h"
 #include "naim/api/interaction/interaction_http_support.h"
+#include "naim/api/server/controller_component_factory.h"
+#include "naim/control/telemetry/telemetry_live_store.h"
 #include "naim/control/interaction/interaction_completion_policy_support.h"
 #include "naim/control/interaction/interaction_reasoning_trace.h"
 #include "naim/control/interaction/interaction_service.h"
@@ -42,6 +45,100 @@ void Expect(bool condition, const std::string& message) {
   if (!condition) {
     throw std::runtime_error(message);
   }
+}
+
+void TestInteractionUsesLiveHostTelemetry() {
+  using namespace naim::controller;
+  const auto suffix = std::chrono::steady_clock::now().time_since_epoch().count();
+  const auto root = std::filesystem::temp_directory_path() /
+                    ("naim-interaction-live-telemetry-" + std::to_string(suffix));
+  Expect(std::filesystem::create_directory(root), "must create the telemetry test directory");
+  struct Cleanup {
+    std::filesystem::path path;
+    ~Cleanup() {
+      std::error_code error;
+      std::filesystem::remove_all(path, error);
+    }
+  } cleanup{root};
+  const auto db_path = (root / "controller.sqlite").string();
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+
+  naim::DesiredState state;
+  state.plane_name = "telemetry-plane";
+  state.plane_shared_disk_name = "telemetry-shared";
+  state.control_root = "/tmp/naim/control";
+  state.bootstrap_model = naim::BootstrapModelSpec{};
+  state.bootstrap_model->model_id = "test-model";
+  state.bootstrap_model->served_model_name = "test-model";
+  state.plane_mode = naim::PlaneMode::Llm;
+  state.inference.primary_infer_node = "telemetry-host";
+  state.inference.runtime_engine = "llama.cpp";
+  state.gateway.listen_host = "127.0.0.1";
+  state.gateway.listen_port = 48158;
+  naim::NodeInventory node;
+  node.name = state.inference.primary_infer_node;
+  node.execution_mode = naim::HostExecutionMode::Mixed;
+  state.nodes.push_back(node);
+  naim::InstanceSpec instance;
+  instance.name = "infer-telemetry-plane";
+  instance.role = naim::InstanceRole::Infer;
+  instance.node_name = state.inference.primary_infer_node;
+  instance.plane_name = state.plane_name;
+  state.instances.push_back(instance);
+  store.ReplaceDesiredState(state, 1);
+  store.UpdatePlaneState(state.plane_name, "running");
+
+  const auto now_ms = [] {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+  };
+  naim::RuntimeProcessStatus infer;
+  infer.instance_name = instance.name;
+  infer.instance_role = "infer";
+  infer.node_name = instance.node_name;
+  infer.plane_name = state.plane_name;
+  infer.runtime_phase = "running";
+  infer.replica_health = naim::ReplicaHealthStatus{
+      .expected = 1,
+      .ready = 0,
+      .degraded = 1,
+      .active_model_ready = true,
+      .gateway_ready = true,
+      .observed_at_unix_ms = now_ms() - 60000,
+  };
+  naim::HostObservation observation;
+  observation.node_name = instance.node_name;
+  observation.plane_name = state.plane_name;
+  observation.instance_runtime_json = naim::SerializeRuntimeStatusListJson({infer});
+  store.UpsertHostObservation(observation);
+
+  TelemetryLiveStore telemetry;
+  const ControllerComponentFactory factory(naim::test::kDefaultSettings);
+  const auto interaction = factory.CreateInteractionHttpService(telemetry);
+  const auto before = interaction.ResolvePlane(db_path, state.plane_name);
+  Expect(before.status_payload.at("replica_groups_ready") == 0,
+         "the inventory observation must report no ready replicas");
+
+  infer.ready = true;
+  infer.replica_health->ready = 1;
+  infer.replica_health->degraded = 0;
+  infer.replica_health->launch_ready = true;
+  infer.replica_health->inference_ready = true;
+  infer.replica_health->observed_at_unix_ms = now_ms();
+  naim::HostTelemetryFrame frame;
+  frame.node_name = instance.node_name;
+  frame.plane_name = "other-plane-on-the-same-host";
+  frame.sequence = static_cast<std::uint64_t>(infer.replica_health->observed_at_unix_ms);
+  frame.ttl_ms = 10000;
+  frame.instance_runtime.push_back(infer);
+  const auto wire = naim::SerializeHostTelemetryFrameJson(frame);
+  Expect(telemetry.Upsert(naim::DeserializeHostTelemetryFrameJson(wire)),
+         "must insert the live telemetry frame");
+  const auto after = interaction.ResolvePlane(db_path, state.plane_name);
+  Expect(after.status_payload.at("replica_groups_ready") == 1 &&
+             after.status_payload.at("replica_groups_degraded") == 0 && after.CanServe(),
+         "the API must use the live replica counts from the Controller store: " + after.status_payload.dump());
 }
 
 #if !defined(_WIN32)
@@ -1228,6 +1325,7 @@ void TestManagedInferenceRuntimeReady() {
 }  // namespace
 
 int interaction_http_support_tests() {
+  TestInteractionUsesLiveHostTelemetry();
   TestEngineMetrics();
   TestManagedInferenceRuntimeReady();
 #if !defined(_WIN32)

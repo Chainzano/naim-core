@@ -26,9 +26,11 @@ std::unique_ptr<ISchedulerService> ControllerComponentFactory::CreateSchedulerSe
       schedulers_.CreateSchedulerService(db_path, artifacts_root));
 }
 
-InteractionHttpService ControllerComponentFactory::CreateInteractionHttpService() const {
+InteractionHttpService ControllerComponentFactory::CreateInteractionHttpService(
+    const TelemetryLiveStore& telemetry) const {
   return InteractionHttpService(InteractionHttpSupport(
-      core_.runtime_support, core_.desired_state_policy, interaction_runtime_, core_.settings));
+      core_.runtime_support, core_.desired_state_policy, interaction_runtime_, core_.settings,
+      &telemetry));
 }
 
 AuthHttpService ControllerComponentFactory::CreateAuthHttpService(

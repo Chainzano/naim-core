@@ -375,6 +375,8 @@ private:
   ExtractInteractionFinishReasonFn extract_interaction_finish_reason_;
 };
 
+class TelemetryLiveStore;
+
 class InteractionPlaneResolver {
  public:
   using FindInferInstanceNameFn =
@@ -409,7 +411,8 @@ class InteractionPlaneResolver {
       CountReadyWorkerMembersFn count_ready_worker_members,
       ProbeControllerTargetOkFn probe_controller_target_ok,
       DescribeUnsupportedControllerLocalRuntimeFn
-          describe_unsupported_controller_local_runtime);
+          describe_unsupported_controller_local_runtime,
+      const TelemetryLiveStore* telemetry = nullptr);
 
   PlaneInteractionResolution Resolve(
       const std::string& db_path,
@@ -435,6 +438,7 @@ class InteractionPlaneResolver {
   ProbeControllerTargetOkFn probe_controller_target_ok_;
   DescribeUnsupportedControllerLocalRuntimeFn
       describe_unsupported_controller_local_runtime_;
+  const TelemetryLiveStore* telemetry_;
 };
 
 }  // namespace naim::controller

@@ -65,6 +65,117 @@ naim::HostTelemetryFrame MakeFrame(
   return frame;
 }
 
+naim::HostTelemetryFrame MakeReplicaFrame(std::uint64_t sequence) {
+  auto frame = MakeFrame("node-a", "other-plane", sequence);
+  naim::RuntimeProcessStatus runtime;
+  runtime.node_name = "node-a";
+  runtime.plane_name = "plane-a";
+  runtime.instance_name = "infer-a";
+  runtime.instance_role = "infer";
+  runtime.runtime_phase = "running";
+  runtime.replica_health = naim::ReplicaHealthStatus{.expected = 2, .ready = 0};
+  frame.instance_runtime.push_back(runtime);
+  return frame;
+}
+
+void TestReplicaStatusLookup() {
+  naim::controller::TelemetryLiveStore store;
+  auto frame = MakeReplicaFrame(CurrentMillis());
+  const auto runtime = frame.instance_runtime.front();
+  auto unrelated = runtime;
+  unrelated.plane_name = "other-plane";
+  unrelated.replica_health->ready = 2;
+  frame.instance_runtime.push_back(unrelated);
+  Expect(store.Upsert(frame), "replica frame should update");
+
+  const auto lookup = store.LatestReplicaStatus("node-a", "plane-a", "infer-a").process;
+  Expect(lookup && lookup->replica_health && lookup->replica_health->ready == 0,
+         "lookup should use the nested plane and preserve zero ready replicas");
+  Expect(!store.LatestReplicaStatus("node-b", "plane-a", "infer-a").process,
+         "lookup should reject another node");
+  Expect(!store.LatestReplicaStatus("node-a", "plane-a", "infer-b").process,
+         "lookup should reject another instance");
+  unrelated.node_name = "node-b";
+  unrelated.plane_name = "plane-a";
+  auto worker = runtime;
+  worker.instance_role = "worker";
+  ++frame.sequence;
+  frame.instance_runtime = {unrelated, worker};
+  Expect(store.Upsert(frame), "new frame should update");
+  Expect(!store.LatestReplicaStatus("node-a", "plane-a", "infer-a").process,
+         "lookup should reject nested node and role mismatches");
+
+  ++frame.sequence;
+  frame.instance_runtime = {runtime, runtime};
+  Expect(store.Upsert(frame), "duplicate-status frame should update");
+  Expect(!store.LatestReplicaStatus("node-a", "plane-a", "infer-a").process,
+         "duplicate identities should make the lookup ambiguous");
+
+  ++frame.sequence;
+  frame.lane = "full";
+  frame.instance_runtime = {runtime};
+  Expect(store.Upsert(frame), "full frame should update");
+  Expect(store.LatestReplicaStatus("node-a", "plane-a", "infer-a").process.has_value(),
+         "full frames also carry a current runtime snapshot");
+}
+
+void TestReplicaStatusFrameFreshness() {
+  naim::controller::TelemetryLiveStore store;
+  const auto now_ms = CurrentMillis();
+  auto frame = MakeReplicaFrame(now_ms - 20000);
+  Expect(store.Upsert(frame), "expired frame should enter history");
+  Expect(!store.LatestReplicaStatus("node-a", "plane-a", "infer-a").process,
+         "lookup should reject expired frames");
+
+  frame.sequence = now_ms;
+  frame.ttl_ms = 0;
+  Expect(store.Upsert(frame), "zero-TTL frame should enter history");
+  Expect(!store.LatestReplicaStatus("node-a", "plane-a", "infer-a").process,
+         "lookup should reject zero TTL");
+
+  frame.sequence = now_ms + 500;
+  frame.ttl_ms = 10000;
+  frame.lane = "slow";
+  Expect(store.Upsert(frame), "slow-lane frame should enter history");
+  Expect(!store.LatestReplicaStatus("node-a", "plane-a", "infer-a").process,
+         "lookup should reject the slow lane");
+
+  ++frame.sequence;
+  frame.lane = "fast";
+  Expect(store.Upsert(frame), "frame within clock tolerance should enter history");
+  Expect(store.LatestReplicaStatus("node-a", "plane-a", "infer-a").process.has_value(),
+         "lookup should allow bounded future clock skew");
+
+  frame.sequence = now_ms + 60000;
+  Expect(!store.Upsert(frame), "a future frame must not advance the sequence");
+  frame.sequence = now_ms + 502;
+  Expect(store.Upsert(frame), "a valid frame must be accepted after a clock jump");
+  Expect(store.LatestReplicaStatus("node-a", "plane-a", "infer-a").process.has_value(),
+         "a clock jump must not block later measurements");
+}
+
+void TestReplicaStatusRequiresLiveFrame() {
+  naim::controller::TelemetryLiveStore store;
+  const auto db_path = std::filesystem::temp_directory_path() /
+      ("naim-replica-live-frame-test-" + std::to_string(CurrentMillis()) + ".sqlite");
+  store.ConfigurePersistence(db_path.string());
+  auto frame = MakeReplicaFrame(CurrentMillis());
+  Expect(store.Upsert(frame), "replica frame should be persisted");
+  store.ResetForTests();
+  store.ConfigurePersistence(db_path.string());
+  Expect(store.LatestSequence() == frame.sequence, "frame should reload from SQLite");
+  const auto replay = store.LatestReplicaStatus("node-a", "plane-a", "infer-a");
+  Expect(!replay.process && replay.inventory_cutoff_ms >= frame.sequence,
+         "reloaded history must block older inventory without establishing live health");
+
+  ++frame.sequence;
+  Expect(store.Upsert(frame), "a new frame should update after history replay");
+  Expect(store.LatestReplicaStatus("node-a", "plane-a", "infer-a").process.has_value(),
+         "a newly received frame should establish live replica health");
+  store.ResetForTests();
+  std::filesystem::remove(db_path);
+}
+
 void TestUpsertAndSnapshot() {
   naim::controller::TelemetryLiveStore store;
   Expect(store.Upsert(MakeFrame("node-a", "plane-a", 100)), "first frame should update");
@@ -699,6 +810,9 @@ void TestStreamMetricsAndOpenMetrics() {
 }  // namespace
 
 int telemetry_live_store_tests() {
+    TestReplicaStatusLookup();
+    TestReplicaStatusFrameFreshness();
+    TestReplicaStatusRequiresLiveFrame();
     TestUpsertAndSnapshot();
     TestPlaneFilter();
     TestCoherenceFieldsAndStaleProjection();
