@@ -85,7 +85,7 @@ ServiceResult KnowledgeVaultServiceRepository::UnregisterExternalService(
                        WHERE node_name = ?2 AND registration_state = 'registered')
           THEN 'knowledge_vault_host_registered'
         WHEN EXISTS (SELECT 1 FROM planes
-                       WHERE json_extract(desired_state_json, '$.knowledge.service_id') = ?1)
+                       WHERE json_extract(NULLIF(desired_state_json, ''), '$.knowledge.service_id') = ?1)
           THEN 'knowledge_vault_has_plane_references'
         WHEN EXISTS (SELECT 1 FROM knowledge_vault_candidates WHERE service_id = ?1)
           THEN 'knowledge_vault_has_candidates'

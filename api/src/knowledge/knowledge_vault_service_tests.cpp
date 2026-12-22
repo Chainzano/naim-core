@@ -1502,6 +1502,15 @@ void TestUnregisterRefusesVaultDependencies() {
         "UPDATE planes SET desired_state_json = json_set(desired_state_json, "
         "'$.knowledge.enabled', json('false'), '$.knowledge.service_id', ?1) "
         "WHERE name = 'knowledge-plane';");
+    naim::SqliteStatement clear(connection.get(),
+        "UPDATE planes SET desired_state_json = '' WHERE name = 'knowledge-plane';");
+    clear.StepDone();
+    const auto preview = naim::controller::KnowledgeVaultService(
+        naim::test::kDefaultSettings.control).Unregister(db,
+            {{"service_id", record.service_id}, {"confirm", false}});
+    Expect(preview.outcome == ServiceOutcome::Ok,
+           "an empty plane configuration has no service reference");
+    store.ReplaceDesiredState(BuildKnowledgePlaneState());
     bind.BindText(1, record.service_id);
     bind.StepDone();
   });
