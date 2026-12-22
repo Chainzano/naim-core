@@ -1,5 +1,6 @@
 #include "naim/planning/delegation_target.h"
 
+#include <algorithm>
 #include <iostream>
 #include <stdexcept>
 #include <string>

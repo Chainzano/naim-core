@@ -1,5 +1,6 @@
 #include "naim/planning/controller_gossip.h"
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>

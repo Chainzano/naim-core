@@ -1,5 +1,6 @@
 #include "naim/control/telemetry/telemetry_live_store.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <iostream>

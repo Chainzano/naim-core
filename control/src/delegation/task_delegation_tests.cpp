@@ -4,6 +4,7 @@
 #include "naim/planning/node_snapshot_exchange.h"
 #include "naim/security/crypto_utils.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
