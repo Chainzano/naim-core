@@ -15,6 +15,7 @@
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/control/knowledge/knowledge_vault_service.h"
 #include "naim/control/knowledge/knowledge_vault_service_repository.h"
+#include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store.h"
 
 using naim::HttpRequest;
@@ -1422,6 +1423,122 @@ void TestGuardProtectedKnowledge() {
   std::cout << "ok: knowledge-vault-guard-protected-knowledge" << '\n';
 }
 
+void TestUnregisterRefusesVaultDependencies() {
+  using naim::controller::KnowledgeVaultService;
+  using naim::controller::KnowledgeVaultServiceRepository;
+  using naim::controller::ServiceOutcome;
+  const KnowledgeVaultService service(naim::test::kDefaultSettings.control);
+  const KnowledgeVaultServiceRepository repository;
+  const auto check = [&](const char* error, const auto& seed) {
+    const auto db_path = MakeTempDbPath(error);
+    auto record = BuildReadyServiceRecord();
+    record.service_id = "kv_candidate";
+    record.desired_state_json = R"({"placement_mode":"external"})";
+    repository.UpsertService(db_path, record);
+    seed(db_path, record);
+    const auto before = repository.LoadService(db_path, record.service_id);
+    Expect(before.has_value(), "expected seeded vault registration");
+    const auto preview = service.Unregister(db_path,
+        {{"service_id", record.service_id}, {"confirm", false}});
+    const auto confirmed = service.Unregister(db_path,
+        {{"service_id", record.service_id}, {"confirm", true}, {"expected_node_name", record.node_name},
+         {"expected_updated_at", before->updated_at}});
+    Expect(preview.outcome == ServiceOutcome::Conflict && preview.payload.at("error") == error,
+           "preview must refuse " + std::string(error));
+    Expect(confirmed.outcome == ServiceOutcome::Conflict && confirmed.payload.at("error") == error,
+           "confirmation must refuse " + std::string(error));
+    const auto after = repository.LoadService(db_path, record.service_id);
+    Expect(after.has_value() && after->updated_at == before->updated_at,
+           "refusal must keep the original registration");
+  };
+
+  check("knowledge_vault_not_external", [&](const auto& db, auto record) {
+    record.desired_state_json = R"({"placement_mode":"managed"})";
+    repository.UpsertService(db, record);
+  });
+  check("knowledge_vault_not_external", [&](const auto& db, auto record) {
+    record.desired_state_json = R"({"placement_mode":"external","read_only":true})";
+    repository.UpsertService(db, record);
+  });
+  check("knowledge_vault_has_recorded_events", [&](const auto& db, auto record) {
+    record.latest_event_sequence = 1;
+    repository.UpsertService(db, record);
+  });
+  check("knowledge_vault_host_registered", [](const auto& db, const auto& record) {
+    SeedStorageHost(db, record.node_name, "10.0.0.1", "/naim/storage", false);
+  });
+  check("knowledge_vault_has_candidates", [&](const auto& db, const auto& record) {
+    repository.UpsertCandidate(db, record.service_id, "other-node", nlohmann::json::object());
+  });
+  check("knowledge_vault_has_merge_schedules", [](const auto& db, const auto& record) {
+    sqlite3* raw = nullptr;
+    const auto rc = sqlite3_open_v2(db.c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr);
+    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> connection(raw, &sqlite3_close);
+    Expect(rc == SQLITE_OK, "expected open controller database");
+    naim::SqliteStatement schedule(connection.get(),
+        "INSERT INTO knowledge_replica_merge_schedules(plane_id, capsule_id, service_id) "
+        "VALUES ('merge-plane', 'merge-capsule', ?1);");
+    schedule.BindText(1, record.service_id);
+    schedule.StepDone();
+  });
+  check("knowledge_vault_has_plane_references", [](const auto& db, const auto& record) {
+    auto state = BuildKnowledgePlaneState();
+    state.knowledge->service_id = record.service_id;
+    naim::ControllerStore store(db);
+    store.Initialize();
+    store.ReplaceDesiredState(state);
+  });
+  // The v2 serializer omits disabled knowledge. Seed an explicit stored
+  // reference to check that old or imported planes are protected as well.
+  check("knowledge_vault_has_plane_references", [](const auto& db, const auto& record) {
+    naim::ControllerStore store(db);
+    store.Initialize();
+    store.ReplaceDesiredState(BuildKnowledgePlaneState());
+    sqlite3* raw = nullptr;
+    const auto rc = sqlite3_open_v2(db.c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr);
+    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> connection(raw, &sqlite3_close);
+    Expect(rc == SQLITE_OK, "expected open controller database");
+    naim::SqliteStatement bind(connection.get(),
+        "UPDATE planes SET desired_state_json = json_set(desired_state_json, "
+        "'$.knowledge.enabled', json('false'), '$.knowledge.service_id', ?1) "
+        "WHERE name = 'knowledge-plane';");
+    naim::SqliteStatement clear(connection.get(),
+        "UPDATE planes SET desired_state_json = '' WHERE name = 'knowledge-plane';");
+    clear.StepDone();
+    const auto preview = naim::controller::KnowledgeVaultService(
+        naim::test::kDefaultSettings.control).Unregister(db,
+            {{"service_id", record.service_id}, {"confirm", false}});
+    Expect(preview.outcome == ServiceOutcome::Ok,
+           "an empty plane configuration has no service reference");
+    store.ReplaceDesiredState(BuildKnowledgePlaneState());
+    bind.BindText(1, record.service_id);
+    bind.StepDone();
+  });
+  check("knowledge_vault_has_open_assignments", [](const auto& db, const auto& record) {
+    naim::ControllerStore store(db);
+    store.Initialize();
+    naim::HostAssignment assignment;
+    assignment.node_name = "other-node";
+    assignment.plane_name = "runtime-http-proxy:knowledge-vault:" + record.service_id + ":request-1";
+    assignment.assignment_type = "runtime-http-proxy";
+    assignment.desired_state_json = "{}";
+    assignment.status = naim::HostAssignmentStatus::Held;
+    store.EnqueueHostAssignments({assignment}, "test");
+  });
+
+  const auto db_path = MakeTempDbPath("unregister-default");
+  repository.UpsertService(db_path, BuildReadyServiceRecord());
+  const auto implicit_default = service.Unregister(db_path,
+      {{"service_id", "kv_default"}, {"confirm", false}});
+  Expect(implicit_default.outcome == ServiceOutcome::Conflict &&
+         implicit_default.payload.at("error") == "knowledge_vault_default_service",
+         "the implicit default service must be protected");
+  const auto embedded_nul = service.Unregister(db_path,
+      {{"service_id", std::string("kv_default\0extra", 16)}, {"confirm", false}});
+  Expect(embedded_nul.outcome == ServiceOutcome::InvalidRequest,
+         "an embedded null byte must not truncate the service identifier");
+}
+
 int knowledge_vault_service_tests() {
   for (const auto* endpoint : {"graph-overview", "graph-neighborhood", "graph-activity"}) {
     HttpRequest read;
@@ -1497,6 +1614,7 @@ int knowledge_vault_service_tests() {
   TestElectionRejectsSplitBrain();
   TestAttachExternalVaultRejectsLoopbackRoute();
   TestAttachCannotReplaceReadOnlyArchive();
+  TestUnregisterRefusesVaultDependencies();
   TestRepositoryWaitsForConcurrentWriter();
   return 0;
 }

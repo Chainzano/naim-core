@@ -126,6 +126,7 @@
 {"method":"POST","path":"/api/v1/knowledge-vault/search","operations":["knowledge.search"],"query":["service_id"]},
 {"method":"GET","path":"/api/v1/knowledge-vault/status","operations":["knowledge.status"],"query":["service_id"]},
 {"method":"POST","path":"/api/v1/knowledge-vault/stop","operations":["knowledge.stop"]},
+{"method":"POST","path":"/api/v1/knowledge-vault/unregister","operations":["knowledge.unregister"]},
 {"method":"*","path":"/api/v1/knowledge-vault/{path*}","operations":["knowledge.forward"]},
 {"method":"GET","path":"/api/v1/live/stream","operations":["system.live.stream"],"query":["plane","since_sequence"]},
 {"method":"GET","path":"/api/v1/mcp/catalog","operations":["keys.mcp.catalog"]},

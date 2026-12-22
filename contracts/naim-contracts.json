@@ -7851,6 +7851,13 @@
    "path": "/api/v1/knowledge-vault/stop"
   },
   {
+   "method": "POST",
+   "operations": [
+    "knowledge.unregister"
+   ],
+   "path": "/api/v1/knowledge-vault/unregister"
+  },
+  {
    "method": "*",
    "operations": [
     "knowledge.forward"

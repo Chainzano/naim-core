@@ -59,6 +59,7 @@ class KnowledgeVaultService final {
   ServiceResult AttachExternalService(
       const std::string& db_path, const nlohmann::json& body) const;
   ServiceResult StopService(const std::string& db_path, const nlohmann::json& body) const;
+  ServiceResult Unregister(const std::string& db_path, const nlohmann::json& body) const;
   ServiceResult ListCandidates(const std::string& db_path,
                                const KnowledgeVaultCandidatesQuery& query) const;
   ServiceResult ElectService(const std::string& db_path, const nlohmann::json& body) const;
