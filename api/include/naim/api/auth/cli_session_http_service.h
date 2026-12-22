@@ -25,6 +25,8 @@ class CliSessionHttpService final {
   using Action = HttpResponse (CliSessionHttpService::*)(naim::ControllerStore& store,
                                                          const HttpRequest& request) const;
 
+  HttpResponse Begin(naim::ControllerStore& store, const HttpRequest& request) const;
+  HttpResponse Finish(naim::ControllerStore& store, const HttpRequest& request) const;
   HttpResponse Challenge(naim::ControllerStore& store, const HttpRequest& request) const;
   HttpResponse Verify(naim::ControllerStore& store, const HttpRequest& request) const;
   HttpResponse Answer(const naim::controller::ServiceResult& result) const;

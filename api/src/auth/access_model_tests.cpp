@@ -25,6 +25,7 @@
 #include "naim/state/desired_state_v2_validator.h"
 #include "naim/state/sqlite_store.h"
 #include "naim/state/sqlite_store_support.h"
+#include "ssh_session_test_support.h"
 
 using naim::HttpRequest;
 using naim::HttpResponse;
@@ -518,7 +519,7 @@ void TestControllerRouteScopeMatrix() {
   const auto reader = add_user("reader", "user");
   RouterFixture fixture(db_path, temp.path.string());
   const auto admin_web = fixture.auth.CreateControllerSession(store, admin.id, "web");
-  const auto admin_cli = fixture.auth.CreateControllerSession(store, admin.id, "cli");
+  const auto admin_cli = naim::test::OpenSshSession(store, admin.id, "cli");
   const auto operator_web =
       fixture.auth.CreateControllerSession(store, operator_user.id, "web");
   const auto reader_web = fixture.auth.CreateControllerSession(store, reader.id, "web");

@@ -3,6 +3,7 @@
 #include <fstream>
 #include <iostream>
 #include <nlohmann/json.hpp>
+#include <sqlite3.h>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -51,10 +52,26 @@ class Fixture final {
   Fixture() : store(folder_.DatabasePath()) {
     store.Initialize();
     admin = store.CreateBootstrapAdmin("owner").id;
-    Shell("ssh-keygen -q -t ed25519 -N '' -f '" + Path("key") + "'");
-    public_key = Read("key.pub");
+    public_key = AddKey("key").public_key;
     fingerprint = auth.ComputeSshPublicKeyFingerprint(public_key);
-    UserSshKeys(store).Add(admin, UserSshKeys::Make("laptop", public_key));
+  }
+
+  naim::UserSshKeyRecord AddKey(const std::string& name) {
+    Shell("ssh-keygen -q -t ed25519 -N '' -f '" + Path(name) + "'");
+    const auto key = UserSshKeys::Make(name, Read(name + ".pub"));
+    UserSshKeys(store).Add(admin, key);
+    return store.LoadActiveUserSshKeyByFingerprint(admin, key.fingerprint).value();
+  }
+
+  void Sql(const std::string& sql) {
+    sqlite3* db = nullptr;
+    const auto opened = sqlite3_open(folder_.DatabasePath().c_str(), &db);
+    const auto executed = opened == SQLITE_OK
+                              ? sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr)
+                              : opened;
+    const std::string error = db != nullptr ? sqlite3_errmsg(db) : "cannot open database";
+    sqlite3_close(db);
+    Expect(executed == SQLITE_OK, error);
   }
 
   void SavePlane(const std::string& name, const std::vector<std::string>& secured_users) {
@@ -67,9 +84,10 @@ class Fixture final {
     }
     store.ReplaceDesiredState(plane, 1);
   }
-  std::string Sign(const json& challenge, const std::string& purpose) const {
+  std::string Sign(const json& challenge, const std::string& purpose,
+                   const std::string& key = "key") const {
     std::ofstream(Path("message")) << challenge.at("message").get<std::string>();
-    Shell("rm -f '" + Path("message.sig") + "' && ssh-keygen -q -Y sign -f '" + Path("key") +
+    Shell("rm -f '" + Path("message.sig") + "' && ssh-keygen -q -Y sign -f '" + Path(key) +
           "' -n " + purpose + " '" + Path("message") + "' 2>/dev/null");
     return Read("message.sig");
   }
@@ -204,6 +222,82 @@ void TestPlaneSignIn() {
   ExpectStatus(sign_in.Verify(id, signature, kCaller).error(), ServiceOutcome::Gone, "expired");
 }
 
+void TestSshSessionKeyRevocation() {
+  Fixture fixture;
+  fixture.SavePlane("open", {});
+  const auto laptop =
+      fixture.store.LoadActiveUserSshKeyByFingerprint(fixture.admin, fixture.fingerprint).value();
+  const auto phone = fixture.AddKey("phone");
+  CliSessions cli(fixture.store, fixture.auth);
+  PlaneSshSignIn plane(fixture.store, fixture.auth);
+  const auto open_sessions = [&](const naim::UserSshKeyRecord& key) {
+    const auto cli_challenge = cli.Challenge("naim.test", "owner", key.fingerprint).payload;
+    const auto cli_reply =
+        cli.Verify(cli_challenge.at("challenge_id"), fixture.Sign(cli_challenge, "naim-cli-auth",
+                                                                 key.label), kCaller.address);
+    const auto plane_challenge =
+        plane.Challenge({{"plane_name", "open"}, {"username", "owner"},
+                         {"fingerprint", key.fingerprint}}, kCaller).payload;
+    const auto plane_reply = plane.Verify(plane_challenge.at("challenge_id"),
+                                          fixture.Sign(plane_challenge, "naim-plane-auth",
+                                                       key.label), kCaller);
+    Expect(cli_reply.outcome == ServiceOutcome::Ok && plane_reply.has_value(),
+           "the SSH key does not open both sessions");
+    return std::vector<std::string>{
+        naim::ComputeSha256Hex(cli_reply.payload.at("token").get<std::string>()),
+        naim::ComputeSha256Hex(plane_reply->token)};
+  };
+
+  const auto laptop_sessions = open_sessions(laptop);
+  const auto phone_sessions = open_sessions(phone);
+  const auto web = fixture.auth.CreateControllerSession(fixture.store, fixture.admin, "web");
+  const auto waiting = cli.Challenge("naim.test", "owner", laptop.fingerprint).payload;
+  const auto waiting_signature = fixture.Sign(waiting, "naim-cli-auth", laptop.label);
+  for (const auto& hash : laptop_sessions) {
+    const auto session = fixture.store.LoadActiveAuthSession(hash);
+    Expect(session && session->ssh_key_id == laptop.id, "session does not carry its SSH key");
+  }
+  Expect(UserSshKeys(fixture.store).Revoke(fixture.admin, laptop.id).outcome == ServiceOutcome::Ok,
+         "the first SSH key cannot be revoked");
+  for (const auto& hash : laptop_sessions) {
+    Expect(!fixture.store.LoadActiveAuthSession(hash), "the revoked key still has a session");
+  }
+  for (const auto& hash : phone_sessions) {
+    const auto session = fixture.store.LoadActiveAuthSession(hash);
+    Expect(session && session->ssh_key_id == phone.id, "the second key lost its session");
+  }
+  Expect(fixture.store.LoadActiveAuthSession(naim::ComputeSha256Hex(web)).has_value() &&
+             fixture.store.LoadActiveAuthSessionsForUser(fixture.admin).size() == 3,
+         "revocation lists the wrong sessions");
+  ExpectStatus(cli.Verify(waiting.at("challenge_id"), waiting_signature, kCaller.address),
+               ServiceOutcome::Forbidden, "forbidden");
+
+  const auto invite = fixture.store.CreateRegistrationInvite(
+      fixture.admin, "other-account-invite", "2099-01-01 00:00:00");
+  const auto other_user = fixture.store.CreateInvitedUser(invite.token_hash, "other");
+  Expect(fixture.auth.CreateControllerSession(fixture.store, other_user.id, "ssh", "open",
+                                               std::nullopt, phone.id).empty(),
+         "a key can open a session for a different account");
+  Expect(fixture.auth.CreateControllerSession(fixture.store, fixture.admin, "cli", "",
+                                               std::nullopt, laptop.id).empty(),
+         "the database accepts the revoked key");
+}
+
+void TestLegacyUnboundSshSessions() {
+  Fixture fixture;
+  fixture.Sql("ALTER TABLE auth_sessions DROP COLUMN ssh_key_id;");
+  fixture.Sql(
+      "INSERT INTO auth_sessions(token_hash, user_id, session_kind, expires_at) "
+      "VALUES ('old-cli', 1, 'cli', '2099-01-01 00:00:00'), "
+      "('old-ssh', 1, 'ssh', '2099-01-01 00:00:00'), "
+      "('old-web', 1, 'web', '2099-01-01 00:00:00');");
+  fixture.store.Initialize();
+  Expect(!fixture.store.LoadActiveAuthSession("old-cli") &&
+             !fixture.store.LoadActiveAuthSession("old-ssh") &&
+             fixture.store.LoadActiveAuthSession("old-web").has_value(),
+         "the schema upgrade does not close only the unbound SSH sessions");
+}
+
 void TestSecuredConnections() {
   Fixture fixture;
   SecuredConnections connections(fixture.store);
@@ -266,6 +360,8 @@ int sign_in_services_tests() {
   TestLoginLinks();
   TestCliSessions();
   TestPlaneSignIn();
+  TestSshSessionKeyRevocation();
+  TestLegacyUnboundSshSessions();
   TestSecuredConnections();
   std::cout << "ok: sign-in services\n";
   return 0;

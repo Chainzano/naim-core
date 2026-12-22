@@ -42,7 +42,6 @@ ServiceResult UserSshKeys::Revoke(int user_id, int key_id) {
   }
   const auto now = ControllerTimeSupport::UtcNowSqlTimestamp();
   const bool revoked = store_.RevokeUserSshKey(key_id, now);
-  store_.RevokeCliSessionsForUser(user_id, now);
   return ServiceResult{revoked ? ServiceOutcome::Ok : ServiceOutcome::NotFound,
                        json{{"revoked", revoked}}};
 }

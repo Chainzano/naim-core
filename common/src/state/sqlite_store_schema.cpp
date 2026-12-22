@@ -19,6 +19,8 @@ void EnsurePasskeyOnlyUserSchema(sqlite3* db) {
   // A browser session that a login link opened keeps the id of the link.
   EnsureColumn(db, "auth_sessions", "login_link_id",
                "login_link_id INTEGER NOT NULL DEFAULT 0");
+  EnsureColumn(db, "auth_sessions", "ssh_key_id",
+               "ssh_key_id INTEGER NOT NULL DEFAULT 0");
 }
 
 }  // namespace

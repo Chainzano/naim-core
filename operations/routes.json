@@ -34,6 +34,8 @@
 {"method":"POST","path":"/api/v1/auth/ssh-keys","operations":["access.ssh-keys.add"]},
 {"method":"DELETE","path":"/api/v1/auth/ssh-keys/{id}","operations":["access.ssh-keys.delete"]},
 {"method":"POST","path":"/api/v1/auth/ssh/challenge","exempt":"sign-in.ssh.challenge"},
+{"method":"POST","path":"/api/v1/auth/ssh/register/begin","exempt":"sign-in.ssh.register.begin"},
+{"method":"POST","path":"/api/v1/auth/ssh/register/finish","exempt":"sign-in.ssh.register.finish"},
 {"method":"POST","path":"/api/v1/auth/ssh/verify","exempt":"sign-in.ssh.verify"},
 {"method":"GET","path":"/api/v1/auth/state","operations":["access.state"]},
 {"method":"GET","path":"/api/v1/auth/users","operations":["access.users.list"]},

@@ -15,6 +15,7 @@ def steps():
             "state", "me", "service-account/status", "bootstrap/begin", "bootstrap/finish",
             "login/begin", "login/finish", "invite/unknown", "register/begin",
             "register/finish", "invites", "invites/999", "ssh-keys", "ssh-keys/999",
+            "ssh/register/begin", "ssh/register/finish",
             "ssh/challenge", "ssh/verify", "cli/challenge", "cli/verify", "service-accounts",
             "service-accounts/unknown",
             "service-accounts/unknown/rotate", "installation-grants",
