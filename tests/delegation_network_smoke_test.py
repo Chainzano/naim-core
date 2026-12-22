@@ -403,7 +403,9 @@ class Node:
 
     def latest_snapshot_names(self):
         """The controller names in the node's newest persisted network
-        snapshot (None when no snapshot was composed yet)."""
+        snapshot (None when no snapshot was composed yet). The payload's
+        `nodes` is a LIST of state objects (controller_name / load.node_name);
+        a name-keyed map is accepted defensively."""
         with sqlite3.connect(self.db_path) as connection:
             row = connection.execute(
                 "SELECT payload_json FROM network_snapshots"
@@ -411,10 +413,60 @@ class Node:
         if row is None:
             return None
         payload = json.loads(row[0])
-        if not isinstance(payload, dict):
-            return set()
-        nodes = payload.get("nodes", payload)
-        return set(nodes.keys()) if isinstance(nodes, dict) else set()
+        nodes = payload.get("nodes", payload) if isinstance(payload, dict)             else payload
+        names = set()
+        if isinstance(nodes, dict):
+            names = {str(key) for key in nodes}
+        elif isinstance(nodes, list):
+            for element in nodes:
+                if not isinstance(element, dict):
+                    continue
+                name = element.get("controller_name")
+                if not name:
+                    load = element.get("load")
+                    if isinstance(load, dict):
+                        name = load.get("node_name")
+                if name:
+                    names.add(str(name))
+        return names
+
+
+class HeartbeatRefresher:
+    """Keeps the seeded host observations' heartbeat fresh, so the artificial
+    load stays inside the snapshot-freshness window (max_snapshot_age_ms) for
+    the whole run: the controller recomputes node load from the observation
+    heartbeat on every gossip round and snapshot capture, and a stale
+    heartbeat would make every node ineligible for the election."""
+
+    def __init__(self, nodes, interval_seconds=10.0):
+        self.nodes = nodes
+        self.interval_seconds = interval_seconds
+        self.stop_event = threading.Event()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self):
+        self.thread.start()
+
+    def _run(self):
+        while not self.stop_event.wait(self.interval_seconds):
+            for node in self.nodes:
+                try:
+                    connection = sqlite3.connect(node.db_path, timeout=5.0)
+                    try:
+                        connection.execute("PRAGMA busy_timeout=5000")
+                        connection.execute(
+                            "UPDATE host_observations SET"
+                            " heartbeat_at = CURRENT_TIMESTAMP,"
+                            " updated_at = CURRENT_TIMESTAMP")
+                        connection.commit()
+                    finally:
+                        connection.close()
+                except sqlite3.Error:
+                    pass  # a locked database is retried on the next tick
+
+    def stop(self):
+        self.stop_event.set()
+        self.thread.join(timeout=5)
 
 
 def stop_process(process):
@@ -656,6 +708,9 @@ def main():
             print("deployed " + node.name + " " + node.endpoint + " seeds=" +
                   str(len(node.seed_urls)) + " cpu=" +
                   ("%.2f" % node.cpu_fraction) + " slots=" + str(node.slots))
+        refresher = HeartbeatRefresher(nodes)
+        refresher.start()
+        cleanup.callback(refresher.stop)
         delegator = nodes[0]
         started = time.monotonic()
         phase_gossip_convergence(nodes, options.timeout_gossip)
