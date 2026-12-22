@@ -12,8 +12,9 @@ namespace naim {
 // The hardware/runtime requirements of a task the network leader matches
 // against the gossiped controller states when picking a delegation target.
 // Only the fields a controller can actually be matched on live here: the
-// gossiped view carries the aggregate load and the fleet GPU count, nothing
-// per-device, so `platform`/`model` are carried for observability only.
+// gossiped view carries the aggregate load, the fleet GPU count, the reported
+// platform/model and the fleet memory. A requirement the controller does not
+// report makes it ineligible for that task.
 struct DelegationRequirements {
   // The task operation (e.g. "llm.generate"); empty means "any".
   std::string operation;
@@ -21,10 +22,13 @@ struct DelegationRequirements {
   // requires a controller with gpu_count > 0; "cpu" (or empty) accepts any
   // eligible controller.
   std::string backend;
-  // Informational only (no per-controller platform data in the view).
+  // Matched against the controller's reported platform (exact match); a
+  // controller that reports none is not eligible for a platform task.
   std::string platform;
-  // Informational only (no per-controller model data in the view).
+  // Matched against the controller's reported model (exact match), same rule.
   std::string model;
+  // A byte floor: the controller must report at least this much fleet memory
+  // (0 in the requirement = no floor; 0 reported = not reported).
   std::int64_t memory_bytes = 0;
 };
 

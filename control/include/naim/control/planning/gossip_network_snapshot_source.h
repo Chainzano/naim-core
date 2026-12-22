@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "naim/planning/network_snapshot.h"
+#include "naim/planning/node_freshness.h"
 #include "naim/planning/node_selection_config.h"
 #include "naim/state/sqlite_store.h"
 #include "naim/control/planning/gossip_service.h"
@@ -26,8 +27,8 @@ class GossipNetworkSnapshotSource final : public naim::INetworkSnapshotSource {
   GossipNetworkSnapshotSource(
       naim::ControllerStore& store, const std::string& controller_name,
       GossipService& gossip,
-      naim::NodeSelectionPolicyConfig policy =
-          naim::NodeSelectionPolicyConfig{});
+      naim::NodeSelectionPolicyConfig policy = naim::NodeSelectionPolicyConfig{},
+      naim::NodeLoadRegistry* peer_loads = nullptr);
 
   std::vector<naim::NodeState> CurrentNodeStates(std::int64_t now_ms) const override;
 
@@ -36,6 +37,11 @@ class GossipNetworkSnapshotSource final : public naim::INetworkSnapshotSource {
   std::string controller_name_;
   GossipService& gossip_;
   naim::NodeSelectionPolicyConfig policy_;
+  // Optional registry of the VALIDATED per-controller load reports received
+  // over the delegation capabilities exchange. A fresh report newer than the
+  // peer's gossiped self-report wins: it passed the validation gate, so the
+  // peer carries its validated load instead of a stale placeholder.
+  naim::NodeLoadRegistry* peer_loads_{nullptr};
 };
 
 }  // namespace naim::controller

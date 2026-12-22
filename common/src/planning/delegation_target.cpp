@@ -14,6 +14,19 @@ bool BackendCompatible(const NodeState& state, const DelegationRequirements& req
   return state.gpu_count > 0;
 }
 
+// A requirement the controller does not report cannot be honoured: when the
+// task names a platform or a model, the controller must report exactly that
+// value (a controller reporting none is not eligible for such a task).
+bool CapabilityCompatible(const NodeState& state,
+                          const DelegationRequirements& requirements) {
+  if (!requirements.platform.empty() &&
+      state.platform != requirements.platform)
+    return false;
+  if (!requirements.model.empty() && state.model != requirements.model)
+    return false;
+  return true;
+}
+
 // Total order: most free (lowest dominant load) first, then node name.
 bool DelegationBeats(const NodeState* a, const NodeState* b) {
   const double load_a = DominantLoad(a->load);
@@ -38,6 +51,7 @@ DelegationTargetSelection SelectDelegationTarget(
   int unreachable = 0;
   int incompatible = 0;
   int no_idle_machines = 0;
+  int memory_insufficient = 0;
   for (const auto& state : states) {
     if (state.load.node_name == requester)
       continue;
@@ -52,6 +66,17 @@ DelegationTargetSelection SelectDelegationTarget(
     }
     if (!BackendCompatible(state, requirements)) {
       ++incompatible;
+      continue;
+    }
+    if (!CapabilityCompatible(state, requirements)) {
+      ++incompatible;
+      continue;
+    }
+    // A memory floor: the controller must report at least the requested
+    // bytes; an unreported (0) fleet memory never satisfies a floor.
+    if (requirements.memory_bytes > 0 &&
+        state.memory_bytes < requirements.memory_bytes) {
+      ++memory_insufficient;
       continue;
     }
     // A controller that reports zero idle machines cannot run the task right
@@ -74,6 +99,8 @@ DelegationTargetSelection SelectDelegationTarget(
       reason << " (" << incompatible << " hardware-incompatible)";
     if (no_idle_machines > 0)
       reason << " (" << no_idle_machines << " without idle machines)";
+    if (memory_insufficient > 0)
+      reason << " (" << memory_insufficient << " memory-insufficient)";
     result.reason = reason.str();
     return result;
   }

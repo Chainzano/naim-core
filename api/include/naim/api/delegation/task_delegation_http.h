@@ -41,6 +41,11 @@ public:
   // Shared with the L2 snapshot source so discovered peers carry their
   // validated self-reported load instead of stale placeholders.
   naim::NodeLoadRegistry &peer_loads() { return delegated_.peer_loads(); }
+  // The node name the controller's own load report carries (the gossip
+  // identity); set at wiring time.
+  void SetSelfReportNodeName(std::string name) {
+    delegated_.SetSelfReportNodeName(std::move(name));
+  }
   // The underlying task-delegation service (identity, approvals, the leader
   // pairing resolver): the controller wiring needs it for the leader-driven
   // dynamic delegation.

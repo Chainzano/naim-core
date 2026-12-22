@@ -783,6 +783,14 @@ void TaskDelegation::RecordPeerNodeLoadReport(const std::string &peer,
               << " reason=parse malformed or non-object report\n";
     return;
   }
+  // Identity binding: the report must name the CALLING peer. An approved
+  // controller cannot claim another controller's load.
+  if (report->controller_name != peer) {
+    std::cerr << "delegation node_load_report dropped peer=" << peer
+              << " reason=identity report names '" << report->controller_name
+              << "'\n";
+    return;
+  }
   const auto result = naim::ValidatePeerNodeLoadReport(
       *report, clock_(), naim::kPeerNodeLoadWindowMs);
   if (result.report_rejected) {

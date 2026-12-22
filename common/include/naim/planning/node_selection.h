@@ -61,6 +61,17 @@ struct NodeState {
   // the controller an invalid delegation target.
   int machine_count = -1;
   int idle_machine_count = -1;
+  // Hardware platform the controller reports for its fleet (empty = not
+  // reported). The delegation target selection matches a task's platform
+  // requirement against it: a controller that does not report the required
+  // platform is not eligible for that task.
+  std::string platform;
+  // The model the controller reports (empty = not reported), matched against
+  // a task's model requirement the same way.
+  std::string model;
+  // Total fleet memory in bytes (0 = not reported). A task with a memory
+  // floor is only delegated to a controller reporting at least that much.
+  std::int64_t memory_bytes = 0;
 };
 
 // A node-selection request.

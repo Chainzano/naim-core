@@ -25,6 +25,8 @@ naim::NodeState BuildLocalControllerSelfState(
   int machine_count = 0;
   int idle_machine_count = 0;
   int gpu_device_count = 0;
+  // Total fleet memory in bytes, summed over the parsed CPU telemetry.
+  std::int64_t fleet_memory_bytes = 0;
   ControllerRuntimeSupportService runtime_support;
   for (const auto& observation : store.LoadHostObservations()) {
     if (observation.node_name.empty()) {
@@ -36,6 +38,7 @@ naim::NodeState BuildLocalControllerSelfState(
     if (const auto cpu = runtime_support.ParseCpuTelemetry(observation);
         cpu.has_value()) {
       frame.cpu = *cpu;
+      fleet_memory_bytes += static_cast<std::int64_t>(cpu->total_memory_bytes);
       has_telemetry = true;
     }
     if (const auto gpu = runtime_support.ParseGpuTelemetry(observation);
@@ -90,6 +93,11 @@ naim::NodeState BuildLocalControllerSelfState(
   state.gpu_count = gpu_device_count;
   state.machine_count = machine_count;
   state.idle_machine_count = idle_machine_count;
+  // Total fleet memory from the parsed CPU telemetry (0 = none reported).
+  state.memory_bytes = fleet_memory_bytes;
+  // platform/model stay empty (not reported): the controller has no
+  // fleet-wide platform/model source yet; the delegation target selection
+  // treats an unreported capability as ineligible for a matching task.
   return state;
 }
 

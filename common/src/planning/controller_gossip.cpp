@@ -42,16 +42,53 @@ std::string Trim(const std::string& s) {
   return s.substr(begin, end - begin + 1);
 }
 
+// A deterministic total order over the remaining fields: the FINAL tie-break
+// when version and observed_at_ms are equal, so the winner never depends on
+// the argument position (the merge stays commutative even for identical
+// version+timestamp conflicts).
+bool StateLess(const GossipControllerState& a,
+               const GossipControllerState& b) {
+  if (a.controller_url != b.controller_url)
+    return a.controller_url < b.controller_url;
+  if (a.load.cpu != b.load.cpu)
+    return a.load.cpu < b.load.cpu;
+  if (a.load.gpu != b.load.gpu)
+    return a.load.gpu < b.load.gpu;
+  if (a.load.disk != b.load.disk)
+    return a.load.disk < b.load.disk;
+  if (a.load.min != b.load.min)
+    return a.load.min < b.load.min;
+  if (a.load.max != b.load.max)
+    return a.load.max < b.load.max;
+  if (a.platform != b.platform)
+    return a.platform < b.platform;
+  if (a.model != b.model)
+    return a.model < b.model;
+  if (a.memory_bytes != b.memory_bytes)
+    return a.memory_bytes < b.memory_bytes;
+  if (a.gpu_count != b.gpu_count)
+    return a.gpu_count < b.gpu_count;
+  if (a.direct_connections != b.direct_connections)
+    return a.direct_connections < b.direct_connections;
+  if (a.machine_count != b.machine_count)
+    return a.machine_count < b.machine_count;
+  return a.idle_machine_count < b.idle_machine_count;
+}
+
 // The winner of two gossiped states for the SAME node name: the higher
-// version, breaking ties by the newer self-report (observed_at_ms). Returns
-// true when `candidate` beats `current`. Because this is a total order
-// independent of argument position, MergeGossipView is commutative.
+// version, breaking ties by the newer self-report (observed_at_ms), and
+// finally by the deterministic field order above. Returns true when
+// `candidate` beats `current`. Because this is a total order independent of
+// argument position, MergeGossipView is commutative.
 bool Beats(const GossipControllerState& candidate,
            const GossipControllerState& current) {
   if (candidate.version != current.version) {
     return candidate.version > current.version;
   }
-  return candidate.load.observed_at_ms > current.load.observed_at_ms;
+  if (candidate.load.observed_at_ms != current.load.observed_at_ms) {
+    return candidate.load.observed_at_ms > current.load.observed_at_ms;
+  }
+  return StateLess(current, candidate);
 }
 
 }  // namespace
@@ -112,6 +149,9 @@ std::vector<NodeState> GossipViewToNodeStates(const GossipView& view,
     self_state.direct_connections = self_it->second.direct_connections;
     self_state.machine_count = self_it->second.machine_count;
     self_state.idle_machine_count = self_it->second.idle_machine_count;
+    self_state.platform = self_it->second.platform;
+    self_state.model = self_it->second.model;
+    self_state.memory_bytes = self_it->second.memory_bytes;
   } else {
     self_state.direct_connections = CountDirectConnections(view, self_name);
   }
@@ -126,6 +166,9 @@ std::vector<NodeState> GossipViewToNodeStates(const GossipView& view,
     state.direct_connections = entry.direct_connections;
     state.machine_count = entry.machine_count;
     state.idle_machine_count = entry.idle_machine_count;
+    state.platform = entry.platform;
+    state.model = entry.model;
+    state.memory_bytes = entry.memory_bytes;
     if (entry.load.observed_at_ms > 0) {
       // A classifiable gossiped self-report: carry its load, classify its
       // freshness at now_ms, and derive availability from the dominant load
@@ -171,6 +214,9 @@ nlohmann::json SerializeGossipView(const GossipView& view) {
         {"direct_connections", entry.direct_connections},
         {"machine_count", entry.machine_count},
         {"idle_machine_count", entry.idle_machine_count},
+        {"platform", entry.platform},
+        {"model", entry.model},
+        {"memory_bytes", entry.memory_bytes},
         {
             "load",
             {
@@ -288,6 +334,30 @@ std::optional<GossipView> ParseGossipView(const nlohmann::json& input) {
         return std::nullopt;
       }
       entry.idle_machine_count = raw.value("idle_machine_count", -1);
+      // Additive capability fields: absent in older payloads -> empty/0
+      // (not reported; a task that requires one of them is then not
+      // delegated to this controller).
+      if (raw.contains("platform") && !raw.at("platform").is_string()) {
+        return std::nullopt;
+      }
+      entry.platform = raw.value("platform", std::string{});
+      if (entry.platform.size() > kMaxNodeNameLength) {
+        continue;  // drop an oversized identity field; keep the rest
+      }
+      if (raw.contains("model") && !raw.at("model").is_string()) {
+        return std::nullopt;
+      }
+      entry.model = raw.value("model", std::string{});
+      if (entry.model.size() > kMaxNodeNameLength) {
+        continue;
+      }
+      if (raw.contains("memory_bytes") &&
+          !raw.at("memory_bytes").is_number_integer()) {
+        return std::nullopt;
+      }
+      const auto raw_memory =
+          raw.value("memory_bytes", static_cast<std::int64_t>(0));
+      entry.memory_bytes = raw_memory < 0 ? 0 : raw_memory;
 
       NodeLoadSnapshot load;
       load.node_name = node_name;

@@ -697,6 +697,28 @@ void TestOldConsumerIgnoresReport() {
 
 } // namespace
 
+void TestPeerReportForeignIdentityDropped() {
+  // A report that names another controller than the calling peer is dropped:
+  // an approved controller cannot claim another controller's load.
+  Fixture fixture;
+  const auto b_name =
+      fixture.b->Identity().at("fingerprint").get<std::string>();
+  const std::string foreign(64, 'f');
+  Expect(foreign != b_name, "the test identity differs from b's fingerprint");
+  fixture.peer_report = [&] {
+    return MakePeerReport(foreign, 0.25, 0.5, 0.125, fixture.now.load());
+  };
+  fixture.a->Submit("user-1", fixture.Task("foreign"));
+  const auto result = fixture.Wait("user-1", "foreign");
+  Expect(result.at("phase") == "completed",
+         "a foreign-identity report never blocks delegation");
+  Expect(!fixture.loads_a->Snapshot(foreign, fixture.now.load()).has_value(),
+         "the foreign report is dropped");
+  Expect(!fixture.loads_a->Snapshot(b_name, fixture.now.load()).has_value(),
+         "nothing is recorded under b either");
+  std::cout << "ok: peer-report-foreign-identity-dropped\n";
+}
+
 int task_delegation_tests() {
   TestAllOperationsAndAMD();
     TestCompatibilityAndNoCapacity();
@@ -717,6 +739,7 @@ int task_delegation_tests() {
     TestInvalidPeerLoadRejected();
     TestUnsupportedPeerReportVersionRejected();
     TestOldConsumerIgnoresReport();
-    std::cout << "Task delegation: 19 suites passed\n";
+    TestPeerReportForeignIdentityDropped();
+    std::cout << "Task delegation: 20 suites passed\n";
     return 0;
 }

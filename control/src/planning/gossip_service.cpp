@@ -70,6 +70,14 @@ void GossipService::RecordSelfLocked(const naim::NodeState& self) {
   entry.gpu_count = self.gpu_count;
   entry.direct_connections =
       naim::CountDirectConnections(view_, controller_name_);
+  // Fleet machine capacity and the reported platform/model/memory travel
+  // with the self-state, so peers can match delegation requirements and
+  // rank machine-granular headroom.
+  entry.machine_count = self.machine_count;
+  entry.idle_machine_count = self.idle_machine_count;
+  entry.platform = self.platform;
+  entry.model = self.model;
+  entry.memory_bytes = self.memory_bytes;
   view_[controller_name_] = entry;
 }
 

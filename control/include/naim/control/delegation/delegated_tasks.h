@@ -32,6 +32,13 @@ class DelegatedTasks final {
   // Shared with the L2 snapshot source so discovered peers carry their
   // validated self-reported load instead of stale placeholders.
   naim::NodeLoadRegistry &peer_loads() { return *peer_loads_; }
+  // The node name the controller's own per-node load report carries. The
+  // wiring sets it to the controller's GOSSIP identity so the L2 snapshot
+  // source (which keys peers by that name) can prefer the validated report;
+  // unset -> the report names the delegation fingerprint.
+  void SetSelfReportNodeName(std::string name) {
+    self_report_node_name_ = std::move(name);
+  }
   // The overload threshold the capabilities derive available_slots from: the
   // single policy source (NodeSelectionPolicyConfig), set at wiring time.
   void SetOverloadThreshold(double threshold) {
@@ -64,6 +71,9 @@ class DelegatedTasks final {
   // Declared before tasks_: the delegation consumer needs the registry at
   // construction (it records accepted peer reports into it).
   std::unique_ptr<naim::NodeLoadRegistry> peer_loads_;
+  // The gossip identity the controller's own load report names (set at
+  // wiring time; empty -> the delegation fingerprint).
+  std::string self_report_node_name_;
   // Last, because its workers use the members above.
   TaskDelegation tasks_;
 };

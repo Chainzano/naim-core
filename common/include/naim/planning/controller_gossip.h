@@ -53,6 +53,12 @@ struct GossipControllerState {
   // report zero idle machines.
   int machine_count = -1;
   int idle_machine_count = -1;
+  // Additive capability fields (absent in older payloads = not reported):
+  // the delegation target selection matches a task's platform/model/memory
+  // requirements against them.
+  std::string platform;
+  std::string model;
+  std::int64_t memory_bytes = 0;
 };
 
 // Structural equality (identity + endpoint + merge key + load aggregate +
@@ -67,7 +73,9 @@ inline bool operator==(const GossipControllerState& a,
          a.load.node_name == b.load.node_name && a.load.cpu == b.load.cpu &&
          a.load.gpu == b.load.gpu && a.load.disk == b.load.disk &&
          a.load.min == b.load.min && a.load.max == b.load.max &&
-         a.load.observed_at_ms == b.load.observed_at_ms;
+         a.load.observed_at_ms == b.load.observed_at_ms &&
+         a.platform == b.platform && a.model == b.model &&
+         a.memory_bytes == b.memory_bytes;
 }
 
 // The full set of controllers a node currently knows about (its "view"),
@@ -89,7 +97,9 @@ struct GossipMergeResult {
 // Pure, deterministic, commutative + associative + idempotent merge (a
 // semilattice join) of two views. For every node name in the union, the
 // state with the higher version wins; equal versions break by the higher
-// observed_at_ms (the newer self-report). Commutativity (merge(a,b)==
+// observed_at_ms (the newer self-report); identical versions AND timestamps
+// break by a deterministic total order over the remaining fields, so the
+// result never depends on the arrival order. Commutativity (merge(a,b)==
 // merge(b,a)) is what makes gossip converge: every controller, exchanging
 // views with random peers, reaches the same view in O(log N) rounds.
 // No clock, no IO, no exceptions.

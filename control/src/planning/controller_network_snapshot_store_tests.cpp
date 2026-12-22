@@ -18,6 +18,7 @@
 #include "naim/state/sqlite_store.h"
 #include "naim/control/planning/gossip_network_snapshot_source.h"
 #include "naim/control/planning/gossip_service.h"
+#include "naim/control/planning/network_leader_state.h"
 #include "naim/control/planning/network_snapshot_store.h"
 
 namespace {
@@ -263,11 +264,85 @@ void TestCaptureEndToEnd() {
   std::cout << "ok: controller-network-snapshot-capture-end-to-end\n";
 }
 
+// A leader-less election clears the persisted leader: a restart must not
+// resurrect a stale name.
+void TestLeaderClearedWhenNoCandidate() {
+  const auto db_path = MakeTempDbPath("leader-clear");
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  naim::controller::NetworkLeaderState leader("ctl-a");
+  store.UpsertControllerSetting(naim::controller::kNetworkLeaderSettingKey,
+                                "ctl-b");
+  leader.Load(store);
+  Expect(leader.CurrentLeader().has_value() &&
+             *leader.CurrentLeader() == "ctl-b",
+         "the persisted leader loads");
+  const naim::NetworkSnapshot empty;  // no nodes: nobody is eligible
+  const auto result = leader.Reconcile(store, empty);
+  Expect(!result.leader.has_value(), "an empty snapshot elects nobody");
+  Expect(!leader.CurrentLeader().has_value(),
+         "the in-memory leader is cleared");
+  naim::controller::NetworkLeaderState reloaded("ctl-a");
+  reloaded.Load(store);
+  Expect(!reloaded.CurrentLeader().has_value(),
+         "a restart does not resurrect the stale leader");
+  std::filesystem::remove(db_path);
+  std::cout << "ok: network-leader-cleared-when-no-candidate\n";
+}
+
+// The validated peer-load registry feeds the snapshot source: a fresh report
+// wins over a peer's stale gossiped placeholder.
+void TestSourcePrefersValidatedPeerReport() {
+  const auto db_path = MakeTempDbPath("source-registry");
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  SeedHostObservation(db_path, store, "host-a", MakeCpu(1000, 900),
+                      MakeGpu({{1000, 100}}), MakeDisk({{1000, 100}}), 0);
+  const auto seed = naim::ParseGossipSeed("peer-a=http://peer-a");
+  naim::controller::GossipService gossip("ctrl-1", "url-ctrl-1",
+                                         /*transport*/ {}, /*self_load*/ {},
+                                         1000, 3, seed);
+  const auto now_ms = CurrentUnixMillis();
+  naim::NodeLoadRegistry registry;
+  naim::NodeLoadSnapshot report;
+  report.node_name = "peer-a";
+  report.cpu = 0.25;
+  report.observed_at_ms = now_ms - 1000;
+  Expect(registry.Update("peer-a", report), "the report is recorded");
+  naim::controller::GossipNetworkSnapshotSource source(
+      store, "ctrl-1", gossip, naim::NodeSelectionPolicyConfig{}, &registry);
+  const auto states = source.CurrentNodeStates(now_ms);
+  const auto peer = std::find_if(states.begin(), states.end(),
+                                 [](const naim::NodeState& state) {
+                                   return state.controller_name == "peer-a";
+                                 });
+  Expect(peer != states.end(), "the seeded peer is in the snapshot");
+  Expect(peer->load.cpu == 0.25,
+         "the validated report replaces the stale placeholder");
+  Expect(!peer->load.stale &&
+             peer->availability == naim::NodeSelectionAvailability::kAvailable,
+         "the validated report re-derives availability");
+  // Without the registry the placeholder stays unknown/stale.
+  naim::controller::GossipNetworkSnapshotSource bare(store, "ctrl-1", gossip);
+  const auto bare_states = bare.CurrentNodeStates(now_ms);
+  const auto bare_peer = std::find_if(bare_states.begin(), bare_states.end(),
+                                      [](const naim::NodeState& state) {
+                                        return state.controller_name == "peer-a";
+                                      });
+  Expect(bare_peer != bare_states.end() && bare_peer->load.stale &&
+             bare_peer->availability == naim::NodeSelectionAvailability::kUnknown,
+         "without the registry the placeholder stays unknown");
+  std::filesystem::remove(db_path);
+  std::cout << "ok: source-prefers-validated-peer-report\n";
+}
+
 }  // namespace
 
 int controller_network_snapshot_store_tests() {
   TestStoreAdapter();
   TestSaveLatestOnly();
   TestCaptureEndToEnd();
+  TestLeaderClearedWhenNoCandidate();
+  TestSourcePrefersValidatedPeerReport();
   return 0;
 }

@@ -168,6 +168,49 @@ void TestMachineGranularHeadroom() {
   std::cout << "ok: delegation-target-machine-headroom\n";
 }
 
+// platform/model/memory requirements constrain the selection: a controller
+// that does not report the capability (or reports a different one) is not
+// eligible for the task.
+void TestCapabilityRequirementsConstrain() {
+  auto with_caps = MakeState("caps", 0.2, 0.0, 0.0, false,
+                             naim::NodeSelectionAvailability::kAvailable, 0);
+  with_caps.platform = "linux-x64";
+  with_caps.model = "llama-70b";
+  with_caps.memory_bytes = 64LL * 1024 * 1024 * 1024;
+  auto unreported = MakeState("free-but-blind", 0.0, 0.0, 0.0, false,
+                              naim::NodeSelectionAvailability::kAvailable, 0);
+  const std::vector<naim::NodeState> states = {with_caps, unreported};
+
+  auto requirements = MakeRequirements("llm.generate", "cpu");
+  requirements.platform = "linux-x64";
+  auto result = naim::SelectDelegationTarget(states, "self", requirements);
+  Expect(result.controller.has_value() && *result.controller == "caps",
+         "the platform requirement skips the unreported controller");
+
+  requirements.platform.clear();
+  requirements.model = "llama-70b";
+  result = naim::SelectDelegationTarget(states, "self", requirements);
+  Expect(result.controller.has_value() && *result.controller == "caps",
+         "the model requirement skips the unreported controller");
+
+  requirements.model = "other-model";
+  result = naim::SelectDelegationTarget(states, "self", requirements);
+  Expect(!result.controller.has_value(),
+         "a model nobody reports selects nobody");
+
+  requirements.model.clear();
+  requirements.memory_bytes = 32LL * 1024 * 1024 * 1024;
+  result = naim::SelectDelegationTarget(states, "self", requirements);
+  Expect(result.controller.has_value() && *result.controller == "caps",
+         "the memory floor fits the reporting controller");
+
+  requirements.memory_bytes = 128LL * 1024 * 1024 * 1024;
+  result = naim::SelectDelegationTarget(states, "self", requirements);
+  Expect(!result.controller.has_value(),
+         "the memory floor excludes the controller reporting less");
+  std::cout << "ok: delegation-target-capability-requirements\n";
+}
+
 int delegation_target_tests() {
   TestMostFreeWins();
   TestGpuBackendRequiresGpus();
@@ -176,5 +219,6 @@ int delegation_target_tests() {
   TestNoEligibleTarget();
   TestEmptyStates();
   TestMachineGranularHeadroom();
+  TestCapabilityRequirementsConstrain();
   return 0;
 }

@@ -222,9 +222,17 @@ int ServeControllerHttp(
   // network_leader_worker so it outlives the worker's join (reverse order).
   naim::ControllerStore network_leader_store(db_path);
   network_leader_store.Initialize();
+  // The validated peer-load reports (delegation capabilities exchange) feed
+  // the snapshot source: a fresh validated report wins over a peer's
+  // gossiped self-report, so the exchange data reaches the election and the
+  // delegation-target selection.
+  naim::NodeLoadRegistry* peer_load_registry =
+      connector_service != nullptr
+          ? &connector_service->delegation().peer_loads()
+          : nullptr;
   auto network_snapshot_source = std::make_unique<GossipNetworkSnapshotSource>(
       network_leader_store, gossip_controller_name, *gossip_service,
-      policy_config);
+      policy_config, peer_load_registry);
   auto network_leader_state = std::make_unique<NetworkLeaderState>(
       gossip_controller_name);
   network_leader_state->Load(network_leader_store);
@@ -314,6 +322,14 @@ int ServeControllerHttp(
     if (pairing_setting.has_value() && *pairing_setting == "false") {
       std::cerr << "delegation leader_pairing disabled by setting "
                 << kLeaderPairingSettingKey << "\n";
+    } else if (!policy_config.l2_enabled ||
+               !policy_config.delegation_enabled) {
+      // The L2 policy is off (controller_policy.v1: selection.l2_enabled /
+      // selection.delegation_enabled default to false): dynamic routing
+      // stays disabled and every consumer keeps the local behavior.
+      std::cerr << "delegation leader_pairing disabled: the L2 selection "
+                   "policy is off (controller_policy.v1 selection.l2_enabled"
+                   " / delegation_enabled)\n";
     } else {
       // shared_ptr: the resolver is stored in a std::function, whose target
       // must stay copy-constructible.
@@ -322,6 +338,11 @@ int ServeControllerHttp(
             return pairing->PairForTask(task);
           });
     }
+    // The controller's own per-node load report names its GOSSIP identity,
+    // so the snapshot source (which keys peers by that name) can prefer the
+    // validated reports.
+    connector_service->delegation().SetSelfReportNodeName(
+        gossip_controller_name);
     // The delegation capabilities derive available_slots from the shared
     // policy threshold (single source, selection plan task 11).
     connector_service->delegation().SetOverloadThreshold(

@@ -57,6 +57,49 @@ naim::NodeState MakeSelf(const std::string& name, double cpu) {
   return state;
 }
 
+// Identical version AND timestamp: the deterministic field order decides,
+// and the merge stays commutative (the winner never depends on arrival).
+void TestMergeVersionTimestampTieIsDeterministic() {
+  const auto a = MakeEntry("ctl", 0.1, 0.1, 0.1, 3, 1000);
+  auto b = a;
+  b.load.cpu = 0.5;
+  b.load.min = 0.1;
+  b.load.max = 0.5;
+  const auto forward = naim::MergeGossipView(MakeView({a}), MakeView({b}));
+  const auto backward = naim::MergeGossipView(MakeView({b}), MakeView({a}));
+  Expect(forward.view == backward.view, "the tie merge is commutative");
+  Expect(forward.view.at("ctl").load.cpu == 0.5,
+         "the lexicographically greater state wins the tie");
+  std::cout << "ok: gossip-merge-version-timestamp-tie\n";
+}
+
+// The additive capability fields round-trip; an older payload without them
+// parses to the not-reported defaults.
+void TestCodecCapabilityFields() {
+  auto entry = MakeEntry("ctl", 0.2, 0.3, 0.4, 5, 1000);
+  entry.platform = "linux-x64";
+  entry.model = "llama-70b";
+  entry.memory_bytes = 128LL * 1024 * 1024 * 1024;
+  const auto parsed =
+      naim::ParseGossipView(naim::SerializeGossipView(MakeView({entry})));
+  Expect(parsed.has_value(), "the view parses");
+  const auto& back = parsed->at("ctl");
+  Expect(back.platform == "linux-x64" && back.model == "llama-70b" &&
+             back.memory_bytes == entry.memory_bytes,
+         "platform/model/memory_bytes round-trip");
+  auto bare = naim::SerializeGossipView(MakeView({entry}));
+  for (const char* field : {"platform", "model", "memory_bytes"}) {
+    bare["controllers"][0].erase(field);
+  }
+  const auto old_peer = naim::ParseGossipView(bare);
+  Expect(old_peer.has_value(), "an older payload still parses");
+  const auto& legacy = old_peer->at("ctl");
+  Expect(legacy.platform.empty() && legacy.model.empty() &&
+             legacy.memory_bytes == 0,
+         "missing capability fields default to not-reported");
+  std::cout << "ok: gossip-codec-capability-fields\n";
+}
+
 // The higher version wins for the same node name.
 void TestMergeHigherVersionWins() {
   naim::GossipView mine = MakeView({MakeEntry("a", 0.1, 0.1, 0.1, 5, 100)});
@@ -350,5 +393,7 @@ int controller_gossip_tests() {
   TestSeedStubIsEmpty();
   TestParseSeed();
   TestMachineCapacityRoundTrip();
+  TestMergeVersionTimestampTieIsDeterministic();
+  TestCodecCapabilityFields();
   return 0;
 }

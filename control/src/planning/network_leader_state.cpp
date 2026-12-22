@@ -21,6 +21,10 @@ naim::LeaderElectionResult NetworkLeaderState::Reconcile(
   if (elected != leader_) {
     if (elected.has_value()) {
       store.UpsertControllerSetting(kNetworkLeaderSettingKey, *elected);
+    } else if (leader_.has_value()) {
+      // No controller is eligible: clear the persisted leader as well, so a
+      // restart cannot resurrect the stale name (Load reads it back).
+      store.DeleteControllerSetting(kNetworkLeaderSettingKey);
     }
     std::cout << "network leader: "
               << (leader_.has_value() ? *leader_ : std::string("<none>"))

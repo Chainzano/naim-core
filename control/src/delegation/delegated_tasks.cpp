@@ -54,7 +54,11 @@ json DelegatedTasks::NodeLoadReport() {
   naim::PeerNodeLoadReport report;
   report.controller_name = tasks_.Identity().at("fingerprint").get<std::string>();
   naim::PeerNodeLoad load;
-  load.node_name = report.controller_name;
+  // The report names the controller's gossip identity when the wiring set
+  // one (the L2 snapshot source keys peers by that name); otherwise its
+  // delegation fingerprint.
+  load.node_name = self_report_node_name_.empty() ? report.controller_name
+                                                  : self_report_node_name_;
   load.cpu = self.cpu;
   load.gpu = self.gpu;
   load.disk = self.disk;
