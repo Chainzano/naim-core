@@ -2,12 +2,14 @@
 
 #include <string>
 
+#include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store_support.h"
 
 namespace naim::sqlite_store_schema {
 
 namespace {
 
+using Statement = SqliteStatement;
 using sqlite_store_support::EnsureColumn;
 using sqlite_store_support::Exec;
 
@@ -21,9 +23,10 @@ void EnsurePasskeyOnlyUserSchema(sqlite3* db) {
                "login_link_id INTEGER NOT NULL DEFAULT 0");
 }
 
-}  // namespace
-
-void InitializeSchema(sqlite3* db, std::string_view bootstrap_sql) {
+// Version 1 is today's DDL verbatim: the bootstrap tables plus every later
+// additive column, index, and table. Applying it to an already current
+// database never changes the resulting schema.
+void ApplyBaselineSchema(sqlite3* db, std::string_view bootstrap_sql) {
   Exec(db, std::string(bootstrap_sql));
   sqlite_store_support::EnsureAccessKeySchema(db);
   EnsureColumn(db, "plane_skill_bindings", "allowed_effects_json",
@@ -622,6 +625,61 @@ void InitializeSchema(sqlite3* db, std::string_view bootstrap_sql) {
       "placement_generation",
       "placement_generation INTEGER NOT NULL DEFAULT 0");
   EnsurePasskeyOnlyUserSchema(db);
+}
+
+// The migration registry. Every database records the highest schema version
+// applied to it; databases older than versioning have no registry and read as
+// version 0.
+void EnsureSchemaMigrationsTable(sqlite3* db) {
+  Exec(db,
+       "CREATE TABLE IF NOT EXISTS schema_migrations("
+       "version INTEGER PRIMARY KEY,"
+       "applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP"
+       ");");
+}
+
+// The bootstrap SQL carries the per-connection pragmas. InitializeSchema must
+// apply them on every call, not only on the baseline path: foreign_keys is
+// per connection, and ReplaceDesiredState relies on its cascade deletes.
+void EnsureConnectionPragmas(sqlite3* db) {
+  Exec(db, "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;");
+}
+
+int LoadSchemaVersion(sqlite3* db) {
+  Statement statement(db, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations;");
+  if (!statement.StepRow()) {
+    return 0;
+  }
+  return sqlite3_column_int(statement.raw(), 0);
+}
+
+void StampSchemaVersion(sqlite3* db, int version) {
+  Statement statement(db, "INSERT OR REPLACE INTO schema_migrations(version) VALUES (?);");
+  statement.BindInt(1, version);
+  statement.StepDone();
+}
+
+}  // namespace
+
+void InitializeSchema(sqlite3* db, std::string_view bootstrap_sql) {
+  EnsureConnectionPragmas(db);
+  EnsureSchemaMigrationsTable(db);
+  const int version = LoadSchemaVersion(db);
+  if (version >= kCurrentSchemaVersion) {
+    // Steady state: one registry read instead of the full DDL run. Callers
+    // hold the canonical store lock, so concurrent initializations cannot
+    // race through this gate.
+    return;
+  }
+  if (version < 1) {
+    ApplyBaselineSchema(db, bootstrap_sql);
+  }
+  // Future schema changes are version-gated C++ blocks plus a bump of
+  // kCurrentSchemaVersion, for example:
+  //   if (version < 2) {
+  //     ...
+  //   }
+  StampSchemaVersion(db, kCurrentSchemaVersion);
 }
 
 }  // namespace naim::sqlite_store_schema

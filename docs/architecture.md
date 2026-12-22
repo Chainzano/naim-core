@@ -130,6 +130,29 @@ Runtime containers are still materialized from controller-rendered artifacts and
 configs, but the networked node registry is now a first-class architectural layer between
 controller policy and runtime execution.
 
+## Schema Versioning
+
+The SQLite schema is versioned in C++, and the version-gated blocks in
+`common/src/state/sqlite_store_schema.cpp` are the source of truth for schema
+evolution. There are no SQL migration files (the former
+`migrations/0001_initial.sql` was unused and has been removed).
+
+- `schema_migrations(version, applied_at)` is the registry: every database
+  records the highest schema version applied to it.
+- `kCurrentSchemaVersion` (in `common/include/naim/state/sqlite_store_schema.h`)
+  is the highest version this build can apply.
+- `InitializeSchema` ensures the registry, reads the version, and returns on a
+  single SELECT when the database is already current. Otherwise it applies the
+  pending version blocks (version 1 is the historical baseline, applied
+  idempotently to pre-versioning databases) and stamps the new version.
+- Schema changes are added as `if (version < N) { ... }` blocks plus a bump of
+  `kCurrentSchemaVersion`; the gate runs under the canonical store lock, so
+  concurrent initializations cannot race.
+
+This gate is also what makes the many per-request `ControllerStore::Initialize()`
+call sites cheap: after the first initialization of a database path, each call
+is a single registry read instead of the full DDL run.
+
 ## Supported Topologies
 
 The architecture must support all of these as normal cases:
