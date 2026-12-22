@@ -275,10 +275,10 @@ json AuthSupportService::RunWebAuthnHelper(const std::string &action,
 std::string AuthSupportService::CreateControllerSession(
     naim::ControllerStore &store, int user_id, const std::string &session_kind,
     const std::string &plane_name,
-    const std::optional<std::string> &expires_at) const {
+    const std::optional<std::string> &expires_at, int ssh_key_id) const {
   const std::string now = UtcNowSqlTimestamp();
   const std::string token = naim::RandomTokenBase64(32);
-  store.InsertAuthSession(naim::AuthSessionRecord{
+  const bool inserted = store.InsertAuthSession(naim::AuthSessionRecord{
       naim::ComputeSha256Hex(token),
       user_id,
       session_kind,
@@ -291,7 +291,11 @@ std::string AuthSupportService::CreateControllerSession(
       now,
       "",
       0,
+      ssh_key_id,
   });
+  if (!inserted) {
+    return "";
+  }
   store.UpdateUserLastLoginAt(user_id, now);
   return token;
 }
@@ -447,10 +451,11 @@ void AuthSupportService::ErasePendingSshChallenge(
 }
 
 std::optional<PendingSshChallenge> AuthSupportService::TakePendingCliChallenge(
-    const std::string &challenge_id) const {
+    const std::string &challenge_id, bool registration) const {
   std::lock_guard<std::mutex> lock(pending_ssh_mutex_);
   const auto it = pending_ssh_challenges_.find(challenge_id);
-  if (it == pending_ssh_challenges_.end() || !it->second.cli) {
+  if (it == pending_ssh_challenges_.end() || !it->second.cli ||
+      registration != !it->second.registration_hash.empty()) {
     return std::nullopt;
   }
   return std::move(pending_ssh_challenges_.extract(it).mapped());

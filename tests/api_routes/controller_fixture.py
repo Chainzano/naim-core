@@ -108,10 +108,14 @@ class ControllerFixture:
                     store.execute(
                         "INSERT INTO auth_sessions(token_hash,user_id,session_kind,expires_at)"
                         " VALUES(?,?,'web',?)", (sha256("session-" + token), number, NEVER))
-                # "<name>-console" is a session of naim-cli.
+                # The CLI session belongs to an active key of the same account.
+                key = store.execute(
+                    "INSERT INTO user_ssh_keys(user_id,label,public_key,fingerprint)"
+                    " VALUES(?,'fixture','unused',?)", (number, f"fixture-{number}"))
                 store.execute(
-                    "INSERT INTO auth_sessions(token_hash,user_id,session_kind,expires_at)"
-                    " VALUES(?,?,'cli',?)", (sha256(f"session-{name}-console"), number, NEVER))
+                    "INSERT INTO auth_sessions(token_hash,user_id,session_kind,expires_at,ssh_key_id)"
+                    " VALUES(?,?,'cli',?,?)",
+                    (sha256(f"session-{name}-console"), number, NEVER, key.lastrowid))
             for name, scopes in KEYS.items():
                 store.execute(
                     "INSERT INTO service_accounts(id,name,token_hash,scopes_json,expires_at)"

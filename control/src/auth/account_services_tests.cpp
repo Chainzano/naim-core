@@ -336,7 +336,13 @@ void TestInvitesAndRecovery() {
   refused(invite.token, "admin", ServiceOutcome::Conflict, "conflict");
   Expect(invites.Read(invite.token).has_value() && !invites.List().dump().contains(invite.token),
          "the list shows the token");
-  const auto reader = *invites.Accept(*invites.Open(invite.token, "reader"));
+  const auto passkey = UserAccounts::Passkey({{"credentialID", "reader-key"},
+                                              {"credentialPublicKey", "reader-public"}});
+  const auto reader = *invites.Accept(*invites.Open(invite.token, "reader"), passkey);
+  const auto duplicate = invites.Create(fixture.admin.id);
+  Expect(!invites.Accept(*invites.Open(duplicate.token, "another"), passkey) &&
+             invites.Read(duplicate.token) && !fixture.store.LoadUserByUsername("another"),
+         "duplicate passkey consumed an invitation or left an incomplete account");
   Expect(reader.role == "user" && !invites.Read(invite.token), "the invite is used again");
   const auto unused = invites.Create(fixture.admin.id);
   Expect(invites.Revoke(unused.record.id).outcome == ServiceOutcome::Ok &&
@@ -351,7 +357,7 @@ void TestInvitesAndRecovery() {
          "a recovery invite uses the name of the request");
   Expect(users.ChangeAccess(reader, {{"disabled", true}}, fixture.actor).outcome ==
                  ServiceOutcome::Ok &&
-             !invites.Accept(*account),
+             !invites.Accept(*account, passkey),
          "a disabled user is recovered");
   refused(token, "", ServiceOutcome::Conflict, "conflict");
   ExpectStatus(users.InviteToRecover(*fixture.store.LoadUserById(reader.id), fixture.actor,

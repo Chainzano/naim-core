@@ -22,6 +22,8 @@ public:
   std::vector<UserRecord> LoadUsers() const;
 
   UserRecord CreateBootstrapAdmin(const std::string &username);
+  std::optional<UserRecord> EnrollInvitedCredential(
+      const std::string &hash, const std::string &username, int target_id, InvitedCredential credential);
   UserRecord CreateInvitedUser(const std::string &invite_token_hash,
                                const std::string &username);
 
@@ -51,9 +53,6 @@ public:
   std::optional<RegistrationInviteRecord>
   LoadRegistrationInviteByTokenHash(const std::string &token_hash) const;
   std::vector<RegistrationInviteRecord> LoadActiveRegistrationInvites() const;
-  bool MarkRegistrationInviteUsed(const std::string &token_hash,
-                                  int used_by_user_id,
-                                  const std::string &used_at);
   bool RevokeRegistrationInvite(int invite_id, const std::string &revoked_at);
 
   void InsertUserSshKey(const UserSshKeyRecord &ssh_key);
@@ -66,7 +65,7 @@ public:
   bool RevokeUserSshKey(int ssh_key_id, const std::string &revoked_at);
   void TouchUserSshKey(int ssh_key_id, const std::string &last_used_at);
 
-  void InsertAuthSession(const AuthSessionRecord &session);
+  bool InsertAuthSession(const AuthSessionRecord &session);
   std::optional<AuthSessionRecord>
   LoadActiveAuthSession(const std::string &token_hash,
                         const std::optional<std::string> &session_kind,
@@ -75,7 +74,6 @@ public:
   bool RevokeAuthSession(const std::string &token_hash,
                          const std::string &revoked_at);
   int RevokeAuthSessionsForUser(int user_id, const std::string &revoked_at);
-  int RevokeCliSessionsForUser(int user_id, const std::string &revoked_at);
   bool TouchAuthSession(const std::string &token_hash,
                         const std::string &last_used_at);
   LoginLinkRecord InsertLoginLink(const LoginLinkRecord &link);

@@ -521,7 +521,20 @@ class PlaneVaultAccessSuite {
     session.session_kind = kind;
     session.plane_name = plane;
     session.expires_at = kExpiry;
-    store.InsertAuthSession(session);
+    if (kind == "ssh") {
+      const auto keys = store.LoadActiveUserSshKeys(user_id);
+      if (keys.empty()) {
+        naim::UserSshKeyRecord key;
+        key.user_id = user_id;
+        key.public_key = "unused in route tests";
+        key.fingerprint = "fixture";
+        store.InsertUserSshKey(key);
+      }
+      session.ssh_key_id = store.LoadActiveUserSshKeys(user_id).front().id;
+    }
+    if (!store.InsertAuthSession(session)) {
+      throw std::runtime_error("cannot set up the vault session");
+    }
   }
 
   static void AddSecuredUser(naim::ControllerStore& store) {

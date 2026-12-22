@@ -858,15 +858,15 @@ AuthHttpService::HandleRegisterFinish(const std::string &db_path,
     naim::ControllerStore store(db_path);
     store.Initialize();
     const auto user = RegistrationInvites(store, support_.links()).Accept(
-        {flow->invite_token_hash, flow->username, flow->user_id});
+        {flow->invite_token_hash, flow->username, flow->user_id},
+        UserAccounts::Passkey(verification.at("registrationInfo")));
     if (!user.has_value()) {
       return support_.build_json_response(
           410,
           json{{"status", "expired"},
-               {"message", "the recovery invite is no longer valid"}},
+               {"message", "the invitation or credential is no longer available"}},
           {});
     }
-    naim::controller::UserAccounts(store).AddPasskey(*user, verification.at("registrationInfo"));
     const std::string session_token =
         support_.create_controller_session(store, user->id, "web", "");
     support_.erase_pending_webauthn_flow(flow_id);

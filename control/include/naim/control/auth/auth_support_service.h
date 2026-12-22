@@ -52,11 +52,13 @@ public:
 
   nlohmann::json RunWebAuthnHelper(const std::string &action,
                                    const nlohmann::json &payload) const;
-  // Returns the session token. The store keeps only its SHA-256 hash.
+  // Returns the session token, or an empty string if the SSH key is no longer active.
+  // The store keeps only the SHA-256 hash of the token.
   std::string CreateControllerSession(
       naim::ControllerStore &store, int user_id,
       const std::string &session_kind, const std::string &plane_name = "",
-      const std::optional<std::string> &expires_at = std::nullopt) const;
+      const std::optional<std::string> &expires_at = std::nullopt,
+      int ssh_key_id = 0) const;
   std::string BuildSshChallengeMessage(const std::string &username,
                                        const std::string &plane_name,
                                        const std::string &challenge_token,
@@ -82,7 +84,7 @@ public:
   // Gives a challenge for a session of naim-cli and erases it, so only one
   // caller gets it.
   std::optional<PendingSshChallenge>
-  TakePendingCliChallenge(const std::string &challenge_id) const;
+  TakePendingCliChallenge(const std::string &challenge_id, bool registration = false) const;
 
   void CleanupExpiredPendingAuthFlows() const;
 

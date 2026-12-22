@@ -22,6 +22,10 @@ struct PendingSshChallenge {
   std::string challenge_id;
   // true: for a session of naim-cli. It has no plane.
   bool cli = false;
+  std::string registration_hash;
+  std::string registration_key;
+  std::string registration_host;
+  std::string registration_store;
   int user_id = 0;
   int ssh_key_id = 0;
   std::string secured_user_id;

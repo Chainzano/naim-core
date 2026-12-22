@@ -26,7 +26,7 @@ class RegistrationInvites final {
   struct Account {
     std::string token_hash;
     std::string username;
-    // 0: a new user. If not, the user gets one more passkey.
+    // 0 for a new user, otherwise the local account to recover.
     int recovered_user_id = 0;
   };
 
@@ -47,9 +47,9 @@ class RegistrationInvites final {
   // The account for a token, or the refusal. A recovery invite ignores the name.
   std::expected<Account, ServiceResult> Open(const std::string& token,
                                              const std::string& username) const;
-  // Uses the invite. Nothing: a recovery invite is no longer valid. Throws when
-  // a new user cannot be made.
-  std::optional<naim::UserRecord> Accept(const Account& account);
+  // Consume the invite and enroll the verified credential in one transaction.
+  std::optional<naim::UserRecord> Accept(const Account& account,
+                                          naim::InvitedCredential credential) const;
 
  private:
   std::optional<naim::RegistrationInviteRecord> FindUsable(const std::string& token_hash) const;

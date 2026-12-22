@@ -314,21 +314,6 @@ AuthRepository::LoadActiveRegistrationInvites() const {
   return invites;
 }
 
-bool AuthRepository::MarkRegistrationInviteUsed(const std::string &token_hash,
-                                                int used_by_user_id,
-                                                const std::string &used_at) {
-  Statement statement(db_,
-                      "UPDATE registration_invites "
-                      "SET used_by_user_id = ?2, used_at = ?3 "
-                      "WHERE token_hash = ?1 AND revoked_at = '' AND used_at = '' "
-                      "AND expires_at >= CURRENT_TIMESTAMP;");
-  statement.BindText(1, token_hash);
-  statement.BindInt(2, used_by_user_id);
-  statement.BindText(3, used_at);
-  statement.StepDone();
-  return sqlite3_changes(db_) > 0;
-}
-
 bool AuthRepository::RevokeRegistrationInvite(int invite_id,
                                               const std::string &revoked_at) {
   Statement statement(db_,
@@ -339,6 +324,65 @@ bool AuthRepository::RevokeRegistrationInvite(int invite_id,
   statement.BindText(2, revoked_at);
   statement.StepDone();
   return sqlite3_changes(db_) > 0;
+}
+
+std::optional<UserRecord> AuthRepository::EnrollInvitedCredential(
+    const std::string &hash, const std::string &username, int target_id, InvitedCredential credential) {
+  Exec(db_, "BEGIN IMMEDIATE;");
+  try {
+    const auto invite = LoadRegistrationInviteByTokenHash(hash);
+    auto user = LoadUserByUsername(username);
+    if (!invite || invite->target_user_id != target_id ||
+        (target_id == 0 ? user.has_value() :
+         (!user || user->disabled || user->id != target_id))) {
+      Exec(db_, "ROLLBACK;");
+      return std::nullopt;
+    }
+    if (!user) {
+      Statement create(db_, "INSERT INTO users(username,role,updated_at) "
+                            "VALUES (?1,'user',CURRENT_TIMESTAMP);");
+      create.BindText(1, username);
+      create.StepDone();
+      user = LoadUserById(static_cast<int>(sqlite3_last_insert_rowid(db_)));
+    }
+    const auto* key = std::get_if<UserSshKeyRecord>(&credential);
+    // Check revoked keys too. Recovery requires a fresh credential.
+    Statement known(db_, key ? "SELECT 1 FROM user_ssh_keys WHERE user_id=?1 AND fingerprint=?2;"
+                             : "SELECT 1 FROM webauthn_credentials WHERE credential_id=?1;");
+    if (key) {
+      known.BindInt(1, user.value().id);
+      known.BindText(2, key->fingerprint);
+    } else {
+      known.BindText(1, std::get<WebAuthnCredentialRecord>(credential).credential_id);
+    }
+    if (known.StepRow()) {
+      Exec(db_, "ROLLBACK;");
+      return std::nullopt;
+    }
+    Statement consume(db_, "UPDATE registration_invites SET used_by_user_id=?2, "
+                           "used_at=CURRENT_TIMESTAMP WHERE token_hash=?1 AND used_at='' "
+                           "AND revoked_at='' AND expires_at>=CURRENT_TIMESTAMP;");
+    consume.BindText(1, hash);
+    consume.BindInt(2, user.value().id);
+    consume.StepDone();
+    if (sqlite3_changes(db_) != 1) {
+      Exec(db_, "ROLLBACK;");
+      return std::nullopt;
+    }
+    if (auto* ssh = std::get_if<UserSshKeyRecord>(&credential)) {
+      ssh->user_id = user->id;
+      InsertUserSshKey(*ssh);
+    } else {
+      auto& passkey = std::get<WebAuthnCredentialRecord>(credential);
+      passkey.user_id = user->id;
+      InsertWebAuthnCredential(passkey);
+    }
+    Exec(db_, "COMMIT;");
+    return user;
+  } catch (...) {
+    Exec(db_, "ROLLBACK;");
+    throw;
+  }
 }
 
 void AuthRepository::InsertUserSshKey(const UserSshKeyRecord &ssh_key) {
@@ -415,12 +459,18 @@ void AuthRepository::TouchUserSshKey(int ssh_key_id,
   statement.StepDone();
 }
 
-void AuthRepository::InsertAuthSession(const AuthSessionRecord &session) {
+bool AuthRepository::InsertAuthSession(const AuthSessionRecord &session) {
+  // Check the SSH key in the insert itself so revocation can race with signing.
   Statement statement(
       db_,
       "INSERT INTO auth_sessions(token_hash, user_id, session_kind, plane_name, "
-      "expires_at, last_used_at, login_link_id) "
-      "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7);");
+      "expires_at, last_used_at, login_link_id, ssh_key_id) "
+      "SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 "
+      "WHERE (?3 NOT IN ('cli', 'ssh') AND ?8 = 0) OR "
+      "(?3 IN ('cli', 'ssh') AND EXISTS ("
+      "SELECT 1 FROM user_ssh_keys AS key JOIN users ON users.id = key.user_id "
+      "WHERE key.id = ?8 AND key.user_id = ?2 AND key.revoked_at = '' "
+      "AND users.disabled = 0)) RETURNING 1;");
   statement.BindText(1, session.token_hash);
   statement.BindInt(2, session.user_id);
   statement.BindText(3, session.session_kind);
@@ -428,8 +478,24 @@ void AuthRepository::InsertAuthSession(const AuthSessionRecord &session) {
   statement.BindText(5, session.expires_at);
   statement.BindText(6, session.last_used_at);
   statement.BindInt(7, session.login_link_id);
+  statement.BindInt(8, session.ssh_key_id);
+  if (!statement.StepRow()) {
+    return false;
+  }
   statement.StepDone();
+  return true;
 }
+
+namespace {
+
+// Old SSH sessions have no key binding and must sign in again.
+constexpr const char *kActiveSshSession =
+    " AND (session_kind NOT IN ('cli', 'ssh') OR EXISTS ("
+    "SELECT 1 FROM user_ssh_keys AS key JOIN users ON users.id = key.user_id "
+    "WHERE key.id = auth_sessions.ssh_key_id AND key.user_id = auth_sessions.user_id "
+    "AND key.revoked_at = '' AND users.disabled = 0))";
+
+}  // namespace
 
 std::optional<AuthSessionRecord> AuthRepository::LoadActiveAuthSession(
     const std::string &token_hash,
@@ -437,7 +503,7 @@ std::optional<AuthSessionRecord> AuthRepository::LoadActiveAuthSession(
     const std::optional<std::string> &plane_name) const {
   std::string sql = "SELECT token_hash, user_id, session_kind, plane_name, "
                     "expires_at, created_at, "
-                    "revoked_at, last_used_at, login_link_id "
+                    "revoked_at, last_used_at, login_link_id, ssh_key_id "
                     "FROM auth_sessions WHERE token_hash = ?1 AND revoked_at = '' "
                     "AND expires_at >= CURRENT_TIMESTAMP";
   if (session_kind.has_value()) {
@@ -447,6 +513,7 @@ std::optional<AuthSessionRecord> AuthRepository::LoadActiveAuthSession(
     sql += session_kind.has_value() ? " AND plane_name = ?3"
                                     : " AND plane_name = ?2";
   }
+  sql += kActiveSshSession;
   sql += ";";
   Statement statement(db_, sql);
   statement.BindText(1, token_hash);
@@ -465,12 +532,13 @@ std::optional<AuthSessionRecord> AuthRepository::LoadActiveAuthSession(
 
 std::vector<AuthSessionRecord>
 AuthRepository::LoadActiveAuthSessionsForUser(int user_id) const {
-  Statement statement(db_, "SELECT token_hash, user_id, session_kind, "
-                           "plane_name, expires_at, created_at, revoked_at, "
-                           "last_used_at, login_link_id FROM auth_sessions "
-                           "WHERE user_id = ?1 AND revoked_at = '' "
-                           "AND expires_at >= CURRENT_TIMESTAMP "
-                           "ORDER BY created_at DESC, token_hash ASC;");
+  const std::string sql =
+      std::string("SELECT token_hash, user_id, session_kind, plane_name, expires_at, "
+                  "created_at, revoked_at, last_used_at, login_link_id, ssh_key_id "
+                  "FROM auth_sessions WHERE user_id = ?1 AND revoked_at = '' "
+                  "AND expires_at >= CURRENT_TIMESTAMP") +
+      kActiveSshSession + " ORDER BY created_at DESC, token_hash ASC;";
+  Statement statement(db_, sql);
   statement.BindInt(1, user_id);
   std::vector<AuthSessionRecord> sessions;
   while (statement.StepRow()) {
@@ -493,16 +561,6 @@ int AuthRepository::RevokeAuthSessionsForUser(int user_id,
                                               const std::string &revoked_at) {
   Statement statement(db_, "UPDATE auth_sessions SET revoked_at = ?2 WHERE "
                            "user_id = ?1 AND revoked_at = '';");
-  statement.BindInt(1, user_id);
-  statement.BindText(2, revoked_at);
-  statement.StepDone();
-  return sqlite3_changes(db_);
-}
-
-int AuthRepository::RevokeCliSessionsForUser(int user_id,
-                                             const std::string &revoked_at) {
-  Statement statement(db_, "UPDATE auth_sessions SET revoked_at = ?2 WHERE "
-                           "user_id = ?1 AND session_kind = 'cli' AND revoked_at = '';");
   statement.BindInt(1, user_id);
   statement.BindText(2, revoked_at);
   statement.StepDone();
@@ -1185,6 +1243,7 @@ AuthSessionRecord AuthRepository::ReadAuthSession(sqlite3_stmt *statement) {
       ToColumnText(statement, 7),
       "",
       sqlite3_column_int(statement, 8),
+      sqlite3_column_int(statement, 9),
   };
 }
 

@@ -13,6 +13,7 @@
 #include <chrono>
 #include <filesystem>
 #include <stdexcept>
+#include "ssh_session_test_support.h"
 
 using naim::HttpRequest;
 using naim::HttpResponse;
@@ -221,7 +222,7 @@ int mcp_access_tests() {
         "key management ignored Origin");
   management.headers.erase("cookie");
   management.headers.erase("origin");
-  management.headers["x-naim-session-token"] = auth.CreateControllerSession(store, owner.id, "cli");
+  management.headers["x-naim-session-token"] = naim::test::OpenSshSession(store, owner.id, "cli");
   management.method = "GET";
   management.body.clear();
   check(HandleMcpRequest(database, auth, naim::test::kDefaultSettings, RoutedRequest(management),
