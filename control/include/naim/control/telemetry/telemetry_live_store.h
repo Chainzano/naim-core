@@ -5,6 +5,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -38,6 +39,15 @@ class TelemetryLiveStore final {
   void ResetForTests();
 
   bool Upsert(naim::HostTelemetryFrame frame);
+  struct ReplicaStatusLookup {
+    // Only an inventory probe newer than this time may replace a lost frame.
+    std::uint64_t inventory_cutoff_ms = 0;
+    std::optional<naim::RuntimeProcessStatus> process;
+  };
+  ReplicaStatusLookup LatestReplicaStatus(
+      const std::string& node_name,
+      const std::string& plane_name,
+      const std::string& instance_name) const;
   nlohmann::json BuildSnapshot(
       const std::optional<std::string>& plane_name,
       int history_seconds) const;
@@ -87,6 +97,7 @@ class TelemetryLiveStore final {
       std::size_t retention_capacity);
 
   mutable std::mutex mutex_;
+  std::unordered_set<std::string> live_nodes_;
   std::unique_ptr<TelemetryLiveStoreState> state_;
   std::unique_ptr<TelemetryLiveStoreServices> services_;
 };

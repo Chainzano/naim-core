@@ -27,15 +27,19 @@
 
 namespace naim::controller {
 
+class TelemetryLiveStore;
+
 class InteractionHttpSupport final {
  public:
   InteractionHttpSupport(
       const naim::controller::ControllerRuntimeSupportService& runtime_support_service,
       const naim::controller::DesiredStatePolicyService& desired_state_policy_service,
       const naim::controller::InteractionRuntimeSupportService& interaction_runtime_support_service,
-      const ControlSettings& settings);
+      const ControlSettings& settings,
+      const TelemetryLiveStore* telemetry = nullptr);
 
   const ControlSettings& settings() const { return settings_; }
+  const TelemetryLiveStore* telemetry() const { return telemetry_; }
 
   HttpResponse BuildJsonResponse(
       int status_code,
@@ -121,6 +125,7 @@ class InteractionHttpSupport final {
   const naim::controller::InteractionRuntimeSupportService&
       interaction_runtime_support_service_;
   const ControlSettings& settings_;
+  const TelemetryLiveStore* telemetry_;
   naim::controller::PlaneObservationMatcher plane_observation_matcher_;
 };
 

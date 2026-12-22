@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 #include "naim/state/models.h"
 
@@ -14,6 +15,7 @@ std::string InferRuntimeStatusRelativePath(const std::string& infer_instance_nam
 std::string InferRuntimeStatusControlPath(
     const std::string& control_root,
     const std::string& infer_instance_name);
+std::vector<std::string> InferReplicaUpstreams(const InstanceSpec& infer);
 std::string RenderInferRuntimeConfigJson(const DesiredState& state);
 std::string RenderInferRuntimeConfigJsonForInstance(
     const DesiredState& state,

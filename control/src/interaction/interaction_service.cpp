@@ -1,4 +1,7 @@
 #include "naim/control/interaction/interaction_service.h"
+#include "naim/control/interaction/interaction_runtime_support_service.h"
+#include "naim/control/telemetry/telemetry_live_store.h"
+#include "naim/runtime/infer_runtime_config.h"
 #include "naim/control/interaction/interaction_model_metrics.h"
 #include "naim/control/interaction/provided_context_policy.h"
 
@@ -466,6 +469,105 @@ nlohmann::json ContractMetadata(const PlaneInteractionResolution& resolution,
       static_cast<int>(session.segments.size()), session.continuation_count);
   AddContinuationMessages(&naim, session);
   return naim;
+}
+
+naim::RuntimeStatus RuntimeFromDesiredState(
+    const naim::DesiredState& desired_state,
+    const std::optional<std::string>& infer_instance_name) {
+  naim::RuntimeStatus runtime;
+  runtime.plane_name = desired_state.plane_name;
+  runtime.control_root = desired_state.control_root;
+  runtime.primary_infer_node = desired_state.inference.primary_infer_node;
+  runtime.runtime_backend = desired_state.inference.runtime_engine;
+  if (infer_instance_name) {
+    runtime.instance_name = *infer_instance_name;
+    runtime.instance_role = "infer";
+    runtime.node_name = desired_state.inference.primary_infer_node;
+  }
+  if (desired_state.bootstrap_model.has_value()) {
+    runtime.active_model_id = desired_state.bootstrap_model->model_id;
+    runtime.active_served_model_name =
+        desired_state.bootstrap_model->served_model_name.value_or(std::string{});
+    runtime.cached_local_model_path =
+        desired_state.bootstrap_model->local_path.value_or(std::string{});
+    runtime.model_path = runtime.cached_local_model_path;
+    runtime.active_model_ready = !runtime.active_model_id.empty();
+  }
+  runtime.gateway_listen =
+      desired_state.gateway.listen_host + ":" +
+      std::to_string(desired_state.gateway.listen_port);
+  runtime.gateway_health_url =
+      "http://127.0.0.1:" + std::to_string(desired_state.gateway.listen_port) +
+      "/health";
+  runtime.upstream_models_url =
+      "http://127.0.0.1:" + std::to_string(desired_state.gateway.listen_port) +
+      "/v1/models";
+  runtime.inference_health_url = runtime.upstream_models_url;
+  runtime.gateway_plan_ready = true;
+  return runtime;
+}
+
+void RefreshReplicaHealth(const TelemetryLiveStore& telemetry,
+                          const naim::DesiredState& desired_state,
+                          const std::string& infer_instance_name,
+                          std::optional<naim::RuntimeStatus>& status) {
+  // The configured topology is authoritative even before the first full
+  // report from a newly started gateway. Do not infer its health from workers.
+  const auto gateway = std::find_if(
+      desired_state.instances.begin(), desired_state.instances.end(),
+      [&](const naim::InstanceSpec& instance) {
+        return instance.name == infer_instance_name &&
+               instance.plane_name == desired_state.plane_name &&
+               instance.node_name == desired_state.inference.primary_infer_node &&
+               instance.role == naim::InstanceRole::Infer;
+      });
+  if (gateway == desired_state.instances.end()) {
+    return;
+  }
+  const int configured = static_cast<int>(naim::InferReplicaUpstreams(*gateway).size());
+  const auto latest = telemetry.LatestReplicaStatus(
+      gateway->node_name, desired_state.plane_name, infer_instance_name);
+  if (!status) {
+    // At startup a frame may arrive before the first host report. Only
+    // configured gateways can start this way. Endpoints come from desired state.
+    if (configured == 0) {
+      return;
+    }
+    status = RuntimeFromDesiredState(desired_state, infer_instance_name);
+    if (!latest.process) {
+      // No source has reported this gateway yet. Keep the existing API
+      // shape for an unobserved plane and skip synthetic readiness probes.
+      return;
+    }
+  }
+  auto& runtime = *status;
+  const int expected = configured > 0 ? configured : runtime.replica_groups_expected;
+  const bool managed = configured > 0 || runtime.replica_health_managed;
+  const bool matching_report = runtime.replica_health_managed &&
+                               runtime.replica_groups_expected == expected;
+  if (latest.process) {
+    const auto& health = *latest.process->replica_health;
+    // Compare probe times, not delivery times. A zero timestamp means the
+    // gateway cleared its measurement during a restart.
+    if (matching_report && health.observed_at_unix_ms > 0 &&
+        health.observed_at_unix_ms < runtime.replica_health_unix_ms) {
+      return;
+    }
+    if (!managed || health.expected == expected) {
+      ApplyReplicaHealth(runtime, *latest.process);
+      return;
+    }
+  } else if (!managed ||
+             (matching_report && runtime.replica_health_unix_ms > 0 &&
+              static_cast<std::uint64_t>(runtime.replica_health_unix_ms) >
+                  latest.inventory_cutoff_ms)) {
+    // A newer inventory measurement is usable until its own deadline.
+    return;
+  }
+  // An expired or inconsistent frame must not revive an older healthy report.
+  runtime.replica_health_managed = true;
+  runtime.replica_health_unix_ms = 0;
+  runtime.replica_groups_expected = expected;
 }
 
 }  // namespace
@@ -3072,7 +3174,8 @@ InteractionPlaneResolver::InteractionPlaneResolver(
     CountReadyWorkerMembersFn count_ready_worker_members,
     ProbeControllerTargetOkFn probe_controller_target_ok,
     DescribeUnsupportedControllerLocalRuntimeFn
-        describe_unsupported_controller_local_runtime)
+        describe_unsupported_controller_local_runtime,
+    const TelemetryLiveStore* telemetry)
     : nodes_(nodes),
       direct_runtime_(direct_runtime),
       find_infer_instance_name_(std::move(find_infer_instance_name)),
@@ -3085,7 +3188,8 @@ InteractionPlaneResolver::InteractionPlaneResolver(
       count_ready_worker_members_(std::move(count_ready_worker_members)),
       probe_controller_target_ok_(std::move(probe_controller_target_ok)),
       describe_unsupported_controller_local_runtime_(
-          std::move(describe_unsupported_controller_local_runtime)) {}
+          std::move(describe_unsupported_controller_local_runtime)),
+      telemetry_(telemetry) {}
 
 naim::HostObservation InteractionPlaneResolver::ObservationWithPlaneInstances(
     naim::ControllerStore& store,
@@ -3143,13 +3247,10 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
   const auto plane_local_interaction_target =
       resolve_plane_local_interaction_target_(*desired_state);
   bool observation_matches_plane = false;
+  const auto infer_instance_name_opt = find_infer_instance_name_(*desired_state);
   if (!primary_node.empty()) {
     resolution.observation = store.LoadHostObservation(primary_node);
     bool infer_runtime_present = false;
-    const auto infer_instance_name_opt =
-        resolution.observation.has_value()
-            ? find_infer_instance_name_(*desired_state)
-            : std::optional<std::string>{};
     if (resolution.observation.has_value() && infer_instance_name_opt.has_value()) {
       const auto instance_statuses =
           parse_instance_runtime_statuses_(*resolution.observation);
@@ -3183,6 +3284,10 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
            observed_runtime.instance_name == *infer_instance_name_opt)) {
         resolution.runtime_status = observed_runtime;
       }
+    }
+    if (telemetry_ && infer_instance_name_opt) {
+      RefreshReplicaHealth(*telemetry_, *desired_state, *infer_instance_name_opt,
+                           resolution.runtime_status);
     }
     if (resolution.runtime_status.has_value() &&
         !plane_local_interaction_target.has_value()) {
@@ -3314,37 +3419,7 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
   }
 
   if (!resolution.runtime_status.has_value() && resolution.target.has_value()) {
-    naim::RuntimeStatus runtime;
-    runtime.plane_name = desired_state->plane_name;
-    runtime.control_root = desired_state->control_root;
-    runtime.primary_infer_node = desired_state->inference.primary_infer_node;
-    runtime.runtime_backend = desired_state->inference.runtime_engine;
-    if (const auto infer_instance_name = find_infer_instance_name_(*desired_state);
-        infer_instance_name.has_value()) {
-      runtime.instance_name = *infer_instance_name;
-      runtime.instance_role = "infer";
-      runtime.node_name = desired_state->inference.primary_infer_node;
-    }
-    if (desired_state->bootstrap_model.has_value()) {
-      runtime.active_model_id = desired_state->bootstrap_model->model_id;
-      runtime.active_served_model_name =
-          desired_state->bootstrap_model->served_model_name.value_or(std::string{});
-      runtime.cached_local_model_path =
-          desired_state->bootstrap_model->local_path.value_or(std::string{});
-      runtime.model_path = runtime.cached_local_model_path;
-      runtime.active_model_ready = !runtime.active_model_id.empty();
-    }
-    runtime.gateway_listen =
-        desired_state->gateway.listen_host + ":" +
-        std::to_string(desired_state->gateway.listen_port);
-    runtime.gateway_health_url =
-        "http://127.0.0.1:" + std::to_string(desired_state->gateway.listen_port) +
-        "/health";
-    runtime.upstream_models_url =
-        "http://127.0.0.1:" + std::to_string(desired_state->gateway.listen_port) +
-        "/v1/models";
-    runtime.inference_health_url = runtime.upstream_models_url;
-    runtime.gateway_plan_ready = true;
+    auto runtime = RuntimeFromDesiredState(*desired_state, infer_instance_name_opt);
     runtime.gateway_ready = probe_controller_target_ok_(resolution.target, "/health");
     runtime.inference_ready =
         probe_controller_target_ok_(resolution.target, "/v1/models");

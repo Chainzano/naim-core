@@ -25,7 +25,7 @@ int ControlNode::Serve(std::stop_token stop) const {
   ControllerConnectorService connector_service(options_.db_path, settings.sign_in, telemetry);
   CommunicationHttpService communication_service(connector_service);
 
-  auto interaction_http_service = factory.CreateInteractionHttpService();
+  auto interaction_http_service = factory.CreateInteractionHttpService(telemetry);
   auto auth_http_service = factory.CreateAuthHttpService(auth_support);
   auto hostd_http_service = factory.CreateHostdHttpService(telemetry);
   BundleHttpService bundle_http_service(*bundle_cli_service);
