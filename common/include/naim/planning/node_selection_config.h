@@ -143,6 +143,8 @@ inline NodeSelectionPolicyConfig NodeSelectionPolicyFromJson(
     out.max_snapshot_age_ms = get("max_snapshot_age_ms").get<std::int64_t>();
   if (get("l2_enabled").is_boolean())
     out.l2_enabled = get("l2_enabled").get<bool>();
+  if (get("delegation_enabled").is_boolean())
+    out.delegation_enabled = get("delegation_enabled").get<bool>();
   if (get("local_first_on_tie").is_boolean())
     out.local_first_on_tie = get("local_first_on_tie").get<bool>();
   return out;

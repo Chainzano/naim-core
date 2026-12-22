@@ -268,6 +268,17 @@ if(NAIM_ENABLE_TESTS)
           --controller $<TARGET_FILE:naim-control-server-fixture>
           --connector $<TARGET_FILE:naim-server-connector>)
       set_tests_properties(task-delegation-http PROPERTIES TIMEOUT 120)
+    # The live ~10-node delegation-network smoke test is opt-in: it spawns
+    # ~10 controller processes + ~10 model services (TIMEOUT 900).
+    option(NAIM_DELEGATION_NETWORK_SMOKE
+      "Enable the live delegation-network smoke test" OFF)
+    if(NAIM_DELEGATION_NETWORK_SMOKE)
+      add_test(NAME delegation-network-smoke
+        COMMAND ${Python3_EXECUTABLE}
+          "${CMAKE_CURRENT_SOURCE_DIR}/delegation_network_smoke_test.py"
+          --controller $<TARGET_FILE:naim-control-server-fixture>)
+      set_tests_properties(delegation-network-smoke PROPERTIES TIMEOUT 900)
+    endif()
       foreach(group IN ITEMS
           auth interaction keys knowledge library mesh nodes office planes system
           training)

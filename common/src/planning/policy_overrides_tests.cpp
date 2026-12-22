@@ -23,6 +23,8 @@ void TestDefaultsUntouched() {
   Expect(selection.overload_threshold == naim::kDefaultOverloadThreshold,
          "the threshold default survives an empty setting");
   Expect(selection.max_snapshot_age_ms == 60000, "the freshness default");
+  Expect(!selection.l2_enabled, "the L2 policy default is off");
+  Expect(!selection.delegation_enabled, "the delegation toggle default is off");
   Expect(pairing.proposal_ttl_ms == 5 * 60 * 1000, "the ttl default");
   Expect(pairing.max_proposals == 256, "the journal cap default");
   Expect(pairing.max_proposals_per_requester == 8, "the quota default");
@@ -39,7 +41,11 @@ void TestDefaultsUntouched() {
 // Partial overrides apply per knob; everything else keeps its default.
 void TestPartialOverrides() {
   const Json overrides = {
-      {"selection", {{"overload_threshold", 0.4}, {"max_snapshot_age_ms", 45000}}},
+      {"selection",
+       {{"overload_threshold", 0.4},
+        {"max_snapshot_age_ms", 45000},
+        {"l2_enabled", true},
+        {"delegation_enabled", true}}},
       {"pairing", {{"proposal_ttl_ms", 120000}}},
       {"gossip", {{"interval_ms", 1000}}}};
   naim::NodeSelectionPolicyConfig selection;
@@ -49,6 +55,8 @@ void TestPartialOverrides() {
   Expect(selection.overload_threshold == 0.4, "the threshold override applies");
   Expect(selection.max_snapshot_age_ms == 45000,
          "the freshness override applies");
+  Expect(selection.l2_enabled, "the L2 override applies");
+  Expect(selection.delegation_enabled, "the delegation toggle override applies");
   Expect(pairing.proposal_ttl_ms == 120000, "the ttl override applies");
   Expect(pairing.max_proposals == 256, "untouched fields keep defaults");
   Expect(gossip.interval_ms == 1000, "the gossip override applies");
@@ -60,7 +68,8 @@ void TestPartialOverrides() {
 void TestWrongTypesIgnored() {
   const Json overrides = {
       {"selection", {{"overload_threshold", "0.4"},
-                     {"max_snapshot_age_ms", -5}}},
+                     {"max_snapshot_age_ms", -5},
+                     {"delegation_enabled", "yes"}}},
       {"pairing", {{"max_proposals", 0}, {"pair_max_concurrent", -1}}},
       {"gossip", {{"interval_ms", "fast"}}}};
   naim::NodeSelectionPolicyConfig selection;
@@ -70,6 +79,7 @@ void TestWrongTypesIgnored() {
   Expect(selection.overload_threshold == naim::kDefaultOverloadThreshold,
          "a string threshold is ignored");
   Expect(selection.max_snapshot_age_ms == 60000, "a negative age is ignored");
+  Expect(!selection.delegation_enabled, "a string toggle is ignored");
   Expect(pairing.max_proposals == 256, "a zero cap is ignored");
   Expect(pairing.pair_max_concurrent == 4, "a negative concurrency is ignored");
   Expect(gossip.interval_ms == 2000, "a non-numeric interval is ignored");
