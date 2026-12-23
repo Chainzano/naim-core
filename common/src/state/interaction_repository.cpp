@@ -300,7 +300,9 @@ std::vector<InteractionMessageRecord> InteractionRepository::SearchInteractionMe
 std::vector<InteractionSessionRecord>
 InteractionRepository::LoadArchiveEligibleInteractionSessions(
     const std::string& cutoff_timestamp,
-    int limit) const {
+    int limit,
+    const std::string& after_last_used_at,
+    const std::string& after_session_id) const {
   std::vector<InteractionSessionRecord> sessions;
   Statement statement(
       db_,
@@ -310,9 +312,12 @@ InteractionRepository::LoadArchiveEligibleInteractionSessions(
       "version, created_at, updated_at "
       "FROM interaction_sessions "
       "WHERE state = 'active' AND last_used_at != '' AND last_used_at < ?1 "
-      "ORDER BY last_used_at ASC LIMIT ?2;");
+      "AND (last_used_at, session_id) > (?3, ?4) "
+      "ORDER BY last_used_at, session_id LIMIT ?2;");
   statement.BindText(1, cutoff_timestamp);
   statement.BindInt(2, limit);
+  statement.BindText(3, after_last_used_at);
+  statement.BindText(4, after_session_id);
   while (statement.StepRow()) {
     sessions.push_back(ReadInteractionSession(statement.raw()));
   }

@@ -452,6 +452,8 @@ void InitializeSchema(sqlite3* db, std::string_view bootstrap_sql) {
       "interaction_sessions",
       "last_used_at",
       "last_used_at TEXT NOT NULL DEFAULT ''");
+  Exec(db, "CREATE INDEX IF NOT EXISTS idx_interaction_sessions_archive_sweep "
+           "ON interaction_sessions(last_used_at, session_id) WHERE state = 'active';");
   EnsureColumn(
       db,
       "interaction_sessions",

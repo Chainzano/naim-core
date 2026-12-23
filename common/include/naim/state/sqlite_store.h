@@ -1149,7 +1149,9 @@ public:
                                     const std::string &subject_hash) const;
   std::vector<InteractionSessionRecord>
   LoadArchiveEligibleInteractionSessions(const std::string &cutoff_timestamp,
-                                         int limit) const;
+                                         int limit,
+                                         const std::string &after_last_used_at,
+                                         const std::string &after_session_id) const;
   void ReplaceInteractionMessages(
       const std::string &session_id,
       const std::vector<InteractionMessageRecord> &messages);

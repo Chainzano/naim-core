@@ -251,18 +251,20 @@ class PlaneVaultAccessSuite {
 
   // The last segment is the id of a skill, so this is no route of a vault.
   void OtherRoutesKeepTheirRights() {
-    const auto response =
-        Send("viewer", "DELETE", "/api/v1/planes/alpha/skills/knowledge-vault", "");
-    Expect(response.status_code == 404 &&
-               response.body.find("skill 'knowledge-vault' is not attached") != std::string::npos,
-           "a skill route must not use the rights of the vault: " + response.body);
-    // The key has no knowledge:delete. The sessions are bound to the plane.
-    for (const std::string caller : {"key", "ssh", "secured"}) {
+    for (const std::string caller : {"admin", "writer"}) {
+      const auto response = Send(caller, "DELETE", "/api/v1/planes/alpha/skills/knowledge-vault", "");
+      Expect(response.status_code == 404 &&
+                 response.body.find("skill 'knowledge-vault' is not attached") != std::string::npos,
+             caller + " must reach the skill handler without vault rights: " + response.body);
+    }
+    for (const std::string caller : {"viewer", "key", "ssh", "secured"}) {
       const auto vault_name =
           Send(caller, "DELETE", "/api/v1/planes/alpha/skills/knowledge-vault", "");
       const auto other_name = Send(caller, "DELETE", "/api/v1/planes/alpha/skills/other", "");
-      Expect(vault_name.status_code == 404 && other_name.status_code == 404,
-             caller + " must have the same rights for each skill: " + vault_name.body);
+      // Plane session tokens cannot authenticate a controller request.
+      const int status = (caller == "ssh" || caller == "secured") ? 401 : 403;
+      Expect(vault_name.status_code == status && other_name.status_code == status,
+             caller + " must not detach either skill: " + vault_name.body);
     }
   }
 
@@ -462,7 +464,8 @@ class PlaneVaultAccessSuite {
 
   // A key opens all planes. A session of a plane has its own token.
   static std::string Token(const std::string& caller, const std::string& plane) {
-    if (caller == "key" || caller == "archive" || caller == "reconciler") {
+    if (caller == "key" || caller == "writer" || caller == "archive" ||
+        caller == "reconciler") {
       return "naim_key_" + caller;
     }
     return "token-" + caller + "-" + plane;
@@ -502,6 +505,7 @@ class PlaneVaultAccessSuite {
     }
     AddSecuredUser(store);
     AddKey(store, "key", R"(["plane:access","knowledge:read","knowledge:write"])");
+    AddKey(store, "writer", R"(["planes:write"])");
     AddKey(store, "archive", R"(["knowledge:archive:read"])");
     AddKey(store, "reconciler", R"(["knowledge:reconcile","knowledge:write","knowledge:delete"])");
     store.ReplaceDesiredState(Plane("alpha", "kv_alpha"), 1);
