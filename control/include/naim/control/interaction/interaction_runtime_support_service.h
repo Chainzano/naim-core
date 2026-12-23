@@ -13,6 +13,10 @@
 
 namespace naim::controller {
 
+// Merge the gateway measurement without replacing model or routing metadata.
+void ApplyReplicaHealth(naim::RuntimeStatus& runtime,
+                        const naim::RuntimeProcessStatus& process);
+
 class InteractionRuntimeSupportService {
  public:
   std::optional<ControllerEndpointTarget> ParseInteractionTarget(

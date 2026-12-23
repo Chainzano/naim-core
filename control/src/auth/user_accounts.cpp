@@ -134,13 +134,18 @@ json UserAccounts::Passkeys(const naim::UserRecord& user) const {
   return items;
 }
 
-void UserAccounts::AddPasskey(const naim::UserRecord& user, const json& registration) {
+naim::WebAuthnCredentialRecord UserAccounts::Passkey(const json& registration) {
   naim::WebAuthnCredentialRecord credential;
-  credential.user_id = user.id;
   credential.credential_id = registration.value("credentialID", std::string{});
   credential.public_key = registration.value("credentialPublicKey", std::string{});
   credential.counter = static_cast<std::uint32_t>(registration.value("counter", 0));
   credential.transports_json = registration.value("transports", json::array()).dump();
+  return credential;
+}
+
+void UserAccounts::AddPasskey(const naim::UserRecord& user, const json& registration) {
+  auto credential = Passkey(registration);
+  credential.user_id = user.id;
   store_.InsertWebAuthnCredential(credential);
 }
 

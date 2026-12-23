@@ -1,5 +1,6 @@
 #include "naim/control/auth/plane_ssh_sign_in.h"
 
+#include <algorithm>
 #include <utility>
 
 #include "naim/control/infra/controller_composition_support.h"
@@ -69,14 +70,25 @@ std::expected<PlaneSession, ServiceResult> PlaneSshSignIn::Verify(const std::str
     return std::unexpected(ServiceResult::Refused(ServiceOutcome::Gone, "expired",
                                                   "SSH challenge is missing or expired"));
   }
+  // The plane policy can change while the client signs the challenge.
+  const auto plane = store_.LoadDesiredState(challenge->plane_name);
+  const bool secured = plane && plane->secured_connection && plane->secured_connection->enabled;
+  if (!plane || secured != challenge->secured_connection ||
+      (secured && !std::ranges::contains(plane->secured_connection->user_ids,
+                                        challenge->secured_user_id))) {
+    challenges_.Close(*challenge);
+    return std::unexpected(ServiceResult::Refused(ServiceOutcome::Forbidden, "forbidden",
+                                                  "plane sign-in permission changed"));
+  }
   return challenge->secured_connection ? secured_connections_.Verify(*challenge, signature, caller)
                                        : VerifyUser(*challenge, signature);
 }
 
 std::expected<PlaneSession, ServiceResult> PlaneSshSignIn::VerifyUser(
     const PendingSshChallenge& challenge, const std::string& signature) {
+  const auto user = store_.LoadUserById(challenge.user_id);
   const auto key = store_.LoadActiveUserSshKeyById(challenge.ssh_key_id);
-  if (!key.has_value()) {
+  if (!user || user->disabled || !key || key->user_id != user->id) {
     return std::unexpected(
         ServiceResult::Refused(ServiceOutcome::NotFound, "not_found", "SSH key not found"));
   }
@@ -84,13 +96,17 @@ std::expected<PlaneSession, ServiceResult> PlaneSshSignIn::VerifyUser(
     return std::unexpected(ServiceResult::Refused(ServiceOutcome::Forbidden, "forbidden",
                                                   "SSH signature verification failed"));
   }
-  store_.TouchUserSshKey(key->id, ControllerTimeSupport::UtcNowSqlTimestamp());
   PlaneSession session;
   session.plane_name = challenge.plane_name;
   session.expires_at = ControllerTimeSupport::SqlTimestampAfterSeconds(kSessionSeconds);
   session.kind = "ssh";
   session.token = support_.CreateControllerSession(store_, challenge.user_id, session.kind,
-                                                   session.plane_name, session.expires_at);
+                                                   session.plane_name, session.expires_at, key->id);
+  if (session.token.empty()) {
+    return std::unexpected(
+        ServiceResult::Refused(ServiceOutcome::NotFound, "not_found", "SSH key not found"));
+  }
+  store_.TouchUserSshKey(key->id, ControllerTimeSupport::UtcNowSqlTimestamp());
   challenges_.Close(challenge);
   return session;
 }

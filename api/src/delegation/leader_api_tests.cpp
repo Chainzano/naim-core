@@ -340,7 +340,7 @@ void TestFullDelegationChain() {
   // The follower wires the real LeaderPairing client into its delegation.
   WireFollowerPairing(nodes, send, follower);
 
-  follower->tasks->Submit("owner-1", follower->Task("t-1"));
+  follower->tasks->Submit("owner-1", 1, follower->Task("t-1"));
   for (int i = 0; i < 300 && target->executed.load() == 0; ++i)
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   Expect(target->executed.load() == 1,
@@ -372,7 +372,7 @@ void TestDelegatedLifecycleOverPair() {
   WireFollowerPairing(nodes, send, follower);
 
   // A completed delegated task: Read polls the peer and the journal refreshes.
-  follower->tasks->Submit("owner-l", follower->Task("t-1"));
+  follower->tasks->Submit("owner-l", 1, follower->Task("t-1"));
   Json read;
   for (int i = 0; i < 300; ++i) {
     read = follower->tasks->Read("owner-l", "t-1");
@@ -391,7 +391,7 @@ void TestDelegatedLifecycleOverPair() {
 
   // A running delegated task: Cancel reaches the peer and stops it.
   target->block.store(true);
-  follower->tasks->Submit("owner-l", follower->Task("t-2"));
+  follower->tasks->Submit("owner-l", 1, follower->Task("t-2"));
   Json running;
   for (int i = 0; i < 300; ++i) {
     running = follower->tasks->Read("owner-l", "t-2");
@@ -502,7 +502,7 @@ void TestConnectorServiceApi() {
   bool refused = false;
   try {
     delegation.tasks().Submit(
-        "owner-x",
+        "owner-x", 1,
         {{"id", "t-x"},
          {"operation", "llm.generate"},
          {"requirements", Json::object()},

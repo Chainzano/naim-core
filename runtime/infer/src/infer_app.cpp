@@ -37,6 +37,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cctype>
 #include <csignal>
 #include <cstdint>
@@ -55,10 +56,12 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
 
+#include <curl/curl.h>
 #include <nlohmann/json.hpp>
 
 #include <llama-cpp.h>
@@ -178,56 +181,173 @@ std::optional<std::string> ResolveRuntimeObservedUpstreamBaseUrl(const RuntimeCo
 
 bool ProbeUrl(const std::string& url);
 
-// The gateway infer sends requests only to the replicas that answer /health.
-// One thread for each replica checks it every 2 seconds. When no replica
-// answers, the gateway uses all of them.
+constexpr auto kReplicaProbeInterval = std::chrono::seconds(2);
+constexpr auto kReplicaProbeTimeout = std::chrono::seconds(1);
+constexpr std::size_t kMaxProbeBodyBytes = 65536;
+
+bool HasModelList(std::string_view body) {
+  const json payload = json::parse(body, nullptr, false);
+  if (!payload.is_object()) {
+    return false;
+  }
+  for (const auto* key : {"data", "models"}) {
+    if (const auto entry = payload.find(key); entry != payload.end() && entry->is_array()) {
+      return !entry->empty();
+    }
+  }
+  return false;
+}
+
+std::size_t WriteProbeBody(char* data, std::size_t size, std::size_t count, void* receiver) {
+  auto& body = *static_cast<std::string*>(receiver);
+  const std::size_t bytes = size * count;
+  if (bytes > kMaxProbeBodyBytes - body.size()) {
+    return 0;
+  }
+  body.append(data, bytes);
+  return bytes;
+}
+
+bool ProbeReplicaRoute(CURL* curl,
+                       const std::string& url,
+                       std::chrono::steady_clock::time_point deadline,
+                       std::string* body) {
+  const auto left = std::chrono::ceil<std::chrono::milliseconds>(
+      deadline - std::chrono::steady_clock::now());
+  if (left.count() <= 0) {
+    return false;
+  }
+
+  body->clear();
+  const auto timeout_ms = static_cast<long>(left.count());
+  long status = 0;
+  return curl_easy_setopt(curl, CURLOPT_URL, url.c_str()) == CURLE_OK &&
+         curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeout_ms) == CURLE_OK &&
+         curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, timeout_ms) == CURLE_OK &&
+         curl_easy_setopt(curl, CURLOPT_WRITEDATA, body) == CURLE_OK &&
+         curl_easy_perform(curl) == CURLE_OK &&
+         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status) == CURLE_OK &&
+         status == 200;
+}
+
+bool ProbeReplica(const std::string& upstream) {
+  // A synchronous DNS resolver cannot honor a timeout with NOSIGNAL enabled.
+  static const bool curl_ready = [] {
+    if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
+      return false;
+    }
+    const auto* version = curl_version_info(CURLVERSION_NOW);
+    return version != nullptr && (version->features & CURL_VERSION_ASYNCHDNS) != 0;
+  }();
+  if (!curl_ready) {
+    return false;
+  }
+
+  const std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(), curl_easy_cleanup);
+  if (!curl || curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L) != CURLE_OK ||
+      curl_easy_setopt(curl.get(), CURLOPT_PROXY, "") != CURLE_OK ||
+      curl_easy_setopt(curl.get(), CURLOPT_PROTOCOLS_STR, "http") != CURLE_OK ||
+      curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, WriteProbeBody) != CURLE_OK) {
+    return false;
+  }
+  const auto deadline = std::chrono::steady_clock::now() + kReplicaProbeTimeout;
+  const auto last = upstream.find_last_not_of('/');
+  const std::string base = upstream.substr(0, last + 1);
+  std::string body;
+  return ProbeReplicaRoute(curl.get(), base + "/health", deadline, &body) &&
+         ProbeReplicaRoute(curl.get(), base + "/v1/models", deadline, &body) &&
+         HasModelList(body);
+}
+
+// The gateway starts one probe worker for each configured replica.
 class ReplicaHealth final {
  public:
-  // The replicas of a gateway do not change while it runs.
   static const ReplicaHealth& For(const std::vector<std::string>& upstreams) {
     static const ReplicaHealth instance(upstreams);
     return instance;
   }
 
-  std::vector<std::string> Routable() const {
-    std::vector<std::string> result;
-    for (std::size_t index = 0; index < upstreams_.size(); ++index) {
-      if (healthy_[index].load(std::memory_order_relaxed)) {
-        result.push_back(upstreams_[index]);
+  replica_support::ReplicaHealthSnapshot Snapshot() const {
+    const auto now = std::chrono::steady_clock::now();
+    const std::lock_guard lock(mutex_);
+    replica_support::ReplicaHealthSnapshot snapshot;
+    for (std::size_t index = 0; index < observations_.size(); ++index) {
+      const auto& observation = observations_[index];
+      if (observation.unix_ms == 0 ||
+          now - observation.checked_at >= replica_support::kReplicaHealthMaxAge) {
+        continue;
+      }
+      ++snapshot.observed_replicas;
+      if (snapshot.observed_at_unix_ms == 0 ||
+          observation.unix_ms < snapshot.observed_at_unix_ms) {
+        snapshot.observed_at_unix_ms = observation.unix_ms;
+      }
+      if (observation.healthy) {
+        snapshot.ready_upstreams.push_back(upstreams_[index]);
       }
     }
-    return result.empty() ? upstreams_ : result;
+    return snapshot;
+  }
+
+  ~ReplicaHealth() {
+    for (auto& worker : workers_) {
+      worker.request_stop();
+    }
   }
 
  private:
+  struct Observation {
+    std::chrono::steady_clock::time_point checked_at{};
+    std::int64_t unix_ms = 0;
+    bool healthy = false;
+  };
+
   explicit ReplicaHealth(std::vector<std::string> upstreams)
-      : upstreams_(std::move(upstreams)),
-        healthy_(std::make_unique<std::atomic<bool>[]>(upstreams_.size())) {
+      : upstreams_(std::move(upstreams)), observations_(upstreams_.size()) {
+    workers_.reserve(upstreams_.size());
     for (std::size_t index = 0; index < upstreams_.size(); ++index) {
-      healthy_[index].store(true);
-      std::thread([this, index] {
-        while (true) {
-          const bool healthy = ProbeUrl(upstreams_[index] + "/health");
-          if (healthy_[index].exchange(healthy) != healthy) {
-            std::cerr << "[naim-infer] replica " << upstreams_[index] << " is "
-                      << (healthy ? "available" : "unavailable") << std::endl;
-          }
-          std::this_thread::sleep_for(std::chrono::seconds(2));
-        }
-      }).detach();
+      workers_.emplace_back([this, index](std::stop_token stop) { Run(index, stop); });
+    }
+  }
+
+  void Run(std::size_t index, std::stop_token stop) {
+    while (!stop.stop_requested()) {
+      const bool healthy = ProbeReplica(upstreams_[index]);
+      const auto checked_at = std::chrono::steady_clock::now();
+      const auto unix_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::system_clock::now().time_since_epoch()).count();
+      bool changed = false;
+      {
+        const std::lock_guard lock(mutex_);
+        auto& observation = observations_[index];
+        changed = healthy != observation.healthy || observation.unix_ms == 0;
+        observation = {checked_at, unix_ms, healthy};
+      }
+      if (changed) {
+        std::cerr << "[naim-infer] replica " << upstreams_[index] << " is "
+                  << (healthy ? "available" : "unavailable") << std::endl;
+      }
+      std::unique_lock lock(mutex_);
+      wait_.wait_for(lock, stop, kReplicaProbeInterval, [] { return false; });
     }
   }
 
   const std::vector<std::string> upstreams_;
-  const std::unique_ptr<std::atomic<bool>[]> healthy_;
+  std::vector<Observation> observations_;
+  mutable std::mutex mutex_;
+  std::condition_variable_any wait_;
+  std::vector<std::jthread> workers_;
 };
 
 std::optional<UpstreamTarget> ResolveRuntimeUpstreamTarget(const RuntimeConfig& config) {
   if (!config.replica_upstreams.empty()) {
     static std::atomic<std::uint64_t> next_replica{0};
+    const auto snapshot = ReplicaHealth::For(config.replica_upstreams).Snapshot();
+    if (snapshot.ready_upstreams.empty()) {
+      return std::nullopt;
+    }
     const std::uint64_t slot = next_replica.fetch_add(1, std::memory_order_relaxed);
-    const auto routable = ReplicaHealth::For(config.replica_upstreams).Routable();
-    return ParseHttpUrl(routable[slot % routable.size()]);
+    return ParseHttpUrl(snapshot.ready_upstreams[slot % snapshot.ready_upstreams.size()]);
   }
   const auto observed_base_urls = prewarm_support::ObservedReadyReplicaLeaderBaseUrls(config);
   const auto routable_base_urls =
@@ -632,11 +752,12 @@ naim::RuntimeStatus BuildRuntimeStatus(
     bool gateway_ready,
     int supervisor_pid,
     const std::string& started_at,
-    const std::optional<std::uint64_t>& kv_cache_bytes) {
+    const std::optional<std::uint64_t>& kv_cache_bytes,
+    const replica_support::ReplicaHealthSnapshot& replica_health) {
   const json registry = LoadRegistry(config);
   const json active_model = LoadActiveModel(config);
   const json gateway_plan = LoadGatewayPlan(config);
-  const auto topology = replica_support::InspectReplicaTopology(config, inference_ready);
+  const auto topology = replica_support::InspectReplicaTopology(config, inference_ready, replica_health);
   naim::RuntimeStatus status;
   status.plane_name = config.plane_name;
   status.control_root = config.control_root;
@@ -657,6 +778,8 @@ naim::RuntimeStatus BuildRuntimeStatus(
   status.data_parallel_lb_mode = topology.data_parallel_lb_mode;
   status.data_parallel_size = topology.data_parallel_size;
   status.data_parallel_size_local_max = topology.data_parallel_size_local_max;
+  status.replica_health_managed = !config.replica_upstreams.empty();
+  status.replica_health_unix_ms = replica_health.observed_at_unix_ms;
   status.replica_groups_expected = topology.replica_groups_expected;
   status.replica_groups_ready = topology.replica_groups_ready;
   status.replica_groups_degraded = topology.replica_groups_degraded;
@@ -748,7 +871,8 @@ void WriteRuntimeStatus(
     bool gateway_ready,
     int supervisor_pid,
     const std::string& started_at,
-    const std::optional<std::uint64_t>& kv_cache_bytes) {
+    const std::optional<std::uint64_t>& kv_cache_bytes,
+    const replica_support::ReplicaHealthSnapshot& replica_health) {
   naim::SaveRuntimeStatusJson(
       BuildRuntimeStatus(
           config,
@@ -758,7 +882,8 @@ void WriteRuntimeStatus(
           gateway_ready,
           supervisor_pid,
           started_at,
-          kv_cache_bytes),
+          kv_cache_bytes,
+          replica_health),
       BuildControlPaths(config).runtime_status_path.string());
 }
 
@@ -1204,7 +1329,21 @@ bool ProxyHttpRequest(
     int client_fd,
     const std::string& request_data,
     const UpstreamTarget& upstream,
-    std::string* timings_json) {
+    std::string* timings_json,
+    bool* response_started) {
+  if (response_started != nullptr) {
+    *response_started = false;
+  }
+  const auto mark_response_started = [&] {
+    if (response_started != nullptr) {
+      *response_started = true;
+    }
+  };
+  const auto send_response = [&](const SimpleResponse& response) {
+    mark_response_started();
+    SendResponse(client_fd, response);
+  };
+
   HttpRequest request =
       naim::infer::runtime_support::ParseHttpRequest(request_data);
   // The interaction layer sets this flag only for a requested reasoning trace
@@ -1236,10 +1375,8 @@ bool ProxyHttpRequest(
       if (!counted || counted->status_code != 200 || !result.is_object() ||
           !result.contains("count") ||
           !result.at("count").is_number_integer()) {
-        SendResponse(client_fd, BuildJsonResponse(
-                                    503, {{"error",
-                                           {{"code", "token_count_unavailable"},
-                                            {"retryable", true}}}}));
+        send_response(BuildJsonResponse(
+            503, {{"error", {{"code", "token_count_unavailable"}, {"retryable", true}}}}));
         return true;
       }
       const auto count = result.at("count").get<std::int64_t>();
@@ -1250,22 +1387,19 @@ bool ProxyHttpRequest(
               : config.max_model_len;
       const auto output = payload.value("max_tokens", 512);
       if (count < 0 || maximum <= 0 || output <= 0) {
-        SendResponse(client_fd, BuildJsonResponse(
-                                    503, {{"error",
-                                           {{"code", "token_count_unavailable"},
-                                            {"retryable", true}}}}));
+        send_response(BuildJsonResponse(
+            503, {{"error", {{"code", "token_count_unavailable"}, {"retryable", true}}}}));
         return true;
       }
       if (count > limit || count + output + 256 > maximum) {
-        SendResponse(client_fd, BuildJsonResponse(
-                                    400, {{"error",
-                                           {{"code", "context_length_exceeded"},
-                                            {"retryable", false},
-                                            {"details",
-                                             {{"prompt_tokens", count},
-                                              {"max_prompt_tokens", limit},
-                                              {"max_model_len", maximum},
-                                              {"max_tokens", output}}}}}}));
+        const json details{{"prompt_tokens", count},
+                           {"max_prompt_tokens", limit},
+                           {"max_model_len", maximum},
+                           {"max_tokens", output}};
+        send_response(BuildJsonResponse(
+            400, {{"error", {{"code", "context_length_exceeded"},
+                              {"retryable", false},
+                              {"details", details}}}}));
         return true;
       }
     }
@@ -1296,7 +1430,7 @@ bool ProxyHttpRequest(
       } catch (const std::exception&) {
       }
     }
-    SendResponse(client_fd, *response);
+    send_response(*response);
     return true;
   }
 
@@ -1351,6 +1485,7 @@ bool ProxyHttpRequest(
         stream_tail.erase(0, stream_tail.size() - 32768);
       }
     }
+    mark_response_started();
     if (!SendAll(client_fd, std::string(buffer.data(), static_cast<std::size_t>(read_count)))) {
       std::cerr << "[naim-infer] proxy send-to-client failed upstream="
                 << upstream.host << ":" << upstream.port << std::endl;
@@ -1784,17 +1919,7 @@ bool ProbeModelsUrl(const std::string& url) {
   if (body_pos == std::string::npos) {
     return false;
   }
-  json payload = json::parse(response.substr(body_pos + 4), nullptr, false);
-  if (!payload.is_object()) {
-    return false;
-  }
-  if (payload.contains("data") && payload.at("data").is_array()) {
-    return !payload.at("data").empty();
-  }
-  if (payload.contains("models") && payload.at("models").is_array()) {
-    return !payload.at("models").empty();
-  }
-  return false;
+  return HasModelList(std::string_view(response).substr(body_pos + 4));
 }
 
 bool HasResolvableGgufModel(const RuntimeConfig& config) {
@@ -1911,11 +2036,11 @@ std::optional<UpstreamTarget> ResolveRuntimeUpstreamTarget(const RuntimeConfig& 
   return ::ResolveRuntimeUpstreamTarget(config);
 }
 
-std::vector<std::string> RoutableReplicaUpstreams(const RuntimeConfig& config) {
+replica_support::ReplicaHealthSnapshot SnapshotReplicaHealth(const RuntimeConfig& config) {
   if (config.replica_upstreams.empty()) {
     return {};
   }
-  return ReplicaHealth::For(config.replica_upstreams).Routable();
+  return ReplicaHealth::For(config.replica_upstreams).Snapshot();
 }
 
 UpstreamTarget ParseUpstreamUrl(const std::string& url) {
@@ -1927,8 +2052,10 @@ bool ProxyHttpRequest(
     int client_fd,
     const std::string& request_data,
     const UpstreamTarget& upstream,
-    std::string* timings_json) {
-  return ::ProxyHttpRequest(config, client_fd, request_data, upstream, timings_json);
+    std::string* timings_json,
+    bool* response_started) {
+  return ::ProxyHttpRequest(config, client_fd, request_data, upstream, timings_json,
+                            response_started);
 }
 
 std::optional<SimpleResponse> ForwardHttpRequest(
@@ -2006,7 +2133,8 @@ void WriteInferRuntimeStatus(
     bool gateway_ready,
     int supervisor_pid,
     const std::string& started_at,
-    const std::optional<std::uint64_t>& kv_cache_bytes) {
+    const std::optional<std::uint64_t>& kv_cache_bytes,
+    const replica_support::ReplicaHealthSnapshot& replica_health) {
   ::WriteRuntimeStatus(
       config,
       backend,
@@ -2015,7 +2143,8 @@ void WriteInferRuntimeStatus(
       gateway_ready,
       supervisor_pid,
       started_at,
-      kv_cache_bytes);
+      kv_cache_bytes,
+      replica_health);
 }
 
 }  // namespace naim::infer::runtime_support

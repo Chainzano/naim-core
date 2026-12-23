@@ -39,6 +39,32 @@ namespace {
 // durable.
 std::recursive_mutex training_run_mutex;
 
+// Direct requests may not override node policy. The workflow supplies its
+// runtime settings internally. Registered executor images are checked against
+// the approved manifest by CreateJob.
+std::optional<ServiceResult> CheckRuntimeOverrides(const TrainingCaller& caller,
+                                                    const std::string& db_path,
+                                                    const json& body,
+                                                    bool registered_executor) {
+  if (!caller.credentials()) return std::nullopt;
+  const auto restricted = [](const json& settings, bool allow_image) {
+    return (!allow_image && settings.contains("training_image")) ||
+           settings.contains("gpu_budget_path") ||
+           (settings.contains("trust_remote_code") && settings.at("trust_remote_code") != false);
+  };
+  if (!restricted(body, false) &&
+      (!body.contains("training_config") ||
+       !restricted(body.at("training_config"), registered_executor))) {
+    return std::nullopt;
+  }
+  if (TrainingAccess::Check(db_path, caller, TrainingAccess::Need::AdministratorChange)) {
+    return ServiceResult{ServiceOutcome::Forbidden,
+                         {{"status", "forbidden"},
+                          {"message", "Only administrators can change training runtime settings."}}};
+  }
+  return std::nullopt;
+}
+
 bool ActiveTrainingStatus(const std::string &status) {
   return status == "queued" || status == "running" || status == "stopping";
 }
@@ -1745,6 +1771,7 @@ ServiceResult TrainingService::InspectDataset(const TrainingCaller& caller,
   try {
     const auto node = ReadString(body, "node_name");
     if (!node.empty()) {
+      if (auto denied = CheckRuntimeOverrides(caller, db_path, body, false)) return *denied;
       if (ReadString(body, "dataset_source").empty()) return Result(ServiceOutcome::Unprocessable, json{{"message", "dataset_source is required"}});
       ControllerStore store(db_path);
       HostAssignment assignment;
@@ -1831,6 +1858,10 @@ ServiceResult TrainingService::CreateJob(const TrainingCaller& caller,
         (std::filesystem::path(job.output_root) / "adapter").string();
     job.progress_store_path =
         (std::filesystem::path(job.output_root) / "progress.rocksdb").string();
+    if (auto denied = CheckRuntimeOverrides(caller, db_path, body,
+                                            job.runner_profile == "naim-executor")) {
+      return *denied;
+    }
     job.training_config_json =
         body.contains("training_config") && body.at("training_config").is_object()
             ? body.at("training_config").dump()

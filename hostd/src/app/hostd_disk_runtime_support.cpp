@@ -30,6 +30,14 @@ namespace naim::hostd {
 
 namespace {
 
+void ValidateDiskImageNamespace(const std::string& storage_namespace) {
+  if (!storage_namespace.empty() &&
+      (storage_namespace.size() != 32 ||
+       storage_namespace.find_first_not_of("0123456789abcdef") != std::string::npos)) {
+    throw std::invalid_argument("invalid managed disk storage namespace");
+  }
+}
+
 #if defined(__linux__)
 std::string DecodeProcMountField(const std::string& value) {
   std::string decoded;
@@ -104,35 +112,21 @@ std::string HostdDiskRuntimeSupport::ManagedDiskImagePath(
     const naim::DiskSpec& disk,
     const std::string& storage_root,
     const std::optional<std::string>& runtime_root) const {
-  if (disk.kind == naim::DiskKind::PlaneShared) {
-    const std::filesystem::path base(
-        path_support_.RebaseManagedPath(
-            std::string(HostdDesiredStatePathSupport::kDefaultManagedStorageRoot) +
-                "/disk-images",
-            storage_root,
-            runtime_root,
-            std::nullopt));
-    return (
-        base /
-        SanitizeDiskPathComponent(disk.plane_name) /
-        "shared" /
-        (SanitizeDiskPathComponent(disk.name) + ".img"))
-        .string();
+  ValidateDiskImageNamespace(disk.storage_namespace);
+  const bool shared = disk.kind == naim::DiskKind::PlaneShared;
+  const std::filesystem::path base(path_support_.RebaseManagedPath(
+      std::string(HostdDesiredStatePathSupport::kDefaultManagedStorageRoot) + "/disk-images",
+      storage_root,
+      runtime_root,
+      naim::IsNodeLocalDiskKind(disk.kind) ? std::optional<std::string>(disk.node_name)
+                                          : std::nullopt));
+  auto plane_folder = base / SanitizeDiskPathComponent(disk.plane_name);
+  if (!disk.storage_namespace.empty()) {
+    plane_folder /= disk.storage_namespace;
   }
-
-  const std::filesystem::path base(
-      path_support_.RebaseManagedPath(
-          std::string(HostdDesiredStatePathSupport::kDefaultManagedStorageRoot) +
-              "/disk-images",
-          storage_root,
-          runtime_root,
-          naim::IsNodeLocalDiskKind(disk.kind) ? std::optional<std::string>(disk.node_name)
-                                                : std::nullopt));
-  return (
-      base /
-      SanitizeDiskPathComponent(disk.plane_name) /
-      SanitizeDiskPathComponent(disk.node_name) /
-      (SanitizeDiskPathComponent(disk.name) + ".img"))
+  return (plane_folder /
+          (shared ? "shared" : SanitizeDiskPathComponent(disk.node_name)) /
+          (SanitizeDiskPathComponent(disk.name) + ".img"))
       .string();
 }
 
@@ -513,27 +507,36 @@ ManagedDiskTrimResult HostdDiskRuntimeSupport::TrimManagedDisks(
   return result;
 }
 
-bool HostdDiskRuntimeSupport::CreateOrGrowSparseImageFile(
-    const std::string& image_path,
-    int size_gb) const {
+bool HostdDiskRuntimeSupport::TryCreateDiskImage(const std::string& image_path) const {
+#if defined(__linux__)
   const auto parent = std::filesystem::path(image_path).parent_path();
   if (!parent.empty()) {
     std::filesystem::create_directories(parent);
   }
-  const bool image_preexisting = std::filesystem::exists(image_path);
-  if (!image_preexisting) {
-    std::ofstream create(image_path, std::ios::binary);
-    if (!create.is_open()) {
-      throw std::runtime_error("failed to create disk image '" + image_path + "'");
-    }
+  const int descriptor =
+      ::open(image_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+  if (descriptor >= 0) {
+    ::close(descriptor);
+    return true;
   }
-
-  const auto current_size = std::filesystem::file_size(image_path);
-  if (!ImageRequiresGrowth(current_size, size_gb)) {
+  if (errno == EEXIST) {
     return false;
   }
-  std::filesystem::resize_file(image_path, RequestedImageSizeBytes(size_gb));
-  return image_preexisting && current_size > 0;
+  throw std::runtime_error("failed to create disk image '" + image_path + "'");
+#else
+  throw std::runtime_error("managed disk image creation needs Linux: " + image_path);
+#endif
+}
+
+void HostdDiskRuntimeSupport::RequireKnownFilesystemForExistingImage(
+    const std::string& image_path,
+    const std::string& filesystem_type,
+    bool image_created) {
+  if (filesystem_type.empty() && !image_created) {
+    throw std::runtime_error(
+        "cannot detect a filesystem on existing disk image '" + image_path +
+        "'; check or recover the image before applying the plane again");
+  }
 }
 
 bool HostdDiskRuntimeSupport::IsSharedManagedDiskImagePath(
@@ -581,7 +584,8 @@ void HostdDiskRuntimeSupport::ReconcileExt4Capacity(
 naim::DiskRuntimeState HostdDiskRuntimeSupport::EnsureRealDiskMount(
     const naim::DiskSpec& disk,
     const std::string& storage_root,
-    const std::optional<std::string>& runtime_root) const {
+    const std::optional<std::string>& runtime_root,
+    bool allow_image_creation) const {
   naim::DiskRuntimeState runtime_state;
   runtime_state.disk_name = disk.name;
   runtime_state.plane_name = disk.plane_name;
@@ -598,8 +602,11 @@ naim::DiskRuntimeState HostdDiskRuntimeSupport::EnsureRealDiskMount(
         "'; migrate or remove the directory-backed payload first");
   }
 
-  const bool image_preexisting = std::filesystem::exists(runtime_state.image_path);
-  const bool image_grew = CreateOrGrowSparseImageFile(runtime_state.image_path, disk.size_gb);
+  // Only the call that created the image may format it.
+  const bool image_created = allow_image_creation && TryCreateDiskImage(runtime_state.image_path);
+  if (image_created) {
+    std::filesystem::resize_file(runtime_state.image_path, RequestedImageSizeBytes(disk.size_gb));
+  }
   runtime_state.runtime_state = "image-created";
 
   runtime_state.loop_device = RequireLoopDeviceForImage(runtime_state.image_path);
@@ -607,7 +614,7 @@ naim::DiskRuntimeState HostdDiskRuntimeSupport::EnsureRealDiskMount(
   runtime_state.runtime_state = "attached";
 
   runtime_state.filesystem_type = DetectFilesystemTypeForDevice(runtime_state.loop_device);
-  if (runtime_state.filesystem_type.empty() && image_preexisting &&
+  if (runtime_state.filesystem_type.empty() && !image_created &&
       disk.kind == naim::DiskKind::PlaneShared) {
     for (int attempt = 0; attempt < 15; ++attempt) {
       std::this_thread::sleep_for(std::chrono::seconds(2));
@@ -617,6 +624,8 @@ naim::DiskRuntimeState HostdDiskRuntimeSupport::EnsureRealDiskMount(
       }
     }
   }
+  RequireKnownFilesystemForExistingImage(
+      runtime_state.image_path, runtime_state.filesystem_type, image_created);
   if (runtime_state.filesystem_type.empty()) {
     if (!command_support_.RunCommandOk(
             "/usr/sbin/mkfs.ext4 -F " +
@@ -626,7 +635,10 @@ naim::DiskRuntimeState HostdDiskRuntimeSupport::EnsureRealDiskMount(
           "failed to format disk image '" + runtime_state.image_path + "'");
     }
     runtime_state.filesystem_type = "ext4";
-  } else if (image_preexisting && runtime_state.filesystem_type == "ext4") {
+  } else if (!image_created && runtime_state.filesystem_type == "ext4") {
+    if (ImageRequiresGrowth(std::filesystem::file_size(runtime_state.image_path), disk.size_gb)) {
+      std::filesystem::resize_file(runtime_state.image_path, RequestedImageSizeBytes(disk.size_gb));
+    }
     // These commands are idempotent. They also repair images enlarged by older
     // hostd versions without updating the loop capacity or ext4 filesystem.
     if (!command_support_.RunCommandOk(
@@ -641,7 +653,9 @@ naim::DiskRuntimeState HostdDiskRuntimeSupport::EnsureRealDiskMount(
         runtime_state.loop_device,
         IsPathMounted(runtime_state.mount_point),
         runtime_state.image_path);
-  } else if (image_grew) {
+  } else if (!image_created &&
+             ImageRequiresGrowth(std::filesystem::file_size(runtime_state.image_path),
+                                 disk.size_gb)) {
     throw std::runtime_error(
         "cannot grow unsupported managed disk filesystem '" +
         runtime_state.filesystem_type + "'");
@@ -802,6 +816,7 @@ naim::DiskRuntimeState HostdDiskRuntimeSupport::EnsureDesiredDiskRuntimeState(
     return EnsureRealDiskMount(disk, storage_root, runtime_root);
   }
 
+  ValidateDiskImageNamespace(disk.storage_namespace);
   EnsureDiskDirectory(disk.host_path, disk_key);
   return BuildDiskRuntimeState(
       disk,
@@ -973,6 +988,7 @@ ManagedDiskRestoreResult HostdDiskRuntimeSupport::RestoreDiskAfterHostRestart(
     const std::string& moved_payload_suffix) const {
   ManagedDiskRestoreResult result;
   if (!HostCanManageRealDisks()) {
+    ValidateDiskImageNamespace(disk.storage_namespace);
     EnsureDiskDirectory(disk.host_path, disk.name + "@" + disk.node_name);
     result.runtime_state = BuildDiskRuntimeState(
         disk,
@@ -1010,7 +1026,7 @@ ManagedDiskRestoreResult HostdDiskRuntimeSupport::RestoreDiskAfterHostRestart(
     std::filesystem::rename(disk.host_path, result.moved_payload_path);
     std::filesystem::create_directories(disk.host_path);
   }
-  result.runtime_state = EnsureRealDiskMount(disk, storage_root, runtime_root);
+  result.runtime_state = EnsureRealDiskMount(disk, storage_root, runtime_root, false);
   result.runtime_state.status_message = "disk mounted again after host start";
   result.remounted = true;
   return result;

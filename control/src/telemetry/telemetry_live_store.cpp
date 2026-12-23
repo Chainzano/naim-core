@@ -1,5 +1,6 @@
 #include "naim/control/telemetry/telemetry_live_store.h"
 
+#include <algorithm>
 #include <utility>
 
 #include "naim/control/telemetry/node_workload.h"
@@ -8,6 +9,14 @@
 #include "naim/control/telemetry/telemetry_state_types.h"
 
 namespace naim::controller {
+namespace {
+
+bool IsFutureSequence(std::uint64_t sequence, std::uint64_t now_ms) {
+  constexpr std::uint64_t tolerance_ms = 1000;
+  return sequence > now_ms && sequence - now_ms > tolerance_ms;
+}
+
+}  // namespace
 
 TelemetryLiveStore::TelemetryLiveStore()
     : state_(std::make_unique<TelemetryLiveStoreState>()),
@@ -44,6 +53,7 @@ void TelemetryLiveStore::ConfigureOperationalPolicy(
 void TelemetryLiveStore::ResetForTests() {
   std::lock_guard<std::mutex> lock(mutex_);
   state_->nodes.clear();
+  live_nodes_.clear();
   state_->latest_sequence = 0;
   state_->dropped_frames_total = 0;
   state_->retention = RetentionConfig{};
@@ -60,9 +70,69 @@ bool TelemetryLiveStore::Upsert(naim::HostTelemetryFrame frame) {
   std::lock_guard<std::mutex> lock(mutex_);
   const bool updated = UpsertInMemoryLocked(frame);
   if (updated) {
+    live_nodes_.insert(frame.node_name);
     services_->persistence_repository.PersistFrame(state_->persistence, frame);
   }
   return updated;
+}
+
+TelemetryLiveStore::ReplicaStatusLookup TelemetryLiveStore::LatestReplicaStatus(
+    const std::string& node_name,
+    const std::string& plane_name,
+    const std::string& instance_name) const {
+  if (node_name.empty() || plane_name.empty() || instance_name.empty()) {
+    return {};
+  }
+
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto node = std::find_if(
+      state_->nodes.begin(), state_->nodes.end(),
+      [&](const TelemetryNodeBuffer& buffer) {
+        return buffer.latest.node_name == node_name;
+      });
+  if (node == state_->nodes.end()) {
+    return {};
+  }
+
+  const auto& frame = node->latest;
+  ReplicaStatusLookup result{frame.sequence, std::nullopt};
+  // Full frames also carry a new snapshot of the fast runtime fields.
+  if ((frame.lane != "fast" && frame.lane != "full") ||
+      frame.sequence == 0 || frame.ttl_ms <= 0) {
+    return result;
+  }
+  const auto now_ms = services_->clock.CurrentUnixMillis();
+  const bool expired = frame.sequence <= now_ms &&
+                       now_ms - frame.sequence >= static_cast<std::uint64_t>(frame.ttl_ms);
+  if (IsFutureSequence(frame.sequence, now_ms)) {
+    return {};
+  }
+
+  const naim::RuntimeProcessStatus* match = nullptr;
+  for (const auto& status : frame.instance_runtime) {
+    if (status.node_name != node_name || status.plane_name != plane_name ||
+        status.instance_name != instance_name || status.instance_role != "infer") {
+      continue;
+    }
+    if (match != nullptr) {
+      return result;
+    }
+    match = &status;
+  }
+  if (match == nullptr || !match->replica_health.has_value()) {
+    return result;
+  }
+  // The host timestamps the frame before reading its process snapshots.
+  // A probe that finished during collection can be newer than the frame.
+  if (match->replica_health->observed_at_unix_ms > 0) {
+    result.inventory_cutoff_ms = std::max(
+        frame.sequence, static_cast<std::uint64_t>(match->replica_health->observed_at_unix_ms));
+  }
+  // Replayed frames can invalidate older inventory but cannot enable routing.
+  if (!expired && live_nodes_.contains(node_name)) {
+    result.process = *match;
+  }
+  return result;
 }
 
 nlohmann::json TelemetryLiveStore::BuildSnapshot(
@@ -176,6 +246,11 @@ void TelemetryLiveStore::RecordStreamSendFailure(const std::string& stream_name)
 }
 
 bool TelemetryLiveStore::UpsertInMemoryLocked(naim::HostTelemetryFrame frame) {
+  // Reject clock jumps before ordering both live and restored frames.
+  // Otherwise the next valid sequence would be rejected as out of order.
+  if (IsFutureSequence(frame.sequence, services_->clock.CurrentUnixMillis())) {
+    return false;
+  }
   return services_->ring_buffer.Upsert(
       state_->nodes,
       state_->latest_sequence,
@@ -187,6 +262,7 @@ bool TelemetryLiveStore::UpsertInMemoryLocked(naim::HostTelemetryFrame frame) {
 void TelemetryLiveStore::ConfigurePersistenceLocked(
     const std::string& db_path,
     const std::size_t retention_capacity) {
+  live_nodes_.clear();
   services_->persistence_repository.Configure(
       state_->persistence,
       db_path,

@@ -11,8 +11,7 @@
 
 namespace naim::client {
 
-// Opens a session for a user with an SSH key. The user adds the public key to
-// the own account in the Web UI before.
+// Enrolls an SSH key by invitation and opens personal controller sessions.
 class SignIn final {
  public:
   explicit SignIn(const std::string& address, ClientOptions options = {});
@@ -22,6 +21,9 @@ class SignIn final {
   // ClientRequestError if the message of the controller is not for this
   // address and this user, and ClientTransportError when there is no answer.
   ClientResponse Run(const std::string& username, SshSigner& signer) const;
+
+  ClientResponse Register(const std::string& username, const std::string& invite_token,
+                          const std::string& public_key, SshSigner& signer) const;
 
  private:
   ClientResponse Send(const std::string& route, const nlohmann::json& body) const;

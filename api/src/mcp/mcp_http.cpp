@@ -93,8 +93,8 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
   McpKeys keys(database);
   try {
     const auto session = auth.AuthenticateControllerUserSession(store, naim::controller::AuthRequestCredentials::From(request));
-    if (!session || session->second.session_kind != "web")
-      return McpReply::Of(401, {{"code", "personal_browser_session_required"}});
+    if (!session || !session->second.IsPersonal())
+      return McpReply::Of(401, {{"code", "personal_session_required"}});
     // A login link session cannot issue, change or revoke access keys.
     if (session->second.login_link_id > 0 && request.method != "GET")
       return McpReply::Of(403, {{"code", "login_link_session_restricted"}});

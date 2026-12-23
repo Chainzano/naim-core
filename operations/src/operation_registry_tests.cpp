@@ -127,6 +127,14 @@ void TestInputSchema() {
   Expect(std::ranges::find(route_required, "query") == route_required.end() &&
              route_body.at("properties").contains("term"),
          "a knowledge route needs no search terms, and it can have the field term");
+  const auto& unregister = *OperationRegistry::Find("knowledge.unregister");
+  const auto unregister_body = OperationInputSchema::Of(unregister).at("properties").at("body");
+  Expect(unregister.mcp_exclusion == McpExclusion::kConfirmation &&
+             unregister_body.at("required") == nlohmann::json::array({"service_id", "confirm"}) &&
+             unregister_body.at("properties").at("confirm").at("type") == "boolean" &&
+             unregister_body.at("properties").at("expected_node_name").at("type") == "string" &&
+             unregister_body.at("properties").at("expected_updated_at").at("type") == "string",
+         "unregister must accept a check with only the service ID and a Boolean confirmation");
   const auto approve =
       OperationInputSchema::Of(*OperationRegistry::Find("skills.version.approve"));
   Expect(approve.at("required") == nlohmann::json::array({"id", "version"}) &&

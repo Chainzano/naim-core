@@ -2,6 +2,7 @@
 
 #include "naim/api/http/route_actions.h"
 #include "naim/control/auth/cli_sessions.h"
+#include "naim/control/auth/ssh_registration.h"
 #include "naim/control/infra/service_outcome_code.h"
 #include "naim/http/http_request_reader.h"
 
@@ -14,6 +15,8 @@ CliSessionHttpService::CliSessionHttpService(const AuthHttpSupport& support) : s
 std::optional<HttpResponse> CliSessionHttpService::HandleRequest(
     const std::string& db_path, const RoutedRequest& routed) const {
   static const naim::controller::RouteActions<Action> actions{
+      {"sign-in.ssh.register.begin", &CliSessionHttpService::Begin},
+      {"sign-in.ssh.register.finish", &CliSessionHttpService::Finish},
       {"sign-in.cli.challenge", &CliSessionHttpService::Challenge},
       {"sign-in.cli.verify", &CliSessionHttpService::Verify},
   };
@@ -23,6 +26,10 @@ std::optional<HttpResponse> CliSessionHttpService::HandleRequest(
   const auto* action = actions.Find(routed);
   if (action == nullptr) {
     return Refuse(405, "method_not_allowed", "the route does not have this method");
+  }
+  if ((*action == &CliSessionHttpService::Begin || *action == &CliSessionHttpService::Finish) &&
+      !support_.IsSecureRequestTransport(routed.http())) {
+    return Refuse(403, "secure_transport_required", "Use HTTPS or a local loopback address.");
   }
   try {
     naim::ControllerStore store(db_path);
@@ -35,32 +42,30 @@ std::optional<HttpResponse> CliSessionHttpService::HandleRequest(
   }
 }
 
-std::optional<HttpResponse> CliSessionHttpService::Restrict(const std::string& db_path,
-                                                            const RoutedRequest& routed) const {
-  // One name for each path.
-  static const naim::controller::RouteList<bool> credential_paths{
-      {"access.ssh-keys.list", true},     {"access.ssh-keys.delete", true},
-      {"access.invites.list", true},      {"access.invites.revoke", true},
-      {"keys.access.list", true},         {"keys.access.rotate", true},
-      {"keys.access.revoke", true},       {"keys.grants.list", true},
-      {"keys.grants.revoke", true},       {"access.connections.list", true},
-      {"access.connections.update", true}, {"training.links.list", true},
-      {"training.links.revoke", true},     {"delegation.peers.list", true},
-      {"delegation.peers.revoke", true},
-  };
-  const auto& method = routed.http().method;
-  if (method == "GET" || method == "HEAD" || credential_paths.FindPath(routed) == nullptr) {
-    return std::nullopt;
+HttpResponse CliSessionHttpService::Begin(naim::ControllerStore& store,
+                                          const HttpRequest& request) const {
+  const auto host = support_.address().OwnHostName(request);
+  if (!host) {
+    return Refuse(403, "unknown_host", "Use the controller address.");
   }
-  naim::ControllerStore store(db_path);
-  store.Initialize();
-  const auto session = support_.authenticate_controller_user_session(store, routed.http());
-  if (!session || session->second.session_kind != "cli") {
-    return std::nullopt;
+  const auto body = json::parse(request.body);
+  return Answer(SshRegistration(store, support_.auth_support(), support_.links())
+                    .Begin(*host, body.at("username").get<std::string>(),
+                           body.at("invite_token").get<std::string>(),
+                           body.at("public_key").get<std::string>()));
+}
+
+HttpResponse CliSessionHttpService::Finish(naim::ControllerStore& store,
+                                           const HttpRequest& request) const {
+  const auto host = support_.address().OwnHostName(request);
+  if (!host) {
+    return Refuse(403, "unknown_host", "Use the controller address.");
   }
-  return Refuse(403, "browser_session_required",
-                "naim-cli cannot change sign-in methods, invites, keys, connections or links of "
-                "controllers. Use the Web UI.");
+  const auto body = json::parse(request.body);
+  return Answer(SshRegistration(store, support_.auth_support(), support_.links())
+                    .Finish(*host, body.at("challenge_id").get<std::string>(),
+                            body.at("signature").get<std::string>(),
+                            support_.ResolveRequestRemoteAddress(request)));
 }
 
 HttpResponse CliSessionHttpService::Challenge(naim::ControllerStore& store,

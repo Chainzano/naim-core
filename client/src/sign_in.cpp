@@ -3,6 +3,7 @@
 #include <utility>
 
 #include "naim/client/client_request_error.h"
+#include "naim/client/sha256.h"
 #include "naim/client/client_transport_error.h"
 #include "naim/operations/route_table.h"
 
@@ -34,6 +35,34 @@ ClientResponse SignIn::Run(const std::string& username, SshSigner& signer) const
   }
   return Send("sign-in.cli.verify", {{"challenge_id", answer.at("challenge_id")},
                                      {"signature", signer.Sign(message, kPurpose)}});
+}
+
+ClientResponse SignIn::Register(const std::string& username, const std::string& invite_token,
+                                const std::string& public_key, SshSigner& signer) const {
+  if (!address_.Url("").starts_with("https://") && address_.Host() != "localhost" &&
+      address_.Host() != "127.0.0.1" && address_.Host() != "::1") {
+    throw ClientRequestError("Use HTTPS or a local loopback address for registration.");
+  }
+  constexpr auto purpose = "naim-ssh-register";
+  const auto challenge = Send("sign-in.ssh.register.begin",
+                              {{"username", username}, {"invite_token", invite_token},
+                               {"public_key", public_key}});
+  if (!challenge.Succeeded()) {
+    return challenge;
+  }
+  const auto answer = challenge.Json();
+  if (!answer.contains("challenge_id") || !answer.at("challenge_id").is_string() ||
+      !answer.contains("message") || !answer.at("message").is_string()) {
+    throw ClientTransportError("The controller returned an invalid registration challenge.");
+  }
+  const auto id = answer.at("challenge_id").get<std::string>();
+  const auto message = std::string(purpose) + "\n" + address_.Host() + "\n" + username + "\n" +
+                       signer.Fingerprint() + "\n" + Sha256::Of(invite_token) + "\n" + id + "\n";
+  if (id.empty() || answer.at("message") != message) {
+    throw ClientRequestError("The registration challenge does not match this request.");
+  }
+  return Send("sign-in.ssh.register.finish",
+              {{"challenge_id", id}, {"signature", signer.Sign(message, purpose)}});
 }
 
 ClientResponse SignIn::Send(const std::string& route, const nlohmann::json& body) const {

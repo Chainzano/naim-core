@@ -1,6 +1,7 @@
 #include "naim/runtime/infer/runtime/local_runtime.h"
 
 #include <chrono>
+#include <exception>
 #include <iostream>
 #include <thread>
 #include <unistd.h>
@@ -133,6 +134,11 @@ bool LocalRuntime::InferenceReady() const {
 }
 
 bool LocalRuntime::GatewayReady() const {
+  // For a replica gateway /health reports model availability, not liveness
+  // of the listener. Keep it running when all upstreams are unavailable.
+  if (!config_.replica_upstreams.empty()) {
+    return gateway_server_.Running();
+  }
   return runtime_support::ProbeUrl(runtime_support::RuntimeGatewayHealthUrl(config_));
 }
 
@@ -152,8 +158,23 @@ bool LocalRuntime::EnsureReplicaLeadersPrewarmed() const {
 }
 
 void LocalRuntime::WriteCurrentRuntimeStatus(const std::string& phase) const {
-  const bool inference_ready = phase == "running" && InferenceReady();
-  const bool gateway_ready = phase == "running" && GatewayReady();
+  const bool running = phase == "running";
+  const bool uses_replica_health = !config_.replica_upstreams.empty();
+  replica_support::ReplicaHealthSnapshot health;
+  if (uses_replica_health) {
+    if (running) {
+      health = runtime_support::SnapshotReplicaHealth(config_);
+    }
+    try {
+      replica_support::SaveReplicaHealthSnapshot(config_, health);
+    } catch (const std::exception& error) {
+      // The gateway can still route from the in-process snapshot.
+      std::cerr << "[naim-infer] " << error.what() << '\n';
+    }
+  }
+  const bool inference_ready =
+      running && (uses_replica_health ? !health.ready_upstreams.empty() : InferenceReady());
+  const bool gateway_ready = running && GatewayReady();
   const std::optional<std::uint64_t> kv_cache_bytes =
       kv_cache_bytes_provider_ ? kv_cache_bytes_provider_() : std::nullopt;
   runtime_support::WriteInferRuntimeStatus(
@@ -164,7 +185,8 @@ void LocalRuntime::WriteCurrentRuntimeStatus(const std::string& phase) const {
       gateway_ready,
       static_cast<int>(getpid()),
       started_at_,
-      kv_cache_bytes);
+      kv_cache_bytes,
+      health);
 }
 
 }  // namespace naim::infer

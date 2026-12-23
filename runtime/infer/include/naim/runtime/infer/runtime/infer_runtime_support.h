@@ -8,6 +8,7 @@
 #include <nlohmann/json.hpp>
 
 #include "naim/runtime/infer/http/infer_http_types.h"
+#include "naim/runtime/infer/runtime/infer_replica_support.h"
 #include "naim/runtime/infer/runtime/infer_runtime_types.h"
 #include "naim/runtime/infer/runtime/llama_library_engine.h"
 
@@ -15,17 +16,19 @@ namespace naim::infer::runtime_support {
 
 int CreateListenSocket(const std::string& host, int port);
 std::optional<UpstreamTarget> ResolveRuntimeUpstreamTarget(const RuntimeConfig& config);
-// The replica upstreams that answer /health (all of them when none answers).
-std::vector<std::string> RoutableReplicaUpstreams(const RuntimeConfig& config);
+// Replica probes are local to the running gateway. Unknown or stale replicas are not ready.
+replica_support::ReplicaHealthSnapshot SnapshotReplicaHealth(const RuntimeConfig& config);
 UpstreamTarget ParseUpstreamUrl(const std::string& url);
 // timings_json, when set, gets the llama-server timings object of a chat
-// response (empty when the response has none).
+// response (empty when the response has none). response_started, when set,
+// reports whether the proxy started writing a response to the client.
 bool ProxyHttpRequest(
     const RuntimeConfig& config,
     int client_fd,
     const std::string& request_data,
     const UpstreamTarget& upstream,
-    std::string* timings_json = nullptr);
+    std::string* timings_json = nullptr,
+    bool* response_started = nullptr);
 // A valid client_fd is watched while the upstream works. When that client
 // closes, the upstream connection closes and the result is empty.
 std::optional<SimpleResponse> ForwardHttpRequest(
@@ -61,6 +64,7 @@ void WriteInferRuntimeStatus(
     bool gateway_ready,
     int supervisor_pid,
     const std::string& started_at,
-    const std::optional<std::uint64_t>& kv_cache_bytes = std::nullopt);
+    const std::optional<std::uint64_t>& kv_cache_bytes = std::nullopt,
+    const replica_support::ReplicaHealthSnapshot& replica_health = {});
 
 }  // namespace naim::infer::runtime_support

@@ -1,6 +1,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "naim/control/interaction/interaction_request_contract_support.h"
 #include "naim/control/interaction/interaction_service.h"
@@ -274,6 +275,112 @@ void TestBuildsHostdProxyTransportMetadata() {
   std::cout << "ok: interaction-request-contract-hostd-proxy-transport" << '\n';
 }
 
+void TestModelMemberKeyMatchesServedName() {
+  using namespace naim::controller;
+  using nlohmann::json;
+
+  auto member = BuildReadyResolution();
+  member.desired_state.parent_plane = "demo-plane";
+  member.desired_state.plane_name = "demo-plane--fast";
+  member.status_payload = {{"interaction_enabled", true},
+                           {"ready", true},
+                           {"served_model_name", "qwen"},
+                           {"active_model_id", "qwen-upstream"}};
+  member.target = ControllerEndpointTarget{};
+
+  PlaneInteractionResolution parent;
+  parent.desired_state.plane_name = "demo-plane";
+  parent.desired_state.model_members_json = R"([{"name":"fast","model":{"served_model_name":"qwen"}}])";
+  const auto resolve_skills = [](const auto&, auto*) {
+    return std::optional<InteractionValidationError>{};
+  };
+  const InteractionStreamRequestResolver stream(
+      [&](const auto&, const std::string& plane) {
+        if (plane == parent.desired_state.plane_name)
+          return parent;
+        Expect(plane == member.desired_state.plane_name, "expected the named model member");
+        return member;
+      },
+      resolve_skills);
+  std::string upstream_model;
+  const InteractionProxyExecutor nonstream(
+      [](const auto&, json payload, bool, const auto&, bool) { return payload.dump(); },
+      [&](const auto&, const auto&, const auto&, const auto&, const std::string& body,
+          const auto&) {
+        upstream_model = json::parse(body).at("model");
+        return InteractionUpstreamResponse{200, "{}", {}};
+      },
+      resolve_skills);
+
+  for (const std::string name : {"fast", "qwen"}) {
+    const json payload{{"messages", json::array()}, {"model", name}};
+    auto stream_payload = payload;
+    stream_payload["stream"] = true;
+    const auto streamed = stream.Resolve("db", "demo-plane", stream_payload.dump(), "request");
+    Expect(streamed.setup.has_value() &&
+               streamed.setup->resolution.desired_state.plane_name == "demo-plane--fast" &&
+               streamed.setup->request_context.normalized_model == "qwen",
+           "stream routing should select the member and send its served model name");
+    upstream_model.clear();
+    const auto response =
+        nonstream.Execute(member, "request", "POST", "/v1/chat/completions", payload.dump());
+    Expect(response.passthrough_upstream && upstream_model == "qwen",
+           "nonstream routing should send the same served name for either selector");
+  }
+  const json other{{"messages", json::array()}, {"model", "different-member"}};
+  const auto rejected =
+      nonstream.Execute(member, "request", "POST", "/v1/chat/completions", other.dump());
+  Expect(rejected.json_response.has_value() && rejected.json_response->status_code == 409,
+         "a member key must match the selected member plane");
+}
+
+void TestStreamStopsOnlyAtParsedDone() {
+  using namespace naim::controller;
+  using nlohmann::json;
+
+  const std::vector<std::string> chunks{
+      "event: delta\r\ndata: {\"delta\":\"literal [DONE]",
+      "\"}\r\n\r\ndata: [DO",
+      "NE]\r\n\r\n",
+  };
+  std::size_t next = 0;
+  bool closed = false;
+  std::string text;
+  const InteractionStreamSegmentExecutor executor(
+      [](const auto&, json, bool, const auto&, bool) { return std::string("{}"); },
+      [&](const auto&, const auto&, const auto&, const auto&) {
+        return InteractionStreamingUpstreamConnection{
+            false, {}, "event: complete\ndata: {\"finish_reason\":\"length\"}\n\n",
+            [&] {
+              Expect(next < chunks.size(), "a parsed [DONE] must close before HTTP EOF");
+              return chunks.at(next++);
+            },
+            [&] { closed = true; }};
+      },
+      [](const auto&, const auto&, const auto&, const auto&) -> InteractionUpstreamResponse {
+        throw std::runtime_error("the stream must not fall back");
+      },
+      [](std::string value) { return value; }, [](const json&) { return json::object(); },
+      [](const json&) { return std::string{}; }, [](const json&) { return std::string("stop"); });
+  PlaneInteractionResolution resolution;
+  resolution.target = ControllerEndpointTarget{};
+  InteractionRequestContext request;
+  ResolvedInteractionPolicy policy;
+  policy.policy.require_completion_marker = false;
+  request.payload = json::object();
+  const auto result = executor.Execute(
+      resolution, request, policy, "session", "request", request.payload, 0,
+      [&](const auto&, const std::string& delta) {
+        text += delta;
+        return true;
+      },
+      [](const auto&, const auto&) { return true; });
+  Expect(closed && next == chunks.size(), "the stream must consume the split terminal event");
+  Expect(text == "literal [DONE]", "literal [DONE] inside a delta must remain text");
+  Expect(result.summary.finish_reason == "length",
+         "the terminal marker must preserve the model stop reason");
+}
+
 void TestProvidedStreamRequiresRuntimeAcknowledgement() {
   using namespace naim::controller;
   using nlohmann::json;
@@ -368,6 +475,8 @@ void TestProvidedStreamRequiresRuntimeAcknowledgement() {
 
 int interaction_request_contract_support_tests() {
   TestProvidedStreamRequiresRuntimeAcknowledgement();
+  TestModelMemberKeyMatchesServedName();
+  TestStreamStopsOnlyAtParsedDone();
   TestParsesTrimmedPublicSessionId();
   TestAllowsOpenAiToolFields();
   TestDetectsUnsupportedLegacyFunctionField();

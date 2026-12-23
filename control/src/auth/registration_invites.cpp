@@ -89,17 +89,10 @@ std::expected<RegistrationInvites::Account, ServiceResult> RegistrationInvites::
   return Account{token_hash, username, 0};
 }
 
-std::optional<naim::UserRecord> RegistrationInvites::Accept(const Account& account) {
-  if (account.recovered_user_id == 0) {
-    return store_.CreateInvitedUser(account.token_hash, account.username);
-  }
-  auto user = store_.LoadUserById(account.recovered_user_id);
-  if (!user.has_value() || user->disabled ||
-      !store_.MarkRegistrationInviteUsed(account.token_hash, user->id,
-                                         ControllerTimeSupport::UtcNowSqlTimestamp())) {
-    return std::nullopt;
-  }
-  return user;
+std::optional<naim::UserRecord> RegistrationInvites::Accept(
+    const Account& account, naim::InvitedCredential credential) const {
+  return store_.EnrollInvitedCredential(account.token_hash, account.username,
+                                         account.recovered_user_id, std::move(credential));
 }
 
 std::optional<naim::RegistrationInviteRecord> RegistrationInvites::FindUsable(

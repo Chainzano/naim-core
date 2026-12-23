@@ -36,6 +36,7 @@
 #include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/desired_state_v2_validator.h"
 #include "naim/state/sqlite_store.h"
+#include "ssh_session_test_support.h"
 
 using naim::HttpRequest;
 using naim::controller::AuthSupportService;
@@ -3329,7 +3330,7 @@ int plane_skills_service_tests() {
         store.CreateRegistrationInvite(admin.id, "invite-grant-reader", "2099-01-01 00:00:00");
         const auto reader = store.CreateInvitedUser("invite-grant-reader", "grant-reader");
         admin_token = auth.CreateControllerSession(store, admin.id, "web");
-        admin_cli_token = auth.CreateControllerSession(store, admin.id, "cli");
+        admin_cli_token = naim::test::OpenSshSession(store, admin.id, "cli");
         reader_token = auth.CreateControllerSession(store, reader.id, "web");
       }
       const naim::controller::PlaneSkillEgressGrantHttpService http(

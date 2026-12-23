@@ -5,6 +5,7 @@
 // and its status. It does not control a vault, and the caller cannot select
 // another vault.
 
+#include <algorithm>
 #include <filesystem>
 #include <iostream>
 #include <memory>
@@ -27,6 +28,8 @@
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/control/knowledge/knowledge_vault_service_repository.h"
 #include "naim/api/server/controller_component_factory.h"
+#include "naim/control/plane/controller_state_service.h"
+#include "naim/control/plane/plane_state_changes.h"
 #include "naim/core/platform_compat.h"
 #include "naim/http/controller_http_server_support.h"
 #include "naim/http/controller_request_context.h"
@@ -34,6 +37,7 @@
 #include "naim/security/crypto_utils.h"
 #include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/sqlite_store.h"
+#include "naim/state/state_json.h"
 
 namespace {
 
@@ -87,23 +91,35 @@ class PlaneVaultAccessSuite {
 
   void Run() {
     for (const std::string caller : {"admin", "viewer", "key", "ssh", "secured"}) {
+      if (caller == "secured") {
+        SetSecuredAccess(true);
+        for (const std::string denied : {"viewer", "admin", "key", "ssh"}) {
+          Expect(Send(denied, "GET", Path("alpha", "/status"), "").status_code == 401,
+                 denied + " must not read the vault of a secured plane");
+        }
+        Expect(Send("admin", "GET", "/api/v1/planes/alpha", "").status_code == 200,
+               "the controller administrator can still manage a secured plane");
+      }
       ControlRoutesAreNotOpen(caller);
       MaintenanceIsNotOpen(caller);
       OtherFormsOfThePathAreNotOpen(caller);
       OtherFormsOfThePrefixAreNotOpen(caller);
       PlaneSelectsTheVault(caller);
       DataRoutesStayOpen(caller);
+      if (IsUserSession(caller)) {
+        OtherWritesNeedAnAdministrator(caller);
+      }
+      AppNameDoesNotChangeTheRights(caller);
     }
-    for (const std::string caller : {"viewer", "ssh", "secured"}) {
-      OtherWritesNeedAnAdministrator(caller);
-    }
+    SetSecuredAccess(false);
     OtherRoutesKeepTheirRights();
-    AppNameDoesNotChangeTheRights();
     PurgeNeedsTheDeleteScope();
     OtherFormsWithoutAPlaneAreNotOpen();
     AccessIsCheckedFirst();
+    UnregisterNeedsAnAdministrator();
     AdministratorControlsTheVault();
     AccessSessionsAreBoundToThePlane();
+    StateCredentialsRequireEditAccess();
   }
 
  private:
@@ -114,7 +130,8 @@ class PlaneVaultAccessSuite {
   void ControlRoutesAreNotOpen(const std::string& caller) {
     const std::string body = R"({"service_id":"kv_other","node_name":"node-a"})";
     for (const std::string plane : {"alpha", "bare"}) {
-      for (const std::string action : {"/candidates", "/elect", "/apply", "/attach", "/stop"}) {
+      for (const std::string action :
+           {"/candidates", "/elect", "/apply", "/attach", "/stop", "/unregister"}) {
         for (const std::string method : {"GET", "POST", "PUT", "DELETE"}) {
           if (caller == "key" && method == "DELETE") {
             continue;  // The key has no knowledge:delete.
@@ -249,33 +266,33 @@ class PlaneVaultAccessSuite {
 
   // The last segment is the id of a skill, so this is no route of a vault.
   void OtherRoutesKeepTheirRights() {
-    const auto response =
-        Send("viewer", "DELETE", "/api/v1/planes/alpha/skills/knowledge-vault", "");
-    Expect(response.status_code == 404 &&
-               response.body.find("skill 'knowledge-vault' is not attached") != std::string::npos,
-           "a skill route must not use the rights of the vault: " + response.body);
-    // The key has no knowledge:delete. The sessions are bound to the plane.
-    for (const std::string caller : {"key", "ssh", "secured"}) {
+    for (const std::string caller : {"admin", "writer"}) {
+      const auto response = Send(caller, "DELETE", "/api/v1/planes/alpha/skills/knowledge-vault", "");
+      Expect(response.status_code == 404 &&
+                 response.body.find("skill 'knowledge-vault' is not attached") != std::string::npos,
+             caller + " must reach the skill handler without vault rights: " + response.body);
+    }
+    for (const std::string caller : {"viewer", "key", "ssh", "secured"}) {
       const auto vault_name =
           Send(caller, "DELETE", "/api/v1/planes/alpha/skills/knowledge-vault", "");
       const auto other_name = Send(caller, "DELETE", "/api/v1/planes/alpha/skills/other", "");
-      Expect(vault_name.status_code == 404 && other_name.status_code == 404,
-             caller + " must have the same rights for each skill: " + vault_name.body);
+      // Plane session tokens cannot authenticate a controller request.
+      const int status = (caller == "ssh" || caller == "secured") ? 401 : 403;
+      Expect(vault_name.status_code == status && other_name.status_code == status,
+             caller + " must not detach either skill: " + vault_name.body);
     }
   }
 
   // The plane does not run, so each caller with the rights gets the same answer.
-  void AppNameDoesNotChangeTheRights() {
-    for (const std::string caller : {"admin", "viewer", "key", "ssh", "secured"}) {
-      for (const std::string method : {"GET", "POST", "DELETE"}) {
-        for (const std::string app : {"other/stop", "knowledge-vault/stop"}) {
-          const auto response =
-              Send(caller, method, "/api/v1/planes/alpha/apps/" + app, "{}");
-          Expect(response.status_code == 409 &&
-                     response.body.find("app_plane_not_ready") != std::string::npos,
-                 caller + " must have the same rights for each app: " + method + " " + app + " " +
-                     std::to_string(response.status_code) + " " + response.body);
-        }
+  void AppNameDoesNotChangeTheRights(const std::string& caller) {
+    for (const std::string method : {"GET", "POST", "DELETE"}) {
+      for (const std::string app : {"other/stop", "knowledge-vault/stop"}) {
+        const auto response =
+            Send(caller, method, "/api/v1/planes/alpha/apps/" + app, "{}");
+        Expect(response.status_code == 409 &&
+                   response.body.find("app_plane_not_ready") != std::string::npos,
+               caller + " must have the same rights for each app: " + method + " " + app + " " +
+                   std::to_string(response.status_code) + " " + response.body);
       }
     }
     ExpectNoControl("a request to an app");
@@ -328,6 +345,64 @@ class PlaneVaultAccessSuite {
     }
   }
 
+  void UnregisterNeedsAnAdministrator() {
+    const std::string service_id = "kv_orphan";
+    const std::string path = "/api/v1/knowledge-vault/unregister";
+    AddVault(service_id, R"({"placement_mode":"external"})");
+    const naim::controller::KnowledgeVaultServiceRepository repository;
+    const auto record = repository.LoadService(db_path_, service_id);
+    Expect(record.has_value(), "the test vault must be registered");
+
+    json body{{"service_id", service_id},
+              {"expected_node_name", record->node_name},
+              {"expected_updated_at", record->updated_at},
+              {"confirm", true}};
+    for (const std::string caller : {"", "key", "reconciler"}) {
+      const auto response = Send(caller, "POST", path, body.dump());
+      Expect(response.status_code == 401, caller + " must need a personal session");
+    }
+    Expect(Send("viewer", "POST", path, body.dump()).status_code == 403,
+           "a viewer must not unregister a vault");
+    ExpectNotFound("admin", "GET", path, body.dump());
+    ExpectNotFound("admin", "POST", Path("alpha", "/unregister"), body.dump());
+
+    const auto preview = Send("admin", "POST", path,
+                              json{{"service_id", service_id}, {"confirm", false}}.dump());
+    Expect(preview.status_code == 200, "an administrator must get a preview: " + preview.body);
+    const auto eligible = json::parse(preview.body);
+    Expect(eligible.value("status", "") == "eligible" &&
+               eligible.value("node_name", "") == record->node_name &&
+               eligible.value("updated_at", "") == record->updated_at,
+           "the preview must include the current registration identity");
+    Expect(repository.LoadService(db_path_, service_id).has_value(),
+           "the preview must keep the vault registration");
+    Expect(Send("admin", "POST", path, json{{"service_id", service_id}}.dump()).status_code == 400,
+           "a request must specify confirmation");
+    auto incomplete = body;
+    incomplete.erase("expected_node_name");
+    Expect(Send("admin", "POST", path, incomplete.dump()).status_code == 400,
+           "confirmation requires the current node name");
+    auto stale = body;
+    stale["expected_node_name"] = "previous-node";
+    Expect(Send("admin", "POST", path, stale.dump()).status_code == 409,
+           "confirmation must match the current node name");
+    stale = body;
+    stale["expected_updated_at"] = "2000-01-01 00:00:00";
+    Expect(Send("admin", "POST", path, stale.dump()).status_code == 409,
+           "a stale request must not unregister the current vault");
+    Expect(repository.LoadService(db_path_, service_id).has_value(),
+           "the refused requests must keep the vault registration");
+
+    const auto response = Send("admin", "POST", path, body.dump());
+    Expect(response.status_code >= 200 && response.status_code < 300,
+           "an administrator must unregister the vault: " + response.body);
+    Expect(!repository.LoadService(db_path_, service_id).has_value(),
+           "unregister must remove the controller registration");
+    Expect(Send("admin", "POST", path, body.dump()).status_code == 404,
+           "a second confirmation must report the missing registration");
+    Expect(AssignmentCount() == 0, "unregister must not queue a host assignment");
+  }
+
   void AdministratorControlsTheVault() {
     const auto response =
         Send("admin", "POST", "/api/v1/knowledge-vault/stop", R"({"service_id":"kv_other"})");
@@ -340,6 +415,88 @@ class PlaneVaultAccessSuite {
       Expect(Send(caller, "GET", Path("other", "/status"), "").status_code == 401,
              caller + ": a session of a plane must not open another plane");
     }
+  }
+
+  void StateCredentialsRequireEditAccess() {
+    const std::string plane_name = "a-credential-fixture";
+    const std::string address = "fixture-app-host.invalid";
+    const std::string password = "test-app-host-password-value";
+    const std::string environment = "test-instance-environment-value";
+    naim::ControllerStore store(db_path_);
+    store.Initialize();
+
+    auto fixture = json::parse(naim::SerializeDesiredStateV2Json(Plane(plane_name, "")));
+    fixture["placement"]["app_host"] = {
+        {"address", address}, {"username", "fixture-user"}, {"password", password}};
+    fixture["infer"]["env"] = {{"FIXTURE_API_KEY", environment}};
+    constexpr int kGeneration = 7;
+    store.ReplaceDesiredState(naim::DesiredStateV2Renderer::Render(fixture), kGeneration);
+    const auto saved = store.LoadDesiredState(plane_name);
+    Expect(saved.has_value(), "the credential fixture must have stored desired state");
+    const auto original = naim::SerializeDesiredStateJson(*saved);
+    Expect(original.find(password) != std::string::npos &&
+               original.find(environment) != std::string::npos,
+           "the stored fixture must contain both test credentials");
+
+    const auto named_state = [&](const json& states) -> const json& {
+      const auto item = std::find_if(states.begin(), states.end(), [&](const json& state) {
+        return state.value("plane_name", "") == plane_name;
+      });
+      Expect(item != states.end(), "the bulk response must include the credential fixture");
+      return *item;
+    };
+    for (const std::string caller : {"viewer", "state-reader", "admin", "state-editor"}) {
+      const bool can_edit = caller == "admin" || caller == "state-editor";
+      const auto check_state = [&](const json& state, const std::string& where) {
+        const auto text = state.dump();
+        Expect(text.find("storage_namespace") == std::string::npos,
+               caller + ": disk storage identity must stay out of the editor response");
+        Expect(state.value("plane_name", "") == plane_name &&
+                   text.find(address) != std::string::npos,
+               caller + ": " + where + " must keep the plane name and app-host address");
+        Expect((text.find(password) != std::string::npos) == can_edit,
+               caller + ": " + where + " must expose the password only to editors");
+        Expect((text.find(environment) != std::string::npos) == can_edit,
+               caller + ": " + where + " must expose environment values only to editors");
+      };
+
+      const auto plane_response = Send(caller, "GET", "/api/v1/planes/" + plane_name, "");
+      Expect(plane_response.status_code == 200, caller + " must be able to read a plane");
+      const auto plane = json::parse(plane_response.body);
+      Expect(plane.at("desired_generation") == kGeneration,
+             caller + " must see the desired generation of the plane");
+      check_state(plane.at("desired_state"), "plane expanded state");
+      check_state(plane.at("desired_state_v2"), "plane v2 state");
+
+      const auto state_response = Send(caller, "GET", "/api/v1/state", "");
+      Expect(state_response.status_code == 200, caller + " must be able to read controller state");
+      const auto state = json::parse(state_response.body);
+      check_state(state.at("desired_state"), "controller expanded state");
+      check_state(state.at("desired_state_v2"), "controller v2 state");
+      check_state(named_state(state.at("desired_states")), "controller expanded state list");
+      check_state(named_state(state.at("desired_states_v2")), "controller v2 state list");
+      if (!can_edit) {
+        const auto password_is_hidden = [&](const HttpResponse& response) {
+          return response.body.find(password) == std::string::npos &&
+                 response.body.find(environment) == std::string::npos;
+        };
+        Expect(password_is_hidden(plane_response) && password_is_hidden(state_response),
+               caller + " must not receive the stored credentials elsewhere in either response");
+      }
+    }
+    using naim::controller::PlaneStateChanges;
+    const naim::controller::ControllerStateService state_service(naim::test::kDefaultSettings.control);
+    const auto patched = PlaneStateChanges(db_path_).Patch(
+        state_service, plane_name, R"({"patch":{"runtime":{"workers":2}}})",
+        PlaneStateChanges::Author::kPerson);
+    Expect(patched && patched->at("desired_state_v2").at("runtime").at("workers") == 2 &&
+               patched->dump().find(password) != std::string::npos &&
+               patched->dump().find(environment) != std::string::npos,
+           "an unrelated merge patch must keep the stored credentials");
+    const auto after = store.LoadDesiredState(plane_name);
+    Expect(after.has_value() && naim::SerializeDesiredStateJson(*after) == original &&
+               store.LoadDesiredGeneration(plane_name) == kGeneration,
+           "redacting a response must not change stored configuration or generation");
   }
 
   void ExpectNotFound(const std::string& caller, const std::string& method,
@@ -402,8 +559,11 @@ class PlaneVaultAccessSuite {
 
   // A key opens all planes. A session of a plane has its own token.
   static std::string Token(const std::string& caller, const std::string& plane) {
-    return caller == "key" || caller == "archive" ? "naim_key_" + caller
-                                                  : "token-" + caller + "-" + plane;
+    if (caller == "key" || caller == "writer" || caller == "state-reader" ||
+        caller == "state-editor" || caller == "archive" || caller == "reconciler") {
+      return "naim_key_" + caller;
+    }
+    return "token-" + caller + "-" + plane;
   }
 
   static naim::DesiredState Plane(const std::string& name, const std::string& vault) {
@@ -426,6 +586,18 @@ class PlaneVaultAccessSuite {
     return naim::DesiredStateV2Renderer::Render(value);
   }
 
+  void SetSecuredAccess(bool enabled) {
+    naim::ControllerStore store(db_path_);
+    store.Initialize();
+    for (const std::string name : {"alpha", "bare"}) {
+      auto state = Plane(name, name == "alpha" ? "kv_alpha" : "");
+      if (enabled) {
+        state.secured_connection = naim::SecuredConnectionFeatureSpec{true, {"scu-test"}};
+      }
+      store.ReplaceDesiredState(state, enabled ? 2 : 3);
+    }
+  }
+
   void Seed() {
     naim::ControllerStore store(db_path_);
     store.Initialize();
@@ -440,7 +612,11 @@ class PlaneVaultAccessSuite {
     }
     AddSecuredUser(store);
     AddKey(store, "key", R"(["plane:access","knowledge:read","knowledge:write"])");
+    AddKey(store, "writer", R"(["planes:write"])");
+    AddKey(store, "state-editor", R"(["controller:read","planes:write"])");
+    AddKey(store, "state-reader", R"(["controller:read"])");
     AddKey(store, "archive", R"(["knowledge:archive:read"])");
+    AddKey(store, "reconciler", R"(["knowledge:reconcile","knowledge:write","knowledge:delete"])");
     store.ReplaceDesiredState(Plane("alpha", "kv_alpha"), 1);
     store.ReplaceDesiredState(Plane("other", "kv_other"), 1);
     store.ReplaceDesiredState(Plane("bare", ""), 1);
@@ -458,7 +634,20 @@ class PlaneVaultAccessSuite {
     session.session_kind = kind;
     session.plane_name = plane;
     session.expires_at = kExpiry;
-    store.InsertAuthSession(session);
+    if (kind == "ssh") {
+      const auto keys = store.LoadActiveUserSshKeys(user_id);
+      if (keys.empty()) {
+        naim::UserSshKeyRecord key;
+        key.user_id = user_id;
+        key.public_key = "unused in route tests";
+        key.fingerprint = "fixture";
+        store.InsertUserSshKey(key);
+      }
+      session.ssh_key_id = store.LoadActiveUserSshKeys(user_id).front().id;
+    }
+    if (!store.InsertAuthSession(session)) {
+      throw std::runtime_error("cannot set up the vault session");
+    }
   }
 
   static void AddSecuredUser(naim::ControllerStore& store) {

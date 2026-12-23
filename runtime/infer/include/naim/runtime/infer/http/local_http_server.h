@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <exception>
 #include <optional>
 #include <string>
 #include <thread>
@@ -13,6 +14,13 @@
 #include "naim/runtime/infer/runtime/replica_affinity_router.h"
 
 namespace naim::infer {
+
+namespace runtime_support {
+
+std::optional<SimpleResponse> LocalHttpFailureResponse(
+    std::exception_ptr error, bool response_started);
+
+}  // namespace runtime_support
 
 class LocalHttpServer final {
  public:
@@ -32,10 +40,12 @@ class LocalHttpServer final {
 
   void Start();
   void Stop();
+  bool Running() const { return running_.load(); }
 
  private:
   void AcceptLoop();
-  void HandleClient(int client_fd);
+  void HandleClient(int client_fd) noexcept;
+  void ServeClient(int client_fd, bool& response_started);
 
   std::string host_;
   int port_ = 0;

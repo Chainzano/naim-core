@@ -211,7 +211,7 @@ void TestSubmitDelegatesViaLeaderProposal() {
   fixture.a->SetLeaderPairingResolver(
       [&approval_b](const Json&) { return approval_b; });
 
-  fixture.a->Submit("owner-1", fixture.Task("t-1"));
+  fixture.a->Submit("owner-1", 1, fixture.Task("t-1"));
   // The delegating journal records the last observed receipt (the peer is
   // named synchronously); the peer's execution is asynchronous — poll it.
   const auto listed = fixture.a->List("owner-1");
@@ -237,7 +237,7 @@ void TestSubmitFallsBackWithoutPairing() {
   LoopFixture fixture;
   fixture.a->SetLeaderPairingResolver([](const Json&) { return Json::object(); });
   Refuses("no_capacity",
-          [&fixture] { fixture.a->Submit("owner-2", fixture.Task("t-2")); });
+          [&fixture] { fixture.a->Submit("owner-2", 1, fixture.Task("t-2")); });
   Expect(fixture.calls.load() == 0, "nothing executed without a pair");
   Expect(fixture.a->Peers().empty(), "no peer was paired");
   std::cout << "ok: leader-pairing-fallback\n";

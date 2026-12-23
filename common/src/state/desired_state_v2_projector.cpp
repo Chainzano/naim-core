@@ -581,7 +581,13 @@ void DesiredStateV2Projector::ProjectInfer() {
   if (!start.is_null()) {
     infer["start"] = start;
   }
-  const auto env = ProjectorSupport::ProjectCustomEnv(*infer_instance_, true);
+  auto env = ProjectorSupport::ProjectCustomEnv(*infer_instance_, true);
+  // Preserve an explicit gateway override when the controller reloads the plane.
+  const auto port = infer_instance_->environment.find("NAIM_GATEWAY_PORT");
+  if (port != infer_instance_->environment.end() && !port->second.empty() &&
+      port->second != std::to_string(state_.gateway.listen_port)) {
+    env[port->first] = port->second;
+  }
   if (!env.empty()) {
     infer["env"] = env;
   }

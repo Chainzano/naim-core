@@ -23,6 +23,8 @@ class ExecutorProfiles final {
   // True when a profile permits the user to start the task. It also checks the
   // input of the task and throws as ExecutorProfile::BuildRequest.
   bool Permits(int user_id, const nlohmann::json& task) const;
+  // Checks the selected profile against its current local permissions.
+  bool PermitsCapability(int user_id, const nlohmann::json& capability) const;
   // Replaces all profiles with a JSON list.
   ServiceResult Replace(const std::string& text) const;
 

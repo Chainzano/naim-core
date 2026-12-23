@@ -168,12 +168,14 @@ void InteractionUpstreamEventParser::MergeToolCallDeltas(
 bool InteractionUpstreamEventParser::TryConsumeSseFrame(
     std::string& buffer,
     InteractionSseFrame* frame) const {
-  const std::size_t separator = buffer.find("\n\n");
+  const std::size_t lf_separator = buffer.find("\n\n");
+  const std::size_t crlf_separator = buffer.find("\n\r\n");
+  const std::size_t separator = std::min(lf_separator, crlf_separator);
   if (separator == std::string::npos) {
     return false;
   }
   const std::string raw_frame = buffer.substr(0, separator);
-  buffer.erase(0, separator + 2);
+  buffer.erase(0, separator + (separator == lf_separator ? 2 : 3));
   frame->event_name = "message";
   frame->data.clear();
   std::stringstream stream(raw_frame);

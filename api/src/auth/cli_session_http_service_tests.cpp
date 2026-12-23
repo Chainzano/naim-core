@@ -14,6 +14,8 @@
 #include "naim/api/auth/auth_request_credentials.h"
 #include "naim/control/auth/auth_support_service.h"
 #include "naim/security/crypto_utils.h"
+#include "naim/control/auth/registration_invites.h"
+#include "ssh_session_test_support.h"
 
 using naim::HttpRequest;
 using naim::HttpResponse;
@@ -52,6 +54,15 @@ class Fixture final {
   void RemovePublicAddress() {
     settings_.sign_in.origin.clear();
     service_ = std::make_unique<AuthHttpService>(AuthHttpSupport(auth, settings_));
+  }
+  void AddSecondKey(const std::string& session) {
+    const auto path = Key() + "-second";
+    Shell("ssh-keygen -q -t ed25519 -N '' -f '" + path + "'");
+    const auto response = Call("POST", "/api/v1/auth/ssh-keys", session,
+                               {{"label", "second"}, {"public_key", Read(path + ".pub")}});
+    Expect(response.status_code == 200, "cannot add a second key: " + response.body);
+    const auto keys = Call("GET", "/api/v1/auth/ssh-keys", browser);
+    Expect(keys.status_code == 200 && keys.body.contains("second"), "the second key is missing");
   }
   void AddKey() {
     const auto added = Call("POST", "/api/v1/auth/ssh-keys", browser,
@@ -143,6 +154,67 @@ class Fixture final {
   std::unique_ptr<AuthHttpService> service_;
 };
 
+void TestSshRegistration() {
+  Fixture local;
+  Fixture other;
+  const naim::controller::PublicLinks links;
+  naim::controller::RegistrationInvites invites(local.store, links);
+  const auto invite = invites.Create(local.admin);
+  const auto key = local.store.LoadActiveUserSshKeys(local.admin).front();
+  const std::string begin = "/api/v1/auth/ssh/register/begin";
+  const std::string finish = "/api/v1/auth/ssh/register/finish";
+  json request{{"invite_token", invite.token}, {"username", "new-user"}, {"public_key", key.public_key}};
+  Expect(local.Call("POST", begin, "", request).status_code == 403,
+         "remote registration without HTTPS accepted");
+  local.remote_address = "127.0.0.1";
+  other.remote_address = "127.0.0.1";
+  Expect(other.Call("POST", begin, "", request).status_code == 404, "foreign invite accepted");
+  const auto start = [&] {
+    auto response = local.Call("POST", begin, "", request);
+    Expect(response.status_code == 200, "registration challenge failed: " + response.body);
+    return json::parse(response.body);
+  };
+  const auto proof = [&](const json& challenge) {
+    return json{{"challenge_id", challenge.at("challenge_id")},
+                {"signature", local.Sign(challenge.at("message"), "naim-ssh-register")}};
+  };
+  const auto bad = start();
+  Expect(local.Call("POST", finish, "", {{"challenge_id", bad.at("challenge_id")},
+                                         {"signature", local.Sign(bad.at("message"))}}).status_code == 403,
+         "login signature accepted for registration");
+  Expect(local.Call("POST", finish, "", proof(bad)).status_code == 410, "challenge reused");
+  const auto first = start();
+  const auto second = proof(start());
+  const auto answer = proof(first);
+  Expect(local.Verify(first, answer.at("signature")).status_code == 410, "registration used for login");
+  Expect(other.Call("POST", finish, "", answer).status_code == 410, "foreign registration accepted");
+  const auto result = local.Call("POST", finish, "", answer);
+  Expect(result.status_code == 200 && json::parse(result.body).at("fingerprint") == key.fingerprint,
+         "registration failed: " + result.body);
+  Expect(local.Call("POST", finish, "", second).status_code == 409, "invite used twice");
+  const auto user = local.store.LoadUserByUsername("new-user");
+  Expect(user && user->role == "user" && local.store.LoadActiveUserSshKeys(user->id).size() == 1 &&
+             !other.store.LoadUserByUsername("new-user"), "incorrect local account");
+  request["invite_token"] = invites.Create(local.admin, 600, user->id).token;
+  request["username"] = "owner";
+  Expect(local.Call("POST", begin, "", request).status_code == 400, "wrong recovery target");
+  request["username"] = user->username;
+  Expect(local.Call("POST", finish, "", proof(start())).status_code == 409, "duplicate key accepted");
+  request["public_key"] = other.store.LoadActiveUserSshKeys(other.admin).front().public_key;
+  const auto recovery = start();
+  Expect(local.Call("POST", finish, "", {{"challenge_id", recovery.at("challenge_id")},
+       {"signature", other.Sign(recovery.at("message"), "naim-ssh-register")}}).status_code == 200 &&
+       local.store.LoadActiveUserSshKeys(user->id).size() == 2, "recovery failed");
+  const auto revoked = invites.Create(local.admin);
+  request["invite_token"] = revoked.token;
+  request["username"] = "unused";
+  request["public_key"] = key.public_key;
+  const auto pending = proof(start());
+  invites.Revoke(revoked.record.id);
+  Expect(local.Call("POST", finish, "", pending).status_code == 409 &&
+             !local.store.LoadUserByUsername("unused"), "revoked invite left a partial user");
+}
+
 void TestSignIn() {
   Fixture fixture;
   const auto challenge = fixture.Challenge();
@@ -222,35 +294,12 @@ void TestRefusals() {
 void TestCredentials() {
   Fixture fixture;
   const auto token = fixture.Login();
-  for (const auto& [method, path] : std::vector<std::pair<std::string, std::string>>{
-           {"POST", "auth/ssh-keys"},
-           {"DELETE", "auth/ssh-keys/" + fixture.key_id},
-           {"POST", "auth/invites"},
-           {"DELETE", "auth/invites/1"},
-           {"POST", "auth/service-accounts"},
-           {"POST", "auth/service-accounts/a/rotate"},
-           {"DELETE", "auth/service-accounts/a"},
-           {"POST", "auth/installation-grants"},
-           {"DELETE", "auth/installation-grants/a"},
-           {"PATCH", "auth/users/1"},
-           {"GET", "auth/users/1/sessions"},
-           {"DELETE", "auth/users/1/sessions"},
-           {"DELETE", "auth/users/1/passkeys/1"},
-           {"POST", "auth/users/1/recovery-invite"},
-           {"POST", "auth/login-links"},
-           {"DELETE", "auth/login-links/1"},
-           {"POST", "user-storage"},
-           {"POST", "training/controller-links"},
-           {"POST", "delegation/peers"},
-           {"DELETE", "delegation/peers/a"}}) {
-    const auto response = fixture.Call(method, "/api/v1/" + path, token, json::object());
-    Expect(response.status_code == 403, method + " " + path + " is open: " + response.body);
-  }
+  fixture.AddSecondKey(token);
   Expect(fixture.Call("GET", "/api/v1/auth/ssh-keys", token).status_code == 200,
          "the keys are not readable");
 
   // The end of the key ends the sessions, but not that of the browser.
-  Expect(fixture.Call("DELETE", "/api/v1/auth/ssh-keys/" + fixture.key_id, fixture.browser)
+  Expect(fixture.Call("DELETE", "/api/v1/auth/ssh-keys/" + fixture.key_id, token)
                  .status_code == 200,
          "cannot delete the key");
   Expect(fixture.Call("GET", "/api/v1/auth/me", token).status_code == 401 &&
@@ -275,7 +324,7 @@ void TestReads() {
       fixture.store.CreateInvitedUser(naim::ComputeSha256Hex(invite_token), "reader").id;
   fixture.Call("POST", "/api/v1/auth/invites", fixture.browser, json::object());
   const auto user_browser = fixture.auth.CreateControllerSession(fixture.store, user, "web");
-  const auto user_console = fixture.auth.CreateControllerSession(fixture.store, user, "cli");
+  const auto user_console = naim::test::OpenSshSession(fixture.store, user, "cli");
   Expect(fixture.Call("POST", "/api/v1/auth/login-links", user_browser, {{"label", "phone"}})
                  .status_code == 201,
          "a user cannot make a link to the own account");
@@ -308,9 +357,14 @@ void TestReads() {
   };
   Expect(labels(console) == "tablet" && labels(user_console) == "phone",
          "a user reads the links of another user");
-  Expect(fixture.Call("POST", "/api/v1/auth/login-links", user_console, json::object())
-                 .status_code == 403,
-         "naim-cli makes a login link");
+  Expect(fixture.Call("POST", "/api/v1/auth/login-links", user_console, {{"label", "laptop"}})
+                 .status_code == 201,
+         "a user cannot create a personal login link with SSH");
+  Expect(fixture.Call("POST", "/api/v1/auth/invites", user_console, json::object()).status_code == 401,
+         "a non-administrator created an invitation");
+  Expect(fixture.Call("DELETE", "/api/v1/auth/ssh-keys/" + fixture.key_id, user_console)
+                 .status_code == 404,
+         "a user can delete another user's key");
 }
 
 void TestLogout() {
@@ -325,7 +379,7 @@ void TestLogout() {
 void TestPlaneSession() {
   Fixture fixture;
   const auto plane =
-      fixture.auth.CreateControllerSession(fixture.store, fixture.admin, "ssh", "any");
+      naim::test::OpenSshSession(fixture.store, fixture.admin, "ssh", "any");
   Expect(fixture.OnPlane(plane), "the session does not open its plane");
   Expect(fixture.Call("GET", "/api/v1/auth/me", plane).status_code == 401,
          "a session for a plane opens the controller");
@@ -334,6 +388,7 @@ void TestPlaneSession() {
 }  // namespace
 
 int cli_session_http_service_tests() {
+  TestSshRegistration();
   TestSignIn();
   TestRefusals();
   TestCredentials();

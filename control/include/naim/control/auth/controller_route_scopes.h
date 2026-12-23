@@ -17,7 +17,7 @@ struct ControllerRouteScope {
   std::string_view scope;
 };
 
-// Plane interaction routes (/api/v1/planes/<name>/interaction, skills,
+// Plane interaction routes (/api/v1/planes/<name>/interaction, skill reads,
 // webgateway, voice, apps, knowledge-vault) do not use this table. They need
 // a browser session or a key with plane:access. Node agent routes
 // (/api/v1/hostd/ except the operator routes) have their own checks.

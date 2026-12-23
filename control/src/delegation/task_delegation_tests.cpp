@@ -14,6 +14,8 @@
 #include <stdexcept>
 #include <thread>
 
+#include "test_folder.h"
+
 namespace {
 using naim::controller::TaskDelegation;
 using naim::controller::TaskDelegationError;
@@ -96,7 +98,8 @@ struct Fixture {
               return Json{{"operation", task.at("operation")},
                           {"value", task.at("input")}};
             },
-            [this] { return peer_report ? peer_report() : Json(); }};
+            [this] { return peer_report ? peer_report() : Json(); },
+            [](int, const Json &) { return true; }};
   }
 
   Fixture() {
@@ -154,7 +157,7 @@ void TestAllOperationsAndAMD() {
   int i = 0;
   for (const auto &operation : Operations) {
     const auto id = "task-" + std::to_string(++i);
-    fixture.a->Submit("user-1", fixture.Task(id, operation));
+    fixture.a->Submit("user-1", 1, fixture.Task(id, operation));
     const auto result = fixture.Wait("user-1", id);
     Expect(result.at("phase") == "completed", "task family did not complete");
     Expect(result.at("result").at("operation") == operation,
@@ -169,7 +172,7 @@ void TestAllOperationsAndAMD() {
   Expect(fixture.calls == static_cast<int>(Operations.size()),
          "some families did not execute");
   fixture.ready = false;
-  fixture.a->Submit("user-1", fixture.Task("prepare"));
+  fixture.a->Submit("user-1", 1, fixture.Task("prepare"));
   fixture.Wait("user-1", "prepare");
   Expect(fixture.prepared == 1, "permitted preparation did not run");
 }
@@ -179,23 +182,23 @@ void TestCompatibilityAndNoCapacity() {
   auto training = fixture.Task("vulkan-training", "training.run");
   training["requirements"]["backend"] = "vulkan";
   Refuses("unsupported_backend",
-          [&] { fixture.a->Submit("user-1", training); });
+          [&] { fixture.a->Submit("user-1", 1, training); });
   auto worker = fixture.Task("vulkan-worker", "worker.run");
   worker["requirements"]["backend"] = "vulkan";
-  Refuses("unsupported_backend", [&] { fixture.a->Submit("user-1", worker); });
+  Refuses("unsupported_backend", [&] { fixture.a->Submit("user-1", 1, worker); });
   auto task = fixture.Task("cuda-task");
   task["requirements"]["backend"] = "cuda";
-  Refuses("no_capacity", [&] { fixture.a->Submit("user-1", task); });
+  Refuses("no_capacity", [&] { fixture.a->Submit("user-1", 1, task); });
   fixture.busy = true;
   const auto start = std::chrono::steady_clock::now();
   Refuses("no_capacity",
-          [&] { fixture.a->Submit("user-1", fixture.Task("busy")); });
+          [&] { fixture.a->Submit("user-1", 1, fixture.Task("busy")); });
   Expect(std::chrono::steady_clock::now() - start < 1s,
          "busy task entered a wait queue");
   fixture.busy = false;
   task = fixture.Task("memory");
   task["requirements"]["memory_bytes"] = 16384;
-  Refuses("no_capacity", [&] { fixture.a->Submit("user-1", task); });
+  Refuses("no_capacity", [&] { fixture.a->Submit("user-1", 1, task); });
 }
 
 void TestAuthenticationAndReplays() {
@@ -220,29 +223,29 @@ void TestAuthenticationAndReplays() {
 void TestOwnershipAndSingleExecution() {
   Fixture fixture;
   const auto task = fixture.Task("same-id");
-  fixture.a->Submit("user-1", task);
-  fixture.a->Submit("user-1", task);
+  fixture.a->Submit("user-1", 1, task);
+  fixture.a->Submit("user-1", 1, task);
   fixture.Wait("user-1", "same-id");
   Expect(fixture.calls == 1, "duplicate task was executed twice");
   auto changed = task;
   changed["input"]["text"] = "changed";
-  Refuses("task_conflict", [&] { fixture.a->Submit("user-1", changed); });
+  Refuses("task_conflict", [&] { fixture.a->Submit("user-1", 1, changed); });
   Refuses("task_not_found", [&] { fixture.a->Read("user-2", "same-id"); });
-  fixture.a->Submit("user-2", task);
+  fixture.a->Submit("user-2", 2, task);
   fixture.Wait("user-2", "same-id");
   Expect(fixture.calls == 2, "different principals collided");
   auto injected = fixture.Task("headers");
   injected["headers"] = {{"Authorization", "synthetic-token"}};
-  Refuses("invalid_task", [&] { fixture.a->Submit("user-1", injected); });
+  Refuses("invalid_task", [&] { fixture.a->Submit("user-1", 1, injected); });
 }
 
 void TestLimitsCancellationAndPermission() {
   Fixture fixture;
   fixture.block = true;
-  fixture.a->Submit("user-1", fixture.Task("first"));
-  fixture.a->Submit("user-1", fixture.Task("second"));
+  fixture.a->Submit("user-1", 1, fixture.Task("first"));
+  fixture.a->Submit("user-1", 1, fixture.Task("second"));
   Refuses("no_capacity",
-          [&] { fixture.a->Submit("user-1", fixture.Task("third")); });
+          [&] { fixture.a->Submit("user-1", 1, fixture.Task("third")); });
   fixture.a->Cancel("user-1", "first");
   Expect(fixture.Wait("user-1", "first").at("phase") == "cancelled",
          "cancel failed");
@@ -251,7 +254,7 @@ void TestLimitsCancellationAndPermission() {
   fixture.approval_a["policy"]["receive_operations"] = Json::array();
   fixture.b->Approve(fixture.approval_a);
   Refuses("no_capacity",
-          [&] { fixture.a->Submit("user-1", fixture.Task("denied")); });
+          [&] { fixture.a->Submit("user-1", 1, fixture.Task("denied")); });
 }
 
 void TestLostReceiptAndConcurrentSubmission() {
@@ -273,7 +276,7 @@ void TestLostReceiptAndConcurrentSubmission() {
   fixture.a->Approve(fixture.approval_b);
   fixture.b->Approve(fixture.approval_a);
   const auto request = fixture.Task("lost-receipt");
-  Expect(fixture.a->Submit("user-1", request).at("phase") == "uncertain",
+  Expect(fixture.a->Submit("user-1", 1, request).at("phase") == "uncertain",
          "lost receipt incorrectly reported success");
   Expect(fixture.Wait("user-1", "lost-receipt").at("phase") == "completed",
          "lost receipt did not recover through the original peer");
@@ -283,14 +286,14 @@ void TestLostReceiptAndConcurrentSubmission() {
   std::exception_ptr first_error, second_error;
   std::thread first([&] {
     try {
-      fixture.a->Submit("user-1", concurrent);
+      fixture.a->Submit("user-1", 1, concurrent);
     } catch (...) {
       first_error = std::current_exception();
     }
   });
   std::thread second([&] {
     try {
-      fixture.a->Submit("user-1", concurrent);
+      fixture.a->Submit("user-1", 1, concurrent);
     } catch (...) {
       second_error = std::current_exception();
     }
@@ -324,7 +327,7 @@ void TestCancellationAfterLostReceipt() {
   fixture.approval_a["identity"] = fixture.a->Identity();
   fixture.a->Approve(fixture.approval_b);
   fixture.b->Approve(fixture.approval_a);
-  Expect(fixture.a->Submit("user-1", fixture.Task("cancel-lost")).at("phase") ==
+  Expect(fixture.a->Submit("user-1", 1, fixture.Task("cancel-lost")).at("phase") ==
              "uncertain",
          "reservation loss was not retained");
   bool lost = false;
@@ -350,7 +353,7 @@ void TestUnknownExecutionReconciliation() {
   TaskDelegation local(":memory:", adapter, {},
                        [&fixture] { return fixture.now.load(); });
   const auto task = fixture.Task("unknown");
-  local.Submit("user-1", task);
+  local.Submit("user-1", 1, task);
   Json state;
   for (int step = 0; step < 1000; ++step) {
     state = local.Read("user-1", "unknown");
@@ -374,17 +377,17 @@ void TestOutboundPolicyAfterBadCursor() {
   fixture.approval_b["policy"]["max_concurrent"] = 1;
   fixture.a->Approve(fixture.approval_b);
   fixture.block = true;
-  fixture.a->Submit("user-1", fixture.Task("policy-first"));
+  fixture.a->Submit("user-1", 1, fixture.Task("policy-first"));
   Refuses("invalid_cursor",
           [&] { fixture.a->Read("user-1", "policy-first", 999); });
   Refuses("no_capacity",
-          [&] { fixture.a->Submit("user-1", fixture.Task("policy-second")); });
+          [&] { fixture.a->Submit("user-1", 1, fixture.Task("policy-second")); });
   Expect(fixture.a->Read("user-1", "policy-first").at("phase") == "running",
          "an invalid cursor changed the execution state");
   fixture.a->Cancel("user-1", "policy-first");
   fixture.Wait("user-1", "policy-first");
   fixture.block = false;
-  fixture.a->Submit("user-1", fixture.Task("policy-second"));
+  fixture.a->Submit("user-1", 1, fixture.Task("policy-second"));
   Expect(fixture.Wait("user-1", "policy-second").at("phase") == "completed",
          "confirmed cancellation did not release send policy capacity");
 }
@@ -430,9 +433,9 @@ void TestOwnerTaskJournal() {
   Fixture fixture;
   Expect(fixture.a->List("user-1").is_array(), "journal view is not an array");
   Expect(fixture.a->List("user-1").empty(), "fresh journal is not empty");
-  fixture.a->Submit("user-1", fixture.Task("journal-remote"));
+  fixture.a->Submit("user-1", 1, fixture.Task("journal-remote"));
   fixture.Wait("user-1", "journal-remote");
-  fixture.b->Submit("user-1", fixture.Task("journal-local", "worker.run"));
+  fixture.b->Submit("user-1", 1, fixture.Task("journal-local", "worker.run"));
   // Local execution continues on a worker thread and the outbound receipt
   // refreshes through Read, so wait for the terminal phase there.
   const auto holder_deadline = std::chrono::steady_clock::now() + 2s;
@@ -467,7 +470,7 @@ void TestOwnerTaskJournal() {
 void TestDeadlineAndPersistence() {
   Fixture fixture;
   fixture.block = true;
-  fixture.a->Submit("user-1", fixture.Task("deadline"));
+  fixture.a->Submit("user-1", 1, fixture.Task("deadline"));
   fixture.now += 30001;
   Expect(fixture.Wait("user-1", "deadline").at("phase") == "cancelled",
          "expired task did not cancel");
@@ -481,7 +484,7 @@ void TestDeadlineAndPersistence() {
                          [&fixture] { return fixture.now.load(); });
     identity = saved.Identity();
     fixture.block = false;
-    saved.Submit("owner", fixture.Task("durable"));
+    saved.Submit("owner", 1, fixture.Task("durable"));
     for (int step = 0; step < 1000; ++step) {
       if (saved.Read("owner", "durable").at("phase") == "completed")
         break;
@@ -498,6 +501,69 @@ void TestDeadlineAndPersistence() {
   }
   std::filesystem::remove(file);
 }
+void TestLocalReservationRechecksPermissionOnRecovery() {
+  Fixture fixture;
+  const TestFolder folder{"delegation-recovery-permission"};
+  const auto clock = [&fixture] { return fixture.now.load(); };
+  for (const bool still_permitted : {true, false}) {
+    const auto file =
+        (folder.path / (still_permitted ? "allowed.sqlite" : "denied.sqlite")).string();
+    auto adapter = fixture.Adapter(false);
+    const auto capabilities = adapter.capabilities;
+    adapter.capabilities = [capabilities](const std::string &operation) {
+      const auto allowed = capabilities(operation).at(0);
+      auto restricted = allowed;
+      restricted["runtime"] = "restricted-runtime";
+      return Json::array({restricted, allowed});
+    };
+    int checks = 0;
+    adapter.permits = [&](int user_id, const Json &capability) {
+      Expect(user_id == 7, "the permission check must use the authenticated user");
+      if (capability.at("runtime") == "restricted-runtime")
+        return false;
+      if (++checks == 2) {
+        throw std::runtime_error("test dispatch interruption");
+      }
+      return true;
+    };
+    {
+      TaskDelegation service(file, std::move(adapter), {}, clock);
+      bool interrupted = false;
+      try {
+        service.Submit("user-7", 7, fixture.Task("recover"));
+      } catch (const std::runtime_error &error) {
+        interrupted = std::string(error.what()) == "test dispatch interruption";
+      }
+      Expect(interrupted, "the test must interrupt dispatch after reservation");
+    }
+
+    auto restored_adapter = fixture.Adapter(false);
+    const int calls_before = fixture.calls.load();
+    restored_adapter.permits = [still_permitted](int user_id, const Json &capability) {
+      Expect(user_id == 7, "the reservation must keep its authenticated user after restart");
+      Expect(capability.at("runtime") == "amd-runtime",
+             "the reservation must select the permitted compatible executor");
+      return still_permitted;
+    };
+    TaskDelegation service(file, std::move(restored_adapter), {}, clock);
+    auto state = service.Read("user-7", "recover");
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (state.at("phase") == "running" &&
+           std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(1ms);
+      state = service.Read("user-7", "recover");
+    }
+    Expect(state.at("phase") == (still_permitted ? "completed" : "failed"),
+           "reservation recovery must apply the current permission");
+    Expect(fixture.calls == calls_before + (still_permitted ? 1 : 0),
+           "reservation recovery must execute only work that remains permitted");
+    if (!still_permitted) {
+      Expect(state.at("result").at("error").at("code") == "executor_denied",
+             "a denied reservation must record the reason");
+    }
+  }
+}
+
 void TestLegacyOutboundMigration() {
   Fixture fixture;
   const auto file =
@@ -593,7 +659,7 @@ void TestPeerNodeLoadExchange() {
   fixture.peer_report = [&fixture, b_name] {
     return MakePeerReport(b_name, 0.25, 0.5, 0.125, fixture.now.load());
   };
-  fixture.a->Submit("user-1", fixture.Task("exchange"));
+  fixture.a->Submit("user-1", 1, fixture.Task("exchange"));
   const auto result = fixture.Wait("user-1", "exchange");
   Expect(result.at("phase") == "completed", "delegation with report completes");
   const auto recorded = fixture.loads_a->Snapshot(b_name, fixture.now.load());
@@ -609,7 +675,7 @@ void TestOldPeerControllerLevelFallback() {
   // old peer: no node_load_report field at all -> the consumer keeps its
   // controller-level fallback (available_slots) and records nothing.
   Fixture fixture;
-  fixture.a->Submit("user-1", fixture.Task("legacy"));
+  fixture.a->Submit("user-1", 1, fixture.Task("legacy"));
   const auto result = fixture.Wait("user-1", "legacy");
   Expect(result.at("phase") == "completed", "legacy peer still delegates");
   const auto b_name = fixture.b->Identity().at("fingerprint").get<std::string>();
@@ -620,7 +686,7 @@ void TestOldPeerControllerLevelFallback() {
 void TestMalformedPeerReportDropped() {
   Fixture fixture;
   fixture.peer_report = [] { return Json("not an object"); };
-  fixture.a->Submit("user-1", fixture.Task("malformed"));
+  fixture.a->Submit("user-1", 1, fixture.Task("malformed"));
   const auto result = fixture.Wait("user-1", "malformed");
   Expect(result.at("phase") == "completed",
          "a malformed report never blocks delegation");
@@ -635,7 +701,7 @@ void TestInvalidPeerLoadRejected() {
   fixture.peer_report = [&fixture, b_name] {
     return MakePeerReport(b_name, 2.0, 0.0, 0.0, fixture.now.load());
   };
-  fixture.a->Submit("user-1", fixture.Task("badload"));
+  fixture.a->Submit("user-1", 1, fixture.Task("badload"));
   const auto result = fixture.Wait("user-1", "badload");
   Expect(result.at("phase") == "completed",
          "an out-of-range claim never blocks delegation");
@@ -650,7 +716,7 @@ void TestUnsupportedPeerReportVersionRejected() {
     return MakePeerReport(b_name, 0.1, 0.1, 0.1, fixture.now.load(),
                           /*version=*/2);
   };
-  fixture.a->Submit("user-1", fixture.Task("version"));
+  fixture.a->Submit("user-1", 1, fixture.Task("version"));
   const auto result = fixture.Wait("user-1", "version");
   Expect(result.at("phase") == "completed",
          "a version mismatch never blocks delegation");
@@ -683,7 +749,7 @@ void TestOldConsumerIgnoresReport() {
   delegator.Approve({{"identity", fixture.b->Identity()},
                      {"endpoint", "b"},
                      {"policy", policy}});
-  delegator.Submit("user-1", fixture.Task("old-consumer"));
+  delegator.Submit("user-1", 1, fixture.Task("old-consumer"));
   const auto deadline = std::chrono::steady_clock::now() + 2s;
   Json result;
   while (std::chrono::steady_clock::now() < deadline) {
@@ -709,7 +775,7 @@ void TestPeerReportForeignIdentityDropped() {
   fixture.peer_report = [&] {
     return MakePeerReport(foreign, 0.25, 0.5, 0.125, fixture.now.load());
   };
-  fixture.a->Submit("user-1", fixture.Task("foreign"));
+  fixture.a->Submit("user-1", 1, fixture.Task("foreign"));
   const auto result = fixture.Wait("user-1", "foreign");
   Expect(result.at("phase") == "completed",
          "a foreign-identity report never blocks delegation");
@@ -733,6 +799,7 @@ int task_delegation_tests() {
     TestOpaqueRelay();
     TestOwnerTaskJournal();
     TestDeadlineAndPersistence();
+    TestLocalReservationRechecksPermissionOnRecovery();
     TestLegacyOutboundMigration();
     TestPeerNodeLoadExchange();
     TestOldPeerControllerLevelFallback();
@@ -741,6 +808,6 @@ int task_delegation_tests() {
     TestUnsupportedPeerReportVersionRejected();
     TestOldConsumerIgnoresReport();
     TestPeerReportForeignIdentityDropped();
-    std::cout << "Task delegation: 20 suites passed\n";
+    std::cout << "Task delegation: 21 suites passed\n";
     return 0;
 }

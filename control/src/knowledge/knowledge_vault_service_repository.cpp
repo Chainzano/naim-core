@@ -5,6 +5,7 @@
 
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store.h"
+#include "naim/state/store_transaction.h"
 
 namespace naim::controller {
 
@@ -14,12 +15,12 @@ constexpr int kSqliteBusyTimeoutMs = 10000;
 
 using SqliteConnection = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
 
-SqliteConnection OpenDatabase(const std::string& db_path) {
+SqliteConnection OpenDatabase(const std::string& db_path, bool create = true) {
   sqlite3* raw_db = nullptr;
   if (sqlite3_open_v2(
           db_path.c_str(),
           &raw_db,
-          SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX,
+          SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX | (create ? SQLITE_OPEN_CREATE : 0),
           nullptr) != SQLITE_OK) {
     const std::string message = raw_db == nullptr ? "unknown" : sqlite3_errmsg(raw_db);
     if (raw_db != nullptr) {
@@ -37,6 +38,93 @@ SqliteConnection OpenDatabase(const std::string& db_path) {
 }
 
 }  // namespace
+
+ServiceResult KnowledgeVaultServiceRepository::UnregisterExternalService(
+    const std::string& db_path,
+    const std::string& service_id,
+    const std::string& assignment_plane,
+    const std::optional<UnregisterConfirmation>& confirmation) const {
+  if (service_id == "kv_default") {
+    return {ServiceOutcome::Conflict, {{"error", "knowledge_vault_default_service"}}};
+  }
+
+  auto db = OpenDatabase(db_path, false);
+  naim::StoreTransaction transaction(db.get());
+
+  std::string node_name;
+  std::string updated_at;
+  {
+    naim::SqliteStatement service(db.get(), R"SQL(
+      SELECT node_name, updated_at, desired_state_json, latest_event_sequence, head_event_hash
+        FROM knowledge_vault_services WHERE service_id = ?1
+    )SQL");
+    service.BindText(1, service_id);
+    if (!service.StepRow()) {
+      return {ServiceOutcome::NotFound, {{"error", "knowledge_vault_service_not_found"}}};
+    }
+    node_name = ToText(service.raw(), 0);
+    updated_at = ToText(service.raw(), 1);
+    if (confirmation &&
+        (node_name != confirmation->node_name || updated_at != confirmation->updated_at)) {
+      return {ServiceOutcome::Conflict, {{"error", "knowledge_vault_registration_changed"}}};
+    }
+    const auto desired = nlohmann::json::parse(ToText(service.raw(), 2), nullptr, false);
+    if (!desired.is_object() || !desired.contains("placement_mode") ||
+        desired["placement_mode"] != "external" || desired.value("read_only", false)) {
+      return {ServiceOutcome::Conflict, {{"error", "knowledge_vault_not_external"}}};
+    }
+    if (sqlite3_column_int64(service.raw(), 3) != 0 || !ToText(service.raw(), 4).empty()) {
+      return {ServiceOutcome::Conflict, {{"error", "knowledge_vault_has_recorded_events"}}};
+    }
+  }
+
+  {
+    naim::SqliteStatement dependencies(db.get(), R"SQL(
+      SELECT CASE
+        WHEN EXISTS (SELECT 1 FROM registered_hosts
+                       WHERE node_name = ?2 AND registration_state = 'registered')
+          THEN 'knowledge_vault_host_registered'
+        WHEN EXISTS (SELECT 1 FROM planes
+                       WHERE json_extract(NULLIF(desired_state_json, ''), '$.knowledge.service_id') = ?1)
+          THEN 'knowledge_vault_has_plane_references'
+        WHEN EXISTS (SELECT 1 FROM knowledge_vault_candidates WHERE service_id = ?1)
+          THEN 'knowledge_vault_has_candidates'
+        WHEN EXISTS (SELECT 1 FROM knowledge_replica_merge_schedules WHERE service_id = ?1)
+          THEN 'knowledge_vault_has_merge_schedules'
+        WHEN EXISTS (SELECT 1 FROM host_assignments
+                       WHERE status IN ('held', 'pending', 'claimed')
+                         AND (plane_name = ?3 OR substr(plane_name, 1, length(?4)) = ?4))
+          THEN 'knowledge_vault_has_open_assignments'
+        ELSE ''
+      END
+    )SQL");
+    dependencies.BindText(1, service_id);
+    dependencies.BindText(2, node_name);
+    dependencies.BindText(3, assignment_plane);
+    dependencies.BindText(4, "runtime-http-proxy:" + assignment_plane + ":");
+    if (dependencies.StepRow()) {
+      const auto error = ToText(dependencies.raw(), 0);
+      if (!error.empty()) {
+        return {ServiceOutcome::Conflict, {{"error", error}}};
+      }
+    }
+  }
+
+  if (!confirmation) {
+    return {ServiceOutcome::Ok, {{"status", "eligible"}, {"service_id", service_id},
+                                 {"node_name", node_name}, {"updated_at", updated_at}}};
+  }
+
+  naim::SqliteStatement remove(
+      db.get(), "DELETE FROM knowledge_vault_services WHERE service_id = ?1;");
+  remove.BindText(1, service_id);
+  remove.StepDone();
+  if (sqlite3_changes(db.get()) != 1) {
+    return {ServiceOutcome::Conflict, {{"error", "knowledge_vault_registration_changed"}}};
+  }
+  transaction.Commit();
+  return {ServiceOutcome::Ok, {{"status", "unregistered"}, {"service_id", service_id}}};
+}
 
 std::optional<KnowledgeVaultServiceRecord> KnowledgeVaultServiceRepository::LoadService(
     const std::string& db_path,

@@ -912,7 +912,8 @@ void MainStoreTest() {
     "deleted source block should not appear in graph");
   const auto sequence_before_cleanup_plan =
       store.Status("knowledge-store-test").value("latest_event_sequence", 0ull);
-  const auto cleanup_plan = store.Cleanup(nlohmann::json{{"apply", false}});
+  const auto cleanup_plan = store.Cleanup(nlohmann::json::object());
+  Expect(cleanup_plan.at("status") == "planned", "empty cleanup must only preview changes");
   Expect(cleanup_plan.value("status", std::string{}) == "planned", "cleanup dry-run should plan");
   Expect(store.Status("knowledge-store-test").value("latest_event_sequence", 0ull) ==
              sequence_before_cleanup_plan,
@@ -963,7 +964,7 @@ void MainStoreTest() {
     store.WriteBlock(nlohmann::json{
       {"block_id", "zz-markdown-page." + std::to_string(index)},
       {"knowledge_id", "knowledge.zz-markdown-page." + std::to_string(index)},
-      {"title", "Bounded Markdown Page " + std::to_string(index)},
+      {"title", index == 1 ? "Звіт 2025" : "План 2025"},
       {"body", std::string(2048, static_cast<char>('a' + index))},
       {"scope_ids", nlohmann::json::array({"scope.default"})},
     });
@@ -991,6 +992,10 @@ void MainStoreTest() {
              continued_markdown.value("next_cursor", std::string{}) ==
                "blocks:zz-markdown-page.2",
          "markdown export should resume from its continuation cursor");
+
+  Expect(bounded_markdown.at("files").at(0).at("path") !=
+             continued_markdown.at("files").at(0).at("path"),
+         "different blocks must have different export paths across pages");
 
   const auto markdown = store.MarkdownExport(nlohmann::json{
                                                             {"scope_ids", nlohmann::json::array({"scope.default"})},
@@ -1303,6 +1308,59 @@ void LightweightIndexTest() {
          "one block should not allocate or persist an unlimited term set");
 }
 
+void UnicodeIndexUpgradeTest() {
+  const TempStoreDirectory temp_store;
+  const auto path = temp_store.StorePath();
+  {
+    naim::knowledge_runtime::KnowledgeStore store(path);
+    store.Open();
+    store.WriteBlock({{"block_id", "upgrade"}, {"knowledge_id", "upgrade"},
+                      {"plane_id", "docs"}, {"body", "«Пошук»"}});
+  }
+  {
+    naim::knowledge_runtime::RocksDbJsonRepository repository(path);
+    repository.Open();
+    rocksdb::WriteBatch batch;
+    batch.Delete("terms:пошук:upgrade");
+    for (const auto& key : repository.ScanRetrievalKeys("", 100)) {
+      repository.DeleteRetrieval(batch, key);
+    }
+    repository.Write(batch, "simulate a version 3 index without folded keys");
+    repository.PutRaw("meta:retrieval_index_version", "3");
+  }
+  naim::knowledge_runtime::KnowledgeStore store(path);
+  store.Open();
+  for (const auto* plane : {"", "docs"}) {
+    Expect(store.Search({{"query", "пошук"}, {"plane_id", plane}}).at("results").size() == 1,
+           "upgrading version 3 must populate Unicode term indexes");
+  }
+}
+
+void UnicodeAndFrequentTermsTest() {
+  const TempStoreDirectory temp_store;
+  naim::knowledge_runtime::KnowledgeStore store(temp_store.StorePath());
+  store.Open();
+  const auto add = [&](const std::string& id, const std::string& text) {
+    store.WriteBlock({{"block_id", id}, {"knowledge_id", id}, {"plane_id", "docs"},
+                      {"body", text}});
+  };
+  add("unicode", "Відпустка «Довідник» Отпуск");
+  for (const auto* query : {"відпустка", "ДОВІДНИК", "отпуск"}) {
+    Expect(store.Search({{"query", query}}).at("results").size() == 1,
+           "UTF-8 case and quotation marks must not hide a matching word");
+  }
+  for (const auto* term : {"restart", "training", "server"}) {
+    for (int i = 0; i < 180; ++i) add(std::string(term) + std::to_string(i), term);
+  }
+  add("z-complete", "restart training server");
+  for (const auto* plane : {"", "docs"}) {
+    const auto result = store.Search({{"query", "restart training server"},
+                                      {"plane_id", plane}, {"limit", 1}});
+    Expect(result.at("results").at(0).at("block_id") == "z-complete",
+           "a complete match must outrank early single-term entries");
+  }
+}
+
 void PlaneScopedRetrievalTest() {
   const TempStoreDirectory temp_store;
   const auto store_path = temp_store.StorePath();
@@ -1379,7 +1437,7 @@ void PlaneScopedRetrievalTest() {
          "plane no-hit context should use the bounded retrieval index");
 
   const auto status = store.Status("kv-test");
-  Expect(status.value("retrieval_index_version", 0) == 3 &&
+  Expect(status.value("retrieval_index_version", 0) == 4 &&
          status.value("retrieval_index_state", std::string{}) == "ready",
          "knowledge status should advertise the ready retrieval index contract");
 }
@@ -1643,8 +1701,19 @@ void RecalculatingUsageIndicesTest() {
     // Passing options matching your payload structures seen in the plane configurations
     const auto sequence_before_cleanup =
       store.Status("kv-test").value("latest_event_sequence", 0ull);
+    for (const auto& request : {nlohmann::json::object(),
+                                nlohmann::json{{"required_size", forced_reserve}},
+                                nlohmann::json{{"required_size", forced_reserve}, {"apply", false}}}) {
+      const auto skipped = store.CleanUnusageData(request);
+      Expect(skipped.at("deleted_blocks") == 0 &&
+                 store.ReadBlock(oldBlockId).value("status", "") != "deleted" &&
+                 store.Status("kv-test").value("latest_event_sequence", 0ull) ==
+                     sequence_before_cleanup,
+             "storage pressure alone must never authorize knowledge deletion");
+    }
     const auto cleanup_res = store.CleanUnusageData(nlohmann::json{
       {"required_size", forced_reserve},
+      {"apply", true},
       {"limit", 1},
       {"scan_limit", 1},
     });
@@ -1663,6 +1732,7 @@ void RecalculatingUsageIndicesTest() {
 
     const auto continued_cleanup = store.CleanUnusageData(nlohmann::json{
       {"required_size", forced_reserve},
+      {"apply", true},
       {"limit", 1},
       {"scan_limit", 1},
       {"start_after", cleanup_res.value("next_cursor", std::string{})},
@@ -1742,6 +1812,206 @@ void SourceIndexMaintenanceTest() {
     Expect(repository.ScanRaw("source_chunks:").empty() &&
                repository.ScanRaw("source_claims:").empty(),
            "source maintenance should remove unused extracted-content copies");
+  }
+}
+
+void RestoredRecordsSurviveCleanupTest() {
+  using nlohmann::json;
+  const TempStoreDirectory temp_store;
+  const auto store_path = temp_store.StorePath();
+  const json block{{"block_id", "restored"}, {"body", "Restoration test content"}};
+  const json relation{{"relation_id", "restored-edge"}, {"from_block_id", "restored"},
+                      {"to_block_id", "peer"}, {"type", "related"}};
+  const json request{{"source_kind", "document"}, {"source_ref", "doc://restored"},
+                     {"content", "Restored source content"}};
+  std::string source_key;
+  std::string old_source_id;
+  std::string new_source_id;
+  json block_tombstone;
+  json relation_tombstone;
+  json source_tombstone;
+  {
+    naim::knowledge_runtime::KnowledgeStore store(store_path);
+    store.Open();
+    store.WriteBlock(block);
+    store.WriteBlock({{"block_id", "peer"}, {"body", "Relation target"}});
+    block_tombstone = store.ReadBlock("restored").at("block");
+    block_tombstone["deleted"] = true;
+    store.DeleteBlock("restored", json::object());
+    store.WriteBlock(block);
+
+    relation_tombstone = store.WriteRelation(relation).at("relation");
+    relation_tombstone["deleted"] = true;
+    store.DeleteRelation("restored-edge", json::object());
+    store.WriteRelation(relation);
+
+    const auto first = store.IngestSource(request);
+    old_source_id = first.at("source_block_id").get<std::string>();
+    const auto deleted = store.DeleteSource(old_source_id, json::object());
+    source_key = deleted.at("source_key").get<std::string>();
+    const auto restored = store.IngestSource(request);
+    new_source_id = restored.at("source_block_id").get<std::string>();
+    Expect(restored.value("status", "") == "accepted" && new_source_id != old_source_id,
+           "deleted source must be restored with a new block");
+  }
+  {
+    naim::knowledge_runtime::RocksDbJsonRepository repository(store_path);
+    repository.Open();
+    Expect(!repository.GetRaw("tombstones:blocks:restored") &&
+               !repository.GetRaw("tombstones:relations:restored-edge") &&
+               !repository.GetRaw("tombstones:sources:" + source_key),
+           "restoring records must clear their old deletion markers");
+    source_tombstone = repository.GetJson("sources:" + source_key).value();
+    source_tombstone["deleted"] = true;
+    source_tombstone["block_id"] = old_source_id;
+    repository.PutJson("tombstones:blocks:restored", block_tombstone);
+    repository.PutJson("tombstones:relations:restored-edge", relation_tombstone);
+    repository.PutJson("tombstones:sources:" + source_key, source_tombstone);
+  }
+  {
+    naim::knowledge_runtime::KnowledgeStore store(store_path);
+    store.Open();
+    store.Cleanup(json{{"apply", true}});
+    Expect(store.ReadBlock("restored").contains("block") &&
+               !store.Search({{"query", "restoration"}}).at("results").empty(),
+           "a stale block tombstone must not remove the restored block or its terms");
+    Expect(store.Neighbors("restored").at("neighbors").size() == 1,
+           "a stale relation tombstone must not remove the restored relation");
+    Expect(store.ReadBlock(old_source_id).value("error", "") == "not_found",
+           "cleanup must still purge a block that remains deleted");
+    const auto duplicate = store.IngestSource(request);
+    Expect(duplicate.value("status", "") == "duplicate" &&
+               duplicate.value("source_block_id", "") == new_source_id,
+           "a stale source tombstone must not remove the restored source or its indexes");
+  }
+}
+
+void IngestSourceRequiresLiveBlockAndMatchingScopesTest() {
+  using nlohmann::json;
+  const TempStoreDirectory temp_store;
+  naim::knowledge_runtime::KnowledgeStore store(temp_store.StorePath());
+  store.Open();
+  const json request{{"source_kind", "document"}, {"source_ref", "doc://reingest"},
+                     {"content", "Source content for repeated ingestion"}};
+
+  const auto first = store.IngestSource(request);
+  const auto first_id = first.at("source_block_id").get<std::string>();
+  store.DeleteBlock(first_id, json::object());
+  const auto restored = store.IngestSource(request);
+  const auto restored_id = restored.at("source_block_id").get<std::string>();
+  Expect(restored.value("status", "") == "accepted" && restored_id != first_id,
+         "a source with a deleted block must be accepted again");
+  Expect(store.DeleteSource(first_id, json::object()).value("error", "") == "not_found",
+         "the old block ID must not resolve to the restored source");
+
+  store.DeleteBlock(restored_id, json::object());
+  store.Cleanup(json{{"apply", true}});
+  Expect(store.ReadBlock(restored_id).value("error", "") == "not_found",
+         "cleanup must physically purge the deleted block");
+  const auto after_cleanup = store.IngestSource(request);
+  Expect(after_cleanup.value("status", "") == "accepted",
+         "a source with a missing block must be accepted again");
+
+  auto scoped = request;
+  scoped["scope_ids"] = {"scope.alpha", "scope.beta"};
+  const auto scoped_source = store.IngestSource(scoped);
+  Expect(scoped_source.value("status", "") == "accepted" &&
+             scoped_source.at("source_block_id") != after_cleanup.at("source_block_id"),
+         "a different set of scopes must get its own source block");
+
+  scoped["source_ref"] = "doc://same-content";
+  scoped["scope_ids"] = {"scope.beta", "scope.alpha", "scope.beta"};
+  const auto duplicate = store.IngestSource(scoped);
+  Expect(duplicate.value("status", "") == "duplicate" &&
+             duplicate.at("source_block_id") == scoped_source.at("source_block_id"),
+         "matching scope sets must deduplicate identical content independent of order");
+
+  scoped["scope_ids"] = {"scope.beta"};
+  Expect(store.IngestSource(scoped).value("status", "") == "accepted",
+         "overlapping scopes must not suppress ingestion under a distinct scope set");
+}
+
+void SearchUsesCurrentSourceRevisionTest() {
+  using nlohmann::json;
+  const TempStoreDirectory temp_store;
+  const auto store_path = temp_store.StorePath();
+  const auto request = [](const std::string& ref, const std::string& content) {
+    return json{{"source_kind", "document"}, {"source_ref", ref}, {"content", content}};
+  };
+  const auto original = request("doc://revisions", "revisioncommon oldrevisionword");
+  const auto updated = request("doc://revisions", "revisioncommon newrevisionword");
+  std::string original_id;
+  std::string updated_id;
+  std::string other_scope_id;
+  {
+    naim::knowledge_runtime::KnowledgeStore store(store_path);
+    store.Open();
+    original_id = store.IngestSource(original).at("source_block_id").get<std::string>();
+    const auto other_ref = request("doc://other-reference", "revisioncommon newrevisionword");
+    Expect(store.IngestSource(other_ref).value("status", "") == "accepted",
+           "a different reference can already contain the new source content");
+    const auto accepted = store.IngestSource(updated);
+    Expect(accepted.value("status", "") == "accepted",
+           "another source with the same content must not suppress a revision");
+    updated_id = accepted.at("source_block_id").get<std::string>();
+
+    auto scoped = request("doc://revisions", "scopedrevisionword");
+    scoped["scope_ids"] = {"scope.alpha", "scope.beta"};
+    other_scope_id = store.IngestSource(scoped).at("source_block_id").get<std::string>();
+    scoped["scope_ids"] = {"scope.beta", "scope.alpha", "scope.beta"};
+    Expect(store.IngestSource(scoped).at("source_block_id") == other_scope_id,
+           "scope order and repeated scopes must not create another revision");
+
+    const auto duplicate = store.IngestSource(updated);
+    const auto replay = store.IngestSource(original);
+    Expect(duplicate.value("status", "") == "duplicate" &&
+               duplicate.at("source_block_id") == updated_id &&
+               replay.value("status", "") == "duplicate" &&
+               replay.at("source_block_id") == original_id,
+           "identical and historical revisions must deduplicate without moving the current revision");
+    store.WriteRelation({{"relation_id", "historical-source-reference"},
+                         {"from_block_id", updated_id}, {"to_block_id", original_id}});
+    Expect(store.Search({{"query", "oldrevisionword"}}).at("results").empty(),
+           "a query matching only old content must omit the superseded source");
+    const auto results = store.Search({{"query", "revisioncommon"}}).at("results");
+    Expect(results.dump().find(updated_id) != std::string::npos &&
+               results.dump().find(original_id) == std::string::npos,
+           "a query matching both revisions must return the current source");
+    const auto context = store.Context({{"query", "newrevisionword"}, {"token_budget", 6000},
+                                        {"include_graph", true}, {"max_graph_depth", 1}});
+    bool has_current_context = false;
+    bool has_historical_context = false;
+    for (const auto& entry : context.at("context")) {
+      has_current_context |= entry.at("block_id") == updated_id;
+      has_historical_context |= entry.at("block_id") == original_id;
+    }
+    Expect(has_current_context && !has_historical_context,
+           "graph expansion must not add superseded source content to model context");
+    Expect(store.ReadBlock(original_id).contains("block"),
+           "direct reads must retain the original revision for history");
+  }
+  for (const bool rebuild_legacy_index : {false, true}) {
+    if (rebuild_legacy_index) {
+      naim::knowledge_runtime::RocksDbJsonRepository repository(store_path);
+      repository.Open();
+      rocksdb::WriteBatch batch;
+      batch.Delete("meta:source_revision_index_version");
+      for (const auto& key : repository.ScanKeys("source_current:", 16)) {
+        batch.Delete(key);
+      }
+      repository.Write(batch, "simulate a store without a source revision index");
+    }
+
+    naim::knowledge_runtime::KnowledgeStore store(store_path);
+    store.Open();
+    Expect(store.Search({{"query", "oldrevisionword"}}).at("results").empty(),
+           "opening an existing store must retain or rebuild the current revision");
+    const auto scoped = store.Search({{"query", "scopedrevisionword"},
+                                       {"scope_ids", {"scope.alpha", "scope.beta"}}}).at("results");
+    Expect(scoped.dump().find(other_scope_id) != std::string::npos &&
+               store.Search({{"query", "revisioncommon"}}).at("results").dump().find(updated_id) !=
+                   std::string::npos,
+           "two source histories with different scopes must remain independent after reopening");
   }
 }
 
@@ -2627,10 +2897,55 @@ void PlaneRecordWriteTest() {
   auto failing = overlay(json::array({block("p-first"), broken}), json::array());
   failing["plane_id"] = "alpha";
   store.WriteOverlay(failing);
-  const auto failed = merge(failing);
-  Expect(failed.at("accepted") == 1 && failed.at("checkpoint").at("status") == "failed",
-         "a failed merge must count the written records: " + failed.dump());
+  const auto reviewed = merge(failing);
+  Expect(reviewed.at("accepted") == 0 && reviewed.at("review") == 1 &&
+             reviewed.at("checkpoint").at("status") == "completed" &&
+             !store.ReadBlock("p-first").contains("block"),
+         "an invalid overlay must go to review before any record is written: " + reviewed.dump());
   std::cout << "ok: knowledge-store-plane-record-write\n";
+}
+
+void InvalidOverlayDoesNotStopReplicaMergeTest() {
+  using nlohmann::json;
+  const TempStoreDirectory temp_store;
+  const json merge{{"plane_id", "merge-test"}, {"capsule_id", "merge-test-capsule"}};
+  const auto overlay = [&](const json& blocks, const json& relations) {
+    auto proposal = merge;
+    proposal["proposed_blocks"] = blocks;
+    proposal["proposed_relations"] = relations;
+    return proposal;
+  };
+  std::string invalid_id;
+  {
+    naim::knowledge_runtime::KnowledgeStore store(temp_store.StorePath());
+    store.Open();
+    store.WriteOverlay(overlay(json::array({{{"body", "firstoverlay"}}}), json::array()));
+    const auto invalid = store.WriteOverlay(overlay(
+        json::array({{{"block_id", "partial-overlay"}, {"body", "must not be written"}}}),
+        json::array({{{"from_block_id", "partial-overlay"}}})));
+    invalid_id = invalid.at("overlay_change_id").get<std::string>();
+    const auto last = store.WriteOverlay(overlay(
+        json::array({{{"block_id", "last-overlay"}, {"body", "lastoverlay"}}}), json::array()));
+    const auto first_merge = store.TriggerReplicaMerge(merge);
+    Expect(first_merge.at("status") == "completed" && first_merge.at("accepted") == 2 &&
+               first_merge.at("review") == 1 &&
+               first_merge.at("checkpoint").at("overlay_event_seq_to") == last.at("overlay_event_seq"),
+           "merge must finish after queuing the invalid overlay");
+    Expect(store.ReadBlock("last-overlay").contains("block") &&
+               !store.ReadBlock("partial-overlay").contains("block"),
+           "a later overlay must apply and the invalid overlay must not write partial data");
+  }
+  {
+    naim::knowledge_runtime::KnowledgeStore store(temp_store.StorePath());
+    store.Open();
+    const auto retry = store.TriggerReplicaMerge(merge);
+    const auto review_items = store.ListReviewItems(json::object()).at("items");
+    Expect(retry.at("accepted") == 0 && retry.at("review") == 0 && review_items.size() == 1 &&
+               review_items.front().at("overlay_change_id") == invalid_id &&
+               review_items.front().at("type") == "invalid_overlay" &&
+               store.Search({{"query", "firstoverlay"}}).at("results").size() == 1,
+           "retry after reopening must not add copies of applied records or review items");
+  }
 }
 
 void PrivateRecordWriteTest() {
@@ -3486,11 +3801,16 @@ int knowledge_store_tests() {
   LogSegmentIdempotencyRestartTest();
   LegacyLineageBaselineMigrationTest();
   LightweightIndexTest();
+  UnicodeIndexUpgradeTest();
+  UnicodeAndFrequentTermsTest();
   PlaneScopedRetrievalTest();
   ScopedCandidateIsolationTest();
   RetrievalScanStaysInItsTermTest();
   RecalculatingUsageIndicesTest();
   SourceIndexMaintenanceTest();
+  RestoredRecordsSurviveCleanupTest();
+  IngestSourceRequiresLiveBlockAndMatchingScopesTest();
+  SearchUsesCurrentSourceRevisionTest();
   TermRangeRebuildTest();
   SubjectMemoryVersionTest();
   OwnerScopeIsolationTest();
@@ -3498,6 +3818,7 @@ int knowledge_store_tests() {
   PlaneClientSyncExportTest();
   PlaneClientSyncPushTest();
   PlaneRecordWriteTest();
+  InvalidOverlayDoesNotStopReplicaMergeTest();
   PrivateRecordWriteTest();
   OwnerCandidateBudgetTest();
   ReadOnlyArchiveTest();

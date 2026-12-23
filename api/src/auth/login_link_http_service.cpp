@@ -112,7 +112,7 @@ HttpResponse
 LoginLinkHttpService::HandleCollection(naim::ControllerStore &store,
                                        const HttpRequest &request) const {
   const auto session = support_.authenticate_controller_user_session(store, request);
-  if (auto refused = RefuseNonOwnerSession(session, request.method == "GET")) {
+  if (auto refused = RefuseNonOwnerSession(session)) {
     return *refused;
   }
   const int user_id = session->first.id;
@@ -131,7 +131,7 @@ HttpResponse LoginLinkHttpService::HandleRevoke(naim::ControllerStore &store,
                                                 const HttpRequest &request,
                                                 const std::string &item) const {
   const auto session = support_.authenticate_controller_user_session(store, request);
-  if (auto refused = RefuseNonOwnerSession(session, false)) {
+  if (auto refused = RefuseNonOwnerSession(session)) {
     return *refused;
   }
   if (item.empty() || item.size() > 9 ||
@@ -191,19 +191,14 @@ HttpResponse LoginLinkHttpService::Respond(int status, const json &payload) cons
 
 std::optional<HttpResponse> LoginLinkHttpService::RefuseNonOwnerSession(
     const std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
-        &session,
-    bool read) const {
+        &session) const {
   if (!session.has_value()) {
     return Respond(401, {{"status", "unauthorized"},
                          {"message", "authentication required"}});
   }
-  // Only the owner, signed in with a passkey, changes the login links. The owner
-  // also reads them with naim-cli.
-  const bool console_read = read && session->second.session_kind == "cli";
-  if (!console_read && (session->second.session_kind != "web" ||
-                        session->second.login_link_id > 0)) {
-    return Respond(403, {{"status", "passkey_session_required"},
-                         {"message", "sign in with a passkey to manage login links"}});
+  if (!session->second.IsPersonal() || session->second.login_link_id > 0) {
+    return Respond(403, {{"status", "direct_session_required"},
+                         {"message", "sign in with a passkey or SSH key to manage login links"}});
   }
   return std::nullopt;
 }

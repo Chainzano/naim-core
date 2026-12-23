@@ -93,7 +93,7 @@ std::optional<OfficeRuntimeSummary> OfficeRuntimeSummaryFromJson(const json& val
 }
 
 json ToJson(const RuntimeProcessStatus& status) {
-  return json{
+  json result{
       {"instance_name", status.instance_name},
       {"instance_role", status.instance_role},
       {"node_name", status.node_name},
@@ -110,6 +110,20 @@ json ToJson(const RuntimeProcessStatus& status) {
       {"failure_detail", status.failure_detail},
       {"office", ToJson(status.office)},
   };
+  if (status.replica_health) {
+    const auto& health = *status.replica_health;
+    result["replica_health"] = {
+        {"expected", health.expected},
+        {"ready", health.ready},
+        {"degraded", health.degraded},
+        {"active_model_ready", health.active_model_ready},
+        {"gateway_ready", health.gateway_ready},
+        {"inference_ready", health.inference_ready},
+        {"launch_ready", health.launch_ready},
+        {"observed_at_unix_ms", health.observed_at_unix_ms},
+    };
+  }
+  return result;
 }
 
 RuntimeProcessStatus RuntimeProcessStatusFromJson(const json& value) {
@@ -129,6 +143,19 @@ RuntimeProcessStatus RuntimeProcessStatusFromJson(const json& value) {
   status.status_reason = value.value("status_reason", std::string{});
   status.failure_detail = value.value("failure_detail", std::string{});
   status.office = OfficeRuntimeSummaryFromJson(value);
+  if (const auto health = value.find("replica_health");
+      health != value.end() && health->is_object()) {
+    status.replica_health = ReplicaHealthStatus{
+        .expected = health->value("expected", 0),
+        .ready = health->value("ready", 0),
+        .degraded = health->value("degraded", 0),
+        .active_model_ready = health->value("active_model_ready", false),
+        .gateway_ready = health->value("gateway_ready", false),
+        .inference_ready = health->value("inference_ready", false),
+        .launch_ready = health->value("launch_ready", false),
+        .observed_at_unix_ms = health->value("observed_at_unix_ms", std::int64_t{0}),
+    };
+  }
   return status;
 }
 
@@ -606,7 +633,7 @@ HostTelemetryFrame HostTelemetryFrameFromJson(const json& value) {
 }
 
 json ToJson(const RuntimeStatus& status) {
-  return json{
+  json result{
       {"plane_name", status.plane_name},
       {"control_root", status.control_root},
       {"controller_url", status.controller_url},
@@ -673,6 +700,11 @@ json ToJson(const RuntimeStatus& status) {
       {"launch_ready", status.launch_ready},
       {"office", ToJson(status.office)},
   };
+  if (status.replica_health_managed) {
+    result["replica_health_managed"] = true;
+    result["replica_health_unix_ms"] = status.replica_health_unix_ms;
+  }
+  return result;
 }
 
 json ToJson(const HostTotalTelemetryFrame& frame) {
@@ -716,6 +748,8 @@ RuntimeStatus RuntimeStatusFromJson(const json& value) {
   status.enabled_gpu_nodes = value.value("enabled_gpu_nodes", 0);
   status.data_parallel_size = value.value("data_parallel_size", 0);
   status.data_parallel_size_local_max = value.value("data_parallel_size_local_max", 0);
+  status.replica_health_managed = value.value("replica_health_managed", false);
+  status.replica_health_unix_ms = value.value("replica_health_unix_ms", std::int64_t{0});
   status.replica_groups_expected = value.value("replica_groups_expected", 0);
   status.replica_groups_ready = value.value("replica_groups_ready", 0);
   status.replica_groups_degraded = value.value("replica_groups_degraded", 0);

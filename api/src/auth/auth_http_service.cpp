@@ -118,9 +118,6 @@ AuthHttpService::HandleRequest(const std::string &db_path,
     return response;
   }
   const CliSessionHttpService cli_sessions(support_);
-  if (auto restricted = cli_sessions.Restrict(db_path, request)) {
-    return restricted;
-  }
   if (auto response = cli_sessions.HandleRequest(db_path, request)) {
     return response;
   }
@@ -250,13 +247,11 @@ AuthHttpService::HandleServiceAccounts(const std::string &db_path,
   try {
     naim::ControllerStore store(db_path);
     store.Initialize();
-    auto actor = support_.AuthenticateAdministrator(store, request);
-    if (!actor.has_value()) {
-      if (const auto service = support_.authenticate_controller_service_account(
-              store, request, "service-accounts:write"))
-        actor = support_.ActorOf(*service, request);
-    }
-    if (!actor.has_value())
+    const auto actor = support_.AuthenticateAdministrator(store, request);
+    // A service key can list accounts. Only an administrator can issue or replace a key.
+    if (!actor && !(request.method == "GET" &&
+                    support_.authenticate_controller_service_account(
+                        store, request, "service-accounts:write")))
       return support_.build_json_response(403, json{{"status", "forbidden"}},
                                           {});
     if (request.method == "GET") {
@@ -861,15 +856,15 @@ AuthHttpService::HandleRegisterFinish(const std::string &db_path,
     naim::ControllerStore store(db_path);
     store.Initialize();
     const auto user = RegistrationInvites(store, support_.links()).Accept(
-        {flow->invite_token_hash, flow->username, flow->user_id});
+        {flow->invite_token_hash, flow->username, flow->user_id},
+        UserAccounts::Passkey(verification.at("registrationInfo")));
     if (!user.has_value()) {
       return support_.build_json_response(
           410,
           json{{"status", "expired"},
-               {"message", "the recovery invite is no longer valid"}},
+               {"message", "the invitation or credential is no longer available"}},
           {});
     }
-    naim::controller::UserAccounts(store).AddPasskey(*user, verification.at("registrationInfo"));
     const std::string session_token =
         support_.create_controller_session(store, user->id, "web", "");
     support_.erase_pending_webauthn_flow(flow_id);

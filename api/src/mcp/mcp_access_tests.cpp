@@ -13,6 +13,7 @@
 #include <chrono>
 #include <filesystem>
 #include <stdexcept>
+#include "ssh_session_test_support.h"
 
 using naim::HttpRequest;
 using naim::HttpResponse;
@@ -200,8 +201,7 @@ int mcp_access_tests() {
     refused = true;
   }
   check(refused && dispatches == 1, "invalid key reached a domain handler");
-  // A genuine local browser session is needed to manage keys; an API key cannot
-  // issue keys.
+  // Only a personal session can manage keys.
   HttpRequest management;
   management.method = "POST";
   management.path = "/api/v1/mcp/keys";
@@ -220,6 +220,15 @@ int mcp_access_tests() {
                          callback)
                 ->status_code == 403,
         "key management ignored Origin");
+  management.headers.erase("cookie");
+  management.headers.erase("origin");
+  management.headers["x-naim-session-token"] = naim::test::OpenSshSession(store, owner.id, "cli");
+  management.method = "GET";
+  management.body.clear();
+  check(HandleMcpRequest(database, auth, naim::test::kDefaultSettings, RoutedRequest(management),
+                         callback)
+                ->status_code == 200,
+        "an SSH session cannot list personal MCP keys");
   const auto redacted = McpCompactResult(
       {{"max_tokens", 10},
        {"parameters",

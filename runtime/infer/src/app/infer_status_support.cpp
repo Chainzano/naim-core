@@ -101,7 +101,8 @@ naim::RuntimeStatus BuildRuntimeStatus(
     bool inference_ready,
     bool gateway_ready,
     int supervisor_pid,
-    const std::string& started_at);
+    const std::string& started_at,
+    const replica_support::ReplicaHealthSnapshot& health = {});
 
 std::string ShellQuote(const std::string& value) {
   std::string quoted = "'";
@@ -203,11 +204,12 @@ naim::RuntimeStatus BuildRuntimeStatus(
     bool inference_ready,
     bool gateway_ready,
     int supervisor_pid,
-    const std::string& started_at) {
+    const std::string& started_at,
+    const replica_support::ReplicaHealthSnapshot& health) {
   const json registry = LoadRegistry(config);
   const json active_model = LoadActiveModel(config);
   const json gateway_plan = LoadGatewayPlan(config);
-  const auto topology = replica_support::InspectReplicaTopology(config, inference_ready);
+  const auto topology = replica_support::InspectReplicaTopology(config, inference_ready, health);
   naim::RuntimeStatus status;
   status.plane_name = config.plane_name;
   status.control_root = config.control_root;
@@ -233,6 +235,11 @@ naim::RuntimeStatus BuildRuntimeStatus(
   status.replica_groups_degraded = topology.replica_groups_degraded;
   status.api_endpoints_expected = topology.api_endpoints_expected;
   status.api_endpoints_ready = topology.api_endpoints_ready;
+  status.replica_health_managed = !config.replica_upstreams.empty();
+  status.replica_health_unix_ms = health.observed_at_unix_ms;
+  if (status.replica_health_managed && !topology.degraded_reasons.empty()) {
+    status.status_reason = topology.degraded_reasons.front();
+  }
   status.enabled_gpu_nodes = EnabledGpuNodeCount(config);
   status.registry_entries = topology.ready_worker_members > 0
                                 ? topology.ready_worker_members
@@ -305,17 +312,32 @@ naim::RuntimeStatus BuildRuntimeStatus(
   return status;
 }
 
-naim::RuntimeStatus MergeWithObservedRuntimeStatus(
-    naim::RuntimeStatus status,
+naim::RuntimeStatus BuildMergedRuntimeStatus(
+    const RuntimeConfig& config,
+    const std::string& backend,
     const std::string& path) {
-  const std::optional<naim::RuntimeStatus> observed = naim::LoadRuntimeStatusJson(path);
+  const auto observed = naim::LoadRuntimeStatusJson(path);
+  const bool use_observed_health =
+      observed.has_value() && IsLiveRuntimePhase(observed->runtime_phase);
+  const auto& runtime_backend = observed && !observed->runtime_backend.empty()
+                                    ? observed->runtime_backend
+                                    : backend;
+  const bool uses_replica_health = !config.replica_upstreams.empty();
+  const bool running = observed && observed->runtime_phase == "running";
+  const auto health = uses_replica_health && running
+                          ? replica_support::LoadReplicaHealthSnapshot(config)
+                          : replica_support::ReplicaHealthSnapshot{};
+  const bool inference_ready = uses_replica_health
+                                   ? !health.ready_upstreams.empty()
+                                   : use_observed_health && observed->inference_ready;
+  const bool gateway_ready =
+      (uses_replica_health ? running : use_observed_health) && observed->gateway_ready;
+  auto status = BuildRuntimeStatus(config, runtime_backend, "planned",
+                                   inference_ready, gateway_ready, 0, "", health);
   if (!observed.has_value()) {
     return status;
   }
 
-  if (!observed->runtime_backend.empty()) {
-    status.runtime_backend = observed->runtime_backend;
-  }
   if (!observed->runtime_phase.empty()) {
     status.runtime_phase = observed->runtime_phase;
   }
@@ -354,7 +376,7 @@ naim::RuntimeStatus MergeWithObservedRuntimeStatus(
   if (!observed->active_cache_type_v.empty()) {
     status.active_cache_type_v = observed->active_cache_type_v;
   }
-  if (!observed->status_reason.empty()) {
+  if (!observed->status_reason.empty() && (!uses_replica_health || !running)) {
     status.status_reason = observed->status_reason;
   }
   if (!observed->failure_detail.empty()) {
@@ -365,12 +387,6 @@ naim::RuntimeStatus MergeWithObservedRuntimeStatus(
     status.started_at = observed->started_at;
   }
 
-  if (IsLiveRuntimePhase(observed->runtime_phase) || observed->runtime_phase == "stopped") {
-    status.inference_ready = observed->inference_ready;
-    status.gateway_ready = observed->gateway_ready;
-    status.launch_ready =
-        status.active_model_ready && status.inference_ready && status.gateway_ready;
-  }
   if (observed->kv_cache_bytes.has_value()) {
     status.kv_cache_bytes = observed->kv_cache_bytes;
   }
@@ -428,9 +444,7 @@ int PrintGatewayStatus(const RuntimeConfig& config) {
 
 int PrintStatus(const RuntimeConfig& config, const std::string& backend, bool apply) {
   const auto paths = BuildControlPaths(config);
-  naim::RuntimeStatus status =
-      BuildRuntimeStatus(config, backend, "planned", false, false, 0, "");
-  status = MergeWithObservedRuntimeStatus(std::move(status), paths.runtime_status_path.string());
+  const auto status = BuildMergedRuntimeStatus(config, backend, paths.runtime_status_path.string());
   std::cout << "[runtime]\n";
   std::cout << "plane=" << status.plane_name << "\n";
   std::cout << "control_root=" << status.control_root << "\n";
@@ -508,6 +522,7 @@ int PrintStatus(const RuntimeConfig& config, const std::string& backend, bool ap
   std::cout << "api_endpoints_expected=" << status.api_endpoints_expected << "\n";
   std::cout << "api_endpoints_ready=" << status.api_endpoints_ready << "\n";
   std::cout << "launch_ready=" << (status.launch_ready ? "yes" : "no") << "\n";
+  std::cout << "ready=" << (status.ready ? "yes" : "no") << "\n";
   std::cout << "status_reason="
             << (status.status_reason.empty() ? "(empty)" : status.status_reason) << "\n";
   std::cout << "failure_detail="
@@ -557,8 +572,11 @@ int RunDoctor(const RuntimeConfig& config, const std::string& checks) {
     const json observed_worker_group = LoadWorkerGroupStatus(config);
     const auto saved_status =
         naim::LoadRuntimeStatusJson(BuildControlPaths(config).runtime_status_path.string());
+    const auto health = saved_status && saved_status->runtime_phase == "running"
+                            ? replica_support::LoadReplicaHealthSnapshot(config)
+                            : replica_support::ReplicaHealthSnapshot{};
     const auto topology = replica_support::InspectReplicaTopology(
-        config, saved_status.has_value() && saved_status->inference_ready);
+        config, saved_status && saved_status->inference_ready, health);
     const int expected_workers =
         config.worker_group.value(
             "expected_workers",

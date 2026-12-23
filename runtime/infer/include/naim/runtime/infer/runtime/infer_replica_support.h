@@ -1,11 +1,22 @@
 #pragma once
 
+#include <chrono>
+#include <cstdint>
 #include <string>
 #include <vector>
 
 #include "naim/runtime/infer/runtime/infer_runtime_types.h"
 
 namespace naim::infer::replica_support {
+
+inline constexpr auto kReplicaHealthMaxAge = std::chrono::seconds(5);
+
+// A snapshot contains only fresh probe results from the running gateway.
+struct ReplicaHealthSnapshot {
+  std::vector<std::string> ready_upstreams;
+  int observed_replicas = 0;
+  std::int64_t observed_at_unix_ms = 0;
+};
 
 struct ReplicaTopology {
   std::string data_parallel_mode = "off";
@@ -14,6 +25,7 @@ struct ReplicaTopology {
   int data_parallel_size = 0;
   int data_parallel_size_local_max = 0;
   int replica_groups_expected = 0;
+  int replica_groups_observed = 0;
   int replica_groups_ready = 0;
   int replica_groups_degraded = 0;
   int api_endpoints_expected = 0;
@@ -27,6 +39,13 @@ struct ReplicaTopology {
 // endpoint: its own llama-server. Its readiness is local_inference_ready.
 ReplicaTopology InspectReplicaTopology(
     const RuntimeConfig& config,
-    bool local_inference_ready = false);
+    bool local_inference_ready = false,
+    const ReplicaHealthSnapshot& health = {});
+
+// These functions let inferctl status and doctor read the running gateway's
+// last snapshot without probing replicas or starting a monitor.
+ReplicaHealthSnapshot LoadReplicaHealthSnapshot(const RuntimeConfig& config);
+void SaveReplicaHealthSnapshot(const RuntimeConfig& config,
+                               const ReplicaHealthSnapshot& health);
 
 }  // namespace naim::infer::replica_support

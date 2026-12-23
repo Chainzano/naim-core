@@ -14,6 +14,16 @@ namespace naim::controller {
 
 class KnowledgeVaultServiceRepository final {
  public:
+  struct UnregisterConfirmation {
+    std::string node_name;
+    std::string updated_at;
+  };
+
+  ServiceResult UnregisterExternalService(
+      const std::string& db_path,
+      const std::string& service_id,
+      const std::string& assignment_plane,
+      const std::optional<UnregisterConfirmation>& confirmation) const;
   std::optional<KnowledgeVaultServiceRecord> LoadService(
       const std::string& db_path,
       const std::string& service_id) const;

@@ -1,4 +1,7 @@
 #include "naim/control/interaction/interaction_service.h"
+#include "naim/control/interaction/interaction_runtime_support_service.h"
+#include "naim/control/telemetry/telemetry_live_store.h"
+#include "naim/runtime/infer_runtime_config.h"
 #include "naim/control/interaction/interaction_model_metrics.h"
 #include "naim/control/interaction/provided_context_policy.h"
 
@@ -468,6 +471,108 @@ nlohmann::json ContractMetadata(const PlaneInteractionResolution& resolution,
   return naim;
 }
 
+naim::RuntimeStatus RuntimeFromDesiredState(
+    const naim::DesiredState& desired_state,
+    const std::optional<std::string>& infer_instance_name) {
+  naim::RuntimeStatus runtime;
+  runtime.plane_name = desired_state.plane_name;
+  runtime.control_root = desired_state.control_root;
+  runtime.primary_infer_node = desired_state.inference.primary_infer_node;
+  runtime.runtime_backend = desired_state.inference.runtime_engine;
+  if (infer_instance_name) {
+    runtime.instance_name = *infer_instance_name;
+    runtime.instance_role = "infer";
+    runtime.node_name = desired_state.inference.primary_infer_node;
+  }
+  if (desired_state.bootstrap_model.has_value()) {
+    runtime.active_model_id = desired_state.bootstrap_model->model_id;
+    runtime.active_served_model_name =
+        desired_state.bootstrap_model->served_model_name.value_or(std::string{});
+    runtime.cached_local_model_path =
+        desired_state.bootstrap_model->local_path.value_or(std::string{});
+    runtime.model_path = runtime.cached_local_model_path;
+    runtime.active_model_ready = !runtime.active_model_id.empty();
+  }
+  const int gateway_port = infer_instance_name
+      ? naim::InferGatewayPort(desired_state, *infer_instance_name)
+      : desired_state.gateway.listen_port;
+  runtime.gateway_listen =
+      desired_state.gateway.listen_host + ":" +
+      std::to_string(gateway_port);
+  runtime.gateway_health_url =
+      "http://127.0.0.1:" + std::to_string(gateway_port) +
+      "/health";
+  runtime.upstream_models_url =
+      "http://127.0.0.1:" + std::to_string(gateway_port) +
+      "/v1/models";
+  runtime.inference_health_url = runtime.upstream_models_url;
+  runtime.gateway_plan_ready = true;
+  return runtime;
+}
+
+void RefreshReplicaHealth(const TelemetryLiveStore& telemetry,
+                          const naim::DesiredState& desired_state,
+                          const std::string& infer_instance_name,
+                          std::optional<naim::RuntimeStatus>& status) {
+  // The configured topology is authoritative even before the first full
+  // report from a newly started gateway. Do not infer its health from workers.
+  const auto gateway = std::find_if(
+      desired_state.instances.begin(), desired_state.instances.end(),
+      [&](const naim::InstanceSpec& instance) {
+        return instance.name == infer_instance_name &&
+               instance.plane_name == desired_state.plane_name &&
+               instance.node_name == desired_state.inference.primary_infer_node &&
+               instance.role == naim::InstanceRole::Infer;
+      });
+  if (gateway == desired_state.instances.end()) {
+    return;
+  }
+  const int configured = static_cast<int>(naim::InferReplicaUpstreams(*gateway).size());
+  const auto latest = telemetry.LatestReplicaStatus(
+      gateway->node_name, desired_state.plane_name, infer_instance_name);
+  if (!status) {
+    // At startup a frame may arrive before the first host report. Only
+    // configured gateways can start this way. Endpoints come from desired state.
+    if (configured == 0) {
+      return;
+    }
+    status = RuntimeFromDesiredState(desired_state, infer_instance_name);
+    if (!latest.process) {
+      // No source has reported this gateway yet. Keep the existing API
+      // shape for an unobserved plane and skip synthetic readiness probes.
+      return;
+    }
+  }
+  auto& runtime = *status;
+  const int expected = configured > 0 ? configured : runtime.replica_groups_expected;
+  const bool managed = configured > 0 || runtime.replica_health_managed;
+  const bool matching_report = runtime.replica_health_managed &&
+                               runtime.replica_groups_expected == expected;
+  if (latest.process) {
+    const auto& health = *latest.process->replica_health;
+    // Compare probe times, not delivery times. A zero timestamp means the
+    // gateway cleared its measurement during a restart.
+    if (matching_report && health.observed_at_unix_ms > 0 &&
+        health.observed_at_unix_ms < runtime.replica_health_unix_ms) {
+      return;
+    }
+    if (!managed || health.expected == expected) {
+      ApplyReplicaHealth(runtime, *latest.process);
+      return;
+    }
+  } else if (!managed ||
+             (matching_report && runtime.replica_health_unix_ms > 0 &&
+              static_cast<std::uint64_t>(runtime.replica_health_unix_ms) >
+                  latest.inventory_cutoff_ms)) {
+    // A newer inventory measurement is usable until its own deadline.
+    return;
+  }
+  // An expired or inconsistent frame must not revive an older healthy report.
+  runtime.replica_health_managed = true;
+  runtime.replica_health_unix_ms = 0;
+  runtime.replica_groups_expected = expected;
+}
+
 }  // namespace
 
 bool IsNaimCtxCapability(std::string_view capability) {
@@ -803,7 +908,11 @@ InteractionRequestValidator::ValidateAndNormalizeRequest(
         !served_model_name.empty() && requested_model == served_model_name;
     const bool matches_root =
         !active_model_id.empty() && requested_model == active_model_id;
-    if (!requested_model.empty() && !matches_served && !matches_root) {
+    const auto& state = resolution.desired_state;
+    const bool matches_member =
+        !state.parent_plane.empty() &&
+        state.plane_name == naim::ModelMemberPlaneName(state.parent_plane, requested_model);
+    if (!requested_model.empty() && !matches_served && !matches_root && !matches_member) {
       return InteractionValidationError{
           "model_mismatch",
           "requested model does not match the active model for this plane",
@@ -1707,8 +1816,11 @@ InteractionProxyResult InteractionProxyExecutor::Execute(
         "interaction is available only for plane_mode=llm",
         false);
   }
-  if (!resolution.status_payload.value("ready", false) ||
-      !resolution.target.has_value()) {
+  if (resolution.NoReadyReplicas()) {
+    return build_plane_error(503, "no_ready_replicas",
+                             "no inference replicas are ready", true);
+  }
+  if (!resolution.CanServe()) {
     return build_plane_error(
         409,
         "plane_not_ready",
@@ -1892,8 +2004,11 @@ InteractionStreamResolutionResult InteractionStreamRequestResolver::Resolve(
           "interaction is available only for plane_mode=llm",
           false);
     }
-    if (!resolution.status_payload.value("ready", false) ||
-        !resolution.target.has_value()) {
+    if (resolution.NoReadyReplicas()) {
+      return build_plane_error(503, "no_ready_replicas",
+                               "no inference replicas are ready", true);
+    }
+    if (!resolution.CanServe()) {
       return build_plane_error(
           409,
           "plane_not_ready",
@@ -2670,10 +2785,7 @@ InteractionStreamSegmentExecutor::ExecuteAttempt(
       int reasoning_deltas = 0;
       std::string transport_buffer = std::move(stream.initial_body);
       std::string sse_buffer;
-      if (stream.chunked_transfer) {
-        upstream_event_parser.DecodeAvailableChunkedHttpBody(
-            transport_buffer, &sse_buffer, &upstream_stream_finished);
-      } else {
+      if (!stream.chunked_transfer) {
         sse_buffer = std::move(transport_buffer);
       }
 
@@ -2897,27 +3009,23 @@ InteractionStreamSegmentExecutor::ExecuteAttempt(
       };
 
       const auto drain_frames = [&](bool final_chunk) {
-        if (stream.chunked_transfer) {
+        if (stream.chunked_transfer && !upstream_stream_finished) {
           upstream_event_parser.DecodeAvailableChunkedHttpBody(
               transport_buffer, &sse_buffer, &upstream_stream_finished);
         }
-        if (final_chunk && !sse_buffer.empty() &&
-            sse_buffer.find("\n\n") == std::string::npos) {
+        if (final_chunk && !sse_buffer.empty()) {
           sse_buffer.append("\n\n");
         }
         InteractionSseFrame frame;
         while (upstream_event_parser.TryConsumeSseFrame(sse_buffer, &frame)) {
           if (!handle_frame(frame)) {
-            break;
+            return false;
           }
         }
+        return true;
       };
 
-      while (true) {
-        drain_frames(false);
-        if (saw_complete && sse_buffer.find("[DONE]") != std::string::npos) {
-          break;
-        }
+      while (drain_frames(false)) {
         if (stream.chunked_transfer && upstream_stream_finished) {
           drain_frames(true);
           break;
@@ -3069,7 +3177,8 @@ InteractionPlaneResolver::InteractionPlaneResolver(
     CountReadyWorkerMembersFn count_ready_worker_members,
     ProbeControllerTargetOkFn probe_controller_target_ok,
     DescribeUnsupportedControllerLocalRuntimeFn
-        describe_unsupported_controller_local_runtime)
+        describe_unsupported_controller_local_runtime,
+    const TelemetryLiveStore* telemetry)
     : nodes_(nodes),
       direct_runtime_(direct_runtime),
       find_infer_instance_name_(std::move(find_infer_instance_name)),
@@ -3082,7 +3191,8 @@ InteractionPlaneResolver::InteractionPlaneResolver(
       count_ready_worker_members_(std::move(count_ready_worker_members)),
       probe_controller_target_ok_(std::move(probe_controller_target_ok)),
       describe_unsupported_controller_local_runtime_(
-          std::move(describe_unsupported_controller_local_runtime)) {}
+          std::move(describe_unsupported_controller_local_runtime)),
+      telemetry_(telemetry) {}
 
 naim::HostObservation InteractionPlaneResolver::ObservationWithPlaneInstances(
     naim::ControllerStore& store,
@@ -3140,13 +3250,10 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
   const auto plane_local_interaction_target =
       resolve_plane_local_interaction_target_(*desired_state);
   bool observation_matches_plane = false;
+  const auto infer_instance_name_opt = find_infer_instance_name_(*desired_state);
   if (!primary_node.empty()) {
     resolution.observation = store.LoadHostObservation(primary_node);
     bool infer_runtime_present = false;
-    const auto infer_instance_name_opt =
-        resolution.observation.has_value()
-            ? find_infer_instance_name_(*desired_state)
-            : std::optional<std::string>{};
     if (resolution.observation.has_value() && infer_instance_name_opt.has_value()) {
       const auto instance_statuses =
           parse_instance_runtime_statuses_(*resolution.observation);
@@ -3180,6 +3287,10 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
            observed_runtime.instance_name == *infer_instance_name_opt)) {
         resolution.runtime_status = observed_runtime;
       }
+    }
+    if (telemetry_ && infer_instance_name_opt) {
+      RefreshReplicaHealth(*telemetry_, *desired_state, *infer_instance_name_opt,
+                           resolution.runtime_status);
     }
     if (resolution.runtime_status.has_value() &&
         !plane_local_interaction_target.has_value()) {
@@ -3229,17 +3340,19 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
   int expected_worker_members =
       std::max(0, desired_state->worker_group.expected_workers);
   int ready_worker_members = count_ready_worker_members_(store, *desired_state);
+  const bool managed = resolution.runtime_status &&
+                       resolution.runtime_status->replica_health_managed;
   int expected_replica_groups =
       resolution.runtime_status.has_value() && resolution.runtime_status->replica_groups_expected > 0
           ? resolution.runtime_status->replica_groups_expected
           : naim::ExpectedReplicaGroupCount(
                 desired_state->inference,
                 desired_state->worker_group);
-  if (ready_worker_members == 0 && resolution.runtime_status.has_value() &&
+  if (!managed && ready_worker_members == 0 && resolution.runtime_status.has_value() &&
       resolution.runtime_status->inference_ready) {
     ready_worker_members = expected_worker_members;
   }
-  if (hybrid_data_parallel) {
+  if (!managed && hybrid_data_parallel) {
     const InteractionReplicaGroupSummaryBuilder replica_group_summary_builder;
     expected_replica_groups =
         resolution.runtime_status.has_value() && resolution.runtime_status->api_endpoints_expected > 0
@@ -3251,7 +3364,7 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
   const bool need_fallback_replica_counts =
       !resolution.runtime_status.has_value() ||
       (expected_replica_groups > 0 && ready_replica_groups == 0);
-  if (need_fallback_replica_counts) {
+  if (!managed && need_fallback_replica_counts) {
     if (hybrid_data_parallel) {
       ready_replica_groups = std::min(expected_replica_groups, ready_worker_members);
     } else if (data_parallel) {
@@ -3265,9 +3378,10 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
   }
   // Use the same current topology for all three counters. The cached runtime
   // can still contain a startup failure after its replicas have become ready.
-  int degraded_replica_groups =
-      std::max(0, expected_replica_groups - ready_replica_groups);
-  if (hybrid_data_parallel && resolution.runtime_status.has_value()) {
+  int degraded_replica_groups = managed
+      ? resolution.runtime_status->replica_groups_degraded
+      : std::max(0, expected_replica_groups - ready_replica_groups);
+  if (!managed && hybrid_data_parallel && resolution.runtime_status.has_value()) {
     if (resolution.runtime_status->api_endpoints_expected > 0) {
       expected_worker_members = resolution.runtime_status->api_endpoints_expected;
     }
@@ -3308,37 +3422,7 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
   }
 
   if (!resolution.runtime_status.has_value() && resolution.target.has_value()) {
-    naim::RuntimeStatus runtime;
-    runtime.plane_name = desired_state->plane_name;
-    runtime.control_root = desired_state->control_root;
-    runtime.primary_infer_node = desired_state->inference.primary_infer_node;
-    runtime.runtime_backend = desired_state->inference.runtime_engine;
-    if (const auto infer_instance_name = find_infer_instance_name_(*desired_state);
-        infer_instance_name.has_value()) {
-      runtime.instance_name = *infer_instance_name;
-      runtime.instance_role = "infer";
-      runtime.node_name = desired_state->inference.primary_infer_node;
-    }
-    if (desired_state->bootstrap_model.has_value()) {
-      runtime.active_model_id = desired_state->bootstrap_model->model_id;
-      runtime.active_served_model_name =
-          desired_state->bootstrap_model->served_model_name.value_or(std::string{});
-      runtime.cached_local_model_path =
-          desired_state->bootstrap_model->local_path.value_or(std::string{});
-      runtime.model_path = runtime.cached_local_model_path;
-      runtime.active_model_ready = !runtime.active_model_id.empty();
-    }
-    runtime.gateway_listen =
-        desired_state->gateway.listen_host + ":" +
-        std::to_string(desired_state->gateway.listen_port);
-    runtime.gateway_health_url =
-        "http://127.0.0.1:" + std::to_string(desired_state->gateway.listen_port) +
-        "/health";
-    runtime.upstream_models_url =
-        "http://127.0.0.1:" + std::to_string(desired_state->gateway.listen_port) +
-        "/v1/models";
-    runtime.inference_health_url = runtime.upstream_models_url;
-    runtime.gateway_plan_ready = true;
+    auto runtime = RuntimeFromDesiredState(*desired_state, infer_instance_name_opt);
     runtime.gateway_ready = probe_controller_target_ok_(resolution.target, "/health");
     runtime.inference_ready =
         probe_controller_target_ok_(resolution.target, "/v1/models");
@@ -3358,7 +3442,31 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
     resolution.runtime_status = std::move(runtime);
   }
 
-  if (resolution.runtime_status.has_value()) {
+  if (managed) {
+    auto& runtime = *resolution.runtime_status;
+    expected_replica_groups = std::max(0, runtime.replica_groups_expected);
+    // Allow time for host telemetry delivery. The gateway applies its own
+    // shorter probe deadline before each request.
+    constexpr auto max_age = std::chrono::seconds(30);
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch());
+    const auto observed = std::chrono::milliseconds(runtime.replica_health_unix_ms);
+    if (observed <= now - max_age || observed > now + std::chrono::seconds(1) ||
+        ready_replica_groups < 0 || ready_replica_groups > expected_replica_groups ||
+        degraded_replica_groups < 0 ||
+        degraded_replica_groups > expected_replica_groups - ready_replica_groups) {
+      ready_replica_groups = runtime.replica_groups_ready = 0;
+      degraded_replica_groups = runtime.replica_groups_degraded = 0;
+    }
+    runtime.replica_groups_expected = runtime.api_endpoints_expected = expected_replica_groups;
+    runtime.api_endpoints_ready = ready_replica_groups;
+    runtime.inference_ready = runtime.inference_ready && ready_replica_groups > 0 &&
+                              runtime.runtime_phase == "running";
+    runtime.launch_ready = runtime.launch_ready && runtime.active_model_ready &&
+                           runtime.gateway_ready && runtime.inference_ready &&
+                           ready_replica_groups == expected_replica_groups;
+    runtime.ready = runtime.launch_ready;
+  } else if (resolution.runtime_status.has_value()) {
     if (ready_worker_members == 0 && resolution.runtime_status->inference_ready) {
       ready_worker_members = std::max(expected_worker_members, 1);
     }
@@ -3433,6 +3541,17 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
       resolution.runtime_status->inference_ready &&
       resolution.runtime_status->gateway_ready &&
       resolution.runtime_status->launch_ready;
+  std::string replica_reason;
+  if ((managed || data_parallel) && expected_replica_groups > 0 &&
+      ready_replica_groups == 0) {
+    replica_reason = "no_ready_replicas";
+  } else if (replica_group_degraded) {
+    if (managed || (data_parallel && ready_worker_members > 0)) {
+      replica_reason = "replica_group_partial";
+    } else {
+      replica_reason = data_parallel ? "replica_group_missing" : "worker_group_partial";
+    }
+  }
   std::string reason = "ready";
   if (!llm_plane) {
     reason = "plane_mode_compute";
@@ -3454,13 +3573,8 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
     reason = "gpu_memory_insufficient";
   } else if (!resolution.runtime_status->active_model_ready) {
     reason = "active_model_missing";
-  } else if (data_parallel && expected_replica_groups > 0 && ready_replica_groups == 0) {
-    reason = "no_ready_replicas";
-  } else if (expected_replica_groups > 0 && ready_replica_groups < expected_replica_groups) {
-    reason = data_parallel
-                 ? (ready_worker_members > 0 ? "replica_group_partial"
-                                             : "replica_group_missing")
-                 : "worker_group_partial";
+  } else if (!replica_reason.empty()) {
+    reason = replica_reason;
   } else if (!resolution.runtime_status->gateway_ready) {
     reason = "gateway_not_ready";
   } else if (!resolution.runtime_status->inference_ready) {
@@ -3470,16 +3584,17 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
   }
 
   nlohmann::json degraded_reasons = nlohmann::json::array();
-  if (data_parallel && expected_replica_groups > 0 && ready_replica_groups == 0) {
-    degraded_reasons.push_back("no_ready_replicas");
-  } else if (replica_group_degraded) {
-    degraded_reasons.push_back(
-        data_parallel
-            ? (ready_worker_members > 0 ? "replica_group_partial"
-                                        : "replica_group_missing")
-            : "worker_group_partial");
+  if (!replica_reason.empty()) {
+    degraded_reasons.push_back(replica_reason);
   }
 
+  const bool ready = llm_plane && running_plane && observation_ready &&
+                     runtime_ready && resolution.target.has_value() &&
+                     (!managed || reason == "ready");
+  const bool partial = managed && reason == "replica_group_partial" &&
+                       resolution.runtime_status->gateway_ready &&
+                       resolution.runtime_status->inference_ready &&
+                       resolution.target.has_value();
   resolution.status_payload = nlohmann::json{
       {"plane_name", plane_name},
       {"plane_mode", naim::ToString(desired_state->plane_mode)},
@@ -3508,8 +3623,7 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
        desired_state->browsing.has_value() && desired_state->browsing->policy.has_value()
            ? nlohmann::json(desired_state->browsing->policy->login_enabled)
            : nlohmann::json(false)},
-      {"ready", llm_plane && running_plane && observation_ready && runtime_ready &&
-                    resolution.target.has_value()},
+      {"ready", ready},
       {"reason", reason},
       {"plane_state",
        resolution.plane_record.has_value()
@@ -3782,6 +3896,9 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
                          ? nlohmann::json(resolution.observation->status_message)
                          : nlohmann::json(nullptr)))},
   };
+  if (managed) {
+    resolution.status_payload["available"] = ready || partial;
+  }
   return resolution;
 }
 

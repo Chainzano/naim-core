@@ -1126,6 +1126,44 @@ ServiceResult KnowledgeVaultService::StopService(
       nlohmann::json{{"service_id", service_id}, {"status", "queued"}, {"node_name", record->node_name}}};
 }
 
+ServiceResult KnowledgeVaultService::Unregister(
+    const std::string& db_path,
+    const nlohmann::json& body) const {
+  using Confirmation = KnowledgeVaultServiceRepository::UnregisterConfirmation;
+  const auto nonempty_string = [&body](const char* key) {
+    if (!body.contains(key) || !body[key].is_string()) {
+      return false;
+    }
+    const auto& value = body[key].get_ref<const std::string&>();
+    return !value.empty() && value.find('\0') == std::string::npos;
+  };
+  if (!body.is_object() || !body.contains("confirm") || !body["confirm"].is_boolean() ||
+      !nonempty_string("service_id")) {
+    return {ServiceOutcome::InvalidRequest, {{"error", "invalid_knowledge_vault_unregister"}}};
+  }
+
+  std::optional<Confirmation> confirmation;
+  if (body["confirm"].get<bool>()) {
+    if (body.size() != 4 || !nonempty_string("expected_node_name") ||
+        !nonempty_string("expected_updated_at")) {
+      return {ServiceOutcome::InvalidRequest, {{"error", "invalid_knowledge_vault_unregister"}}};
+    }
+    confirmation = Confirmation{body["expected_node_name"].get<std::string>(),
+                                body["expected_updated_at"].get<std::string>()};
+  } else if (body.size() != 2) {
+    return {ServiceOutcome::InvalidRequest, {{"error", "invalid_knowledge_vault_unregister"}}};
+  }
+
+  const auto service_id = body["service_id"].get<std::string>();
+  std::lock_guard placement_lock(knowledge_placement_mutex);
+  try {
+    return KnowledgeVaultServiceRepository{}.UnregisterExternalService(
+        db_path, service_id, KnowledgeVaultPlaneName(service_id), confirmation);
+  } catch (const std::exception&) {
+    return {ServiceOutcome::InternalError, {{"error", "knowledge_vault_unregister_failed"}}};
+  }
+}
+
 KnowledgeVaultResult KnowledgeVaultService::ProxyServiceRequest(
     const std::string& db_path,
     const KnowledgeVaultRequest& request,

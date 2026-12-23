@@ -1,8 +1,13 @@
 #include "naim/runtime/infer/runtime/infer_replica_support.h"
 
 #include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <map>
+#include <random>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -15,6 +20,12 @@ namespace {
 using control_support::LoadActiveModel;
 using control_support::LoadWorkerGroupStatus;
 using nlohmann::json;
+namespace fs = std::filesystem;
+
+fs::path ReplicaHealthPath(const RuntimeConfig& config) {
+  return control_support::BuildControlPaths(config).runtime_status_path.parent_path() /
+         "replica-health.json";
+}
 
 struct ReplicaAccumulator {
   int replica_index = 0;
@@ -72,9 +83,80 @@ void AddUniqueReason(std::vector<std::string>* reasons, const std::string& reaso
 
 }  // namespace
 
+ReplicaHealthSnapshot LoadReplicaHealthSnapshot(const RuntimeConfig& config) {
+  if (config.replica_upstreams.empty()) {
+    return {};
+  }
+  std::ifstream input(ReplicaHealthPath(config));
+  if (!input) {
+    return {};
+  }
+  const auto saved = json::parse(input, nullptr, false);
+  if (!saved.is_object()) {
+    return {};
+  }
+  try {
+    if (saved.at("configured_upstreams").get<std::vector<std::string>>() !=
+        config.replica_upstreams) {
+      return {};
+    }
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    const auto observed_at = saved.at("observed_at_unix_ms").get<std::int64_t>();
+    const auto max_age =
+        std::chrono::duration_cast<std::chrono::milliseconds>(kReplicaHealthMaxAge).count();
+    if (observed_at <= 0 || observed_at > now || now - observed_at >= max_age) {
+      return {};
+    }
+    const auto observed = saved.at("observed_replicas").get<int>();
+    auto ready = saved.at("ready_upstreams").get<std::vector<std::string>>();
+    if (observed <= 0 || static_cast<std::size_t>(observed) > config.replica_upstreams.size() ||
+        ready.size() > static_cast<std::size_t>(observed)) {
+      return {};
+    }
+    std::set<std::string> configured(config.replica_upstreams.begin(), config.replica_upstreams.end());
+    for (const auto& upstream : ready) {
+      if (configured.erase(upstream) == 0) {
+        return {};
+      }
+    }
+    return {std::move(ready), observed, observed_at};
+  } catch (const json::exception&) {
+    return {};
+  }
+}
+
+void SaveReplicaHealthSnapshot(const RuntimeConfig& config,
+                               const ReplicaHealthSnapshot& health) {
+  if (config.replica_upstreams.empty()) {
+    return;
+  }
+  const auto path = ReplicaHealthPath(config);
+  fs::create_directories(path.parent_path());
+  const auto temporary_path =
+      path.string() + ".tmp-" + std::to_string(std::random_device{}());
+  const json snapshot{{"configured_upstreams", config.replica_upstreams},
+                      {"ready_upstreams", health.ready_upstreams},
+                      {"observed_replicas", health.observed_replicas},
+                      {"observed_at_unix_ms", health.observed_at_unix_ms}};
+  std::ofstream output(temporary_path, std::ios::binary | std::ios::trunc);
+  output << snapshot.dump() << '\n';
+  output.close();
+  std::error_code error;
+  if (output) {
+    fs::rename(temporary_path, path, error);
+    if (!error) {
+      return;
+    }
+  }
+  fs::remove(temporary_path, error);
+  throw std::runtime_error("failed to write replica health snapshot: " + path.string());
+}
+
 ReplicaTopology InspectReplicaTopology(
     const RuntimeConfig& config,
-    bool local_inference_ready) {
+    bool local_inference_ready,
+    const ReplicaHealthSnapshot& health) {
   ReplicaTopology topology;
   topology.data_parallel_mode = config.data_parallel_mode.empty() ? "off" : config.data_parallel_mode;
   topology.data_parallel_lb_mode =
@@ -84,12 +166,32 @@ ReplicaTopology InspectReplicaTopology(
 
   if (!config.replica_upstreams.empty()) {
     topology.replica_groups_expected = static_cast<int>(config.replica_upstreams.size());
-    topology.replica_groups_ready = topology.replica_groups_expected;
+    topology.replica_groups_observed =
+        std::clamp(health.observed_replicas, 0, topology.replica_groups_expected);
+    std::set<std::string> ready(health.ready_upstreams.begin(), health.ready_upstreams.end());
+    for (const auto& upstream : config.replica_upstreams) {
+      if (topology.ready_replica_base_urls.size() ==
+          static_cast<std::size_t>(topology.replica_groups_observed)) {
+        break;
+      }
+      if (ready.erase(upstream) > 0) {
+        topology.ready_replica_base_urls.push_back(upstream);
+      }
+    }
+    topology.replica_groups_ready = static_cast<int>(topology.ready_replica_base_urls.size());
+    topology.replica_groups_degraded =
+        topology.replica_groups_observed - topology.replica_groups_ready;
     topology.api_endpoints_expected = topology.replica_groups_expected;
     topology.api_endpoints_ready = topology.replica_groups_ready;
-    topology.ready_replica_base_urls = config.replica_upstreams;
     topology.data_parallel_size = topology.replica_groups_expected;
-    topology.data_parallel_size_local_max = topology.replica_groups_expected > 0 ? 1 : 0;
+    topology.data_parallel_size_local_max = 1;
+    if (topology.replica_groups_observed == 0) {
+      topology.degraded_reasons.push_back("replica_health_unobserved");
+    } else if (topology.replica_groups_ready == 0) {
+      topology.degraded_reasons.push_back("no_ready_replicas");
+    } else if (topology.replica_groups_ready < topology.replica_groups_expected) {
+      topology.degraded_reasons.push_back("replica_group_partial");
+    }
     return topology;
   }
 

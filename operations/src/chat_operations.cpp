@@ -135,7 +135,7 @@ std::vector<Operation> ChatOperations::List() {
        .module = "chat",
        .method = "POST",
        .path = "/api/v1/planes/{id}/interaction/chat/completions/prepare",
-       .description = "Show the request that a chat completion sends to the model.",
+       .description = "Check admission and show token counts before a chat completion.",
        .body = true,
        .fields = ProvidedContextFields(),
        .scopes = {"plane:access"}},

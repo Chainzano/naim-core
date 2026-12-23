@@ -15,6 +15,7 @@ def steps():
             "state", "me", "service-account/status", "bootstrap/begin", "bootstrap/finish",
             "login/begin", "login/finish", "invite/unknown", "register/begin",
             "register/finish", "invites", "invites/999", "ssh-keys", "ssh-keys/999",
+            "ssh/register/begin", "ssh/register/finish",
             "ssh/challenge", "ssh/verify", "cli/challenge", "cli/verify", "service-accounts",
             "service-accounts/unknown",
             "service-accounts/unknown/rotate", "installation-grants",
@@ -60,10 +61,11 @@ def steps():
              {"name": "device", "public_key": PUBLIC_KEY}),
         Step("list storage users", "admin", "GET", "/api/v1/user-storage"),
     ]
-    # naim-cli reads what gives access, with the rights of its user.
-    for path in ("users", "users/3", "users/3/passkeys", "users/3/sessions", "invites",
+    # Check reads and writes with the role of the signed-in user.
+    for path in ("users", "users/3", "users/3/passkeys", "invites",
                  "login-links", "service-accounts"):
         result += matrix("/api/v1/auth/" + path, CONSOLE_CALLERS)
+    result += matrix("/api/v1/auth/users/3/sessions", CONSOLE_CALLERS, ("GET",))
     result += [
         Step("log out", "viewer-spare", "POST", "/api/v1/auth/logout", {}),
         Step("after log out", "viewer-spare", "GET", "/api/v1/auth/me"),

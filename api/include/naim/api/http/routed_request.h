@@ -26,7 +26,12 @@ class RoutedRequest final {
   const std::string& Argument(const std::string& name) const;
   const std::map<std::string, std::string>& arguments() const;
 
+  // Only the router can grant access to the full state for editing.
+  bool CanEditPlaneState() const { return can_edit_plane_state_; }
+
  private:
+  friend class ControllerHttpRouter;
+  bool can_edit_plane_state_ = false;
   const HttpRequest& request_;
   std::vector<const operations::Route*> path_routes_;
   const operations::Route* route_;

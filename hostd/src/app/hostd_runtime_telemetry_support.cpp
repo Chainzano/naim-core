@@ -300,6 +300,18 @@ naim::RuntimeProcessStatus HostdRuntimeTelemetrySupport::ToProcessStatus(
   process.status_reason = status.status_reason;
   process.failure_detail = status.failure_detail;
   process.office = status.office;
+  if (instance.role == naim::InstanceRole::Infer && status.replica_health_managed) {
+    process.replica_health = naim::ReplicaHealthStatus{
+        .expected = status.replica_groups_expected,
+        .ready = status.replica_groups_ready,
+        .degraded = status.replica_groups_degraded,
+        .active_model_ready = status.active_model_ready,
+        .gateway_ready = status.gateway_ready,
+        .inference_ready = status.inference_ready,
+        .launch_ready = status.launch_ready,
+        .observed_at_unix_ms = status.replica_health_unix_ms,
+    };
+  }
   return process;
 }
 

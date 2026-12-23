@@ -7147,6 +7147,16 @@
    "path": "/api/v1/auth/ssh/challenge"
   },
   {
+   "exempt": "sign-in.ssh.register.begin",
+   "method": "POST",
+   "path": "/api/v1/auth/ssh/register/begin"
+  },
+  {
+   "exempt": "sign-in.ssh.register.finish",
+   "method": "POST",
+   "path": "/api/v1/auth/ssh/register/finish"
+  },
+  {
    "exempt": "sign-in.ssh.verify",
    "method": "POST",
    "path": "/api/v1/auth/ssh/verify"
@@ -7854,6 +7864,13 @@
     "knowledge.stop"
    ],
    "path": "/api/v1/knowledge-vault/stop"
+  },
+  {
+   "method": "POST",
+   "operations": [
+    "knowledge.unregister"
+   ],
+   "path": "/api/v1/knowledge-vault/unregister"
   },
   {
    "method": "*",

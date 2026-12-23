@@ -237,7 +237,7 @@ void ControllerHttpRouter::StreamPlaneOffice(
 HttpResponse
 ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
   auth_support_.CleanupExpiredPendingAuthFlows();
-  const RoutedRequest routed(request);
+  RoutedRequest routed(request);
   if (const auto response = ManagedOperationsHttpService(settings_.managed_operations)
                                 .TryHandle(db_path_, auth_support_, routed))
     return *response;
@@ -310,7 +310,10 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
       static const RouteList<bool> control_routes{
           {"knowledge.status", true}, {"knowledge.candidates", true},
           {"knowledge.elect", true},  {"knowledge.apply", true},
-          {"knowledge.attach", true}, {"knowledge.stop", true}};
+          {"knowledge.attach", true}, {"knowledge.stop", true},
+          {"knowledge.unregister", true}};
+      static const RouteList<bool> personal_admin_routes{
+          {"knowledge.unregister", true}};
       static const RouteList<bool> reconcile_routes{
           {"knowledge.elect", true},
           {"knowledge.apply", true},
@@ -373,6 +376,14 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
               401,
               json{{"status", "unauthorized"},
                    {"message", "knowledge vault authentication required"}},
+              {});
+        }
+        if (personal_admin_routes.Find(routed) &&
+            (!authenticated->second.IsPersonal() || authenticated->first.role != "admin")) {
+          return deps_.build_json_response(
+              403,
+              json{{"status", "forbidden"},
+                   {"message", "administrator role required for knowledge vault changes"}},
               {});
         }
         // An administrator (not a service account of one).
@@ -580,6 +591,13 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
         if (!authenticated_user.has_value() &&
             !authenticated_service.has_value()) {
           return MissingCredentialResponse(store, request);
+        }
+        static const RouteList<bool> state_reads{{"planes.state", true}, {"planes.get", true}};
+        if (!request.mcp_identity && state_reads.Find(routed)) {
+          routed.can_edit_plane_state_ =
+              (authenticated_user && authenticated_user->first.role == "admin") ||
+              (authenticated_service && auth_support_.AuthenticateControllerServiceAccount(
+                  store, naim::controller::AuthRequestCredentials::From(request), "planes:write"));
         }
         if (!IsReadMethod(request) && authenticated_user.has_value() &&
             authenticated_user->first.role != "admin" &&

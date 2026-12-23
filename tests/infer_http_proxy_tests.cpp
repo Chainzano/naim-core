@@ -1,3 +1,4 @@
+#include "naim/runtime/infer/http/local_http_server.h"
 #include "naim/runtime/infer/runtime/infer_control_support.h"
 #include "naim/runtime/infer/runtime/infer_runtime_support.h"
 #include "naim/runtime/infer/runtime/replica_affinity_router.h"
@@ -28,6 +29,26 @@ using Clock = std::chrono::steady_clock;
 
 void Check(bool condition, const char* message) {
   if (!condition) throw std::runtime_error(message);
+}
+
+void TestLocalHttpFailureResponse() {
+  using naim::infer::runtime_support::LocalHttpFailureResponse;
+  const auto invalid_json = std::make_exception_ptr(
+      json::type_error::create(302, "unit test error detail", nullptr));
+  const auto bad_request = LocalHttpFailureResponse(invalid_json, false);
+  Check(bad_request && bad_request->status_code == 400,
+        "an invalid JSON request must return HTTP 400");
+  Check(json::parse(bad_request->body).at("message") == "invalid JSON request",
+        "the response must omit JSON exception details");
+  Check(!LocalHttpFailureResponse(invalid_json, true),
+        "a running response must not get a second HTTP status line");
+
+  const auto internal_error = LocalHttpFailureResponse(
+      std::make_exception_ptr(std::runtime_error("unit test internal detail")), false);
+  Check(internal_error && internal_error->status_code == 500,
+        "an internal error must return HTTP 500");
+  Check(json::parse(internal_error->body).at("message") == "internal inference error",
+        "the response must omit internal exception details");
 }
 
 class Socket final {
@@ -521,6 +542,8 @@ bool RunBoundedCase(bool thinking, bool stream, int token_count = 0) {
 
 int main() {
   try {
+    TestLocalHttpFailureResponse();
+    std::cout << "PASS infer-local-http-failure-response" << std::endl;
     bool passed = true;
     for (const bool stream : {false, true}) {
       for (const bool thinking : {false, true}) {

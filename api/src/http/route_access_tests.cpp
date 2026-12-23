@@ -55,6 +55,13 @@ void TestUnknownPathNeedsAController() {
   }
 }
 
+void TestPlaneSkillPermissions() {
+  Expect("GET", "/api/v1/planes/p/skills/s", Check::kPlane);
+  Expect("PATCH", "/api/v1/planes/p/skills/s", Check::kController);
+  Expect("DELETE", "/api/v1/planes/p/skills/s", Check::kController);
+  Expect("POST", "/api/v1/planes/p/skills/s/attach", Check::kController);
+}
+
 void TestNodeRoutes() {
   Expect("GET", "/api/v1/hostd/hosts", Check::kNodeOperator);
   Expect("POST", "/api/v1/hostd/hosts/node/pool", Check::kNodeOperator);
@@ -77,6 +84,7 @@ int route_access_tests() {
   TestForwardedPathKeepsTheCheck();
   TestOfficeGoals();
   TestUnknownPathNeedsAController();
+  TestPlaneSkillPermissions();
   TestNodeRoutes();
   TestWrongMethodKeepsTheCheck();
   std::cout << "route_access_tests passed\n";

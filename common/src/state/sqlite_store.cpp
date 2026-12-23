@@ -57,6 +57,7 @@ PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS planes (
     name TEXT PRIMARY KEY,
     shared_disk_name TEXT NOT NULL,
+    storage_namespace TEXT NOT NULL DEFAULT '',
     control_root TEXT NOT NULL DEFAULT '',
     artifacts_root TEXT NOT NULL DEFAULT '',
     plane_mode TEXT NOT NULL DEFAULT 'compute',
@@ -1426,17 +1427,16 @@ ControllerStore::LoadActiveRegistrationInvites() const {
   return AuthRepository(AsSqlite(db_)).LoadActiveRegistrationInvites();
 }
 
-bool ControllerStore::MarkRegistrationInviteUsed(
-    const std::string &token_hash, int used_by_user_id,
-    const std::string &used_at) {
-  return AuthRepository(AsSqlite(db_))
-      .MarkRegistrationInviteUsed(token_hash, used_by_user_id, used_at);
-}
-
 bool ControllerStore::RevokeRegistrationInvite(int invite_id,
                                                const std::string &revoked_at) {
   return AuthRepository(AsSqlite(db_))
       .RevokeRegistrationInvite(invite_id, revoked_at);
+}
+
+std::optional<UserRecord> ControllerStore::EnrollInvitedCredential(
+    const std::string &hash, const std::string &username, int target_id, InvitedCredential credential) {
+  return AuthRepository(AsSqlite(db_))
+      .EnrollInvitedCredential(hash, username, target_id, std::move(credential));
 }
 
 void ControllerStore::InsertUserSshKey(const UserSshKeyRecord &ssh_key) {
@@ -1470,8 +1470,8 @@ void ControllerStore::TouchUserSshKey(int ssh_key_id,
   AuthRepository(AsSqlite(db_)).TouchUserSshKey(ssh_key_id, last_used_at);
 }
 
-void ControllerStore::InsertAuthSession(const AuthSessionRecord &session) {
-  AuthRepository(AsSqlite(db_)).InsertAuthSession(session);
+bool ControllerStore::InsertAuthSession(const AuthSessionRecord &session) {
+  return AuthRepository(AsSqlite(db_)).InsertAuthSession(session);
 }
 
 std::optional<AuthSessionRecord> ControllerStore::LoadActiveAuthSession(
@@ -1498,18 +1498,12 @@ int ControllerStore::RevokeAuthSessionsForUser(int user_id,
       .RevokeAuthSessionsForUser(user_id, revoked_at);
 }
 
-int ControllerStore::RevokeCliSessionsForUser(int user_id,
-                                               const std::string &revoked_at) {
-  return AuthRepository(AsSqlite(db_))
-      .RevokeCliSessionsForUser(user_id, revoked_at);
-}
 
 bool ControllerStore::TouchAuthSession(const std::string &token_hash,
                                        const std::string &last_used_at) {
   return AuthRepository(AsSqlite(db_))
       .TouchAuthSession(token_hash, last_used_at);
 }
-
 LoginLinkRecord ControllerStore::InsertLoginLink(const LoginLinkRecord &link) {
   return AuthRepository(AsSqlite(db_)).InsertLoginLink(link);
 }
@@ -1933,9 +1927,10 @@ bool ControllerStore::HasInteractionSubjectBinding(
 
 std::vector<InteractionSessionRecord>
 ControllerStore::LoadArchiveEligibleInteractionSessions(
-    const std::string &cutoff_timestamp, int limit) const {
-  return InteractionRepository(AsSqlite(db_))
-      .LoadArchiveEligibleInteractionSessions(cutoff_timestamp, limit);
+    const std::string &cutoff_timestamp, int limit,
+    const std::string &after_last_used_at, const std::string &after_session_id) const {
+  return InteractionRepository(AsSqlite(db_)).LoadArchiveEligibleInteractionSessions(
+      cutoff_timestamp, limit, after_last_used_at, after_session_id);
 }
 
 void ControllerStore::ReplaceInteractionMessages(

@@ -50,6 +50,8 @@ public:
     // field is not sent, so the peer behaves as an old (pre-exchange)
     // peer and the consumer keeps its controller-level fallback.
     std::function<Json()> node_load_report;
+    // The local authenticated user must have permission for this capability.
+    std::function<bool(int user_id, const Json &capability)> permits;
   };
 
   TaskDelegation(const std::string &database, Adapter adapter,
@@ -68,8 +70,8 @@ public:
             const std::string &request_nonce = {});
   Json Receive(const Json &envelope);
 
-  // owner is established by the local authenticated caller, not by task JSON.
-  Json Submit(const std::string &owner, const Json &request);
+  // The local authenticated caller supplies the owner and user ID.
+  Json Submit(const std::string &owner, int user_id, const Json &request);
   Json Read(const std::string &owner, const std::string &id,
             std::int64_t after = 0);
   // Owner-scoped journal view of submitted tasks. Local storage only: the
@@ -100,7 +102,9 @@ private:
   Json Open(const Json &envelope, const std::string &request_nonce = {});
   Json Call(const std::string &fingerprint, const Json &payload);
   Json Handle(const std::string &peer, const Json &policy, const Json &payload);
-  Json Reserve(const std::string &peer, const Json &policy, const Json &task);
+  Json Reserve(const std::string &peer, const Json &policy, const Json &task,
+               int requester_user_id = 0);
+  bool LocalUserPermits(int user_id, const Json &capability) const;
   // Records the peer's additive per-node load report: parses,
   // validates and stores the ACCEPTED claims in peer_loads_ (keyed by
   // node name); parse failures, report-level rejections and per-node

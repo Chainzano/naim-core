@@ -148,6 +148,8 @@ struct DiskSpec {
   std::string host_path;
   std::string container_path;
   int size_gb = 0;
+  // The controller assigns this ID once per plane. Empty selects a pre-migration image.
+  std::string storage_namespace = {};
 };
 
 struct AppModelMountSpec {

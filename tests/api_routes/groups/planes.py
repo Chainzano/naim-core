@@ -72,6 +72,10 @@ def feature_steps(plane):
                  "/voice-maker", "/voice-maker/status", "/voice-maker/v1/audio/speech",
                  "/apps", "/apps/app/status", "/reflection"):
         result += matrix(root + path, PLANE_CALLERS)
+    for caller in ("reader-key", "writer-key"):
+        for method, suffix in (("PATCH", ""), ("DELETE", ""), ("POST", "/attach")):
+            result.append(Step("skill permissions", caller, method,
+                               root + "/skills/ghost" + suffix, "{}"))
     result += matrix(root + "/agents", ("", "admin", "agents-key"))
     for path in ("/agents/ghost", "/agents/ghost/invoke", "/agents/ghost/status",
                  "/agents/ghost/context", "/agents/ghost/policies",

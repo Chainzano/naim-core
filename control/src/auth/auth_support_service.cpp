@@ -275,10 +275,10 @@ json AuthSupportService::RunWebAuthnHelper(const std::string &action,
 std::string AuthSupportService::CreateControllerSession(
     naim::ControllerStore &store, int user_id, const std::string &session_kind,
     const std::string &plane_name,
-    const std::optional<std::string> &expires_at) const {
+    const std::optional<std::string> &expires_at, int ssh_key_id) const {
   const std::string now = UtcNowSqlTimestamp();
   const std::string token = naim::RandomTokenBase64(32);
-  store.InsertAuthSession(naim::AuthSessionRecord{
+  const bool inserted = store.InsertAuthSession(naim::AuthSessionRecord{
       naim::ComputeSha256Hex(token),
       user_id,
       session_kind,
@@ -291,7 +291,11 @@ std::string AuthSupportService::CreateControllerSession(
       now,
       "",
       0,
+      ssh_key_id,
   });
+  if (!inserted) {
+    return "";
+  }
   store.UpdateUserLastLoginAt(user_id, now);
   return token;
 }
@@ -447,10 +451,11 @@ void AuthSupportService::ErasePendingSshChallenge(
 }
 
 std::optional<PendingSshChallenge> AuthSupportService::TakePendingCliChallenge(
-    const std::string &challenge_id) const {
+    const std::string &challenge_id, bool registration) const {
   std::lock_guard<std::mutex> lock(pending_ssh_mutex_);
   const auto it = pending_ssh_challenges_.find(challenge_id);
-  if (it == pending_ssh_challenges_.end() || !it->second.cli) {
+  if (it == pending_ssh_challenges_.end() || !it->second.cli ||
+      registration != !it->second.registration_hash.empty()) {
     return std::nullopt;
   }
   return std::move(pending_ssh_challenges_.extract(it).mapped());
@@ -535,12 +540,22 @@ AuthSupportService::AuthenticatePlaneRequest(
       runtime.has_value()) {
     return runtime;
   }
+  // Resolve the current policy only after the credential has been recognized.
+  // Controller accounts and secured users have independent identities.
+  const auto permits_session = [&](const std::string* secured_user_id = nullptr) {
+    const auto plane = store.LoadDesiredState(plane_name);
+    if (!plane || !plane->secured_connection || !plane->secured_connection->enabled) {
+      return secured_user_id == nullptr;
+    }
+    return secured_user_id &&
+           std::ranges::contains(plane->secured_connection->user_ids, *secured_user_id);
+  };
   if (const auto session = AuthenticateControllerUserSession(store, credentials);
       session.has_value()) {
-    return session;
+    return permits_session() ? session : std::nullopt;
   }
   const auto token = FindControllerSessionToken(credentials);
-  if (!token.has_value()) {
+  if (!token || credentials.mcp_identity) {
     return std::nullopt;
   }
   const std::string token_hash = naim::ComputeSha256Hex(*token);
@@ -559,7 +574,11 @@ AuthSupportService::AuthenticatePlaneRequest(
         })) {
       return std::nullopt;
     }
-    return AccessKeyPrincipal(store, *account, "plane:access");
+    const auto principal = AccessKeyPrincipal(store, *account, "plane:access");
+    if (principal && account->plane_name.empty() && !permits_session()) {
+      return std::nullopt;
+    }
+    return principal;
   }
   // Plane-bound service sessions are an earlier form of a plane key. Live
   // plane clients still use them.
@@ -570,7 +589,7 @@ AuthSupportService::AuthenticatePlaneRequest(
       continue;
     }
     const auto user = store.LoadUserById(session->user_id);
-    if (!user.has_value() || user->disabled) {
+    if (!user.has_value() || user->disabled || !permits_session()) {
       return std::nullopt;
     }
     store.TouchAuthSession(session->token_hash, UtcNowSqlTimestamp());
@@ -578,7 +597,7 @@ AuthSupportService::AuthenticatePlaneRequest(
   }
   const auto secured_session =
       store.LoadActiveSecuredConnectionSession(token_hash, plane_name);
-  if (!secured_session.has_value()) {
+  if (!secured_session || !permits_session(&secured_session->user_id)) {
     return std::nullopt;
   }
   const auto secured_user =

@@ -58,20 +58,18 @@ ServiceResult CliSessions::Verify(const std::string& challenge_id, const std::st
   }
   const auto user = store_.LoadUserById(challenge->user_id);
   const auto key = store_.LoadActiveUserSshKeyById(challenge->ssh_key_id);
-  if (!user || user->disabled || !key ||
+  if (!user || user->disabled || !key || key->user_id != user->id ||
       !support_.VerifySshDetachedSignature(user->username, key->public_key, challenge->message,
                                            signature, kPurpose)) {
     return RefuseSignature(*challenge, address);
   }
-  store_.TouchUserSshKey(key->id, ControllerTimeSupport::UtcNowSqlTimestamp());
   const auto expires_at = ControllerTimeSupport::SqlTimestampAfterSeconds(kSessionSeconds);
-  const auto token = support_.CreateControllerSession(store_, user->id, "cli", "", expires_at);
-  // The end of the key or of the user ends only the sessions that exist.
-  const auto present = store_.LoadUserById(user->id);
-  if (!present || present->disabled || !store_.LoadActiveUserSshKeyById(key->id)) {
-    store_.RevokeCliSessionsForUser(user->id, ControllerTimeSupport::UtcNowSqlTimestamp());
+  const auto token =
+      support_.CreateControllerSession(store_, user->id, "cli", "", expires_at, key->id);
+  if (token.empty()) {
     return RefuseSignature(*challenge, address);
   }
+  store_.TouchUserSshKey(key->id, ControllerTimeSupport::UtcNowSqlTimestamp());
   Audit(*challenge, "success", address);
   return ServiceResult{
       ServiceOutcome::Ok,

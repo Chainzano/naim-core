@@ -25,7 +25,7 @@ class ControllerComponentFactory final {
   std::unique_ptr<ISchedulerService> CreateSchedulerService(
       const std::string& db_path, const std::string& artifacts_root) const;
 
-  InteractionHttpService CreateInteractionHttpService() const;
+  InteractionHttpService CreateInteractionHttpService(const TelemetryLiveStore& telemetry) const;
   AuthHttpService CreateAuthHttpService(AuthSupportService& auth_support) const;
   HostdHttpService CreateHostdHttpService(TelemetryLiveStore& telemetry) const;
   ModelLibraryService CreateModelLibraryService() const;
