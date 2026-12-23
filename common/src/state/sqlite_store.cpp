@@ -56,6 +56,7 @@ PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS planes (
     name TEXT PRIMARY KEY,
     shared_disk_name TEXT NOT NULL,
+    storage_namespace TEXT NOT NULL DEFAULT '',
     control_root TEXT NOT NULL DEFAULT '',
     artifacts_root TEXT NOT NULL DEFAULT '',
     plane_mode TEXT NOT NULL DEFAULT 'compute',

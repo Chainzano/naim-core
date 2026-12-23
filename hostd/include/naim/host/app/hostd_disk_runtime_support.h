@@ -78,6 +78,11 @@ class HostdDiskRuntimeSupport final {
       const std::optional<naim::DesiredState>& previous_state,
       const naim::NodeExecutionPlan& execution_plan) const;
 
+  std::string ManagedDiskImagePath(
+      const naim::DiskSpec& disk,
+      const std::string& storage_root,
+      const std::optional<std::string>& runtime_root) const;
+
   void RemoveRealDiskMount(
       const naim::DiskRuntimeState& runtime_state,
       const std::optional<std::string>& runtime_root) const;
@@ -115,10 +120,6 @@ class HostdDiskRuntimeSupport final {
       const std::filesystem::path& path,
       const std::optional<std::string>& runtime_root) const;
   std::string SanitizeDiskPathComponent(const std::string& value) const;
-  std::string ManagedDiskImagePath(
-      const naim::DiskSpec& disk,
-      const std::string& storage_root,
-      const std::optional<std::string>& runtime_root) const;
   void EnsureDiskDirectory(const std::string& path, const std::string& disk_key) const;
   void RemoveDiskDirectory(
       const std::string& path,

@@ -30,6 +30,14 @@ namespace naim::hostd {
 
 namespace {
 
+void ValidateDiskImageNamespace(const std::string& storage_namespace) {
+  if (!storage_namespace.empty() &&
+      (storage_namespace.size() != 32 ||
+       storage_namespace.find_first_not_of("0123456789abcdef") != std::string::npos)) {
+    throw std::invalid_argument("invalid managed disk storage namespace");
+  }
+}
+
 #if defined(__linux__)
 std::string DecodeProcMountField(const std::string& value) {
   std::string decoded;
@@ -104,35 +112,21 @@ std::string HostdDiskRuntimeSupport::ManagedDiskImagePath(
     const naim::DiskSpec& disk,
     const std::string& storage_root,
     const std::optional<std::string>& runtime_root) const {
-  if (disk.kind == naim::DiskKind::PlaneShared) {
-    const std::filesystem::path base(
-        path_support_.RebaseManagedPath(
-            std::string(HostdDesiredStatePathSupport::kDefaultManagedStorageRoot) +
-                "/disk-images",
-            storage_root,
-            runtime_root,
-            std::nullopt));
-    return (
-        base /
-        SanitizeDiskPathComponent(disk.plane_name) /
-        "shared" /
-        (SanitizeDiskPathComponent(disk.name) + ".img"))
-        .string();
+  ValidateDiskImageNamespace(disk.storage_namespace);
+  const bool shared = disk.kind == naim::DiskKind::PlaneShared;
+  const std::filesystem::path base(path_support_.RebaseManagedPath(
+      std::string(HostdDesiredStatePathSupport::kDefaultManagedStorageRoot) + "/disk-images",
+      storage_root,
+      runtime_root,
+      naim::IsNodeLocalDiskKind(disk.kind) ? std::optional<std::string>(disk.node_name)
+                                          : std::nullopt));
+  auto plane_folder = base / SanitizeDiskPathComponent(disk.plane_name);
+  if (!disk.storage_namespace.empty()) {
+    plane_folder /= disk.storage_namespace;
   }
-
-  const std::filesystem::path base(
-      path_support_.RebaseManagedPath(
-          std::string(HostdDesiredStatePathSupport::kDefaultManagedStorageRoot) +
-              "/disk-images",
-          storage_root,
-          runtime_root,
-          naim::IsNodeLocalDiskKind(disk.kind) ? std::optional<std::string>(disk.node_name)
-                                                : std::nullopt));
-  return (
-      base /
-      SanitizeDiskPathComponent(disk.plane_name) /
-      SanitizeDiskPathComponent(disk.node_name) /
-      (SanitizeDiskPathComponent(disk.name) + ".img"))
+  return (plane_folder /
+          (shared ? "shared" : SanitizeDiskPathComponent(disk.node_name)) /
+          (SanitizeDiskPathComponent(disk.name) + ".img"))
       .string();
 }
 
@@ -822,6 +816,7 @@ naim::DiskRuntimeState HostdDiskRuntimeSupport::EnsureDesiredDiskRuntimeState(
     return EnsureRealDiskMount(disk, storage_root, runtime_root);
   }
 
+  ValidateDiskImageNamespace(disk.storage_namespace);
   EnsureDiskDirectory(disk.host_path, disk_key);
   return BuildDiskRuntimeState(
       disk,
@@ -993,6 +988,7 @@ ManagedDiskRestoreResult HostdDiskRuntimeSupport::RestoreDiskAfterHostRestart(
     const std::string& moved_payload_suffix) const {
   ManagedDiskRestoreResult result;
   if (!HostCanManageRealDisks()) {
+    ValidateDiskImageNamespace(disk.storage_namespace);
     EnsureDiskDirectory(disk.host_path, disk.name + "@" + disk.node_name);
     result.runtime_state = BuildDiskRuntimeState(
         disk,

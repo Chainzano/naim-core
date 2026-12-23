@@ -106,6 +106,7 @@ void InitializeSchema(sqlite3* db, std::string_view bootstrap_sql) {
       "adapter_artifact_path TEXT NOT NULL DEFAULT ''");
   EnsureColumn(db, "planes", "control_root", "control_root TEXT NOT NULL DEFAULT ''");
   EnsureColumn(db, "planes", "artifacts_root", "artifacts_root TEXT NOT NULL DEFAULT ''");
+  EnsureColumn(db, "planes", "storage_namespace", "storage_namespace TEXT NOT NULL DEFAULT ''");
   EnsureColumn(db, "planes", "plane_mode", "plane_mode TEXT NOT NULL DEFAULT 'compute'");
   EnsureColumn(
       db,
