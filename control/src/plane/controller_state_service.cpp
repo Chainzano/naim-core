@@ -12,6 +12,19 @@ using nlohmann::json;
 
 namespace naim::controller {
 
+namespace {
+
+// Disk image selection belongs to the controller and hostd, not the plane editor.
+json ExpandedStateForClient(const naim::DesiredState& state) {
+  auto expanded = json::parse(naim::SerializeDesiredStateJson(state));
+  for (auto& disk : expanded.at("disks")) {
+    disk.erase("storage_namespace");
+  }
+  return expanded;
+}
+
+}  // namespace
+
 ControllerStateService::ControllerStateService(const ControlSettings& settings, Deps deps)
     : settings_(settings), deps_(std::move(deps)) {}
 
@@ -85,8 +98,7 @@ json ControllerStateService::BuildPayload(
     json desired_state_items = json::array();
     json desired_state_v2_items = json::array();
     for (const auto& state : desired_states) {
-      desired_state_items.push_back(
-          json::parse(naim::SerializeDesiredStateJson(state)));
+      desired_state_items.push_back(ExpandedStateForClient(state));
       desired_state_v2_items.push_back(
           json::parse(naim::SerializeDesiredStateV2Json(state)));
     }
@@ -99,7 +111,7 @@ json ControllerStateService::BuildPayload(
 
   payload["desired_state"] =
       desired_state.has_value()
-          ? json::parse(naim::SerializeDesiredStateJson(*desired_state))
+          ? ExpandedStateForClient(*desired_state)
           : json(nullptr);
   payload["desired_state_v2"] =
       desired_state.has_value()

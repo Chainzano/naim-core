@@ -102,6 +102,85 @@ int hostd_disk_runtime_support_tests() {
 
   {
     namespace fs = std::filesystem;
+    const auto temp_root =
+      fs::temp_directory_path() /
+      ("naim-hostd-disk-namespaces-" +
+       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const auto runtime_root = (temp_root / "runtime").string();
+    const auto storage_root = (temp_root / "storage").string();
+    auto disk = BuildDisk("plane-a", "node-a", "shared", (temp_root / "mount").string());
+    const fs::path legacy_path = support.ManagedDiskImagePath(disk, storage_root, runtime_root);
+    const auto plane_folder = legacy_path.parent_path().parent_path();
+    Expect(legacy_path == plane_folder / "shared" / "shared.img" &&
+             plane_folder.filename() == "plane-a" &&
+             plane_folder.parent_path().filename() == "disk-images",
+           "a disk from before namespaces must keep its image path");
+    fs::create_directories(legacy_path.parent_path());
+    std::ofstream(legacy_path) << "legacy image";
+
+    disk.storage_namespace = "0123456789abcdef0123456789abcdef";
+    const fs::path first_path = support.ManagedDiskImagePath(disk, storage_root, runtime_root);
+    Expect(first_path == plane_folder / disk.storage_namespace / "shared" / "shared.img",
+           "a new plane must use its own image path even when a legacy image exists");
+    fs::create_directories(first_path.parent_path());
+    std::ofstream(first_path) << "previous plane image";
+
+    disk.storage_namespace = "fedcba9876543210fedcba9876543210";
+    const fs::path second_path = support.ManagedDiskImagePath(disk, storage_root, runtime_root);
+    Expect(second_path == plane_folder / disk.storage_namespace / "shared" / "shared.img" &&
+             !fs::exists(second_path) && fs::exists(first_path) && fs::exists(legacy_path),
+           "recreating a plane must not select or change a prior image");
+    {
+      std::ifstream legacy_image(legacy_path);
+      std::ifstream previous_image(first_path);
+      std::string contents;
+      std::getline(legacy_image, contents);
+      Expect(contents == "legacy image", "the legacy image contents must stay intact");
+      std::getline(previous_image, contents);
+      Expect(contents == "previous plane image", "the previous image contents must stay intact");
+    }
+    disk.node_name = "node-b";
+    disk.size_gb = 10;
+    Expect(support.ManagedDiskImagePath(disk, storage_root, runtime_root) == second_path,
+           "shared image paths must stay the same across nodes and size changes");
+
+    disk.kind = naim::DiskKind::WorkerPrivate;
+    const fs::path private_b = support.ManagedDiskImagePath(disk, storage_root, runtime_root);
+    disk.node_name = "node-a";
+    const fs::path private_a = support.ManagedDiskImagePath(disk, storage_root, runtime_root);
+    Expect(private_a != private_b &&
+             private_a.parent_path().filename() == "node-a" &&
+             private_b.parent_path().filename() == "node-b" &&
+             private_a.parent_path().parent_path().filename() == disk.storage_namespace &&
+             private_b.parent_path().parent_path().filename() == disk.storage_namespace,
+           "private disks must preserve their node placement and plane namespace");
+
+    for (const auto* invalid : {
+           "../other", "0123456789ABCDEF0123456789ABCDEF", "0123456789abcdef"}) {
+      disk.storage_namespace = invalid;
+      bool rejected = false;
+      try {
+        (void)support.ManagedDiskImagePath(disk, storage_root, runtime_root);
+      } catch (const std::invalid_argument&) {
+        rejected = true;
+      }
+      Expect(rejected, "an invalid namespace must not select any image path");
+    }
+    bool rejected_apply = false;
+    try {
+      (void)support.EnsureDesiredDiskRuntimeState(
+        disk, "shared@node-a", storage_root, runtime_root);
+    } catch (const std::invalid_argument&) {
+      rejected_apply = true;
+    }
+    Expect(rejected_apply && !fs::exists(disk.host_path),
+           "disk application must reject an invalid namespace before changing the mount path");
+    std::error_code cleanup_error;
+    fs::remove_all(temp_root, cleanup_error);
+  }
+
+  {
+    namespace fs = std::filesystem;
     const fs::path temp_root =
       fs::temp_directory_path() /
       ("naim-hostd-disk-payload-tests-" +
@@ -299,6 +378,7 @@ int hostd_disk_runtime_support_tests() {
   std::cout << "ok: hostd-disk-runtime-support-loop-minor-parse\n";
   std::cout << "ok: hostd-disk-runtime-support-grow-only-capacity\n";
   std::cout << "ok: hostd-disk-runtime-support-format-new-images-only\n";
+  std::cout << "ok: hostd-disk-runtime-support-storage-namespaces\n";
   std::cout << "ok: hostd-disk-runtime-support-hidden-payload-guard\n";
   std::cout << "ok: hostd-disk-runtime-support-find-disk\n";
   std::cout << "ok: hostd-disk-runtime-support-realize-disk\n";

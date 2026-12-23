@@ -169,7 +169,7 @@ json StateJsonRuntimeCodecs::ToJson(const RuntimeGpuNode& gpu_node) {
 }
 
 json StateJsonRuntimeCodecs::ToJson(const DiskSpec& disk) {
-  return json{
+  json result = {
       {"name", disk.name},
       {"kind", naim::ToString(disk.kind)},
       {"plane_name", disk.plane_name},
@@ -179,6 +179,10 @@ json StateJsonRuntimeCodecs::ToJson(const DiskSpec& disk) {
       {"container_path", disk.container_path},
       {"size_gb", disk.size_gb},
   };
+  if (!disk.storage_namespace.empty()) {
+    result["storage_namespace"] = disk.storage_namespace;
+  }
+  return result;
 }
 
 json StateJsonRuntimeCodecs::ToJson(const InstanceSpec& instance) {
@@ -347,6 +351,7 @@ DiskSpec StateJsonRuntimeCodecs::DiskSpecFromJson(const json& value) {
   disk.host_path = value.at("host_path").get<std::string>();
   disk.container_path = value.at("container_path").get<std::string>();
   disk.size_gb = value.at("size_gb").get<int>();
+  disk.storage_namespace = value.value("storage_namespace", std::string{});
   return disk;
 }
 

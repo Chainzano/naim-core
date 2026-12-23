@@ -441,6 +441,8 @@ class PlaneVaultAccessSuite {
       const bool can_edit = caller == "admin" || caller == "state-editor";
       const auto check_state = [&](const json& state, const std::string& where) {
         const auto text = state.dump();
+        Expect(text.find("storage_namespace") == std::string::npos,
+               caller + ": disk storage identity must stay out of the editor response");
         Expect(state.value("plane_name", "") == plane_name &&
                    text.find(address) != std::string::npos,
                caller + ": " + where + " must keep the plane name and app-host address");

@@ -41,7 +41,7 @@ std::optional<DesiredState> LoadDesiredStateFromJson(
     const std::string& plane_name) {
   Statement statement(
       db,
-      "SELECT desired_state_json FROM planes WHERE name = ?1;");
+      "SELECT desired_state_json, storage_namespace FROM planes WHERE name = ?1;");
   statement.BindText(1, plane_name);
   if (!statement.StepRow()) {
     return std::nullopt;
@@ -54,6 +54,11 @@ std::optional<DesiredState> LoadDesiredStateFromJson(
   auto state = value.is_object() && value.value("version", 0) == 2
                    ? DesiredStateV2Renderer::Render(value)
                    : DeserializeDesiredStateJson(desired_state_json);
+  // Only the plane row can supply the namespace, including the empty legacy value.
+  const auto storage_namespace = ToColumnText(statement.raw(), 1);
+  for (auto& disk : state.disks) {
+    disk.storage_namespace = storage_namespace;
+  }
   EnsureControlRoot(&state);
   return state;
 }
@@ -263,8 +268,10 @@ void LoadPlaneDisks(sqlite3* db, const std::string& plane_name, DesiredState* st
 
   Statement statement(
       db,
-      "SELECT name, plane_name, owner_name, node_name, kind, host_path, container_path, size_gb "
-      "FROM virtual_disks WHERE plane_name = ?1 ORDER BY name ASC;");
+      "SELECT disks.name, disks.plane_name, disks.owner_name, disks.node_name, disks.kind, "
+      "disks.host_path, disks.container_path, disks.size_gb, planes.storage_namespace "
+      "FROM virtual_disks AS disks JOIN planes ON planes.name = disks.plane_name "
+      "WHERE disks.plane_name = ?1 ORDER BY disks.name ASC;");
   statement.BindText(1, plane_name);
   while (statement.StepRow()) {
     DiskSpec disk;
@@ -276,6 +283,7 @@ void LoadPlaneDisks(sqlite3* db, const std::string& plane_name, DesiredState* st
     disk.host_path = ToColumnText(statement.raw(), 5);
     disk.container_path = ToColumnText(statement.raw(), 6);
     disk.size_gb = sqlite3_column_int(statement.raw(), 7);
+    disk.storage_namespace = ToColumnText(statement.raw(), 8);
     state->disks.push_back(std::move(disk));
   }
 }
@@ -476,9 +484,11 @@ void DesiredStateRepository::ReplaceDesiredState(
         "INSERT INTO planes("
         "name, shared_disk_name, control_root, artifacts_root, plane_mode, bootstrap_model_json, "
         "desired_state_json, inference_config_json, gateway_config_json, runtime_gpu_nodes_json, generation, applied_generation, "
-        "rebalance_iteration, state"
+        "rebalance_iteration, state, storage_namespace"
         ") VALUES(?1, ?2, ?3, '', ?4, ?5, ?6, ?7, ?8, ?9, ?10, "
-        "COALESCE((SELECT applied_generation FROM planes WHERE name = ?1), 0), ?11, 'stopped') "
+        "COALESCE((SELECT applied_generation FROM planes WHERE name = ?1), 0), ?11, 'stopped', "
+        "COALESCE((SELECT storage_namespace FROM planes WHERE name = ?1), lower(hex(randomblob(16))))"
+        ") "
         "ON CONFLICT(name) DO UPDATE SET "
         "shared_disk_name = excluded.shared_disk_name, "
         "control_root = excluded.control_root, "
