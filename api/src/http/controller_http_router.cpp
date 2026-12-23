@@ -237,7 +237,7 @@ void ControllerHttpRouter::StreamPlaneOffice(
 HttpResponse
 ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
   auth_support_.CleanupExpiredPendingAuthFlows();
-  const RoutedRequest routed(request);
+  RoutedRequest routed(request);
   if (const auto response = ManagedOperationsHttpService(settings_.managed_operations)
                                 .TryHandle(db_path_, auth_support_, routed))
     return *response;
@@ -591,6 +591,13 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
         if (!authenticated_user.has_value() &&
             !authenticated_service.has_value()) {
           return MissingCredentialResponse(store, request);
+        }
+        static const RouteList<bool> state_reads{{"planes.state", true}, {"planes.get", true}};
+        if (!request.mcp_identity && state_reads.Find(routed)) {
+          routed.can_edit_plane_state_ =
+              (authenticated_user && authenticated_user->first.role == "admin") ||
+              (authenticated_service && auth_support_.AuthenticateControllerServiceAccount(
+                  store, naim::controller::AuthRequestCredentials::From(request), "planes:write"));
         }
         if (!IsReadMethod(request) && authenticated_user.has_value() &&
             authenticated_user->first.role != "admin" &&

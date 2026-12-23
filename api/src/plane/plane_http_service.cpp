@@ -58,6 +58,25 @@ std::optional<std::string> VoiceListenerPathAndQuery(
   return target;
 }
 
+// Work on the response only. Internal updates need the full stored state.
+void RemovePlaneSecrets(json& value) {
+  if (value.is_object()) {
+    if (auto host = value.find("app_host"); host != value.end() && host->is_object()) {
+      host->erase("password");
+    }
+    value.erase("environment");
+    // A string named env identifies a model variable. Maps contain the values.
+    if (auto env = value.find("env"); env != value.end() && !env->is_string()) {
+      value.erase(env);
+    }
+  }
+  if (value.is_structured()) {
+    for (auto& child : value) {
+      RemovePlaneSecrets(child);
+    }
+  }
+}
+
 naim::controller::PlaneStateChanges::Author AuthorOf(const HttpRequest& request) {
   using Author = naim::controller::PlaneStateChanges::Author;
   return request.mcp_identity ? Author::kMcpKey : Author::kPerson;
@@ -997,8 +1016,10 @@ HttpResponse PlaneHttpService::ReadPlane(
     if (support_.controller_state_service() == nullptr) {
       throw std::runtime_error("controller state service is not configured");
     }
-    const json payload =
-        support_.controller_state_service()->BuildPayload(db_path, plane_name);
+    json payload = support_.controller_state_service()->BuildPayload(db_path, plane_name);
+    if (!routed.CanEditPlaneState()) {
+      RemovePlaneSecrets(payload);
+    }
     const auto &planes = payload.at("planes");
     if (std::none_of(planes.begin(), planes.end(), [&](const json &plane) {
           return plane.at("name") == plane_name;
@@ -1010,7 +1031,7 @@ HttpResponse PlaneHttpService::ReadPlane(
                {"path", request.path}},
           {});
     }
-    return support_.build_json_response(200, payload, {});
+    return support_.build_json_response(200, payload, {{"Cache-Control", "no-store"}});
   } catch (const std::exception &error) {
     return support_.build_json_response(500,
                                         json{{"status", "internal_error"},
@@ -1028,11 +1049,11 @@ HttpResponse PlaneHttpService::ReadState(
     if (support_.controller_state_service() == nullptr) {
       throw std::runtime_error("controller state service is not configured");
     }
-    return support_.build_json_response(
-        200,
-        support_.controller_state_service()->BuildPayload(db_path,
-                                                          std::nullopt),
-        {});
+    json payload = support_.controller_state_service()->BuildPayload(db_path, std::nullopt);
+    if (!routed.CanEditPlaneState()) {
+      RemovePlaneSecrets(payload);
+    }
+    return support_.build_json_response(200, payload, {{"Cache-Control", "no-store"}});
   } catch (const std::exception &error) {
     return support_.build_json_response(500,
                                         json{{"status", "internal_error"},

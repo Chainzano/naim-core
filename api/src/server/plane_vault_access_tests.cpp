@@ -5,6 +5,7 @@
 // and its status. It does not control a vault, and the caller cannot select
 // another vault.
 
+#include <algorithm>
 #include <filesystem>
 #include <iostream>
 #include <memory>
@@ -27,6 +28,8 @@
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/control/knowledge/knowledge_vault_service_repository.h"
 #include "naim/api/server/controller_component_factory.h"
+#include "naim/control/plane/controller_state_service.h"
+#include "naim/control/plane/plane_state_changes.h"
 #include "naim/core/platform_compat.h"
 #include "naim/http/controller_http_server_support.h"
 #include "naim/http/controller_request_context.h"
@@ -34,6 +37,7 @@
 #include "naim/security/crypto_utils.h"
 #include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/sqlite_store.h"
+#include "naim/state/state_json.h"
 
 namespace {
 
@@ -105,6 +109,7 @@ class PlaneVaultAccessSuite {
     UnregisterNeedsAnAdministrator();
     AdministratorControlsTheVault();
     AccessSessionsAreBoundToThePlane();
+    StateCredentialsRequireEditAccess();
   }
 
  private:
@@ -404,6 +409,86 @@ class PlaneVaultAccessSuite {
     }
   }
 
+  void StateCredentialsRequireEditAccess() {
+    const std::string plane_name = "a-credential-fixture";
+    const std::string address = "fixture-app-host.invalid";
+    const std::string password = "test-app-host-password-value";
+    const std::string environment = "test-instance-environment-value";
+    naim::ControllerStore store(db_path_);
+    store.Initialize();
+
+    auto fixture = json::parse(naim::SerializeDesiredStateV2Json(Plane(plane_name, "")));
+    fixture["placement"]["app_host"] = {
+        {"address", address}, {"username", "fixture-user"}, {"password", password}};
+    fixture["infer"]["env"] = {{"FIXTURE_API_KEY", environment}};
+    constexpr int kGeneration = 7;
+    store.ReplaceDesiredState(naim::DesiredStateV2Renderer::Render(fixture), kGeneration);
+    const auto saved = store.LoadDesiredState(plane_name);
+    Expect(saved.has_value(), "the credential fixture must have stored desired state");
+    const auto original = naim::SerializeDesiredStateJson(*saved);
+    Expect(original.find(password) != std::string::npos &&
+               original.find(environment) != std::string::npos,
+           "the stored fixture must contain both test credentials");
+
+    const auto named_state = [&](const json& states) -> const json& {
+      const auto item = std::find_if(states.begin(), states.end(), [&](const json& state) {
+        return state.value("plane_name", "") == plane_name;
+      });
+      Expect(item != states.end(), "the bulk response must include the credential fixture");
+      return *item;
+    };
+    for (const std::string caller : {"viewer", "state-reader", "admin", "state-editor"}) {
+      const bool can_edit = caller == "admin" || caller == "state-editor";
+      const auto check_state = [&](const json& state, const std::string& where) {
+        const auto text = state.dump();
+        Expect(state.value("plane_name", "") == plane_name &&
+                   text.find(address) != std::string::npos,
+               caller + ": " + where + " must keep the plane name and app-host address");
+        Expect((text.find(password) != std::string::npos) == can_edit,
+               caller + ": " + where + " must expose the password only to editors");
+        Expect((text.find(environment) != std::string::npos) == can_edit,
+               caller + ": " + where + " must expose environment values only to editors");
+      };
+
+      const auto plane_response = Send(caller, "GET", "/api/v1/planes/" + plane_name, "");
+      Expect(plane_response.status_code == 200, caller + " must be able to read a plane");
+      const auto plane = json::parse(plane_response.body);
+      Expect(plane.at("desired_generation") == kGeneration,
+             caller + " must see the desired generation of the plane");
+      check_state(plane.at("desired_state"), "plane expanded state");
+      check_state(plane.at("desired_state_v2"), "plane v2 state");
+
+      const auto state_response = Send(caller, "GET", "/api/v1/state", "");
+      Expect(state_response.status_code == 200, caller + " must be able to read controller state");
+      const auto state = json::parse(state_response.body);
+      check_state(state.at("desired_state"), "controller expanded state");
+      check_state(state.at("desired_state_v2"), "controller v2 state");
+      check_state(named_state(state.at("desired_states")), "controller expanded state list");
+      check_state(named_state(state.at("desired_states_v2")), "controller v2 state list");
+      if (!can_edit) {
+        const auto password_is_hidden = [&](const HttpResponse& response) {
+          return response.body.find(password) == std::string::npos &&
+                 response.body.find(environment) == std::string::npos;
+        };
+        Expect(password_is_hidden(plane_response) && password_is_hidden(state_response),
+               caller + " must not receive the stored credentials elsewhere in either response");
+      }
+    }
+    using naim::controller::PlaneStateChanges;
+    const naim::controller::ControllerStateService state_service(naim::test::kDefaultSettings.control);
+    const auto patched = PlaneStateChanges(db_path_).Patch(
+        state_service, plane_name, R"({"patch":{"runtime":{"workers":2}}})",
+        PlaneStateChanges::Author::kPerson);
+    Expect(patched && patched->at("desired_state_v2").at("runtime").at("workers") == 2 &&
+               patched->dump().find(password) != std::string::npos &&
+               patched->dump().find(environment) != std::string::npos,
+           "an unrelated merge patch must keep the stored credentials");
+    const auto after = store.LoadDesiredState(plane_name);
+    Expect(after.has_value() && naim::SerializeDesiredStateJson(*after) == original &&
+               store.LoadDesiredGeneration(plane_name) == kGeneration,
+           "redacting a response must not change stored configuration or generation");
+  }
+
   void ExpectNotFound(const std::string& caller, const std::string& method,
                       const std::string& path, const std::string& body) {
     if (IsUserSession(caller) && method != "GET" && path.starts_with("/api/v1/planes/")) {
@@ -464,8 +549,8 @@ class PlaneVaultAccessSuite {
 
   // A key opens all planes. A session of a plane has its own token.
   static std::string Token(const std::string& caller, const std::string& plane) {
-    if (caller == "key" || caller == "writer" || caller == "archive" ||
-        caller == "reconciler") {
+    if (caller == "key" || caller == "writer" || caller == "state-reader" ||
+        caller == "state-editor" || caller == "archive" || caller == "reconciler") {
       return "naim_key_" + caller;
     }
     return "token-" + caller + "-" + plane;
@@ -506,6 +591,8 @@ class PlaneVaultAccessSuite {
     AddSecuredUser(store);
     AddKey(store, "key", R"(["plane:access","knowledge:read","knowledge:write"])");
     AddKey(store, "writer", R"(["planes:write"])");
+    AddKey(store, "state-editor", R"(["controller:read","planes:write"])");
+    AddKey(store, "state-reader", R"(["controller:read"])");
     AddKey(store, "archive", R"(["knowledge:archive:read"])");
     AddKey(store, "reconciler", R"(["knowledge:reconcile","knowledge:write","knowledge:delete"])");
     store.ReplaceDesiredState(Plane("alpha", "kv_alpha"), 1);
