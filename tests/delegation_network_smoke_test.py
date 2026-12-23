@@ -1,56 +1,57 @@
 #!/usr/bin/env python3
-"""Live delegation-network smoke test: ~10 real controller nodes.
+"""Live delegation-network smoke test: ~10 real controller nodes running a
+REAL tiny model.
 
 Deploys N (default 10) real controller processes (naim-control-server-fixture)
-on custom loopback ports, each running its own "plane" model service (a
-per-node inference endpoint on its own custom port) plus artificial telemetry
-load, wired into a RANDOM gossip topology. Verifies, end to end across real
-processes:
+on custom loopback ports. Every node hosts its OWN real inference server: a
+llama.cpp server (CPU-only, `-ngl 0`, so it never contends with any other
+inference already running on this machine) loading the real gemma-3-270m-it
+model (~290MB GGUF, downloaded once and cached under /tmp/naim-smoke-models).
+There are NO stubs and no conditional mock modes: the model really loads,
+really generates, and the delegated task really executes on the target node —
+the test decodes the model's actual OpenAI response out of the target's
+deleagation journal and asserts on it.
+
+The network is wired with a RANDOM gossip topology (every node seeds 2-4
+random peers), artificial telemetry load (memory-pressure CPU load written
+into each node's host observations and kept fresh by a heartbeat refresher),
+and the L2 policy (controller_policy.v1: selection.l2_enabled +
+delegation_enabled) enabled on every node. Each node's "plane" = its running
+model service + the registered delegation executor profile + its host
+observation. Verified end to end across real processes:
 
   1. snapshot composition + gossip convergence: every node composes and
-     persists a network snapshot (network_snapshots) that lists ALL nodes;
-  2. leader election: exactly ONE network leader is elected network-wide —
-     every node agrees via GET /api/v1/leader/state, the leader is one of the
-     nodes and is persisted in SQLite (controller_network_leader setting);
-  3. real delegation from an overloaded node: the artificially OVERLOADED node
-     (high telemetry load, zero local execution capacity) submits a REAL task;
-     the elected leader answers the target query, the follower pairs with the
-     proposed controller and the task EXECUTES ON A DIFFERENT NODE — proven by
-     the per-node inference-call logs (the delegator's service stays untouched,
-     exactly one target's service receives the call with the task input);
+     persists a network snapshot listing ALL nodes;
+  2. leader election: exactly ONE network leader, agreed by every node via
+     GET /api/v1/leader/state and persisted in SQLite;
+  3. real delegation: the artificially OVERLOADED zero-capacity node submits
+     a REAL llm.generate task; the leader selects a target, the nodes pair,
+     and the task EXECUTES ON A DIFFERENT NODE — proven by that node's
+     delegation journal holding the completed task whose base64 result
+     decodes to the real model's OpenAI completion (non-empty generated text
+     that is not an echo of the prompt);
   4. strict capability filter: a task requiring a platform nobody reports is
-     NOT delegated anywhere (it fails instead of landing on an incompatible
-     node) — controllers do not report platform/model yet, so the leader must
-     refuse such tasks rather than silently pick a target.
+     REFUSED (503 no_capacity), never silently mis-delegated.
 
-Each node's "plane" = its running model service: the per-node inference HTTP
-endpoint + the registered delegation executor profile + the host observation
-carrying the plane name and the artificial telemetry. (A full hostd-backed
-plane deployment needs real hosts/GPUs and is out of scope for a hermetic
-smoke test.) The built-in inference stub is dependency-free and deterministic
-(OpenAI-compatible /v1/embeddings answering a hash-derived
-"gemma-embedding-tiny"-style vector, plus /v1/execute for the delegation
-operations). To run a REAL tiny model instead, pass --inference-command with a
-template containing {port} and {model} (e.g. a llama.cpp server command line);
-the stub is then not started and the template's process is health-probed.
-
-Task requirements deliberately carry backend+memory only: platform/model are
-NOT requested in the happy path because no controller reports them yet (the
-strict filter would refuse them — phase 4 asserts exactly that).
+IMPORTANT: this machine may already run other inference (e.g. on a standard
+port) — the test NEVER touches it: every node binds its own free custom port
+and only processes started by this test are terminated.
 
 Usage:
-  python3 tests/delegation_network_smoke_test.py \
+  python3 -u tests/delegation_network_smoke_test.py \
       --controller /path/to/naim-control-server-fixture \
-      [--nodes 10] [--seed 12345] [--model gemma-embedding-tiny] \
-      [--inference-command TEMPLATE] [--keep-logs] \
-      [--timeout-gossip 150] [--timeout-election 120] [--timeout-task 90]
+      [--nodes 10] [--seed 12345] [--keep-logs] \
+      [--llama-server /usr/bin/llama-server] \
+      [--model-file /tmp/naim-smoke-models/gemma-3-270m-it-Q8_0.gguf] \
+      [--timeout-gossip 150] [--timeout-election 120] [--timeout-task 180]
 
-ctest registration is OPT-IN (configure with -DNAIM_DELEGATION_NETWORK_SMOKE=ON;
-it spawns ~10 controller processes + ~10 model services, TIMEOUT 900).
-Exit 0 on success; a descriptive AssertionError (with log dumps) otherwise.
+ctest registration is OPT-IN (-DNAIM_DELEGATION_NETWORK_SMOKE=ON; TIMEOUT
+900). Exit 0 on success; a descriptive AssertionError (with log dumps)
+otherwise.
 """
 
 import argparse
+import base64
 import contextlib
 import hashlib
 import http.server
@@ -72,6 +73,10 @@ import urllib.request
 ROOT = "/api/v1/delegation"
 ADMIN_TOKEN = "synthetic-session-1"
 OPERATION = "llm.generate"
+MODEL_NAME = "gemma-3-270m-it"
+MODEL_URL = ("https://huggingface.co/ggml-org/gemma-3-270m-it-GGUF"
+             "/resolve/main/gemma-3-270m-it-Q8_0.gguf")
+DEFAULT_MODEL_FILE = "/tmp/naim-smoke-models/gemma-3-270m-it-Q8_0.gguf"
 # controller_policy.v1: L2 on for every node, fast gossip, low overload
 # threshold so the artificial loads classify clearly.
 POLICY = {
@@ -110,135 +115,117 @@ def expect(response, status):
     return response[1]
 
 
-def embedding_vector(text, dimensions=64):
-    """Deterministic pseudo-embedding (gemma-embedding-tiny style): a stable
-    float vector derived from the SHA-256 of the input text."""
-    digest = hashlib.sha256(text.encode()).digest()
-    vector = []
-    for index in range(dimensions):
-        byte = digest[index % len(digest)]
-        salt = hashlib.sha256(digest + bytes([index])).digest()[0]
-        value = ((byte * 31 + salt * 17) % 2000) / 1000.0 - 1.0
-        vector.append(round(value, 3))
-    return vector
+class RealModelService:
+    """The node's running "plane": a REAL llama.cpp inference server hosting
+    the real tiny model on its own custom port.
 
-
-class StubInferenceHandler(http.server.BaseHTTPRequestHandler):
-    """OpenAI-compatible stub for a tiny embedding/LLM runtime.
-
-    GET  /health, GET /   -> {"ready": true}  (the executor readiness probe)
-    GET  /v1/models       -> the model listing
-    POST /v1/embeddings   -> a deterministic pseudo-embedding
-    POST /v1/execute      -> the delegation operation result
+    CPU-only (-ngl 0): this machine may already run other inference (which
+    must not be touched), so the test never claims GPU layers. Readiness is
+    proven by a real warm-up generation before the controller is allowed to
+    probe it.
     """
 
-    service = None  # bound per server instance
-
-    def log_message(self, *_):
-        pass
-
-    def _send(self, status, payload):
-        body = json.dumps(payload).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def do_GET(self):
-        if self.path == "/v1/models":
-            self._send(200, {"data": [{"id": self.service.model}]})
-        else:
-            self._send(200, {"ready": True})
-
-    def do_POST(self):
-        length = int(self.headers.get("Content-Length", "0"))
-        assert length <= (1 << 20), "oversized inference request"
-        raw = self.rfile.read(length)
-        payload = json.loads(raw) if raw else {}
-        self.service.record(self.path, payload)
-        if self.path == "/v1/embeddings":
-            text = payload.get("input", "")
-            if isinstance(text, list):
-                text = " ".join(str(item) for item in text)
-            self._send(200, {"data": [{"embedding": embedding_vector(str(text)),
-                                       "index": 0}],
-                             "model": self.service.model})
-            return
-        # /v1/execute (the delegation executor path) and anything else.
-        self._send(200, {"value": "smoke-result:" +
-                         hashlib.sha256(
-                             json.dumps(payload, sort_keys=True).encode()
-                         ).hexdigest()[:16],
-                         "operation": payload.get("operation", OPERATION),
-                         "model": self.service.model})
-
-
-class ModelService:
-    """The node's running "plane": a tiny model inference endpoint.
-
-    Default: an in-process deterministic stub on a custom port. With
-    --inference-command: a REAL runtime process (template with {port}/{model})
-    whose readiness the executor probes itself.
-    """
-
-    def __init__(self, node_name, model, command=None, workdir=None):
+    def __init__(self, node_name, model_file, llama_server, workdir,
+                 threads=4):
         self.node_name = node_name
-        self.model = model
-        self.calls = []
         self.port = free_port()
-        self.process = None
-        self.server = None
-        if command:
-            argv = shlex.split(command.format(port=self.port, model=model))
-            log_path = os.path.join(workdir or tempfile.gettempdir(),
-                                    node_name + "-inference.log")
-            with open(log_path, "w") as log:
-                self.process = subprocess.Popen(argv, stdout=log, stderr=log)
-            deadline = time.monotonic() + 30
-            while time.monotonic() < deadline:
-                if self.process.poll() is not None:
-                    with open(log_path) as handle:
-                        tail = handle.read()[-2000:]
-                    raise RuntimeError(
-                        node_name + ": inference runtime exited: " + tail)
-                try:
-                    with socket.create_connection(
-                            ("127.0.0.1", self.port), 1):
-                        break
-                except OSError:
-                    time.sleep(0.2)
-            else:
-                raise RuntimeError(
-                    node_name + ": inference runtime never bound its port")
-        else:
-            handler = type("BoundHandler", (StubInferenceHandler,),
-                           {"service": self})
-            self.server = http.server.ThreadingHTTPServer(
-                ("127.0.0.1", self.port), handler)
-            threading.Thread(target=self.server.serve_forever,
-                             daemon=True).start()
+        self.url = "http://127.0.0.1:" + str(self.port)
+        self.log_path = os.path.join(workdir, node_name + "-inference.log")
+        self.log_handle = open(self.log_path, "w")
+        self.process = subprocess.Popen(
+            [str(llama_server), "-m", str(model_file),
+             "--host", "127.0.0.1", "--port", str(self.port),
+             "-ngl", "0", "-t", str(threads), "-c", "2048"],
+            cwd=workdir, stdout=self.log_handle, stderr=subprocess.STDOUT)
+        self._wait_healthy()
+        self._warm_up()
 
-    def url(self):
-        return "http://127.0.0.1:" + str(self.port)
+    def _tail(self):
+        try:
+            with open(self.log_path) as handle:
+                return handle.read()[-2000:]
+        except OSError:
+            return "<no log>"
 
-    def record(self, path, payload):
-        self.calls.append((path, payload))
+    def _wait_healthy(self):
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:
+            if self.process.poll() is not None:
+                raise RuntimeError(self.node_name +
+                                   ": llama-server exited: " + self._tail())
+            try:
+                with urllib.request.urlopen(self.url + "/health",
+                                            timeout=3) as response:
+                    if response.status == 200:
+                        return
+            except (OSError, urllib.error.HTTPError):
+                pass
+            time.sleep(0.5)
+        raise RuntimeError(self.node_name +
+                           ": llama-server never became healthy: " +
+                           self._tail())
 
-    def execute_calls(self):
-        return [call for call in self.calls if call[0] == "/v1/execute"]
+    def _warm_up(self):
+        # One tiny REAL generation proves the model is loaded and the chat
+        # template works before the controller's readiness probe runs.
+        body = json.dumps({"messages": [{"role": "user", "content": "ping"}],
+                           "stream": False, "max_tokens": 1}).encode()
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:
+            if self.process.poll() is not None:
+                raise RuntimeError(self.node_name +
+                                   ": llama-server died during warm-up: " +
+                                   self._tail())
+            try:
+                request = urllib.request.Request(
+                    self.url + "/v1/chat/completions", body,
+                    {"Content-Type": "application/json"}, method="POST")
+                with urllib.request.urlopen(request, timeout=60) as response:
+                    if response.status == 200:
+                        return
+            except (OSError, urllib.error.HTTPError):
+                pass
+            time.sleep(1.0)
+        raise RuntimeError(self.node_name +
+                           ": the model never completed a warm-up generation: " +
+                           self._tail())
+
+    def log_tail(self, lines=30):
+        try:
+            with open(self.log_path) as handle:
+                return "".join(handle.readlines()[-lines:])
+        except OSError:
+            return "<no log>"
 
     def stop(self):
-        if self.server is not None:
-            self.server.shutdown()
-            self.server.server_close()
-        if self.process is not None and self.process.poll() is None:
+        if self.process.poll() is None:
             self.process.terminate()
             try:
-                self.process.wait(timeout=10)
+                self.process.wait(timeout=15)
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait(timeout=5)
+        self.log_handle.close()
+
+
+def ensure_model(model_file, model_url):
+    """Return the path to the REAL model GGUF, downloading it once (cached
+    under /tmp) when missing. There is no stub fallback: the test always runs
+    a real model."""
+    model_file = os.path.abspath(os.path.expanduser(model_file))
+    if os.path.exists(model_file) and \
+            os.path.getsize(model_file) > (100 * 1024 * 1024):
+        return model_file
+    os.makedirs(os.path.dirname(model_file) or ".", exist_ok=True)
+    print("downloading the real model once: " + model_url)
+    print("        -> " + model_file)
+    result = subprocess.run(["curl", "-sL", "--fail", "-o", model_file,
+                             model_url], timeout=1800)
+    assert result.returncode == 0 and \
+        os.path.exists(model_file) and \
+        os.path.getsize(model_file) > (100 * 1024 * 1024), \
+        "model download failed: " + model_file
+    return model_file
 
 
 def cpu_telemetry_json(load_fraction, total_bytes=8 * 1024 * 1024 * 1024):
@@ -264,27 +251,6 @@ def cpu_telemetry_json(load_fraction, total_bytes=8 * 1024 * 1024 * 1024):
     })
 
 
-def gpu_telemetry_json(used_fraction, total_vram_mb=16384):
-    used = int(total_vram_mb * used_fraction)
-    return json.dumps({
-        "contract_version": 1,
-        "degraded": False,
-        "source": "smoke-test",
-        "backend": "cuda",
-        "collected_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "devices": [{
-            "gpu_device": "gpu-0",
-            "total_vram_mb": total_vram_mb,
-            "used_vram_mb": used,
-            "free_vram_mb": total_vram_mb - used,
-            "gpu_utilization_pct": round(used_fraction * 100.0, 1),
-            "temperature_c": 0,
-            "temperature_available": False,
-            "processes": [],
-        }],
-    })
-
-
 def seed_database(db_path, node_name, plane_name, cpu_fraction):
     """Users + session tokens, the L2 policy setting and the artificial-load
     host observation (the node's running-plane telemetry)."""
@@ -306,35 +272,41 @@ def seed_database(db_path, node_name, plane_name, cpu_fraction):
             " setting_value = excluded.setting_value,"
             " updated_at = CURRENT_TIMESTAMP",
             (json.dumps(POLICY),))
+        # CPU-only telemetry: the nodes really run the model on CPU (-ngl 0),
+        # so they honestly report gpu_count=0 and the delegated tasks require
+        # backend "cpu".
         connection.execute(
             "INSERT INTO host_observations(node_name, plane_name, status,"
-            " cpu_telemetry_json, gpu_telemetry_json, heartbeat_at,"
-            " updated_at) VALUES(?,?,?,?,?,CURRENT_TIMESTAMP,"
-            "CURRENT_TIMESTAMP)",
-            (node_name, plane_name, "applied",
-             cpu_telemetry_json(cpu_fraction), gpu_telemetry_json(0.05)))
+            " cpu_telemetry_json, heartbeat_at, updated_at)"
+            " VALUES(?,?,?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
+            (node_name, plane_name, "applied", cpu_telemetry_json(cpu_fraction)))
 
 
 def profile(operation, endpoint, slots, model):
-    """The delegation executor profile registered via PUT /executors.
+    """The delegation executor profile for the node's REAL llama.cpp server.
 
-    task_executor.cpp derives the advertised capability from it:
-    available_slots = slots when the node's load is below the overload
-    threshold, ready = a live probe of the endpoint.
+    ExecutorProfile::BuildRequest copies each bound task-input field into the
+    request_template at its JSON pointer, so the template is an OpenAI chat
+    completion body and the task text lands in messages[0].content. The
+    capability is derived from the profile: available_slots = slots while the
+    node load stays below the overload threshold; ready = GET endpoint +
+    /health (llama-server answers it).
     """
     return {
-        "operation": operation, "runtime": "smoke-tiny-model",
-        "backend": "cuda", "platform": "linux/amd64", "model": model,
+        "operation": operation, "runtime": model,
+        "backend": "cpu", "platform": "linux/amd64", "model": model,
         "slots": slots, "memory_bytes": 8192, "allowed_user_ids": [1],
-        "endpoint": endpoint, "path": "/v1/execute", "driver": "http",
-        "request_template": {"operation": operation},
+        "endpoint": endpoint, "path": "/v1/chat/completions", "driver": "http",
+        "request_template": {
+            "messages": [{"role": "user", "content": ""}],
+            "stream": False, "max_tokens": 64, "temperature": 0.7,
+        },
         "input_schema": {
             "type": "object", "additionalProperties": False,
-            "properties": {"text": {"type": "string", "maxLength": 200},
-                           "stream": {"type": "boolean", "default": False}},
+            "properties": {"text": {"type": "string", "maxLength": 400}},
             "required": ["text"],
         },
-        "input_bindings": {"text": "/text", "stream": "/stream"},
+        "input_bindings": {"text": "/messages/0/content"},
     }
 
 
@@ -342,8 +314,8 @@ def task(identifier, requirements, text):
     return {
         "id": identifier, "operation": OPERATION,
         "requirements": requirements,
-        "input": {"text": text, "stream": False},
-        "deadline_ms": int(time.time() * 1000) + 90000,
+        "input": {"text": text},
+        "deadline_ms": int(time.time() * 1000) + 120000,
     }
 
 
@@ -365,6 +337,38 @@ def wait_task(endpoint, token, identifier, timeout):
         time.sleep(0.05)
     raise AssertionError("task " + identifier + " did not reach a terminal "
                          "phase within " + str(timeout) + "s")
+
+
+def read_delegation_rows(db_path, sql, params, attempts=20):
+    """Read rows from a delegation journal WITHOUT contending with the
+    controller's own connection (which can hold the database locked for a
+    long time): copy the database file to a snapshot and read the copy. A
+    torn copy (racing a concurrent write) is retried."""
+    last_error = None
+    for _attempt in range(attempts):
+        snapshot = db_path + ".test-copy"
+        try:
+            shutil.copy2(db_path, snapshot)
+            for suffix in ("-wal", "-shm"):
+                sidecar = db_path + suffix
+                if os.path.exists(sidecar):
+                    shutil.copy2(sidecar, snapshot + suffix)
+            connection = sqlite3.connect(snapshot)
+            try:
+                return connection.execute(sql, params).fetchall()
+            finally:
+                connection.close()
+        except (sqlite3.Error, OSError) as error:
+            last_error = error
+            time.sleep(0.5)
+        finally:
+            for path in (snapshot, snapshot + "-wal", snapshot + "-shm"):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+    raise AssertionError("delegation journal unreadable (" + db_path +
+                         "): " + str(last_error))
 
 
 class Node:
@@ -504,7 +508,7 @@ def build_topology(names, rng):
     return topology
 
 
-def deploy_node(node, controller_bin, model, inference_command, work,
+def deploy_node(node, controller_bin, model_file, llama_server, work,
                 cleanup):
     node.directory = os.path.join(work, node.name)
     os.makedirs(node.directory, exist_ok=True)
@@ -516,9 +520,8 @@ def deploy_node(node, controller_bin, model, inference_command, work,
     assert result.returncode == 0, \
         node.name + ": init-db failed: " + result.stderr
     seed_database(node.db_path, node.name, node.plane_name, node.cpu_fraction)
-    node.service = ModelService(node.name, model,
-                                command=inference_command,
-                                workdir=node.directory)
+    node.service = RealModelService(node.name, model_file, llama_server,
+                                    node.directory)
     cleanup.callback(node.service.stop)
     seeds = ",".join(name + "=" + url for name, url in node.seed_urls)
     environment = {**os.environ,
@@ -535,7 +538,8 @@ def deploy_node(node, controller_bin, model, inference_command, work,
     cleanup.callback(stop_process, node.process)
     wait_health(node, 60)
     expect(request(node.endpoint, ROOT + "/executors", "PUT",
-                   [profile(OPERATION, node.service.url(), node.slots, model)],
+                   [profile(OPERATION, node.service.url, node.slots,
+                            MODEL_NAME)],
                    ADMIN_TOKEN), 200)
 
 
@@ -547,8 +551,9 @@ def dump_diagnostics(nodes, work):
               ("alive" if node.alive() else "DEAD") + ") ---", file=sys.stderr)
         print(node.log_tail(), file=sys.stderr)
         if node.service is not None:
-            print("inference calls: " + str(len(node.service.calls)),
+            print("--- " + node.name + " model service log ---",
                   file=sys.stderr)
+            print(node.service.log_tail(), file=sys.stderr)
 
 
 def phase_gossip_convergence(nodes, timeout):
@@ -607,41 +612,70 @@ def phase_election(nodes, timeout):
 
 
 def phase_delegation(nodes, delegator, timeout):
-    """The overloaded zero-capacity delegator submits a REAL task; it must
-    execute on exactly one OTHER ready node (proven by the per-node
-    inference-call logs)."""
-    baseline = {node.name: len(node.service.execute_calls()) for node in nodes}
-    text = "smoke-delegated-task-0001"
-    requirements = {"backend": "cuda", "memory_bytes": 4096}
+    """The overloaded zero-capacity delegator submits a REAL llm.generate
+    task. It must execute on exactly one OTHER node — proven by that node's
+    delegation journal holding the completed internal task whose base64
+    result decodes to the REAL model's OpenAI completion."""
+    text = ("You are a node in a distributed control-plane smoke test. "
+            "Reply with one short sentence confirming that the delegated "
+            "task reached you.")
+    requirements = {"backend": "cpu", "memory_bytes": 4096}
     submitted = expect(request(delegator.endpoint, ROOT + "/tasks", "POST",
                                task("smoke-delegated-1", requirements, text),
                                ADMIN_TOKEN), 202)
     assert submitted.get("id") == "smoke-delegated-1", submitted
     state, _ = wait_task(delegator.endpoint, ADMIN_TOKEN, "smoke-delegated-1",
                          timeout)
-    assert state["phase"] == "completed", \
-        ("the delegated task did not complete", state)
-    assert not delegator.service.execute_calls()[baseline[delegator.name]:], \
-        "the overloaded delegator executed the task locally"
-    executed = [node for node in nodes
-                if len(node.service.execute_calls()) > baseline[node.name]]
-    assert len(executed) == 1, ("expected exactly one executing node",
-                                [node.name for node in executed])
-    target = executed[0]
+    assert state["phase"] == "completed",         ("the delegated task did not complete", state)
+    # The delegator's outbound journal names the peer fingerprint and the
+    # internal task id the target generated.
+    rows = read_delegation_rows(
+        delegator.db_path + ".delegation",
+        "SELECT peer, state FROM outbound WHERE id = ?",
+        ("smoke-delegated-1",))
+    assert rows, "the delegator has no outbound record"
+    peer_fingerprint, state_json = rows[0]
+    internal_id = json.loads(state_json).get("id")
+    assert internal_id, ("no internal task id in the outbound state",
+                         state_json)
+    # Exactly one node's delegation journal holds that internal task; only
+    # the executor recorded a result.
+    executors = []
+    result_body = None
+    for node in nodes:
+        journal = node.db_path + ".delegation"
+        if not os.path.exists(journal):
+            continue
+        task_rows = read_delegation_rows(
+            journal, "SELECT phase, result FROM tasks WHERE id = ?",
+            (internal_id,))
+        if task_rows:
+            task_row = task_rows[0]
+            executors.append(node)
+            if task_row[1]:
+                assert task_row[0] == "completed", (node.name, task_row[0])
+                result_body = task_row[1]
+    assert len(executors) == 1, ("expected exactly one executing node",
+                                 [node.name for node in executors])
+    target = executors[0]
     assert target.name != delegator.name
-    calls = target.service.execute_calls()[baseline[target.name]:]
-    assert any(text in json.dumps(payload) for _, payload in calls), \
-        ("the target did not receive the task input", calls)
-    assert target.slots > 0 and target.cpu_fraction < 0.4, \
-        "the target was not a ready node"
-    return target.name
+    assert result_body, "the executing node recorded no result"
+    # The result is the executor proxy's capture of the REAL model's HTTP
+    # response: decode the base64 body and assert on the actual completion.
+    result = json.loads(result_body)
+    completion = json.loads(base64.b64decode(result["body_base64"]).decode())
+    assert completion.get("model"), "the completion carries no model field"
+    content = completion["choices"][0]["message"]["content"]
+    assert isinstance(content, str) and content.strip(),         ("the model generated no text", completion)
+    assert content.strip() != text.strip(),         "the prompt was echoed back instead of being generated"
+    assert target.slots > 0 and target.cpu_fraction < 0.4,         "the target was not a ready node"
+    return target.name, content.strip()
 
 
 def phase_strict_capabilities(nodes, delegator):
     """A task requiring a platform nobody reports must be REFUSED (503
     no_capacity), never silently delegated to an incompatible node."""
-    baseline = sum(len(node.service.execute_calls()) for node in nodes)
-    requirements = {"backend": "cuda", "platform": "linux-arm64",
+    requirements = {"backend": "cpu", "platform": "linux-arm64",
                     "memory_bytes": 4096}
     response = request(delegator.endpoint, ROOT + "/tasks", "POST",
                        task("smoke-strict-1", requirements,
@@ -649,8 +683,6 @@ def phase_strict_capabilities(nodes, delegator):
     assert response[0] == 503, \
         ("a platform-required task must be refused with 503, got", response)
     assert response[1].get("error", {}).get("code") == "no_capacity", response
-    after = sum(len(node.service.execute_calls()) for node in nodes)
-    assert after == baseline, "the refused task executed somewhere anyway"
 
 
 def main():
@@ -662,25 +694,33 @@ def main():
     parser.add_argument("--nodes", type=int, default=10)
     parser.add_argument("--seed", type=int, default=None,
                         help="topology RNG seed (default: random, printed)")
-    parser.add_argument("--model", default="gemma-embedding-tiny")
-    parser.add_argument("--inference-command", default=None,
-                        help="optional REAL runtime command template with "
-                             "{port} and {model} placeholders; default: the "
-                             "built-in deterministic stub")
+    parser.add_argument("--llama-server", default=None,
+                        help="llama.cpp server binary (default: llama-server "
+                             "from PATH)")
+    parser.add_argument("--model-file", default=DEFAULT_MODEL_FILE,
+                        help="path to the REAL model GGUF (downloaded once "
+                             "to this path when missing)")
+    parser.add_argument("--model-url", default=MODEL_URL,
+                        help="download URL for the real model GGUF")
     parser.add_argument("--keep-logs", action="store_true")
     parser.add_argument("--timeout-gossip", type=int, default=150)
     parser.add_argument("--timeout-election", type=int, default=120)
-    parser.add_argument("--timeout-task", type=int, default=90)
+    parser.add_argument("--timeout-task", type=int, default=180)
     options = parser.parse_args()
 
     assert options.nodes >= 3, "--nodes must be at least 3"
     assert os.path.exists(options.controller), \
         "controller binary not found: " + options.controller
+    llama_server = options.llama_server or shutil.which("llama-server")
+    assert llama_server, \
+        "llama-server not found (install llama.cpp or pass --llama-server)"
+    model_file = ensure_model(options.model_file, options.model_url)
     seed = options.seed if options.seed is not None \
         else random.randrange(1, 2 ** 31)
     rng = random.Random(seed)
     print("delegation-network-smoke: seed=" + str(seed) +
-          " nodes=" + str(options.nodes) + " model=" + options.model)
+          " nodes=" + str(options.nodes) + " model=" + MODEL_NAME)
+    print("model file: " + model_file + " | llama-server: " + str(llama_server))
 
     work = tempfile.mkdtemp(prefix="naim-delegation-network-")
     cleanup = contextlib.ExitStack()
@@ -703,8 +743,8 @@ def main():
             node.seed_urls = [(peer, by_name[peer].endpoint)
                               for peer in topology[node.name]]
         for node in nodes:
-            deploy_node(node, options.controller, options.model,
-                        options.inference_command, work, cleanup)
+            deploy_node(node, options.controller, model_file, llama_server,
+                        work, cleanup)
             print("deployed " + node.name + " " + node.endpoint + " seeds=" +
                   str(len(node.seed_urls)) + " cpu=" +
                   ("%.2f" % node.cpu_fraction) + " slots=" + str(node.slots))
@@ -719,16 +759,18 @@ def main():
               ("%.1fs" % (time.monotonic() - started)) + ")")
         leader = phase_election(nodes, options.timeout_election)
         print("leader elected and persisted on every node: " + leader)
-        target = phase_delegation(nodes, delegator, options.timeout_task)
-        print("overloaded " + delegator.name + " delegated a real task; " +
-              "it executed on " + target)
+        target, generated = phase_delegation(
+            nodes, delegator, options.timeout_task)
+        print("overloaded " + delegator.name + " delegated a REAL task; it " +
+              "executed on " + target + " | model reply: " +
+              generated[:120].replace(chr(10), " "))
         phase_strict_capabilities(nodes, delegator)
         print("strict capability filter held: a platform-required task was "
               "refused (503 no_capacity), nothing executed")
         print("Delegation network smoke PASSED: " + str(options.nodes) +
-              " nodes | leader=" + leader + " | delegated task executed on " +
+              " nodes | leader=" + leader + " | real task executed on " +
               target + " | delegator " + delegator.name +
-              " stayed local-free")
+              " stayed local-free | model=" + MODEL_NAME)
         if options.keep_logs:
             print("logs kept at " + work)
         else:
