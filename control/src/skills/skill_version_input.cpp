@@ -94,6 +94,20 @@ std::string Utf8Prefix(const std::string& text, std::size_t limit) {
   return text.substr(0, size);
 }
 
+void CheckSkillReferences(const json& schema) {
+  if (schema.is_object()) {
+    for (const auto& [key, value] : schema.items()) {
+      if ((key == "$ref" || key == "$dynamicRef" || key == "$recursiveRef") &&
+          (!value.is_string() || !value.get_ref<const std::string&>().starts_with("#"))) {
+        Invalid("Skill schema references must stay within the document");
+      }
+      CheckSkillReferences(value);
+    }
+  } else if (schema.is_array()) {
+    for (const auto& value : schema) CheckSkillReferences(value);
+  }
+}
+
 std::string SchemaText(const json& payload, const char* key) {
   if (!payload.contains(key) || !payload.at(key).is_object() ||
       payload.at(key).value("type", "") != "object") {
@@ -101,6 +115,7 @@ std::string SchemaText(const json& payload, const char* key) {
   }
   auto text = payload.at(key).dump();
   if (text.size() > kSchemaLimit) Invalid(std::string(key) + " exceeds 64 KB");
+  CheckSkillReferences(payload.at(key));
   return text;
 }
 

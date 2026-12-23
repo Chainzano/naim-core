@@ -39,6 +39,7 @@
 #include "naim/runtime/hugging_face_auth.h"
 #include "naim/runtime/hugging_face_auth_header_file.h"
 #include "naim/runtime/hugging_face_download.h"
+#include "naim/runtime/model_download_staging.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 
@@ -166,7 +167,7 @@ bool IsDownloadJobComplete(
       return false;
     }
     error.clear();
-    if (std::filesystem::exists(target_path.string() + ".part", error) && !error) {
+    if (std::filesystem::exists(target_path.string() + ".part", error) || error) {
       return false;
     }
   }
@@ -236,7 +237,7 @@ bool IsSafeRelativePath(const std::string& value) {
     return false;
   }
   const std::filesystem::path relative(value);
-  if (relative.is_absolute()) {
+  if (relative.has_root_path()) {
     return false;
   }
   for (const auto& part : relative) {
@@ -1538,6 +1539,11 @@ ServiceResult ModelLibraryService::EnqueueDownload(
              {"message", "whisper.cpp sources can only retain whisper.cpp output format"}}};
   }
 
+  if (!target_subdir.empty() && !IsSafeRelativePath(target_subdir)) {
+    return ServiceResult{
+        ServiceOutcome::InvalidRequest,
+        json{{"status", "bad_request"}, {"message", "Invalid model destination subdirectory."}}};
+  }
   std::filesystem::path destination_root(target_root);
   if (!target_subdir.empty()) {
     destination_root /= target_subdir;
@@ -2383,23 +2389,33 @@ std::optional<std::uintmax_t> ModelLibraryService::ProbeContentLength(
         std::to_string(naim::platform::CurrentProcessId()) + "-" +
         std::to_string(state_->job_counter.fetch_add(1)) + ".txt"))
           .string();
-  RunProcess({
-      "/usr/bin/curl",
-      "--connect-timeout",
-      "5",
-      "--max-time",
-      "15",
-      "-fsSLI",
-      "--output",
-      temp_headers,
-      source_url,
-  });
+  std::vector<std::string> arguments{
+      "/usr/bin/curl", "--connect-timeout", "5", "--max-time", "15",
+      "-fsSLI", "--output", temp_headers,
+  };
+  const auto auth_header =
+      naim::IsHuggingFaceResolveUrl(source_url)
+          ? naim::HuggingFaceAuthHeaderFile::CreateIfTokenAvailable(hugging_face_)
+          : nullptr;
+  if (auth_header != nullptr) {
+    arguments.push_back("-H");
+    arguments.push_back("@" + auth_header->path().string());
+  }
+  arguments.push_back("--");
+  arguments.push_back(source_url);
+  const int status = RunProcess(arguments);
   std::ifstream input(temp_headers);
   std::filesystem::remove(temp_headers);
+  if (status != 0) {
+    return std::nullopt;
+  }
   std::string line;
   std::optional<std::uintmax_t> last_content_length;
   while (std::getline(input, line)) {
     const std::string trimmed = Trim(line);
+    if (trimmed.starts_with("HTTP/")) {
+      last_content_length.reset();
+    }
     const auto colon = trimmed.find(':');
     if (colon == std::string::npos) {
       continue;
@@ -2843,10 +2859,7 @@ void ModelLibraryService::RecoverPersistentJobsFromMetadata(
       if (observed_bytes_done > 0) {
         job.bytes_done = observed_bytes_done;
       }
-      if (job.bytes_total.has_value() && all_targets_complete &&
-          observed_bytes_done >= *job.bytes_total) {
-        job.status = "completed";
-      } else if (job.status == "completed" && !all_targets_complete) {
+      if (job.status == "completed" && !all_targets_complete) {
         job.status = "running";
       }
 
@@ -3552,20 +3565,28 @@ void ModelLibraryService::DownloadFile(
     const std::optional<std::uintmax_t>& aggregate_total,
     const std::string& transport) const {
   std::filesystem::create_directories(target_path.parent_path());
-  const std::filesystem::path temp_path = target_path.string() + ".part";
-  const auto hugging_face_plan =
+  auto hugging_face_plan =
       transport == naim::kHuggingFaceHttpTransport
           ? std::nullopt
           : naim::BuildHuggingFaceDownloadPlan(source_url, target_path);
-  // The header file lives until the curl process ends.
-  const auto auth_header =
-      !hugging_face_plan.has_value() && naim::IsHuggingFaceResolveUrl(source_url)
-          ? naim::HuggingFaceAuthHeaderFile::CreateIfTokenAvailable(hugging_face_)
-          : nullptr;
   const auto hugging_face_cli =
       hugging_face_plan.has_value() ? naim::FindHuggingFaceCli(hugging_face_) : std::nullopt;
   const bool use_hugging_face =
       hugging_face_plan.has_value() && hugging_face_cli.has_value();
+  const auto content_length =
+      use_hugging_face ? std::nullopt : ProbeContentLength(source_url);
+  const naim::ModelDownloadStaging staging(
+      target_path, use_hugging_face ? std::filesystem::path(hugging_face_plan->relative_path)
+                                   : std::filesystem::path{});
+  if (use_hugging_face) {
+    hugging_face_plan->local_directory = staging.Directory();
+  }
+
+  // The header file lives until the curl process ends.
+  const auto auth_header =
+      !use_hugging_face && naim::IsHuggingFaceResolveUrl(source_url)
+          ? naim::HuggingFaceAuthHeaderFile::CreateIfTokenAvailable(hugging_face_)
+          : nullptr;
   std::vector<std::string> download_arguments =
       use_hugging_face
           ? naim::BuildHuggingFaceCliArguments(
@@ -3573,45 +3594,26 @@ void ModelLibraryService::DownloadFile(
           : std::vector<std::string>{
                 "/usr/bin/curl",
                 "-fL",
-                "-C",
-                "-",
                 "--silent",
                 "--show-error",
                 "--output",
-                temp_path.string(),
+                staging.File().string(),
             };
   if (!use_hugging_face) {
     if (auth_header != nullptr) {
       download_arguments.push_back("-H");
       download_arguments.push_back("@" + auth_header->path().string());
     }
+    download_arguments.push_back("--");
     download_arguments.push_back(source_url);
   }
-  std::error_code cleanup_error;
-  if (std::filesystem::exists(target_path, cleanup_error) && !cleanup_error &&
-      !std::filesystem::exists(temp_path, cleanup_error)) {
-    const auto final_size = FileSizeIfExists(target_path).value_or(0);
-    UpdateJob(
-        db_path,
-        job_id,
-        [&](ModelLibraryDownloadJob& job) {
-          job.bytes_done = aggregate_prefix + final_size;
-          job.bytes_total = aggregate_total;
-          job.current_item = target_path.filename().string();
-          job.status = "running";
-          job.phase = "running";
-        });
-    return;
-  }
-  cleanup_error.clear();
 #if defined(_WIN32)
   auto future = std::async(
       std::launch::async,
       [download_arguments]() { return RunProcess(download_arguments); });
   while (future.wait_for(std::chrono::milliseconds(500)) !=
          std::future_status::ready) {
-    const auto bytes_done =
-        FileSizeIfExists(use_hugging_face ? target_path : temp_path).value_or(0);
+    const auto bytes_done = FileSizeIfExists(staging.File()).value_or(0);
     UpdateJob(
         db_path,
         job_id,
@@ -3623,13 +3625,11 @@ void ModelLibraryService::DownloadFile(
           job.phase = "running";
         });
     if (IsStopRequested(job_id)) {
-      std::filesystem::remove(temp_path, cleanup_error);
       throw DownloadStoppedError();
     }
   }
   const int rc = future.get();
   if (rc != 0 || IsStopRequested(job_id)) {
-    std::filesystem::remove(temp_path, cleanup_error);
     if (IsStopRequested(job_id)) {
       throw DownloadStoppedError();
     }
@@ -3663,8 +3663,7 @@ void ModelLibraryService::DownloadFile(
       ClearActiveJobProcess(job_id);
       throw std::runtime_error("waitpid failed while downloading model artifact");
     }
-    const auto bytes_done =
-        FileSizeIfExists(use_hugging_face ? target_path : temp_path).value_or(0);
+    const auto bytes_done = FileSizeIfExists(staging.File()).value_or(0);
     UpdateJob(
         db_path,
         job_id,
@@ -3689,17 +3688,7 @@ void ModelLibraryService::DownloadFile(
         "failed to download model artifact from " + source_url);
   }
 #endif
-  if (use_hugging_face) {
-    if (!FileSizeIfExists(target_path).has_value()) {
-      throw std::runtime_error(
-          "Hugging Face client completed without the requested model artifact: " +
-          source_url);
-    }
-    std::filesystem::remove(temp_path, cleanup_error);
-  } else {
-    std::filesystem::rename(temp_path, target_path);
-  }
-  const auto final_size = FileSizeIfExists(target_path).value_or(0);
+  const auto final_size = staging.Publish(content_length);
   UpdateJob(
       db_path,
       job_id,
@@ -3940,6 +3929,9 @@ void ModelLibraryService::StartDownloadJob(
           if (service.IsStopRequested(job_id)) {
             throw DownloadStoppedError();
           }
+          if (!naim::ModelDownloadWithinRoot(download_targets.at(index), snapshot->target_root)) {
+            throw std::runtime_error("Model destination is outside the download root.");
+          }
           service.DownloadFile(
               db_path,
               job_id,
@@ -4006,6 +3998,9 @@ void ModelLibraryService::StartDownloadJob(
             throw DownloadStoppedError();
           }
           const std::filesystem::path target_path(snapshot->target_paths.at(index));
+          if (!naim::ModelDownloadWithinRoot(target_path, snapshot->target_root)) {
+            throw std::runtime_error("Model destination is outside the download root.");
+          }
           service.DownloadFile(
               db_path,
               job_id,

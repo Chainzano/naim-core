@@ -61,6 +61,16 @@ class RunnerTests(PackageTestCase):
             output_schema=options.pop("output_schema", ANY_OUTPUT),
             **options)
 
+    def test_schema_references_stay_local(self):
+        local = {"$defs": {"value": {"type": "object"}}, "$ref": "#/$defs/value"}
+        self.assertEqual(self.simple("return {}", input_schema=local,
+                                    output_schema=local).status, "completed")
+        missing = {"$ref": "urn:naim:test:unregistered"}
+        self.assertEqual(self.simple("return {}", input_schema=missing).error,
+                         "invalid_arguments: unresolved schema reference")
+        self.assertEqual(self.simple("return {}", output_schema=missing).violation,
+                         "output_schema: unresolved schema reference")
+
     def test_design_example_completes(self):
         files = FileBackend({"sales.csv": SALES.encode()})
         outcome = self.runner(files=files).run(

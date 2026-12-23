@@ -23,6 +23,8 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError, ValidationError
+from referencing import Registry
+from referencing.exceptions import Unresolvable
 
 from naim_skill._operations import (CTX_GROUPS, EFFECTS, EXECUTOR_GROUPS,
                                     OPERATIONS, Operation)
@@ -472,7 +474,10 @@ class SkillRunner:
         except SchemaError as error:
             raise ValueError(f"Invalid schema: {error.message}") from error
         try:
-            Draft202012Validator(input_schema).validate(arguments)
+            Draft202012Validator(input_schema, registry=Registry()).validate(arguments)
+        except Unresolvable:
+            return Outcome("failed", journal=tuple(journal),
+                           error="invalid_arguments: unresolved schema reference")
         except ValidationError as error:
             return Outcome("failed", journal=tuple(journal),
                            error=f"invalid_arguments: {error.message}")
@@ -626,7 +631,10 @@ class SkillRunner:
                                   "the journal")
         if result["status"] == "ok":
             try:
-                Draft202012Validator(output_schema).validate(result["data"])
+                Draft202012Validator(output_schema, registry=Registry()).validate(
+                    result["data"])
+            except Unresolvable as error:
+                raise _Stop(violation="output_schema: unresolved schema reference") from error
             except ValidationError as error:
                 raise _Stop(violation=f"output_schema: {error.message}") \
                     from error

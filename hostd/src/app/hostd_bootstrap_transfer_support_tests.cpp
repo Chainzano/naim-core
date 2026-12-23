@@ -258,7 +258,7 @@ int hostd_bootstrap_transfer_support_tests() {
     fs::create_directories(target_file.parent_path());
     {
       std::ofstream output(part_file, std::ios::binary | std::ios::trunc);
-      output << source_payload.substr(0, 10);
+      output << std::string(source_payload.size(), 'x');
     }
     RecordingHostdBackend backend;
     support.DownloadFileWithProgress(
@@ -271,33 +271,32 @@ int hostd_bootstrap_transfer_support_tests() {
     Expect(fs::exists(target_file), "DownloadFileWithProgress should create target file");
     Expect(
       !fs::exists(part_file),
-      "DownloadFileWithProgress should rename resumed partial file to final target");
+      "DownloadFileWithProgress should clear the old partial file");
     Expect(
       ReadFile(target_file) == source_payload,
-      "DownloadFileWithProgress should resume existing partial downloads");
+      "DownloadFileWithProgress should replace a same-size old partial file");
   }
 
   {
+    const fs::path source_file = temp_root / "fresh-source.gguf";
     const fs::path target_file = temp_root / "download-target" / "already-present.gguf";
-    const std::string existing_payload = "already-present";
     {
-      std::ofstream output(target_file, std::ios::binary | std::ios::trunc);
-      output << existing_payload;
+      std::ofstream source(source_file);
+      source << "fresh-model";
+      std::ofstream target(target_file);
+      target << "stale-model";
     }
     RecordingHostdBackend backend;
     support.DownloadFileWithProgress(
-      "file://" + (temp_root / "missing-source.gguf").string(),
+      "file://" + source_file.string(),
       target_file.string(),
       &backend,
       9,
       "plane-a",
       "node-a");
     Expect(
-      ReadFile(target_file) == existing_payload,
-      "DownloadFileWithProgress should skip already-present final targets");
-    Expect(
-      backend.updated_assignment_id.has_value() && *backend.updated_assignment_id == 9,
-      "DownloadFileWithProgress should publish progress when reusing final target");
+      ReadFile(target_file) == "fresh-model",
+      "DownloadFileWithProgress should replace a same-size stale target");
   }
 
 #if !defined(_WIN32)
@@ -406,8 +405,7 @@ int hostd_bootstrap_transfer_support_tests() {
   }
 
   {
-    // The "http" transport uses curl for a Hugging Face URL. curl continues
-    // from the partial file, and the token stays out of the command line.
+    // The HTTP transport starts a new file and keeps the token out of the command line.
     const std::string token = "hf_transporttesttoken0123456789";
     const fs::path hf_home = temp_root / "hf-home";
     fs::create_directories(hf_home);
@@ -430,19 +428,18 @@ int hostd_bootstrap_transfer_support_tests() {
 set -eu
 if [ "$1" = -fsSLI ]; then printf 'HTTP/1.1 200 OK\r\ncontent-length: 12\r\n\r\n'; exit 0; fi
 printf '%s\n' "$@" > "$NAIM_CURL_TEST_LOG"
-out=; header=; resume=
+out=; header=
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --output) out=$2; shift 2;;
     -H) header=${2#@}; shift 2;;
-    -C) resume=$2; shift 2;;
     *) shift;;
   esac
 done
 stat -c %a "$header" > "$NAIM_CURL_TEST_LOG.mode"
 cat "$header" > "$NAIM_CURL_TEST_LOG.header"
-test "$resume" = -
-printf rest >> "$out"
+test ! -e "$out"
+printf '%s' "${NAIM_CURL_TEST_BODY:-fresh-model!}" > "$out"
 )SH";
     }
     fs::permissions(
@@ -469,14 +466,37 @@ printf rest >> "$out"
       "http",
       true);
 
+    setenv("NAIM_CURL_TEST_BODY", "short", 1);
+    bool rejected_truncated_file = false;
+    try {
+      support.DownloadFileWithProgress(
+        "https://huggingface.co/example/model/resolve/revision-1/http/model.gguf",
+        target_file.string(),
+        &backend,
+        12,
+        "model-library",
+        "node-a",
+        0,
+        1,
+        0,
+        std::nullopt,
+        "http",
+        true);
+    } catch (const std::runtime_error& error) {
+      rejected_truncated_file =
+        std::string(error.what()) == "Model download size does not match the source size.";
+    }
+    unsetenv("NAIM_CURL_TEST_BODY");
     unsetenv("NAIM_CURL_PATH");
     unsetenv("NAIM_CURL_TEST_LOG");
     hugging_face = {};
     const std::string arguments = ReadFile(curl_log);
-    Expect(completed && ReadFile(target_file) == "partial-rest",
-           "the http transport did not continue from the partial file");
-    Expect(arguments.find("\n-C\n-\n") != std::string::npos,
-           "the http transport did not ask curl to continue the download");
+    Expect(completed && ReadFile(target_file) == "fresh-model!",
+           "the HTTP transport did not start a new file");
+    Expect(rejected_truncated_file && ReadFile(target_file) == "fresh-model!",
+           "a truncated transfer must leave the previous final file intact");
+    Expect(arguments.find("\n-C\n-\n") == std::string::npos,
+           "the HTTP transport should not ask curl to continue an old partial file");
     Expect(arguments.find(token) == std::string::npos,
            "the Hugging Face token was on the curl command line");
     Expect(ReadFile(curl_log.string() + ".header") == "Authorization: Bearer " + token + "\n",
@@ -496,8 +516,8 @@ printf rest >> "$out"
   std::cout << "ok: hostd-bootstrap-transfer-support-file-size-and-sha256\n";
   std::cout << "ok: hostd-bootstrap-transfer-support-copy-file-progress\n";
   std::cout << "ok: hostd-bootstrap-transfer-support-copy-directory-progress\n";
-  std::cout << "ok: hostd-bootstrap-transfer-support-resumable-download\n";
-  std::cout << "ok: hostd-bootstrap-transfer-support-skip-existing-download\n";
+  std::cout << "ok: hostd-bootstrap-transfer-support-stale-partial\n";
+  std::cout << "ok: hostd-bootstrap-transfer-support-stale-target\n";
   std::cout << "ok: hostd-bootstrap-transfer-support-hugging-face-xet-download\n";
   std::cout << "ok: hostd-bootstrap-transfer-support-stopped-download\n";
   std::cout << "ok: hostd-bootstrap-transfer-support-http-transport\n";

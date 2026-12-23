@@ -86,6 +86,10 @@ class HostdDiskRuntimeSupport final {
       const std::string& device_path);
   static std::uintmax_t RequestedImageSizeBytes(int size_gb);
   static bool ImageRequiresGrowth(std::uintmax_t current_size_bytes, int requested_size_gb);
+  static void RequireKnownFilesystemForExistingImage(
+      const std::string& image_path,
+      const std::string& filesystem_type,
+      bool image_created);
   static bool DirectoryHasManagedDiskPayload(const std::filesystem::path& path);
   static std::string MovedPayloadPath(
       const std::string& mount_point,
@@ -138,7 +142,7 @@ class HostdDiskRuntimeSupport final {
   // filesystem without the flag keeps the old behavior.
   void SetMountPointImmutable(const std::string& mount_point, bool immutable) const;
   std::optional<std::string> CurrentMountSource(const std::string& mount_point) const;
-  bool CreateOrGrowSparseImageFile(const std::string& image_path, int size_gb) const;
+  bool TryCreateDiskImage(const std::string& image_path) const;
   bool IsSharedManagedDiskImagePath(const std::string& image_path) const;
   naim::DiskRuntimeState BuildDiskRuntimeState(
       const naim::DiskSpec& disk,
@@ -147,7 +151,8 @@ class HostdDiskRuntimeSupport final {
   naim::DiskRuntimeState EnsureRealDiskMount(
       const naim::DiskSpec& disk,
       const std::string& storage_root,
-      const std::optional<std::string>& runtime_root) const;
+      const std::optional<std::string>& runtime_root,
+      bool allow_image_creation = true) const;
   naim::DiskRuntimeState InspectRealDiskRuntime(
       const naim::DiskSpec& disk,
       const std::string& storage_root,

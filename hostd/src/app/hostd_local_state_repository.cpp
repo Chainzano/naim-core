@@ -1,16 +1,101 @@
 #include "naim/host/app/hostd_local_state_repository.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 
+#if defined(_WIN32)
+#include <io.h>
+#include <sys/stat.h>
+#else
+#include <unistd.h>
+#endif
+
+#include "naim/core/platform_compat.h"
 #include "naim/state/state_json.h"
 
 namespace naim::hostd {
+
+namespace {
+
+void WriteLocalFileAtomically(const std::filesystem::path& path, const std::string& contents) {
+  const auto parent = path.parent_path().empty() ? std::filesystem::path(".") : path.parent_path();
+  std::filesystem::create_directories(parent);
+
+  static std::atomic<unsigned long long> sequence{0};
+  const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+  const auto process = naim::platform::CurrentProcessId();
+  auto temporary = path;
+  temporary += ".tmp-" + std::to_string(process) + "-" + std::to_string(now) + "-" +
+               std::to_string(sequence.fetch_add(1, std::memory_order_relaxed));
+#if defined(_WIN32)
+  const int descriptor = ::_wopen(temporary.c_str(),
+                                 _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY | _O_NOINHERIT,
+                                 _S_IREAD | _S_IWRITE);
+#else
+  const int descriptor = ::open(temporary.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+#endif
+  if (descriptor < 0) {
+    throw std::runtime_error("failed to create a temporary local state file for " + path.string());
+  }
+
+  try {
+#if defined(_WIN32)
+    std::FILE* stream = ::_fdopen(descriptor, "wb");
+#else
+    std::FILE* stream = ::fdopen(descriptor, "wb");
+#endif
+    if (stream == nullptr) {
+#if defined(_WIN32)
+      ::_close(descriptor);
+#else
+      ::close(descriptor);
+#endif
+      throw std::runtime_error("failed to open a temporary local state file for " + path.string());
+    }
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> output(stream, std::fclose);
+    if (std::fwrite(contents.data(), 1, contents.size(), output.get()) != contents.size() ||
+        std::fflush(output.get()) != 0) {
+      throw std::runtime_error("failed to write the local state file " + path.string());
+    }
+#if defined(_WIN32)
+    const int sync_result = ::_commit(descriptor);
+#else
+    const int sync_result = ::fsync(descriptor);
+#endif
+    if (sync_result != 0 || std::fclose(output.release()) != 0) {
+      throw std::runtime_error("failed to sync the local state file " + path.string());
+    }
+    std::filesystem::rename(temporary, path);
+#if !defined(_WIN32)
+    const int directory = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (directory < 0) {
+      throw std::runtime_error("failed to open the local state directory " + parent.string());
+    }
+    const int directory_sync_result = ::fsync(directory);
+    ::close(directory);
+    if (directory_sync_result != 0) {
+      throw std::runtime_error("failed to sync the local state directory " + parent.string());
+    }
+#endif
+  } catch (...) {
+    std::error_code ignored;
+    std::filesystem::remove(temporary, ignored);
+    throw;
+  }
+}
+
+}  // namespace
 
 HostdLocalStateRepository::HostdLocalStateRepository(
     const HostdLocalStatePathSupport& path_support)
@@ -52,32 +137,16 @@ void HostdLocalStateRepository::SaveLocalAppliedGeneration(
                                      node_name,
                                      *plane_name)
                                : path_support_.LocalGenerationPath(state_root, node_name);
-  const std::filesystem::path file_path(path);
-  if (file_path.has_parent_path()) {
-    std::filesystem::create_directories(file_path.parent_path());
-  }
-  std::ofstream output(path, std::ios::binary | std::ios::trunc);
-  if (!output.is_open()) {
-    throw std::runtime_error("failed to open generation file for write: " + path);
-  }
-  output << generation << "\n";
-  if (!output.good()) {
-    throw std::runtime_error("failed to write generation file: " + path);
-  }
+  WriteLocalFileAtomically(path, std::to_string(generation) + "\n");
 }
 
 std::vector<naim::DesiredState> HostdLocalStateRepository::LoadAllLocalAppliedStates(
     const std::string& state_root,
     const std::string& node_name) const {
-  std::vector<naim::DesiredState> result;
-  for (const auto& plane_name : path_support_.ListLocalPlaneNames(state_root, node_name)) {
-    const auto plane_state = LoadStateFromPath(
-        path_support_.LocalPlaneStatePath(state_root, node_name, plane_name));
-    if (plane_state.has_value()) {
-      result.push_back(*plane_state);
-    }
-  }
-  if (!result.empty()) {
+  bool has_unreadable_state = false;
+  auto result = LoadLocalPlaneStates(state_root, node_name, has_unreadable_state);
+  // The aggregate can contain stale copies of the unreadable plane states.
+  if (!result.empty() || has_unreadable_state) {
     return result;
   }
   const auto aggregate_state =
@@ -86,6 +155,26 @@ std::vector<naim::DesiredState> HostdLocalStateRepository::LoadAllLocalAppliedSt
     result.push_back(*aggregate_state);
   }
   return result;
+}
+
+std::vector<naim::DesiredState> HostdLocalStateRepository::LoadLocalPlaneStates(
+    const std::string& state_root,
+    const std::string& node_name,
+    bool& has_unreadable_state) const {
+  std::vector<naim::DesiredState> states;
+  for (const auto& plane_name : path_support_.ListLocalPlaneNames(state_root, node_name)) {
+    const auto path = path_support_.LocalPlaneStatePath(state_root, node_name, plane_name);
+    try {
+      auto state = LoadStateFromPath(path);
+      if (state.has_value()) {
+        states.push_back(std::move(*state));
+      }
+    } catch (const std::exception&) {
+      has_unreadable_state = true;
+      std::cerr << "hostd warning: cannot load applied plane state " << path << "\n";
+    }
+  }
+  return states;
 }
 
 std::optional<naim::DesiredState> HostdLocalStateRepository::LoadLocalAppliedState(
@@ -106,16 +195,12 @@ std::optional<naim::DesiredState> HostdLocalStateRepository::LoadLocalAppliedSta
 void HostdLocalStateRepository::RewriteAggregateLocalState(
     const std::string& state_root,
     const std::string& node_name) const {
-  std::vector<naim::DesiredState> states;
-  for (const auto& plane_name : path_support_.ListLocalPlaneNames(state_root, node_name)) {
-    const auto plane_state = LoadStateFromPath(
-        path_support_.LocalPlaneStatePath(state_root, node_name, plane_name));
-    if (plane_state.has_value()) {
-      states.push_back(*plane_state);
-    }
-  }
+  bool has_unreadable_state = false;
+  const auto states = LoadLocalPlaneStates(state_root, node_name, has_unreadable_state);
   if (states.empty()) {
-    RemoveStateFileIfExists(path_support_.LocalStatePath(state_root, node_name));
+    if (!has_unreadable_state) {
+      RemoveStateFileIfExists(path_support_.LocalStatePath(state_root, node_name));
+    }
     return;
   }
   WriteLocalStateFile(
@@ -314,20 +399,7 @@ void HostdLocalStateRepository::RemoveStateFileIfExists(const std::string& path)
 void HostdLocalStateRepository::WriteLocalStateFile(
     const naim::DesiredState& state,
     const std::string& path) const {
-  const std::filesystem::path file_path(path);
-  if (file_path.has_parent_path()) {
-    std::filesystem::create_directories(file_path.parent_path());
-  }
-
-  std::ofstream output(path, std::ios::binary | std::ios::trunc);
-  if (!output.is_open()) {
-    throw std::runtime_error("failed to open local state file for write: " + path);
-  }
-
-  output << naim::SerializeDesiredStateJson(state) << "\n";
-  if (!output.good()) {
-    throw std::runtime_error("failed to write local state file: " + path);
-  }
+  WriteLocalFileAtomically(path, naim::SerializeDesiredStateJson(state) + "\n");
 }
 
 }  // namespace naim::hostd

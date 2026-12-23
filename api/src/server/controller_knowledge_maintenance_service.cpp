@@ -21,17 +21,14 @@ namespace naim::controller {
 ControllerKnowledgeMaintenanceService::ControllerKnowledgeMaintenanceService(
     std::filesystem::path controller_db_path,
     MaintenanceTask recalculate_usage_indexes,
-    MaintenanceTask clean_unused_data,
     Schedule schedule)
     : lock_path_(controller_db_path.string() + ".knowledge-maintenance.lock"),
       recalculate_usage_indexes_(std::move(recalculate_usage_indexes)),
-      clean_unused_data_(std::move(clean_unused_data)),
       schedule_(schedule) {
-  if (!recalculate_usage_indexes_ || !clean_unused_data_) {
+  if (!recalculate_usage_indexes_) {
     throw std::invalid_argument("knowledge maintenance tasks are required");
   }
-  if (schedule_.recalculation_interval <= std::chrono::milliseconds::zero() ||
-      schedule_.cleanup_delay <= std::chrono::milliseconds::zero()) {
+  if (schedule_.recalculation_interval <= std::chrono::milliseconds::zero()) {
     throw std::invalid_argument("knowledge maintenance intervals must be positive");
   }
 }
@@ -139,10 +136,6 @@ void ControllerKnowledgeMaintenanceService::Run() {
   while (WaitFor(schedule_.recalculation_interval)) {
     try {
       recalculate_usage_indexes_();
-      if (!WaitFor(schedule_.cleanup_delay)) {
-        return;
-      }
-      clean_unused_data_();
     } catch (const std::exception& error) {
       std::cerr << "controller knowledge maintenance failed: " << error.what() << '\n';
     }

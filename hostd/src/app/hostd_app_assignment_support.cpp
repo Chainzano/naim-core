@@ -28,6 +28,7 @@
 #include "naim/host/state_apply/hostd_training_storage.h"
 #include "naim/planning/compose_renderer.h"
 #include "naim/runtime/hugging_face_download.h"
+#include "naim/runtime/model_download_staging.h"
 #include "naim/runtime/training_publication_control.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/security/operator_service_token_reader.h"
@@ -289,6 +290,13 @@ bool HostdAppAssignmentSupport::DownloadModelLibraryArtifacts(
   }
   if (source_urls.size() != target_paths.size()) {
     throw std::runtime_error("model-library-download payload source_urls/target_paths mismatch");
+  }
+
+  const auto root = payload.at("target_root").get<std::string>();
+  for (const auto& target : target_paths) {
+    if (!naim::ModelDownloadWithinRoot(target, root)) {
+      throw std::runtime_error("Model destination is outside the download root.");
+    }
   }
 
   // The operator can stop the job before this worker starts it.
