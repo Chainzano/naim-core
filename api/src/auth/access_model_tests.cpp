@@ -425,6 +425,13 @@ void TestInteractionRuntimeForwardsWithPlaneToken() {
                principal->second.principal_id == "plane-runtime:" + plane,
            "the interaction runtime forwards " + path + " with the plane token");
   }
+  auto secured = *desired;
+  secured.secured_connection = naim::SecuredConnectionFeatureSpec{true, {"scu-test"}};
+  store.ReplaceDesiredState(secured, 2);
+  const auto internal = auth.AuthenticatePlaneRequest(
+      store, naim::controller::AuthRequestCredentials::From(runtime_request("POST", route)), plane);
+  Expect(internal && internal->second.principal_id == "plane-runtime:" + plane,
+         "secured access must preserve the authenticated internal interaction route");
   Expect(!auth.AuthenticatePlaneRequest(store, naim::controller::AuthRequestCredentials::From(runtime_request("GET", route)), plane)
               .has_value(),
          "the plane runtime token allows only POST on the chat routes");

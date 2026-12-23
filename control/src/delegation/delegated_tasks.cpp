@@ -24,6 +24,9 @@ DelegatedTasks::DelegatedTasks(const std::string& database, const LocalControlle
               [this](const json& task, const json& capability, const TaskDelegation::Emit& emit,
                      const TaskDelegation::Cancelled& cancelled) {
                 return executor_.Execute(task, capability, emit, cancelled);
+              },
+              [this](int user_id, const json& capability) {
+                return profiles_.PermitsCapability(user_id, capability);
               }},
              [](const std::string& endpoint, const json& envelope) {
                return PeerControllerClient::Send(endpoint, PeerControllerClient::kDelegationPath,
@@ -62,7 +65,7 @@ ServiceResult DelegatedTasks::Submit(const std::string& owner, int user_id, cons
     return ServiceResult{ServiceOutcome::Forbidden,
                          json{{"error", "task_operation_not_granted"}}};
   }
-  auto state = tasks_.Submit(owner, task);
+  auto state = tasks_.Submit(owner, user_id, task);
   if (state.contains("id")) {
     state["execution_id"] = state.at("id");
   }

@@ -91,18 +91,28 @@ class PlaneVaultAccessSuite {
 
   void Run() {
     for (const std::string caller : {"admin", "viewer", "key", "ssh", "secured"}) {
+      if (caller == "secured") {
+        SetSecuredAccess(true);
+        for (const std::string denied : {"viewer", "admin", "key", "ssh"}) {
+          Expect(Send(denied, "GET", Path("alpha", "/status"), "").status_code == 401,
+                 denied + " must not read the vault of a secured plane");
+        }
+        Expect(Send("admin", "GET", "/api/v1/planes/alpha", "").status_code == 200,
+               "the controller administrator can still manage a secured plane");
+      }
       ControlRoutesAreNotOpen(caller);
       MaintenanceIsNotOpen(caller);
       OtherFormsOfThePathAreNotOpen(caller);
       OtherFormsOfThePrefixAreNotOpen(caller);
       PlaneSelectsTheVault(caller);
       DataRoutesStayOpen(caller);
+      if (IsUserSession(caller)) {
+        OtherWritesNeedAnAdministrator(caller);
+      }
+      AppNameDoesNotChangeTheRights(caller);
     }
-    for (const std::string caller : {"viewer", "ssh", "secured"}) {
-      OtherWritesNeedAnAdministrator(caller);
-    }
+    SetSecuredAccess(false);
     OtherRoutesKeepTheirRights();
-    AppNameDoesNotChangeTheRights();
     PurgeNeedsTheDeleteScope();
     OtherFormsWithoutAPlaneAreNotOpen();
     AccessIsCheckedFirst();
@@ -274,17 +284,15 @@ class PlaneVaultAccessSuite {
   }
 
   // The plane does not run, so each caller with the rights gets the same answer.
-  void AppNameDoesNotChangeTheRights() {
-    for (const std::string caller : {"admin", "viewer", "key", "ssh", "secured"}) {
-      for (const std::string method : {"GET", "POST", "DELETE"}) {
-        for (const std::string app : {"other/stop", "knowledge-vault/stop"}) {
-          const auto response =
-              Send(caller, method, "/api/v1/planes/alpha/apps/" + app, "{}");
-          Expect(response.status_code == 409 &&
-                     response.body.find("app_plane_not_ready") != std::string::npos,
-                 caller + " must have the same rights for each app: " + method + " " + app + " " +
-                     std::to_string(response.status_code) + " " + response.body);
-        }
+  void AppNameDoesNotChangeTheRights(const std::string& caller) {
+    for (const std::string method : {"GET", "POST", "DELETE"}) {
+      for (const std::string app : {"other/stop", "knowledge-vault/stop"}) {
+        const auto response =
+            Send(caller, method, "/api/v1/planes/alpha/apps/" + app, "{}");
+        Expect(response.status_code == 409 &&
+                   response.body.find("app_plane_not_ready") != std::string::npos,
+               caller + " must have the same rights for each app: " + method + " " + app + " " +
+                   std::to_string(response.status_code) + " " + response.body);
       }
     }
     ExpectNoControl("a request to an app");
@@ -576,6 +584,18 @@ class PlaneVaultAccessSuite {
       value["knowledge"] = {{"enabled", true}, {"service_id", vault}};
     }
     return naim::DesiredStateV2Renderer::Render(value);
+  }
+
+  void SetSecuredAccess(bool enabled) {
+    naim::ControllerStore store(db_path_);
+    store.Initialize();
+    for (const std::string name : {"alpha", "bare"}) {
+      auto state = Plane(name, name == "alpha" ? "kv_alpha" : "");
+      if (enabled) {
+        state.secured_connection = naim::SecuredConnectionFeatureSpec{true, {"scu-test"}};
+      }
+      store.ReplaceDesiredState(state, enabled ? 2 : 3);
+    }
   }
 
   void Seed() {
