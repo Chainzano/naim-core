@@ -241,6 +241,21 @@ void TestRunChanges() {
   std::cout << "ok: training-run-owner" << '\n';
 }
 
+void TestRuntimeOverrides() {
+  TrainingOwnershipFixture test;
+  for (const auto* caller : {"owner", "naim_key_owner_write"}) {
+    for (const auto* route : {"jobs", "datasets/inspect"}) {
+      for (const auto& config : {json{{"training_image", "custom-runtime"}},
+                                 json{{"gpu_budget_path", "custom-budget"}},
+                                 json{{"trust_remote_code", true}}}) {
+        const json request{{"node_name", "worker"}, {"training_config", config}};
+        Expect(test.Status(caller, "POST", route, request) == 403,
+               "a training writer cannot override runtime policy");
+      }
+    }
+  }
+}
+
 void TestJobChanges() {
   TrainingOwnershipFixture test;
   const std::vector<std::pair<std::string, std::string>> changes{
@@ -437,6 +452,7 @@ void TestCredentialProfiles() {
 
 int training_ownership_tests() {
   TestRunChanges();
+  TestRuntimeOverrides();
   TestJobChanges();
   TestRunCannotTakeJob();
   TestReleaseSource();

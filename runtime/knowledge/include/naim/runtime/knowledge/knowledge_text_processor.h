@@ -16,6 +16,7 @@ class KnowledgeTextProcessor final {
   static bool JsonArrayContainsString(
       const nlohmann::json& values,
       const std::string& expected);
+  static std::string TermText(const std::string& value);
   static std::string Lowercase(std::string value);
   static bool ShouldIndexTerms(const nlohmann::json& block);
   static std::vector<std::string> TermsForBlock(const nlohmann::json& block);

@@ -6,6 +6,10 @@
 #include <sstream>
 
 #include <rocksdb/write_batch.h>
+#include <unicode/uchar.h>
+#include <unicode/utf8.h>
+
+#include "naim/text/unicode_casefold.h"
 
 namespace naim::knowledge_runtime {
 
@@ -24,10 +28,23 @@ bool KnowledgeTextProcessor::JsonArrayContainsString(
 }
 
 std::string KnowledgeTextProcessor::Lowercase(std::string value) {
-  std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
-    return static_cast<char>(std::tolower(ch));
-  });
-  return value;
+  return naim::CaseFoldUtf8(value);
+}
+
+std::string KnowledgeTextProcessor::TermText(const std::string& value) {
+  auto folded = naim::CaseFoldUtf8(value);
+  // Preserve UTF-8 byte offsets while replacing punctuation with separators.
+  const auto* bytes = reinterpret_cast<const uint8_t*>(folded.data());
+  const auto length = static_cast<int32_t>(folded.size());
+  for (int32_t i = 0; i < length;) {
+    const auto start = i;
+    UChar32 ch;
+    U8_NEXT(bytes, i, length, ch);
+    if (!u_isalnum(ch) && !(U_GET_GC_MASK(ch) & U_GC_M_MASK)) {
+      std::fill(folded.begin() + start, folded.begin() + i, ' ');
+    }
+  }
+  return folded;
 }
 
 bool KnowledgeTextProcessor::ShouldIndexTerms(const nlohmann::json& block) {
@@ -75,10 +92,10 @@ std::vector<std::string> KnowledgeTextProcessor::TermsForBlock(
       current.clear();
       term_too_long = false;
     };
-    for (unsigned char ch : text) {
-      if (std::isalnum(ch) || ch >= 0x80) {
+    for (char ch : TermText(text)) {
+      if (ch != ' ') {
         if (current.size() < kMaximumTermBytes) {
-          current.push_back(static_cast<char>(std::tolower(ch)));
+          current.push_back(ch);
         } else {
           term_too_long = true;
         }

@@ -85,6 +85,22 @@ int hostd_disk_runtime_support_tests() {
   }
 
   {
+    using naim::hostd::HostdDiskRuntimeSupport;
+    bool rejected_unrecognized_image = false;
+    try {
+      HostdDiskRuntimeSupport::RequireKnownFilesystemForExistingImage(
+        "existing.img", "", false);
+    } catch (const std::runtime_error& error) {
+      rejected_unrecognized_image = std::string(error.what()).find("existing.img") !=
+                                    std::string::npos;
+    }
+    Expect(rejected_unrecognized_image,
+           "an existing image with no detected filesystem must be rejected before format");
+    HostdDiskRuntimeSupport::RequireKnownFilesystemForExistingImage("existing.img", "ext4", false);
+    HostdDiskRuntimeSupport::RequireKnownFilesystemForExistingImage("new.img", "", true);
+  }
+
+  {
     namespace fs = std::filesystem;
     const fs::path temp_root =
       fs::temp_directory_path() /
@@ -282,6 +298,7 @@ int hostd_disk_runtime_support_tests() {
   std::cout << "ok: hostd-disk-runtime-support-split-key\n";
   std::cout << "ok: hostd-disk-runtime-support-loop-minor-parse\n";
   std::cout << "ok: hostd-disk-runtime-support-grow-only-capacity\n";
+  std::cout << "ok: hostd-disk-runtime-support-format-new-images-only\n";
   std::cout << "ok: hostd-disk-runtime-support-hidden-payload-guard\n";
   std::cout << "ok: hostd-disk-runtime-support-find-disk\n";
   std::cout << "ok: hostd-disk-runtime-support-realize-disk\n";

@@ -7,6 +7,13 @@
 #include <string>
 #include <vector>
 
+#if defined(__linux__)
+#include <csignal>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
 #include <nlohmann/json.hpp>
 
 #include "naim/host/app/hostd_desired_state_path_support.h"
@@ -121,6 +128,75 @@ int hostd_local_state_support_tests() {
     plane_b);
   local_state_repository.RewriteAggregateLocalState(state_root, node_name);
   local_state_repository.RewriteAggregateLocalGeneration(state_root, node_name);
+
+#if defined(__linux__)
+  {
+    const pid_t child = ::fork();
+    Expect(child >= 0, "could not start the local state write test process");
+    if (child == 0) {
+      const rlimit limit{256, 256};
+      if (std::signal(SIGXFSZ, SIG_IGN) == SIG_ERR || ::setrlimit(RLIMIT_FSIZE, &limit) != 0) {
+        ::_exit(2);
+      }
+      try {
+        local_state_repository.SaveLocalAppliedState(
+          state_root, node_name, BuildState(plane_a, node_name), plane_a);
+      } catch (const std::runtime_error&) {
+        ::_exit(0);
+      }
+      ::_exit(1);
+    }
+    int status = 0;
+    Expect(::waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+           "a partial file write must report an error");
+    const auto saved = local_state_repository.LoadLocalAppliedState(state_root, node_name, plane_a);
+    Expect(saved.has_value() && saved->plane_name == plane_a,
+           "a partial file write must preserve the preceding plane state");
+    const fs::path plane_root =
+      local_state_path_support.LocalPlaneRoot(state_root, node_name, plane_a);
+    for (const auto& entry : fs::directory_iterator(plane_root)) {
+      Expect(!entry.path().filename().string().starts_with("applied-state.json.tmp-"),
+             "a failed write must remove its temporary file");
+    }
+    std::cout << "ok: local-state-write-failure-preserves-earlier-state\n";
+  }
+#endif
+
+  {
+    const auto plane_a_path =
+      local_state_path_support.LocalPlaneStatePath(state_root, node_name, plane_a);
+    const auto plane_b_path =
+      local_state_path_support.LocalPlaneStatePath(state_root, node_name, plane_b);
+    std::ofstream(plane_a_path, std::ios::trunc).close();
+    const auto remaining = local_state_repository.LoadAllLocalAppliedStates(state_root, node_name);
+    Expect(remaining.size() == 1 && remaining.front().plane_name == plane_b,
+           "an empty plane state must not block other planes");
+
+    bool rejected = false;
+    try {
+      (void)local_state_repository.LoadLocalAppliedState(state_root, node_name, plane_a);
+    } catch (const json::parse_error&) {
+      rejected = true;
+    }
+    Expect(rejected, "a direct read must report a corrupt plane state");
+
+    std::ofstream(plane_b_path, std::ios::trunc).close();
+    Expect(local_state_repository.LoadAllLocalAppliedStates(state_root, node_name).empty(),
+           "all corrupt plane records must not expose stale aggregate state");
+    local_state_repository.RewriteAggregateLocalState(state_root, node_name);
+    Expect(fs::exists(local_state_path_support.LocalStatePath(state_root, node_name)),
+           "an unreadable set of plane states must preserve the earlier aggregate file");
+
+    local_state_repository.SaveLocalAppliedState(
+      state_root, node_name, BuildState(plane_b, node_name), plane_b);
+    local_state_repository.RewriteAggregateLocalState(state_root, node_name);
+    std::ifstream aggregate_file(local_state_path_support.LocalStatePath(state_root, node_name));
+    const auto rebuilt = json::parse(aggregate_file);
+    Expect(rebuilt.at("plane_name") == plane_b,
+           "aggregate rewrite must save intact plane state when another plane is corrupt");
+    local_state_repository.SaveLocalAppliedState(
+      state_root, node_name, BuildState(plane_a, node_name), plane_a);
+  }
 
   const fs::path plane_a_root =
     local_state_path_support.LocalPlaneRoot(state_root, node_name, plane_a);
@@ -271,6 +347,7 @@ int hostd_local_state_support_tests() {
   Expect(threw, "RequireSingleNodeName should reject non-sliced multi-node desired state");
 
   fs::remove_all(temp_root, cleanup_error);
+  std::cout << "ok: aggregate-state-isolates-corrupt-plane\n";
   std::cout << "ok: recursive-plane-state-removal\n";
   std::cout << "ok: partial-llm-state-roundtrip\n";
   std::cout << "ok: require-single-node-sliced-state\n";
