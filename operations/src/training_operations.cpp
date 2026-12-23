@@ -404,7 +404,7 @@ std::vector<Operation> TrainingOperations::List() {
        .module = "training",
        .method = "POST",
        .path = "/api/v1/training/preflight",
-       .description = "Check a training job before it starts.",
+       .description = "Check a training job. Only approved controller datasets are sampled locally.",
        .body = true,
        .fields = JobFields(),
        .scopes = {"training:write"},
@@ -417,7 +417,7 @@ std::vector<Operation> TrainingOperations::List() {
        .apply = true,
        .body = true,
        .fields = {OperationField::Optional("dataset_source", "string",
-                                           "The path of the dataset. The inspection needs it."),
+                                           "Use a node path or an absolute controller source or prepared dataset path."),
                   OperationField::Optional("node_name", "string",
                                            "Inspect the dataset on this node. Default: on the "
                                            "controller."),
@@ -435,11 +435,11 @@ std::vector<Operation> TrainingOperations::List() {
        .apply = true,
        .body = true,
        .fields = {OperationField::Optional("dataset_source", "string",
-                                           "The absolute path of the dataset on the controller. "
-                                           "The preparation needs it."),
+                                           "The absolute path under training-dataset-sources in the controller "
+                                           "artifacts directory."),
                   OperationField::Optional("dataset_format", "string", "Default: auto."),
                   OperationField::Optional("output_name", "string",
-                                           "The name of the prepared dataset."),
+                                           "Use 1 to 128 letters, digits, hyphens or underscores."),
                   OperationField::Optional("training_config", "object",
                                            "The settings of the training.")},
        .scopes = {"training:write"},

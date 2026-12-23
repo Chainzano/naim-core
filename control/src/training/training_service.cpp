@@ -1,3 +1,4 @@
+#include "training_dataset_files.h"
 #include "naim/control/training/training_access.h"
 #include "naim/control/training/training_artifact_cleanup.h"
 #include "naim/control/training/training_artifacts.h"
@@ -18,6 +19,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <mutex>
 #include <set>
 #include <sstream>
@@ -273,13 +275,6 @@ bool IsTerminalStatus(const std::string& status) {
   return status == "completed" || status == "failed" || status == "stopped";
 }
 
-bool ValidRunId(const std::string& id) {
-  return !id.empty() && id.size() <= 128 &&
-         std::all_of(id.begin(), id.end(), [](unsigned char c) {
-           return std::isalnum(c) || c == '-' || c == '_';
-         });
-}
-
 std::uint64_t QueryUint64(
     const std::map<std::string, std::string>& query,
     const std::string& key,
@@ -405,6 +400,8 @@ void AddCheck(json& checks, const std::string& severity, const std::string& code
 }
 
 json InspectDatasetSample(
+    const std::string& artifacts_root,
+    bool preflight,
     json& checks,
     const std::string& dataset_source,
     const std::string& dataset_format,
@@ -415,14 +412,17 @@ json InspectDatasetSample(
     return summary;
   }
   std::filesystem::path dataset_path(dataset_source);
-  std::error_code error;
-  if (!dataset_path.is_absolute()) {
+  if (preflight && !dataset_path.is_absolute()) {
     AddCheck(checks, "warning", "dataset_relative_path", "dataset_source is not absolute; hostd may resolve it differently.");
     summary["available"] = false;
     summary["reason"] = "relative_path";
     return summary;
   }
-  if (!std::filesystem::exists(dataset_path, error) || error) {
+  LocalDataset dataset;
+  try {
+    dataset = OpenDataset(artifacts_root, dataset_source, DatasetUse::Inspect);
+  } catch (const DatasetPathError&) {
+    if (!preflight) throw;
     AddCheck(checks, "info", "dataset_not_local",
              "dataset_source is not readable by the controller; hostd will "
              "validate it on the target node.");
@@ -430,7 +430,7 @@ json InspectDatasetSample(
     summary["reason"] = "not_local";
     return summary;
   }
-  if (std::filesystem::is_directory(dataset_path, error) && !error) {
+  if (dataset.directory) {
     AddCheck(checks, "info", "dataset_directory",
              "dataset_source is a directory; runtime loader must support the "
              "selected format.");
@@ -440,16 +440,8 @@ json InspectDatasetSample(
   }
   summary["available"] = true;
   summary["kind"] = "file";
-  if (const auto bytes = std::filesystem::file_size(dataset_path, error); !error) {
-    summary["bytes"] = bytes;
-  }
-  std::ifstream input(dataset_path);
-  if (!input) {
-    AddCheck(checks, "warning", "dataset_unreadable", "dataset_source exists but could not be opened by the controller.");
-    summary["available"] = false;
-    summary["reason"] = "unreadable";
-    return summary;
-  }
+  summary["bytes"] = dataset.bytes;
+  auto& input = dataset.input;
   const std::string text_field = training_config.value("dataset_text_field", std::string{"text"});
   const std::string messages_field = training_config.value("messages_field", std::string{"messages"});
   const bool auto_format = dataset_format.empty() || dataset_format == "auto";
@@ -750,7 +742,8 @@ json BuildTrainingPreflight(
   if (dataset_source.empty()) {
     AddCheck(checks, "error", "dataset_source", "dataset_source is required.");
   } else {
-    dataset_summary = InspectDatasetSample(checks, dataset_source, dataset_format, training_config);
+    dataset_summary = InspectDatasetSample(artifacts_root, true, checks, dataset_source,
+                                           dataset_format, training_config);
   }
   if (IsSupportedDatasetFormat(dataset_format)) {
     AddCheck(checks, "ok", "dataset_format", "dataset_format is directly supported by NAIM runner.");
@@ -800,7 +793,7 @@ json BuildTrainingPreflight(
       {"presets", BuildTrainingPresets()}};
 }
 
-json BuildDatasetInspection(const json& body) {
+json BuildDatasetInspection(const std::string& artifacts_root, const json& body) {
   json checks = json::array();
   const std::string dataset_source = ReadString(body, "dataset_source");
   const std::string requested_format = ReadString(body, "dataset_format");
@@ -819,7 +812,8 @@ json BuildDatasetInspection(const json& body) {
   if (dataset_source.empty()) {
     AddCheck(checks, "error", "dataset_source", "dataset_source is required.");
   } else {
-    dataset_summary = InspectDatasetSample(checks, dataset_source, dataset_format, training_config);
+    dataset_summary = InspectDatasetSample(artifacts_root, false, checks, dataset_source,
+                                           dataset_format, training_config);
   }
   const std::string detected_format =
       dataset_summary.value("detected_format", std::string{"unknown"});
@@ -851,40 +845,23 @@ bool IsTrainingJsonExtension(const std::filesystem::path& path) {
 }
 
 std::vector<std::filesystem::path> CollectDatasetSourceFiles(
-    const std::filesystem::path& source_path) {
+    const std::string& root, const std::filesystem::path& source) {
+  std::vector<std::filesystem::path> pending{source};
   std::vector<std::filesystem::path> files;
-  std::error_code error;
-  if (std::filesystem::is_regular_file(source_path, error) && !error) {
-    files.push_back(source_path);
-    return files;
-  }
-  if (!std::filesystem::is_directory(source_path, error) || error) {
-    return files;
-  }
-  for (const auto& entry : std::filesystem::recursive_directory_iterator(source_path, error)) {
-    if (error) {
-      break;
-    }
-    if (!entry.is_regular_file(error) || error) {
-      continue;
-    }
-    const auto path = entry.path();
-    if (IsTrainingTextExtension(path) || IsTrainingJsonExtension(path)) {
+  while (!pending.empty()) {
+    const auto path = pending.back();
+    pending.pop_back();
+    auto entry = OpenDataset(root, path, DatasetUse::Prepare);
+    if (entry.directory) {
+      pending.insert(pending.end(), entry.children.begin(), entry.children.end());
+    } else if (IsTrainingTextExtension(path) || IsTrainingJsonExtension(path)) {
       files.push_back(path);
+    } else if (path == source) {
+      throw DatasetPathError("Unsupported dataset file extension.");
     }
   }
   std::sort(files.begin(), files.end());
   return files;
-}
-
-std::string ReadWholeTextFile(const std::filesystem::path& path) {
-  std::ifstream input(path);
-  if (!input) {
-    throw std::runtime_error("failed to open dataset source file: " + path.string());
-  }
-  std::ostringstream buffer;
-  buffer << input.rdbuf();
-  return buffer.str();
 }
 
 std::vector<std::string> SplitTextIntoParagraphs(const std::string& text) {
@@ -956,7 +933,7 @@ json PrepareDataset(
   const std::string requested_format = ReadString(body, "dataset_format");
   const std::string dataset_format = requested_format.empty() ? "auto" : requested_format;
   const std::string output_name =
-      ReadString(body, "output_name").empty() ? GenerateTrainingJobId() : ReadString(body, "output_name");
+      body.contains("output_name") ? ReadString(body, "output_name") : GenerateTrainingJobId();
   const json training_config =
       body.contains("training_config") && body.at("training_config").is_object()
           ? body.at("training_config")
@@ -965,20 +942,11 @@ json PrepareDataset(
     AddCheck(checks, "error", "dataset_source", "dataset_source is required.");
     return json{{"ok", false}, {"checks", checks}};
   }
-  const std::filesystem::path source_path(dataset_source);
-  if (!source_path.is_absolute()) {
-    AddCheck(checks, "error", "dataset_relative_path",
-             "dataset_source must be an absolute local path for dataset "
-             "preparation.");
-    return json{{"ok", false}, {"checks", checks}};
+  if ((body.contains("output_name") && body.at("output_name") != output_name) ||
+      !ValidRunId(output_name)) {
+    throw DatasetPathError("Use 1 to 128 letters, digits, hyphens or underscores for output_name.");
   }
-  std::error_code error;
-  if (!std::filesystem::exists(source_path, error) || error) {
-    AddCheck(checks, "error", "dataset_not_found", "dataset_source is not readable by the controller.");
-    return json{{"ok", false}, {"checks", checks}};
-  }
-
-  const auto files = CollectDatasetSourceFiles(source_path);
+  const auto files = CollectDatasetSourceFiles(artifacts_root, dataset_source);
   if (files.empty()) {
     AddCheck(checks, "error", "dataset_no_files", "dataset_source has no supported .json/.jsonl/.txt/.md files.");
     return json{{"ok", false}, {"checks", checks}};
@@ -986,53 +954,49 @@ json PrepareDataset(
 
   const std::filesystem::path output_dir =
       std::filesystem::path(artifacts_root) / "training-datasets" / output_name;
-  std::filesystem::create_directories(output_dir);
   const std::filesystem::path output_path = output_dir / "train.jsonl";
-  std::ofstream output(output_path);
-  if (!output) {
-    throw std::runtime_error("failed to create prepared dataset: " + output_path.string());
-  }
-
   std::size_t input_files = 0;
   std::size_t output_rows = 0;
   std::size_t skipped_rows = 0;
-  for (const auto& file : files) {
-    ++input_files;
-    if (IsTrainingTextExtension(file)) {
-      for (const auto& paragraph : SplitTextIntoParagraphs(ReadWholeTextFile(file))) {
-        if (Trim(paragraph).empty()) {
+  PublishDataset(artifacts_root, output_name, [&](std::ostream& output) {
+    for (const auto& file : files) {
+      auto dataset = OpenDataset(artifacts_root, file, DatasetUse::Prepare);
+      if (dataset.directory) throw DatasetPathError("Expected a dataset file.");
+      auto& input = dataset.input;
+      ++input_files;
+      if (IsTrainingTextExtension(file)) {
+        const std::string text{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+        for (const auto& paragraph : SplitTextIntoParagraphs(text)) {
+          if (Trim(paragraph).empty()) {
+            ++skipped_rows;
+            continue;
+          }
+          output << json{{"text", paragraph}, {"source", file.string()}}.dump() << "\n";
+          ++output_rows;
+        }
+        continue;
+      }
+      std::string line;
+      while (std::getline(input, line)) {
+        if (Trim(line).empty()) {
+          continue;
+        }
+        const json row = json::parse(line, nullptr, false);
+        if (row.is_discarded() || !row.is_object()) {
           ++skipped_rows;
           continue;
         }
-        output << json{{"text", paragraph}, {"source", file.string()}}.dump() << "\n";
+        const std::string text = RowTextForNormalization(row, dataset_format, training_config);
+        if (Trim(text).empty()) {
+          ++skipped_rows;
+          continue;
+        }
+        output << json{{"text", text}, {"source", file.string()}}.dump() << "\n";
         ++output_rows;
       }
-      continue;
     }
-    std::ifstream input(file);
-    if (!input) {
-      ++skipped_rows;
-      continue;
-    }
-    std::string line;
-    while (std::getline(input, line)) {
-      if (Trim(line).empty()) {
-        continue;
-      }
-      const json row = json::parse(line, nullptr, false);
-      if (row.is_discarded() || !row.is_object()) {
-        ++skipped_rows;
-        continue;
-      }
-      const std::string text = RowTextForNormalization(row, dataset_format, training_config);
-      if (Trim(text).empty()) {
-        ++skipped_rows;
-        continue;
-      }
-      output << json{{"text", text}, {"source", file.string()}}.dump() << "\n";
-      ++output_rows;
-    }
-  }
+    return output_rows > 0;
+  });
   if (output_rows == 0) {
     AddCheck(checks, "error", "dataset_prepare_empty", "dataset preparation produced no training rows.");
   } else {
@@ -1764,6 +1728,7 @@ ServiceResult TrainingService::PreflightJob(const TrainingCaller& caller,
 
 ServiceResult TrainingService::InspectDataset(const TrainingCaller& caller,
                                              const std::string& db_path,
+                                             const std::string& artifacts_root,
                                              const json& body) const {
   std::lock_guard<std::recursive_mutex> lock(training_run_mutex);
   if (auto denied = TrainingAccess::Check(db_path, caller, TrainingAccess::Need::TrainingChange))
@@ -1784,8 +1749,11 @@ ServiceResult TrainingService::InspectDataset(const TrainingCaller& caller,
       const auto saved = store.LoadHostAssignments(node, std::nullopt, assignment.plane_name);
       return Result(ServiceOutcome::Accepted, json{{"status", "queued"}, {"inspection_assignment_id", saved.back().id}});
     }
-    const json inspection = BuildDatasetInspection(body);
+    const json inspection = BuildDatasetInspection(artifacts_root, body);
     return Result(ServiceOutcome::Ok, json{{"status", "ok"}, {"inspection", inspection}});
+  } catch (const DatasetPathError& error) {
+    return Result(ServiceOutcome::Unprocessable,
+                  json{{"status", "validation_error"}, {"message", error.what()}});
   } catch (const std::exception& error) {
     return Result(ServiceOutcome::InvalidRequest, json{{"status", "bad_request"}, {"message", error.what()}});
   }
@@ -1801,6 +1769,9 @@ ServiceResult TrainingService::PrepareDatasetRequest(const TrainingCaller& calle
   try {
     const json prepared = PrepareDataset(artifacts_root, body);
     return Result(ServiceOutcome::Ok, json{{"status", "ok"}, {"preparation", prepared}});
+  } catch (const DatasetPathError& error) {
+    return Result(ServiceOutcome::Unprocessable,
+                  json{{"status", "validation_error"}, {"message", error.what()}});
   } catch (const std::exception& error) {
     return Result(ServiceOutcome::InvalidRequest, json{{"status", "bad_request"}, {"message", error.what()}});
   }
