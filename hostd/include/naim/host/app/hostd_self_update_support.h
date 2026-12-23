@@ -31,6 +31,8 @@ struct HostdSelfUpdatePlan {
 
 class HostdSelfUpdateSupport final {
  public:
+  // Pull from the installed registry and return the immutable image reference.
+  std::string PullUpdateImage(const HostdSelfUpdateRequest& request, const std::string& docker) const;
   HostdSelfUpdatePlan BuildPlan(const HostdSelfUpdateRequest& request) const;
 
   // The compose file has an image of the program, from any registry, for any

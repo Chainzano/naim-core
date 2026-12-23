@@ -54,13 +54,9 @@ bool HasRecoveredTrainingCheckpoint(const nlohmann::json &report) {
 }
 
 std::filesystem::path ResolveHostdSelfUpdateComposeFile(
-    const nlohmann::json& payload,
     const std::optional<std::string>& hostd_compose_file,
     const std::filesystem::path& hostd_root) {
   std::vector<std::filesystem::path> candidates;
-  if (payload.contains("compose_file_path") && payload.at("compose_file_path").is_string()) {
-    candidates.emplace_back(payload.at("compose_file_path").get<std::string>());
-  }
   if (hostd_compose_file.has_value() && !hostd_compose_file->empty()) {
     candidates.emplace_back(*hostd_compose_file);
   }
@@ -2366,7 +2362,7 @@ void HostdAppAssignmentSupport::ExecuteHostSelfUpdate(
     const std::string& node_name,
     const std::optional<std::string>& host_private_key_path,
     const std::optional<std::string>& hostd_compose_file,
-    const std::string& state_root,
+    const std::string& /*state_root*/,
     HostdBackend* backend,
     const std::optional<int>& assignment_id) const {
   if (backend == nullptr || !assignment_id.has_value()) {
@@ -2389,25 +2385,8 @@ void HostdAppAssignmentSupport::ExecuteHostSelfUpdate(
     throw std::runtime_error("failed to derive hostd root from host private key path");
   }
   const std::filesystem::path compose_file =
-      ResolveHostdSelfUpdateComposeFile(payload, hostd_compose_file, hostd_root);
-  if (!HostdSelfUpdateSupport::HasImage(compose_file, program_)) {
-    throw std::runtime_error("hostd-self-update: the compose file " + compose_file.string() +
-                             " has no image of " + program_);
-  }
-
-  const std::filesystem::path registry_config_dir =
-      payload.contains("registry_config_dir") && payload.at("registry_config_dir").is_string()
-          ? std::filesystem::path(payload.at("registry_config_dir").get<std::string>())
-          : hostd_root / "install-state" / "registry-docker";
-  // The image is here before the helper starts: from a peer that announced
-  // it, or from the registry. The helper then pulls only a missing image.
-  const HostdPeerImageSupport::Source peer_images{backend, node_name, state_root};
-  compose_runtime_support_.EnsureImageAvailable(
-      image,
-      &peer_images,
-      std::filesystem::exists(registry_config_dir / "config.json")
-          ? std::optional<std::filesystem::path>(registry_config_dir)
-          : std::nullopt);
+      ResolveHostdSelfUpdateComposeFile(hostd_compose_file, hostd_root);
+  const auto registry_config_dir = hostd_root / "install-state" / "registry-docker";
   const std::filesystem::path update_script =
       hostd_root / "install-state" / "hostd-self-update.sh";
   const std::filesystem::path update_log =
@@ -2415,20 +2394,13 @@ void HostdAppAssignmentSupport::ExecuteHostSelfUpdate(
   const std::string docker_socket_group_id = command_support_.Trim(
       command_support_.RunCommandCapture("stat -c %g /var/run/docker.sock 2>/dev/null"));
 
-  const auto update_plan = self_update_support_.BuildPlan(
-      HostdSelfUpdateRequest{
-          release_tag,
-          node_name,
-          program_,
-          image,
-          hostd_root,
-          compose_file,
-          registry_config_dir,
-          update_script,
-          update_log,
-          docker_socket_group_id,
-          std::filesystem::exists(registry_config_dir / "config.json"),
-      });
+  HostdSelfUpdateRequest request{
+      release_tag, node_name, program_, image, hostd_root, compose_file, registry_config_dir,
+      update_script, update_log, docker_socket_group_id,
+      std::filesystem::exists(registry_config_dir / "config.json")};
+  request.image = self_update_support_.PullUpdateImage(
+      request, command_support_.ResolvedDockerCommand());
+  const auto update_plan = self_update_support_.BuildPlan(request);
 
   file_support_.WriteTextFile(update_script.string(), update_plan.script_content);
   if (!command_support_.RunCommandOk(
@@ -2446,6 +2418,7 @@ void HostdAppAssignmentSupport::ExecuteHostSelfUpdate(
           {"node_name", node_name},
           {"release_tag", release_tag},
           {"cli_image", image},
+          {"resolved_image", request.image},
           {"compose_file_path", compose_file.string()},
           {"script_path", update_script.string()},
           {"log_path", update_log.string()},

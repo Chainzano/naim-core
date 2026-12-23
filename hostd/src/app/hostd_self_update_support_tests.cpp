@@ -77,6 +77,116 @@ void TestComposeFileChange() {
          "an image with a similar name is accepted");
 }
 
+void TestPullUpdateImage() {
+  namespace fs = std::filesystem;
+  struct TempDirectory {
+    fs::path path = fs::temp_directory_path() /
+                    ("naim-self-update-pull-" + std::to_string(getpid()));
+    TempDirectory() { fs::create_directories(path); }
+    ~TempDirectory() {
+      std::error_code error;
+      fs::remove_all(path, error);
+    }
+  } directory;
+
+  const auto fake_docker = directory.path / "fake-docker";
+  std::ofstream(fake_docker) << R"shell(#!/bin/sh
+folder=$(dirname "$0")
+printf '%s\n' "$@" >> "$folder/docker-calls"
+if [ "$1" = --config ]; then
+  shift 2
+fi
+if [ "$1" = image ] && [ "$2" = inspect ]; then
+  exit 0
+fi
+if [ "$1" != pull ]; then
+  exit 9
+fi
+cat "$folder/pull-output"
+exit "$(cat "$folder/pull-status")"
+)shell";
+  const auto docker = "sh " + naim::hostd::HostdCommandSupport().ShellQuote(fake_docker.string());
+  const auto calls_path = directory.path / "docker-calls";
+  const auto arrange_pull = [&](const std::string& output, int status = 0) {
+    std::ofstream(calls_path).close();
+    std::ofstream(directory.path / "pull-output") << output;
+    std::ofstream(directory.path / "pull-status") << status << '\n';
+  };
+  const auto calls = [&] {
+    std::ifstream input(calls_path);
+    return std::string{std::istreambuf_iterator<char>(input), {}};
+  };
+
+  const std::string repo = "registry.test:5000/naim/naim-cli";
+  const std::string digest = "sha256:" + std::string(64, 'a');
+  const std::string different_digest = "sha256:" + std::string(64, 'b');
+  const std::string good_output = "Digest: " + digest + "\nStatus: Image is up to date\n";
+  const naim::hostd::HostdSelfUpdateSupport support;
+  naim::hostd::HostdSelfUpdateRequest request;
+  request.program = "naim-cli";
+  request.hostd_root = directory.path;
+  request.compose_file = directory.path / "docker-compose.yml";
+  std::ofstream(request.compose_file)
+      << "services:\n  naim-hostd:\n    image: " << repo << ":old\n";
+
+  arrange_pull(good_output);
+  request.image = repo + "-vulkan:next";
+  const auto pinned = support.PullUpdateImage(request, docker);
+  Expect(pinned == repo + "-vulkan@" + digest,
+         "an update tag should resolve to the pulled digest in the same project");
+  Expect(calls() == "pull\n" + request.image + "\n",
+         "a tag must be pulled even if the image is present locally");
+
+  const auto tag = request.image;
+  request.image = pinned;
+  const auto plan = support.BuildPlan(request);
+  Expect(Contains(plan.launch_command, pinned) && Contains(plan.script_content, pinned) &&
+             !Contains(plan.launch_command, tag) && !Contains(plan.script_content, tag),
+         "the helper and replacement service must use the same registry digest");
+
+  arrange_pull(good_output);
+  request.image = repo + "@" + digest;
+  request.registry_config_available = true;
+  request.registry_config_dir = directory.path / "registry config";
+  fs::create_directory(request.registry_config_dir);
+  Expect(support.PullUpdateImage(request, docker) == request.image,
+         "a matching pulled digest should preserve the pinned update image");
+  Expect(calls() == "--config\n" + request.registry_config_dir.string() + "\npull\n" +
+                        request.image + "\n",
+         "a pinned image must be pulled with the supplied registry config");
+
+  request.registry_config_available = false;
+  const auto expect_rejection = [&](const std::string& image, const std::string& output,
+                                    int status, bool pulled, const std::string& reason) {
+    arrange_pull(output, status);
+    request.image = image;
+    bool rejected = false;
+    try {
+      (void)support.PullUpdateImage(request, docker);
+    } catch (const std::runtime_error&) {
+      rejected = true;
+    }
+    Expect(rejected, "the updater must reject " + reason);
+    Expect(calls() == (pulled ? "pull\n" + request.image + "\n" : std::string{}),
+           "unexpected Docker commands while checking " + reason);
+  };
+
+  expect_rejection("other.test:5000/naim/naim-cli:next", good_output, 0, false,
+                   "an update from a different registry");
+  expect_rejection("registry.test:5001/naim/naim-cli:next", good_output, 0, false,
+                   "an update from a different registry port");
+  expect_rejection("registry.test:5000/other/naim-cli:next", good_output, 0, false,
+                   "an update from a different project");
+  expect_rejection(repo + "@" + digest, "Digest: " + different_digest + "\n", 0, true,
+                   "a pull digest that differs from the requested digest");
+  expect_rejection(repo + ":next", "Status: Image is up to date\n", 0, true,
+                   "a tagged update with a missing digest");
+  expect_rejection(repo + ":next", "Digest: sha256:" + std::string(64, 'G') + "\n", 0, true,
+                   "a tagged update with a malformed digest");
+  expect_rejection(repo + ":next", good_output, 1, true,
+                   "a failed pull that returned a digest");
+}
+
 }  // namespace
 
 int hostd_self_update_support_tests() {
@@ -169,5 +279,7 @@ int hostd_self_update_support_tests() {
   std::cout << "ok: hostd-self-update-helper-container-plan" << '\n';
 
   TestComposeFileChange();
+  TestPullUpdateImage();
+  std::cout << "ok: hostd-self-update-pull-image" << '\n';
   return 0;
 }
