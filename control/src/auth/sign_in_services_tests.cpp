@@ -74,13 +74,14 @@ class Fixture final {
     Expect(executed == SQLITE_OK, error);
   }
 
-  void SavePlane(const std::string& name, const std::vector<std::string>& secured_users) {
+  void SavePlane(const std::string& name, const std::vector<std::string>& secured_users,
+                 bool secured_enabled = true) {
     naim::DesiredState plane;
     plane.plane_name = name;
     plane.plane_mode = naim::PlaneMode::Compute;
     plane.control_root = "/tmp/" + name;
     if (!secured_users.empty()) {
-      plane.secured_connection = naim::SecuredConnectionFeatureSpec{true, secured_users};
+      plane.secured_connection = naim::SecuredConnectionFeatureSpec{secured_enabled, secured_users};
     }
     store.ReplaceDesiredState(plane, 1);
   }
@@ -353,6 +354,120 @@ void TestSecuredConnections() {
          "the user is not revoked");
 }
 
+void TestSecuredPlaneAdmissionUsesCurrentPolicy() {
+  Fixture fixture;
+  constexpr char kPlane[] = "secured";
+  fixture.SavePlane(kPlane, {});
+  fixture.SavePlane("open", {});
+  const auto invite = fixture.store.CreateRegistrationInvite(
+      fixture.admin, "secured-plane-viewer-invite", "2099-01-01 00:00:00");
+  const auto viewer = fixture.store.CreateInvitedUser(invite.token_hash, "viewer");
+  const auto ssh_key = fixture.store.LoadActiveUserSshKeyByFingerprint(
+      fixture.admin, fixture.fingerprint).value();
+  const auto admin_web = fixture.auth.CreateControllerSession(fixture.store, fixture.admin, "web");
+  const auto viewer_web = fixture.auth.CreateControllerSession(fixture.store, viewer.id, "web");
+  const auto admin_cli = fixture.auth.CreateControllerSession(
+      fixture.store, fixture.admin, "cli", "", std::nullopt, ssh_key.id);
+  const auto ordinary_ssh = fixture.auth.CreateControllerSession(
+      fixture.store, fixture.admin, "ssh", kPlane, std::nullopt, ssh_key.id);
+  const auto legacy_service = fixture.auth.CreateControllerSession(
+      fixture.store, fixture.admin, "service", kPlane);
+
+  const auto add_key = [&](const std::string& name, const std::string& plane,
+                           const std::string& scopes) {
+    const auto token = "naim_key_" + name;
+    naim::ServiceAccountRecord account;
+    account.id = name;
+    account.name = name;
+    account.plane_name = plane;
+    account.token_hash = naim::ComputeSha256Hex(token);
+    account.scopes_json = scopes;
+    account.expires_at = "2099-01-01 00:00:00";
+    fixture.store.InsertServiceAccount(account);
+    return token;
+  };
+  const auto bound_key = add_key("bound", kPlane, R"(["plane:access"])");
+  const auto unbound_key = add_key("unbound", "", R"(["plane:access"])");
+  const auto wrong_plane_key = add_key("wrong-plane", "open", R"(["plane:access"])");
+  const auto no_scope_key = add_key("no-scope", kPlane, R"(["controller:read"])");
+  const auto can_open = [&](const std::string& token, const std::string& plane) {
+    naim::controller::AuthCredentials request;
+    request.method = "GET";
+    request.path = "/api/v1/planes/" + plane + "/status";
+    request.bearer_token = token;
+    return fixture.auth.AuthenticatePlaneRequest(fixture.store, request, plane).has_value();
+  };
+  for (const auto& token : {admin_web, viewer_web, admin_cli, ordinary_ssh, legacy_service,
+                            bound_key, unbound_key}) {
+    Expect(can_open(token, kPlane), "the token must be valid before enabling secured access");
+  }
+
+  SecuredConnections connections(fixture.store);
+  const auto created = connections.Create({{"name", "device"}, {"public_key", fixture.public_key}});
+  Expect(created.outcome == ServiceOutcome::Created, "create the allowed secured user");
+  const auto user_id = created.payload.at("item").at("id").get<std::string>();
+  PlaneSshSignIn sign_in(fixture.store, fixture.auth);
+  const auto open_challenge = sign_in.Challenge(
+      {{"plane_name", kPlane}, {"username", "owner"}, {"fingerprint", fixture.fingerprint}},
+      kCaller);
+  Expect(open_challenge.outcome == ServiceOutcome::Ok, "issue an ordinary plane challenge");
+  const auto ordinary_signature = fixture.Sign(open_challenge.payload, "naim-plane-auth");
+
+  fixture.SavePlane(kPlane, {user_id});
+  for (const auto& [user, token] :
+       std::vector<std::pair<std::string, std::string>>{{"web administrator", admin_web},
+                                                        {"web viewer", viewer_web},
+                                                        {"CLI administrator", admin_cli},
+                                                        {"ordinary SSH", ordinary_ssh},
+                                                        {"legacy service", legacy_service},
+                                                        {"unbound key", unbound_key},
+                                                        {"wrong-plane key", wrong_plane_key},
+                                                        {"bound key without plane scope", no_scope_key}}) {
+    Expect(!can_open(token, kPlane), user + " must not open the secured plane");
+  }
+  Expect(can_open(bound_key, kPlane), "a key with plane:access must open its bound plane");
+  Expect(can_open(admin_web, "open") && can_open(viewer_web, "open"),
+         "ordinary web sessions must still open a plane without secured access");
+  Expect(!sign_in.Verify(open_challenge.payload.at("challenge_id"), ordinary_signature, kCaller),
+         "enabling secured access must invalidate an ordinary pending challenge");
+
+  const auto request_challenge = [&] {
+    const auto issued = sign_in.Challenge(
+        {{"plane_name", kPlane}, {"fingerprint", fixture.fingerprint}}, kCaller);
+    Expect(issued.outcome == ServiceOutcome::Ok, "issue a challenge for the allowed secured user");
+    return issued.payload;
+  };
+  const auto sign_in_secured = [&] {
+    const auto issued = request_challenge();
+    const auto signature = fixture.Sign(issued, "naim-plane-auth");
+    const auto session = sign_in.Verify(issued.at("challenge_id"), signature, kCaller);
+    Expect(session.has_value(), "verify a challenge for the allowed secured user");
+    Expect(can_open(session->token, kPlane) && !can_open(session->token, "open"),
+           "an allowed secured session must open only its own plane");
+    return session->token;
+  };
+
+  const auto secured_token = sign_in_secured();
+  const auto waiting = request_challenge();
+  const auto waiting_signature = fixture.Sign(waiting, "naim-plane-auth");
+  fixture.SavePlane(kPlane, {"scu_different_user"});
+  Expect(!can_open(secured_token, kPlane), "removing the ID must end access for a saved session");
+  Expect(!sign_in.Verify(waiting.at("challenge_id"), waiting_signature, kCaller),
+         "removing the ID must invalidate a pending secured challenge");
+
+  fixture.SavePlane(kPlane, {user_id});
+  const auto before_disable = sign_in_secured();
+  fixture.SavePlane(kPlane, {user_id}, false);
+  Expect(!can_open(before_disable, kPlane) && can_open(admin_web, kPlane),
+         "disabling secured access must close secured sessions and allow ordinary web access");
+
+  fixture.SavePlane(kPlane, {user_id});
+  const auto before_revoke = sign_in_secured();
+  const auto user = fixture.store.LoadActiveSecuredConnectionUser(user_id).value();
+  ExpectStatus(connections.Revoke(user), ServiceOutcome::Ok, "revoked");
+  Expect(!can_open(before_revoke, kPlane), "a revoked secured user must lose access");
+}
+
 }  // namespace
 
 int sign_in_services_tests() {
@@ -363,6 +478,7 @@ int sign_in_services_tests() {
   TestSshSessionKeyRevocation();
   TestLegacyUnboundSshSessions();
   TestSecuredConnections();
+  TestSecuredPlaneAdmissionUsesCurrentPolicy();
   std::cout << "ok: sign-in services\n";
   return 0;
 }

@@ -1,5 +1,6 @@
 #include "naim/control/auth/plane_ssh_sign_in.h"
 
+#include <algorithm>
 #include <utility>
 
 #include "naim/control/infra/controller_composition_support.h"
@@ -68,6 +69,16 @@ std::expected<PlaneSession, ServiceResult> PlaneSshSignIn::Verify(const std::str
   if (!challenge.has_value()) {
     return std::unexpected(ServiceResult::Refused(ServiceOutcome::Gone, "expired",
                                                   "SSH challenge is missing or expired"));
+  }
+  // The plane policy can change while the client signs the challenge.
+  const auto plane = store_.LoadDesiredState(challenge->plane_name);
+  const bool secured = plane && plane->secured_connection && plane->secured_connection->enabled;
+  if (!plane || secured != challenge->secured_connection ||
+      (secured && !std::ranges::contains(plane->secured_connection->user_ids,
+                                        challenge->secured_user_id))) {
+    challenges_.Close(*challenge);
+    return std::unexpected(ServiceResult::Refused(ServiceOutcome::Forbidden, "forbidden",
+                                                  "plane sign-in permission changed"));
   }
   return challenge->secured_connection ? secured_connections_.Verify(*challenge, signature, caller)
                                        : VerifyUser(*challenge, signature);

@@ -141,6 +141,10 @@ void TestPrepareUsesExternalOwnerForSecuredConnectionSession() {
       MakeTempDbPath("interaction-stream-http-prepare-secured");
   naim::ControllerStore store(db_path);
   store.Initialize();
+  naim::DesiredState plane;
+  plane.plane_name = "protected-plane";
+  plane.secured_connection = naim::SecuredConnectionFeatureSpec{true, {"scu-test"}};
+  store.ReplaceDesiredState(plane, 1);
   store.UpsertSecuredConnectionUser({
       "scu-test",
       "terminal-a",

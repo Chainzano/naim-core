@@ -540,12 +540,22 @@ AuthSupportService::AuthenticatePlaneRequest(
       runtime.has_value()) {
     return runtime;
   }
+  // Resolve the current policy only after the credential has been recognized.
+  // Controller accounts and secured users have independent identities.
+  const auto permits_session = [&](const std::string* secured_user_id = nullptr) {
+    const auto plane = store.LoadDesiredState(plane_name);
+    if (!plane || !plane->secured_connection || !plane->secured_connection->enabled) {
+      return secured_user_id == nullptr;
+    }
+    return secured_user_id &&
+           std::ranges::contains(plane->secured_connection->user_ids, *secured_user_id);
+  };
   if (const auto session = AuthenticateControllerUserSession(store, credentials);
       session.has_value()) {
-    return session;
+    return permits_session() ? session : std::nullopt;
   }
   const auto token = FindControllerSessionToken(credentials);
-  if (!token.has_value()) {
+  if (!token || credentials.mcp_identity) {
     return std::nullopt;
   }
   const std::string token_hash = naim::ComputeSha256Hex(*token);
@@ -564,7 +574,11 @@ AuthSupportService::AuthenticatePlaneRequest(
         })) {
       return std::nullopt;
     }
-    return AccessKeyPrincipal(store, *account, "plane:access");
+    const auto principal = AccessKeyPrincipal(store, *account, "plane:access");
+    if (principal && account->plane_name.empty() && !permits_session()) {
+      return std::nullopt;
+    }
+    return principal;
   }
   // Plane-bound service sessions are an earlier form of a plane key. Live
   // plane clients still use them.
@@ -575,7 +589,7 @@ AuthSupportService::AuthenticatePlaneRequest(
       continue;
     }
     const auto user = store.LoadUserById(session->user_id);
-    if (!user.has_value() || user->disabled) {
+    if (!user.has_value() || user->disabled || !permits_session()) {
       return std::nullopt;
     }
     store.TouchAuthSession(session->token_hash, UtcNowSqlTimestamp());
@@ -583,7 +597,7 @@ AuthSupportService::AuthenticatePlaneRequest(
   }
   const auto secured_session =
       store.LoadActiveSecuredConnectionSession(token_hash, plane_name);
-  if (!secured_session.has_value()) {
+  if (!secured_session || !permits_session(&secured_session->user_id)) {
     return std::nullopt;
   }
   const auto secured_user =

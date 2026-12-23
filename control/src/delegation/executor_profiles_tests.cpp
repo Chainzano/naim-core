@@ -147,15 +147,27 @@ void TestAWrongStoredProfileIsLeftOut() {
 
 void TestOnlyAnAllowedUserAndAnEqualProfile() {
   const Fixture fixture;
-  fixture.profiles.Replace(json::array({Profile()}).dump());
+  auto restricted = Profile();
+  restricted["runtime"] = "other-model";
+  restricted["allowed_user_ids"] = json::array({kUser + 1});
+  fixture.profiles.Replace(json::array({Profile(), restricted}).dump());
   const json task = {{"operation", "llm.answer"}, {"input", {{"text", "hello"}}}};
-  Expect(fixture.profiles.Permits(kUser, task) && !fixture.profiles.Permits(kUser + 1, task),
-         "wrong user rule");
+  Expect(fixture.profiles.Permits(kUser, task) && fixture.profiles.Permits(kUser + 1, task) &&
+             !fixture.profiles.Permits(kUser + 2, task),
+         "task admission must require a profile for the user and operation");
 
   json capability = {{"runtime", "local-model"},
                      {"operation", "llm.answer"},
                      {"profile_digest", ExecutorProfile::Digest(Profile())}};
   Expect(fixture.profiles.Find(capability) == Profile(), "the profile is not found");
+  const json other_capability = {{"runtime", "other-model"},
+                                 {"operation", "llm.answer"},
+                                 {"profile_digest", ExecutorProfile::Digest(restricted)}};
+  Expect(fixture.profiles.PermitsCapability(kUser, capability) &&
+             !fixture.profiles.PermitsCapability(kUser, other_capability) &&
+             fixture.profiles.PermitsCapability(kUser + 1, other_capability) &&
+             !fixture.profiles.PermitsCapability(kUser + 1, capability),
+         "each capability must use its selected profile's users");
   fixture.profiles.Replace(json::array({With("path", "/v1/other")}).dump());
   bool revoked = false;
   try {
@@ -164,6 +176,8 @@ void TestOnlyAnAllowedUserAndAnEqualProfile() {
     revoked = error.code() == "executor_revoked";
   }
   Expect(revoked, "a changed profile still runs the task");
+  Expect(!fixture.profiles.PermitsCapability(kUser, capability),
+         "a revoked capability cannot authorize the user");
 }
 
 }  // namespace
