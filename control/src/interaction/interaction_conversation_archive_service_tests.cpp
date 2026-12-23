@@ -59,14 +59,12 @@ void WriteBinaryFile(const std::filesystem::path& path, const std::string& conte
   }
 }
 
-void InsertPlane(const std::string& db_path, const std::string& plane_name) {
+void ExecuteSql(const std::string& db_path, const std::string& sql) {
   sqlite3* db = nullptr;
   if (sqlite3_open(db_path.c_str(), &db) != SQLITE_OK) {
-    throw std::runtime_error("failed to open sqlite db for plane insert");
+    sqlite3_close(db);
+    throw std::runtime_error("failed to open sqlite db for archive test");
   }
-  const std::string sql =
-      "INSERT INTO planes(name, shared_disk_name, state) VALUES('" + plane_name +
-      "', '" + plane_name + "-shared', 'running');";
   char* error_message = nullptr;
   const int rc = sqlite3_exec(db, sql.c_str(), nullptr, nullptr, &error_message);
   const std::string error =
@@ -74,8 +72,14 @@ void InsertPlane(const std::string& db_path, const std::string& plane_name) {
   sqlite3_free(error_message);
   sqlite3_close(db);
   if (rc != SQLITE_OK) {
-    throw std::runtime_error("failed to insert plane: " + error);
+    throw std::runtime_error("failed to set up archive test: " + error);
   }
+}
+
+void InsertPlane(const std::string& db_path, const std::string& plane_name) {
+  ExecuteSql(db_path,
+             "INSERT INTO planes(name, shared_disk_name, state) VALUES('" + plane_name +
+                 "', '" + plane_name + "-shared', 'running');");
 }
 
 void TestArchivesInactiveSessions() {
@@ -263,7 +267,7 @@ void TestRestoresArchivedSession() {
     archived_session.latest_prompt_tokens = 3;
     archived_session.estimated_context_tokens = 7;
     archived_session.compression_state = "compressed";
-    archived_session.version = 1;
+    archived_session.version = 7;
     archived_session.created_at = "2020-01-01 00:00:00";
     archived_session.updated_at = "2020-01-02 00:00:00";
     store.UpsertInteractionSession(archived_session);
@@ -283,6 +287,33 @@ void TestRestoresArchivedSession() {
     });
 
     const naim::controller::InteractionConversationArchiveService archive_service;
+    ExecuteSql(db_path, R"SQL(
+      CREATE TRIGGER reject_restore BEFORE UPDATE ON interaction_archives
+      WHEN NEW.session_id = 'session-2' AND NEW.restore_state = 'restored'
+      BEGIN
+        SELECT RAISE(ABORT, 'test restore update failure');
+      END;
+    )SQL");
+    const auto restore_failure = archive_service.RestoreArchivedSession(
+        store, "plane-b", "session-2", "user", user.id);
+    Expect(restore_failure.has_value() && restore_failure->code == "session_restore_failed",
+           "a SQLite error must fail the restore");
+    const auto after_failure = store.LoadInteractionSessionForOwner(
+        "plane-b", "session-2", "user", user.id);
+    Expect(after_failure.has_value() && after_failure->state == "archived" &&
+               after_failure->version == archived_session.version,
+           "a failed restore must preserve the archived session and version");
+    Expect(store.LoadInteractionMessages("session-2").empty() &&
+               store.LoadInteractionSummaries("session-2").empty(),
+           "a failed restore must roll back live messages and summaries");
+    const auto archive_after_failure = store.LoadInteractionArchiveForOwner(
+        "plane-b", "session-2", "user", user.id);
+    Expect(archive_after_failure.has_value() &&
+               archive_after_failure->restore_state == "archived" &&
+               std::filesystem::is_regular_file(archive_path),
+           "a failed restore must leave the archive ready for retry");
+    ExecuteSql(db_path, "DROP TRIGGER reject_restore;");
+
     const auto error =
         archive_service.RestoreArchivedSession(
             store, "plane-b", "session-2", "user", user.id);
@@ -292,6 +323,18 @@ void TestRestoresArchivedSession() {
         "plane-b", "session-2", "user", user.id);
     Expect(restored.has_value(), "restore should recreate active session");
     Expect(restored->state == "active", "restored session should be active");
+    Expect(restored->version == archived_session.version + 1,
+           "restore must increment the archived database version");
+    const auto duplicate = archive_service.RestoreArchivedSession(
+        store, "plane-b", "session-2", "user", user.id);
+    Expect(duplicate && duplicate->code == "session_conflict" &&
+               store.LoadInteractionSessionForOwner("plane-b", "session-2", "user", user.id)
+                   .value().version == restored->version,
+           "a second restore must not replace an active conversation");
+    const auto restored_archive = store.LoadInteractionArchiveForOwner(
+        "plane-b", "session-2", "user", user.id);
+    Expect(restored_archive.has_value() && restored_archive->restore_state == "restored",
+           "a successful restore must update the archive record");
     Expect(store.LoadInteractionMessages("session-2").size() == 1,
            "restore should repopulate messages");
     Expect(store.LoadInteractionSummaries("session-2").size() == 1,
@@ -440,6 +483,62 @@ void InsertConversation(naim::ControllerStore& store,
         session_id, plane_name, owner_kind, owner_user_id, archive_path,
         "zstd", "", now, "restored", now, now});
   }
+}
+
+void TestArchiveSweepContinuesAfterFailures() {
+  namespace fs = std::filesystem;
+  const TestFolder folder{"archive-sweep-failures"};
+  const auto db_path = folder.DatabasePath();
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  InsertPlane(db_path, "plane-a");
+  const auto user = store.CreateBootstrapAdmin("archive-user");
+  for (const auto* id : {"write-failure", "publish-failure", "success"}) {
+    InsertConversation(store, id, "plane-a", "user", user.id);
+  }
+  ExecuteSql(db_path, R"SQL(
+    UPDATE interaction_sessions
+    SET last_used_at = CASE session_id
+      WHEN 'write-failure' THEN '2020-01-01 00:00:00'
+      WHEN 'publish-failure' THEN '2020-01-02 00:00:00'
+      ELSE '2020-01-03 00:00:00' END;
+    CREATE TRIGGER reject_archive BEFORE INSERT ON interaction_archives
+    WHEN NEW.session_id = 'write-failure'
+    BEGIN
+      SELECT RAISE(ABORT, 'test archive insert failure');
+    END;
+  )SQL");
+  const auto archive_root = folder.path / "interaction-archives" / "plane-a";
+  const auto blocked_path = archive_root / "publish-failure.json.zst";
+  WriteBinaryFile(blocked_path / "existing-file", "keep");
+
+  const naim::controller::InteractionConversationArchiveService service;
+  service.MaybeArchiveInactiveSessions(db_path);
+
+  for (const auto* id : {"write-failure", "publish-failure"}) {
+    const auto session = store.LoadInteractionSessionForOwner("plane-a", id, "user", user.id);
+    Expect(session.has_value() && session->state == "active" && session->version == 1 &&
+               session->archive_path.empty(),
+           std::string("failed archive must preserve the active session and version: ") + id);
+    Expect(store.LoadInteractionMessages(id).size() == 2 &&
+               store.LoadInteractionSummaries(id).size() == 1,
+           std::string("failed archive must preserve messages and summaries: ") + id);
+    Expect(!store.LoadInteractionArchiveForOwner("plane-a", id, "user", user.id).has_value(),
+           std::string("failed archive must roll back the archive record: ") + id);
+  }
+  Expect(!fs::exists(archive_root / "write-failure.json.zst"),
+         "a SQLite failure must not publish the archive file");
+  Expect(fs::is_regular_file(blocked_path / "existing-file"),
+         "a failed publication must leave the existing destination intact");
+
+  const auto archived = store.LoadInteractionSessionForOwner("plane-a", "success", "user", user.id);
+  const auto record = store.LoadInteractionArchiveForOwner("plane-a", "success", "user", user.id);
+  Expect(archived.has_value() && archived->state == "archived" &&
+             record.has_value() && fs::is_regular_file(record->archive_path),
+         "the sweep must archive later sessions after both failures");
+  Expect(store.LoadInteractionMessages("success").empty() &&
+             store.LoadInteractionSummaries("success").empty(),
+         "a successful archive must clear its live rows");
 }
 
 void TestRemovesOnlyConversationsOfOneOwnerInOnePlane() {
@@ -661,6 +760,7 @@ int interaction_conversation_archive_service_tests() {
   TestArchivesInactiveSessions();
   TestEachDatabaseHasItsSweep();
   TestRestoresArchivedSession();
+  TestArchiveSweepContinuesAfterFailures();
   TestConversationSearchRespectsOwner();
   TestExternalSubjectBindingIsScoped();
   TestRemovesOnlyConversationsOfOneOwnerInOnePlane();
