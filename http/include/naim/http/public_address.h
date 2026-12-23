@@ -26,6 +26,8 @@ class PublicAddress final {
   // The naim.sid cookie headers.
   std::string SessionCookieHeader(const std::string& token, const HttpRequest& request) const;
   std::string ClearSessionCookieHeader(const HttpRequest& request) const;
+  // Check the socket peer and local Host without trusting proxy headers.
+  static bool IsDirectLoopbackRequest(const HttpRequest& request);
   bool IsSecureTransport(const HttpRequest& request) const;
   // The address of the client. Behind a trusted proxy, this is the last entry of
   // X-Forwarded-For: the one that the proxy itself added.

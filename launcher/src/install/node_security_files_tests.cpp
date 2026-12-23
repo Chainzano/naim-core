@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "internal_listen_host.h"
 #include "naim/core/platform_compat.h"
 #include "naim/install/install/install_result_text.h"
 #include "naim/install/install/launcher_install_service.h"
@@ -228,6 +229,12 @@ void TestInstallation() {
 }  // namespace
 
 int node_security_files_tests() {
+  using naim::launcher::SelectInternalListenHost;
+  Expect(SelectInternalListenHost("203.0.113.8 2001:db8::1") == "127.0.0.1" &&
+             SelectInternalListenHost("") == "127.0.0.1",
+         "a host without a private IPv4 address must use loopback");
+  Expect(SelectInternalListenHost("203.0.113.8 172.32.0.1 172.31.0.1 10.1.1.1") == "172.31.0.1",
+         "the first private IPv4 address must take precedence");
   TestFiles();
   TestAppArmor();
   TestLinks();
