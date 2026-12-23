@@ -46,6 +46,7 @@ class TrainingService final {
   // training.dataset.inspect
   ServiceResult InspectDataset(const TrainingCaller& caller,
                                const std::string& db_path,
+                               const std::string& artifacts_root,
                                const nlohmann::json& body) const;
   // training.dataset.inspection: the state of a node dataset inspection.
   ServiceResult ReadInspection(const TrainingCaller& caller,
