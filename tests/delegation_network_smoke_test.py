@@ -392,6 +392,8 @@ class Node:
         return self.process is not None and self.process.poll() is None
 
     def log_tail(self, lines=40):
+        if self.log_path is None:
+            return "<no log>"
         try:
             with open(self.log_path) as handle:
                 return "".join(handle.readlines()[-lines:])
@@ -711,6 +713,9 @@ def main():
     assert options.nodes >= 3, "--nodes must be at least 3"
     assert os.path.exists(options.controller), \
         "controller binary not found: " + options.controller
+    # deploy_node launches the controller with cwd=<node dir>, so a
+    # relative --controller path would not resolve; pin it to absolute.
+    options.controller = os.path.abspath(options.controller)
     llama_server = options.llama_server or shutil.which("llama-server")
     assert llama_server, \
         "llama-server not found (install llama.cpp or pass --llama-server)"
