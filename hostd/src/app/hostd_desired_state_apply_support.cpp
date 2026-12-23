@@ -955,13 +955,13 @@ void WriteDesiredStateSnapshot(
     return;
   }
   const auto snapshot_text = naim::SerializeDesiredStateJson(desired_node_state);
-  HostdFileSupport().WriteTextFile(
+  HostdFileSupport().WriteStateSnapshot(
       *snapshot_path,
       snapshot_text);
   const auto live_snapshot_path =
       path_support.LiveManagedPathForRuntimePath(*snapshot_path, storage_root, runtime_root);
   if (live_snapshot_path.has_value() && *live_snapshot_path != *snapshot_path) {
-    HostdFileSupport().WriteTextFile(*live_snapshot_path, snapshot_text);
+    HostdFileSupport().WriteStateSnapshot(*live_snapshot_path, snapshot_text);
   }
 }
 
