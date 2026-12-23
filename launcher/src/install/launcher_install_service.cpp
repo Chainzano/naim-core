@@ -11,6 +11,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "internal_listen_host.h"
 #include "naim/core/platform_compat.h"
 #include "naim/install/install/install_options_error.h"
 #include "naim/install/install/node_security_files.h"
@@ -600,23 +601,18 @@ std::string LauncherInstallService::DefaultInternalListenHost() const {
     return route_probe;
   }
 
-  const std::string host_ips = Trim(process_runner_.CaptureShellOutput("hostname -I 2>/dev/null"));
-  if (!host_ips.empty()) {
-    std::istringstream input(host_ips);
-    std::string host_ip;
-    while (input >> host_ip) {
-      if (IsPrivateIpv4Address(host_ip)) {
-        return host_ip;
-      }
-    }
-    input.clear();
-    input.str(host_ips);
-    while (input >> host_ip) {
-      if (IsIpv4Address(host_ip) && host_ip != "127.0.0.1") {
-        return host_ip;
-      }
+  return SelectInternalListenHost(process_runner_.CaptureShellOutput("hostname -I 2>/dev/null"));
+}
+
+std::string SelectInternalListenHost(const std::string& addresses) {
+  std::istringstream input(addresses);
+  std::string address;
+  while (input >> address) {
+    if (IsPrivateIpv4Address(address)) {
+      return address;
     }
   }
+  // An additional public listener requires an explicit operator decision.
   return "127.0.0.1";
 }
 
