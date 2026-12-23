@@ -1925,9 +1925,10 @@ bool ControllerStore::HasInteractionSubjectBinding(
 
 std::vector<InteractionSessionRecord>
 ControllerStore::LoadArchiveEligibleInteractionSessions(
-    const std::string &cutoff_timestamp, int limit) const {
-  return InteractionRepository(AsSqlite(db_))
-      .LoadArchiveEligibleInteractionSessions(cutoff_timestamp, limit);
+    const std::string &cutoff_timestamp, int limit,
+    const std::string &after_last_used_at, const std::string &after_session_id) const {
+  return InteractionRepository(AsSqlite(db_)).LoadArchiveEligibleInteractionSessions(
+      cutoff_timestamp, limit, after_last_used_at, after_session_id);
 }
 
 void ControllerStore::ReplaceInteractionMessages(

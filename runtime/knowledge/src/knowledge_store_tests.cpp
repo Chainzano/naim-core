@@ -1931,6 +1931,90 @@ void IngestSourceRequiresLiveBlockAndMatchingScopesTest() {
          "overlapping scopes must not suppress ingestion under a distinct scope set");
 }
 
+void SearchUsesCurrentSourceRevisionTest() {
+  using nlohmann::json;
+  const TempStoreDirectory temp_store;
+  const auto store_path = temp_store.StorePath();
+  const auto request = [](const std::string& ref, const std::string& content) {
+    return json{{"source_kind", "document"}, {"source_ref", ref}, {"content", content}};
+  };
+  const auto original = request("doc://revisions", "revisioncommon oldrevisionword");
+  const auto updated = request("doc://revisions", "revisioncommon newrevisionword");
+  std::string original_id;
+  std::string updated_id;
+  std::string other_scope_id;
+  {
+    naim::knowledge_runtime::KnowledgeStore store(store_path);
+    store.Open();
+    original_id = store.IngestSource(original).at("source_block_id").get<std::string>();
+    const auto other_ref = request("doc://other-reference", "revisioncommon newrevisionword");
+    Expect(store.IngestSource(other_ref).value("status", "") == "accepted",
+           "a different reference can already contain the new source content");
+    const auto accepted = store.IngestSource(updated);
+    Expect(accepted.value("status", "") == "accepted",
+           "another source with the same content must not suppress a revision");
+    updated_id = accepted.at("source_block_id").get<std::string>();
+
+    auto scoped = request("doc://revisions", "scopedrevisionword");
+    scoped["scope_ids"] = {"scope.alpha", "scope.beta"};
+    other_scope_id = store.IngestSource(scoped).at("source_block_id").get<std::string>();
+    scoped["scope_ids"] = {"scope.beta", "scope.alpha", "scope.beta"};
+    Expect(store.IngestSource(scoped).at("source_block_id") == other_scope_id,
+           "scope order and repeated scopes must not create another revision");
+
+    const auto duplicate = store.IngestSource(updated);
+    const auto replay = store.IngestSource(original);
+    Expect(duplicate.value("status", "") == "duplicate" &&
+               duplicate.at("source_block_id") == updated_id &&
+               replay.value("status", "") == "duplicate" &&
+               replay.at("source_block_id") == original_id,
+           "identical and historical revisions must deduplicate without moving the current revision");
+    store.WriteRelation({{"relation_id", "historical-source-reference"},
+                         {"from_block_id", updated_id}, {"to_block_id", original_id}});
+    Expect(store.Search({{"query", "oldrevisionword"}}).at("results").empty(),
+           "a query matching only old content must omit the superseded source");
+    const auto results = store.Search({{"query", "revisioncommon"}}).at("results");
+    Expect(results.dump().find(updated_id) != std::string::npos &&
+               results.dump().find(original_id) == std::string::npos,
+           "a query matching both revisions must return the current source");
+    const auto context = store.Context({{"query", "newrevisionword"}, {"token_budget", 6000},
+                                        {"include_graph", true}, {"max_graph_depth", 1}});
+    bool has_current_context = false;
+    bool has_historical_context = false;
+    for (const auto& entry : context.at("context")) {
+      has_current_context |= entry.at("block_id") == updated_id;
+      has_historical_context |= entry.at("block_id") == original_id;
+    }
+    Expect(has_current_context && !has_historical_context,
+           "graph expansion must not add superseded source content to model context");
+    Expect(store.ReadBlock(original_id).contains("block"),
+           "direct reads must retain the original revision for history");
+  }
+  for (const bool rebuild_legacy_index : {false, true}) {
+    if (rebuild_legacy_index) {
+      naim::knowledge_runtime::RocksDbJsonRepository repository(store_path);
+      repository.Open();
+      rocksdb::WriteBatch batch;
+      batch.Delete("meta:source_revision_index_version");
+      for (const auto& key : repository.ScanKeys("source_current:", 16)) {
+        batch.Delete(key);
+      }
+      repository.Write(batch, "simulate a store without a source revision index");
+    }
+
+    naim::knowledge_runtime::KnowledgeStore store(store_path);
+    store.Open();
+    Expect(store.Search({{"query", "oldrevisionword"}}).at("results").empty(),
+           "opening an existing store must retain or rebuild the current revision");
+    const auto scoped = store.Search({{"query", "scopedrevisionword"},
+                                       {"scope_ids", {"scope.alpha", "scope.beta"}}}).at("results");
+    Expect(scoped.dump().find(other_scope_id) != std::string::npos &&
+               store.Search({{"query", "revisioncommon"}}).at("results").dump().find(updated_id) !=
+                   std::string::npos,
+           "two source histories with different scopes must remain independent after reopening");
+  }
+}
+
 void TermRangeRebuildTest() {
   const TempStoreDirectory temp_store;
   const auto store_path = temp_store.StorePath();
@@ -3726,6 +3810,7 @@ int knowledge_store_tests() {
   SourceIndexMaintenanceTest();
   RestoredRecordsSurviveCleanupTest();
   IngestSourceRequiresLiveBlockAndMatchingScopesTest();
+  SearchUsesCurrentSourceRevisionTest();
   TermRangeRebuildTest();
   SubjectMemoryVersionTest();
   OwnerScopeIsolationTest();

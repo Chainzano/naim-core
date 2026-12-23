@@ -35,6 +35,13 @@ namespace naim::knowledge_runtime {
 
 namespace {
 
+std::string SourceRevisionIndexKey(const std::string& kind, const std::string& ref,
+                                   const std::set<std::string>& scopes,
+                                   const std::string& owner_plane) {
+  return "source_current:" + naim::ComputeSha256Hex(
+      nlohmann::json::array({kind, ref, scopes, owner_plane}).dump());
+}
+
 std::string BlockSearchText(const nlohmann::json& block) {
   return KnowledgeTextProcessor::Lowercase(
     block.value("title", std::string{}) + "\n" +
@@ -167,7 +174,83 @@ void KnowledgeStore::Open() {
   }
   repository_->PutRaw("meta:retrieval_index_state", "ready");
   BuildCatalogKnowledgeIndex();
+  BuildSourceRevisionIndex();
   index_links_->Start();
+}
+
+std::string KnowledgeStore::SourceRevisionKey(const nlohmann::json& block) {
+  if (block.value("type", "") != "source" || block.value("created_by", "") != "source-ingest") {
+    return {};
+  }
+  const auto payload = block.value("payload", nlohmann::json::object());
+  if (!payload.is_object()) {
+    return {};
+  }
+  const auto ref = payload.value("source_ref", std::string{});
+  if (ref.empty()) {
+    return {};
+  }
+  const auto scopes = JsonStringArray(block.value("scope_ids", nlohmann::json::array()));
+  return SourceRevisionIndexKey(payload.value("source_kind", ""), ref,
+                                std::set<std::string>(scopes.begin(), scopes.end()),
+                                block.value("owner_plane_id", ""));
+}
+
+bool KnowledgeStore::IsCurrentSourceRevision(const nlohmann::json& block) const {
+  const auto key = SourceRevisionKey(block);
+  if (key.empty()) {
+    return true;
+  }
+  const auto current = repository_->GetRaw(key);
+  return !current || *current == block.value("block_id", "");
+}
+
+void KnowledgeStore::BuildSourceRevisionIndex() {
+  constexpr char kVersionKey[] = "meta:source_revision_index_version";
+  if (repository_->GetRaw(kVersionKey).value_or("") == "1") {
+    return;
+  }
+  // Existing ingests lack a revision index. Build it once outside retrieval.
+  for (const std::string prefix : {"sources:", "tombstones:sources:"}) {
+    std::string cursor;
+    while (true) {
+      const auto rows = repository_->ScanJsonPage(prefix, cursor, 256);
+      if (rows.empty()) {
+        break;
+      }
+      std::map<std::string, std::pair<std::string, std::string>> latest;
+      for (const auto& [key, record] : rows) {
+        const auto block_id = record.value("block_id", std::string{});
+        const auto block = repository_->GetJson("blocks:" + block_id);
+        if (!block) {
+          continue;
+        }
+        const auto revision_key = SourceRevisionKey(*block);
+        if (revision_key.empty()) {
+          continue;
+        }
+        auto [entry, inserted] = latest.try_emplace(revision_key);
+        if (inserted) {
+          const auto prior_id = repository_->GetRaw(revision_key);
+          if (prior_id) {
+            const auto prior = repository_->GetJson("blocks:" + *prior_id);
+            entry->second = {prior ? prior->value("created_at", "") : "", *prior_id};
+          }
+        }
+        const auto revision = std::make_pair(block->value("created_at", std::string{}), block_id);
+        entry->second = std::max(entry->second, revision);
+      }
+      rocksdb::WriteBatch batch;
+      for (const auto& [key, revision] : latest) {
+        batch.Put(key, revision.second);
+      }
+      if (batch.Count() != 0) {
+        repository_->Write(batch, "build source revision index");
+      }
+      cursor = rows.back().first;
+    }
+  }
+  repository_->PutRaw(kVersionKey, "1");
 }
 
 nlohmann::json KnowledgeStore::Status(
@@ -1807,6 +1890,9 @@ nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
                       owner_scope)) {
       return;
     }
+    if (!list_all && !IsCurrentSourceRevision(block)) {
+      return;
+    }
     int score = query.empty() || list_all
                   ? 1
                   : TokenSearchScore(lowered_query, query_terms, BlockSearchText(block), 10);
@@ -1826,6 +1912,7 @@ nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
         from == block.value("block_id", std::string{}) ? to : from;
       const auto neighbor = repository_->GetJson("blocks:" + neighbor_id);
       if (neighbor.has_value() && !IsDeletedRecord(*neighbor) &&
+          (list_all || IsCurrentSourceRevision(*neighbor)) &&
           ScopeAllowed(neighbor->value("scope_ids", nlohmann::json::array()), requested_scopes,
                        owner_scope) &&
           (plane_id.empty() || neighbor->value("owner_plane_id", std::string{}) == plane_id)) {
@@ -1982,7 +2069,7 @@ nlohmann::json KnowledgeStore::Context(const nlohmann::json& payload) const {
       if (context_ids.contains(id))
         continue;
       const auto block = repository_->GetJson("blocks:" + id);
-      if (!block || !GraphBlockVisible(*block, payload))
+      if (!block || !GraphBlockVisible(*block, payload) || !IsCurrentSourceRevision(*block))
         continue;
       const auto data = block->value("payload", nlohmann::json::object());
       if (!block->value("interaction_retrievable",
@@ -2189,9 +2276,15 @@ nlohmann::json KnowledgeStore::IngestSource(const nlohmann::json& payload) {
   const std::string source_key = naim::ComputeSha256Hex(source_identity);
 
   std::lock_guard lock(mutation_mutex_);
+  const std::string revision_key = request.source_ref.empty()
+      ? std::string{}
+      : SourceRevisionIndexKey(request.source_kind, request.source_ref, requested_scopes, "");
+  const bool has_revision = !revision_key.empty() && repository_->GetRaw(revision_key).has_value();
   const auto find_duplicate = [&](const std::optional<nlohmann::json>& source)
       -> std::optional<nlohmann::json> {
-    if (!source || IsDeletedRecord(*source)) {
+    if (!source || IsDeletedRecord(*source) ||
+        (!revision_key.empty() && source->value("source_kind", "") != request.source_kind) ||
+        (has_revision && source->value("source_ref", "") != request.source_ref)) {
       return std::nullopt;
     }
     const auto block_id = source->value("block_id", std::string{});
@@ -2313,10 +2406,11 @@ nlohmann::json KnowledgeStore::IngestSource(const nlohmann::json& payload) {
   batch.Put("sources:" + source_key, source_record.dump());
   batch.Put("source_hash:" + request.content_hash + ":" + source_key, source_key);
   batch.Put("source_by_block:" + block.block_id, source_key);
-  if (!request.source_ref.empty()) {
+  if (!revision_key.empty()) {
     batch.Put(
       "source_by_ref:" + naim::ComputeSha256Hex(request.source_ref) + ":" + source_key,
       source_key);
+    batch.Put(revision_key, block.block_id);
   }
   repository_->Write(batch, "write source ingest records");
   return nlohmann::json{

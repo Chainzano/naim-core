@@ -541,6 +541,60 @@ void TestArchiveSweepContinuesAfterFailures() {
          "a successful archive must clear its live rows");
 }
 
+void TestArchiveSweepRotatesPastOldFailures() {
+  const TestFolder folder{"archive-sweep-rotation"};
+  const auto db_path = folder.DatabasePath();
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  InsertPlane(db_path, "plane-a");
+  const auto user = store.CreateBootstrapAdmin("archive-user");
+
+  std::vector<std::string> failed_ids;
+  for (int i = 0; i < 8; ++i) {
+    failed_ids.push_back("broken-" + std::to_string(i));
+    InsertConversation(store, failed_ids.back(), "plane-a", "user", user.id);
+  }
+  InsertConversation(store, "same-time", "plane-a", "user", user.id);
+  InsertConversation(store, "younger", "plane-a", "user", user.id);
+  InsertConversation(store, "no-last-used-at", "plane-a", "user", user.id);
+  ExecuteSql(db_path, R"SQL(
+    UPDATE interaction_sessions SET last_used_at =
+      CASE WHEN session_id = 'younger' THEN '2020-01-02 00:00:00'
+           WHEN session_id = 'no-last-used-at' THEN ''
+           ELSE '2020-01-01 00:00:00' END;
+    CREATE TRIGGER reject_old_archives BEFORE INSERT ON interaction_archives
+    WHEN NEW.session_id LIKE 'broken-%'
+    BEGIN
+      SELECT RAISE(ABORT, 'test archive insert failure');
+    END;
+  )SQL");
+
+  const auto state = [&](const std::string& id) {
+    const auto session = store.LoadInteractionSessionForOwner("plane-a", id, "user", user.id);
+    Expect(session.has_value(), "the sweep must preserve the session record");
+    return session->state;
+  };
+  const naim::controller::InteractionConversationArchiveService service(std::chrono::seconds{0});
+  service.MaybeArchiveInactiveSessions(db_path);
+  Expect(state("same-time") == "active" && state("younger") == "active",
+         "the first sweep must stop after eight failed archives");
+
+  service.MaybeArchiveInactiveSessions(db_path);
+  Expect(state("same-time") == "archived" && state("younger") == "archived",
+         "the next sweep must reach rows beyond the cursor, including equal timestamps");
+  for (const auto& id : failed_ids) {
+    Expect(state(id) == "active", "a failed archive must keep the original session");
+  }
+
+  ExecuteSql(db_path, "DROP TRIGGER reject_old_archives;");
+  service.MaybeArchiveInactiveSessions(db_path);
+  for (const auto& id : failed_ids) {
+    Expect(state(id) == "archived", "the sweep must wrap and retry sessions");
+  }
+  Expect(state("no-last-used-at") == "active",
+         "the sweep must ignore sessions without a last-used timestamp");
+}
+
 void TestRemovesOnlyConversationsOfOneOwnerInOnePlane() {
   const auto root = MakeTempRoot("interaction-owner-removal");
   std::filesystem::create_directories(root);
@@ -761,6 +815,7 @@ int interaction_conversation_archive_service_tests() {
   TestEachDatabaseHasItsSweep();
   TestRestoresArchivedSession();
   TestArchiveSweepContinuesAfterFailures();
+  TestArchiveSweepRotatesPastOldFailures();
   TestConversationSearchRespectsOwner();
   TestExternalSubjectBindingIsScoped();
   TestRemovesOnlyConversationsOfOneOwnerInOnePlane();

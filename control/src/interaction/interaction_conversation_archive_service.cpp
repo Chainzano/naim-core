@@ -25,24 +25,76 @@ namespace {
 using nlohmann::json;
 
 constexpr int kArchiveAgeSeconds = 7 * 24 * 60 * 60;
-constexpr std::chrono::minutes kArchiveSweepInterval{1};
+constexpr int kArchiveSweepBatchSize = 8;
 constexpr int kZstdCompressionLevel = 3;
+
+class ArchiveSweep {
+ public:
+  using Clock = std::chrono::steady_clock;
+
+  ArchiveSweep(const std::string& db_path, Clock::duration interval) {
+    const auto now = Clock::now();
+    const std::lock_guard lock(mutex_);
+    auto& state = states_[db_path];
+    if (state.running ||
+        (state.last_started && now - *state.last_started < interval)) {
+      return;
+    }
+    state.running = true;
+    state.last_started = now;
+    state_ = &state;
+  }
+
+  ArchiveSweep(const ArchiveSweep&) = delete;
+  ArchiveSweep& operator=(const ArchiveSweep&) = delete;
+
+  ~ArchiveSweep() {
+    if (state_) {
+      const std::lock_guard lock(mutex_);
+      state_->running = false;
+    }
+  }
+
+  explicit operator bool() const { return state_ != nullptr; }
+
+  std::vector<naim::InteractionSessionRecord> LoadBatch(
+      naim::ControllerStore& store, const std::string& cutoff) {
+    auto sessions = store.LoadArchiveEligibleInteractionSessions(
+        cutoff, kArchiveSweepBatchSize, state_->last_used_at, state_->session_id);
+    if (sessions.empty() && !state_->last_used_at.empty()) {
+      sessions = store.LoadArchiveEligibleInteractionSessions(
+          cutoff, kArchiveSweepBatchSize, "", "");
+    }
+
+    // Advance past every selected row, even when individual archives fail.
+    if (sessions.size() == kArchiveSweepBatchSize) {
+      state_->last_used_at = sessions.back().last_used_at;
+      state_->session_id = sessions.back().session_id;
+    } else {
+      state_->last_used_at.clear();
+      state_->session_id.clear();
+    }
+    return sessions;
+  }
+
+ private:
+  struct State {
+    std::optional<Clock::time_point> last_started;
+    std::string last_used_at;
+    std::string session_id;
+    bool running = false;
+  };
+
+  static inline std::mutex mutex_;
+  static inline std::map<std::string, State> states_;
+  State* state_ = nullptr;
+};
 
 }  // namespace
 
-bool InteractionConversationArchiveService::SweepIsDue(const std::string& db_path) {
-  using Clock = std::chrono::steady_clock;
-  static std::mutex mutex;
-  static std::map<std::string, Clock::time_point> last;
-  const auto now = Clock::now();
-  const std::lock_guard lock(mutex);
-  const auto [entry, is_first] = last.try_emplace(db_path, now);
-  if (!is_first && now - entry->second < kArchiveSweepInterval) {
-    return false;
-  }
-  entry->second = now;
-  return true;
-}
+InteractionConversationArchiveService::InteractionConversationArchiveService(
+    std::chrono::steady_clock::duration sweep_interval)
+    : sweep_interval_(sweep_interval) {}
 
 nlohmann::json InteractionConversationArchiveService::ReadArchivePayload(
     const std::string& path, const std::string& checksum) const {
@@ -191,7 +243,8 @@ InteractionConversationArchiveService::RestoreArchivedSession(
 void InteractionConversationArchiveService::MaybeArchiveInactiveSessions(
     const std::string& db_path) const {
   try {
-    if (!SweepIsDue(db_path)) {
+    ArchiveSweep sweep(db_path, sweep_interval_);
+    if (!sweep) {
       return;
     }
     const InteractionConversationPayloadBuilder payload_builder;
@@ -199,7 +252,7 @@ void InteractionConversationArchiveService::MaybeArchiveInactiveSessions(
     naim::ControllerStore store(db_path);
     store.Initialize();
     const std::string cutoff = SqlTimestampBeforeSeconds(kArchiveAgeSeconds);
-    const auto sessions = store.LoadArchiveEligibleInteractionSessions(cutoff, 8);
+    const auto sessions = sweep.LoadBatch(store, cutoff);
     for (const auto& session : sessions) {
       try {
         const auto messages = store.LoadInteractionMessages(session.session_id);
