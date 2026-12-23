@@ -9,6 +9,7 @@
 #include <syncstream>
 #include <utility>
 
+#include "request_read_deadline.h"
 #include "naim/api/http/json_body_check.h"
 #include "naim/api/http/listen_sockets.h"
 #include "naim/api/http/operator_stream_request.h"
@@ -31,7 +32,6 @@ namespace {
 
 constexpr std::size_t kMaxRequestHeaderBytes = 64 * 1024;
 constexpr std::size_t kMaxRequestBytes = 64 * 1024 * 1024;
-constexpr auto kRequestReadIdleTimeout = std::chrono::seconds(15);
 constexpr std::chrono::seconds kOpenRequestTime{3};
 constexpr std::chrono::milliseconds kAcceptTime{250};
 
@@ -520,21 +520,31 @@ int ControllerHttpServer::Serve(const Config& config, std::stop_token stop) {
     if (!client) {
       continue;
     }
+    const auto accepted = std::chrono::steady_clock::now();
     const SocketHandle client_fd = client->handle;
     const auto deps = deps_;
     const std::string db_path = config.db_path;
-    const auto answer = [client_fd, db_path, deps, state, remote_address = client->remote_address,
+    const auto answer = [client_fd, db_path, deps, state, accepted,
+                         remote_address = client->remote_address,
                          listener_host = client->listen_host,
                          &live_telemetry = telemetry_](ClientConnections::Connection& connection) {
       std::string request_data;
       std::array<char, 8192> buffer{};
       std::size_t expected_request_bytes = 0;
-      auto last_progress = std::chrono::steady_clock::now();
+      RequestReadDeadline read_deadline(accepted);
       while (true) {
+        const auto deadline = read_deadline.Until(expected_request_bytes != 0);
+        const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now());
+        if (remaining.count() <= 0) {
+          SendJsonErrorAndClose(client_fd, 408, "request read timed out");
+          return;
+        }
         naim::platform::PollFd client_state{};
         client_state.fd = client_fd;
         client_state.events = POLLIN | POLLERR | POLLHUP;
-        const int poll_result = naim::platform::Poll(&client_state, 1, 1000);
+        const int poll_result = naim::platform::Poll(
+            &client_state, 1, static_cast<int>(remaining.count()));
         if (poll_result < 0) {
           if (naim::platform::LastSocketErrorWasInterrupted()) {
             continue;
@@ -542,14 +552,7 @@ int ControllerHttpServer::Serve(const Config& config, std::stop_token stop) {
           ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
           return;
         }
-        if (poll_result == 0) {
-          if (std::chrono::steady_clock::now() - last_progress >=
-              kRequestReadIdleTimeout) {
-            SendJsonErrorAndClose(client_fd, 408, "request read timed out");
-            return;
-          }
-          continue;
-        }
+        if (poll_result == 0) continue;
         if ((client_state.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0 &&
             (client_state.revents & POLLIN) == 0) {
           ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
@@ -559,7 +562,12 @@ int ControllerHttpServer::Serve(const Config& config, std::stop_token stop) {
         if (read_count <= 0) {
           break;
         }
-        last_progress = std::chrono::steady_clock::now();
+        const auto received = std::chrono::steady_clock::now();
+        if (received >= deadline) {
+          SendJsonErrorAndClose(client_fd, 408, "request read timed out");
+          return;
+        }
+        read_deadline.Progress(received);
         request_data.append(buffer.data(), static_cast<std::size_t>(read_count));
         if (expected_request_bytes == 0) {
           if (request_data.find("\r\n\r\n") == std::string::npos &&
@@ -667,7 +675,7 @@ int ControllerHttpServer::Serve(const Config& config, std::stop_token stop) {
       }
       ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
     };
-    if (!state->connections.Start(client_fd, answer)) {
+    if (!state->connections.Start(client_fd, client->remote_address, answer)) {
       SendJsonErrorAndClose(client_fd, 503, "too many concurrent connections");
     }
   }
