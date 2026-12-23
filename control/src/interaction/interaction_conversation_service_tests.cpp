@@ -90,7 +90,7 @@ int interaction_conversation_service_tests() {
                provided_keyed.conversation_key == "conv-p" &&
                !provided_keyed.payload.contains("conversation_key"),
            "a provided-only request can name its conversation");
-    for (const json value : {json(""), json(1), json("a b"), json("ключ"),
+    for (const json &value : {json(""), json(1), json("a b"), json("ключ"),
                              json(std::string(129, 'a'))}) {
       auto invalid = Request(false);
       invalid.payload["conversation_key"] = value;
@@ -105,7 +105,7 @@ int interaction_conversation_service_tests() {
     Expect(
         !service.PersistResponse(root.string(), resolution, &ephemeral, result),
         "stateless response must not open the conversation database");
-    for (const json value : {json(nullptr), json("false"), json(0)}) {
+    for (const json &value : {json(nullptr), json("false"), json(0)}) {
       auto invalid = Request(value);
       const auto error = service.PrepareRequest(root.string(), resolution,
                                                 principal, &invalid);
@@ -151,6 +151,37 @@ int interaction_conversation_service_tests() {
         !service.PrepareRequest(db_path, resolution, principal, &continued) &&
             continued.payload.at("messages").size() == 3,
         "saved conversation remains resumable");
+    const auto read_session = [&] {
+      return store.LoadInteractionSessionForOwner(
+          "storage-test", saved.conversation_session_id, principal.owner_kind,
+          principal.owner_user_id);
+    };
+    const auto previous_version = read_session().value().version;
+    Expect(sqlite3_open(db_path.c_str(), &db) == SQLITE_OK, "open failure fixture");
+    const auto trigger = sqlite3_exec(
+        db, "CREATE TRIGGER reject_message BEFORE INSERT ON interaction_messages "
+            "BEGIN SELECT RAISE(ABORT, 'message write failed'); END;",
+        nullptr, nullptr, nullptr);
+    sqlite3_close(db);
+    Expect(trigger == SQLITE_OK, "install message failure fixture");
+    bool failed = false;
+    try {
+      failed = service.PersistResponse(db_path, resolution, &continued, result).has_value();
+    } catch (const std::exception&) {
+      failed = true;
+    }
+    Expect(failed && read_session().value().version == previous_version &&
+               store.LoadInteractionMessages(saved.conversation_session_id).size() == 2,
+           "a failed response must preserve the previous version and messages");
+    Expect(sqlite3_open(db_path.c_str(), &db) == SQLITE_OK, "open retry fixture");
+    const auto dropped = sqlite3_exec(db, "DROP TRIGGER reject_message;",
+                                      nullptr, nullptr, nullptr);
+    sqlite3_close(db);
+    Expect(dropped == SQLITE_OK &&
+               !service.PersistResponse(db_path, resolution, &continued, result) &&
+               read_session().value().version == previous_version + 1 &&
+               store.LoadInteractionMessages(saved.conversation_session_id).size() == 4,
+           "retry must add the new turn exactly once");
     ephemeral = Request(false);
     Expect(
         !service.PrepareRequest(db_path, resolution, principal, &ephemeral) &&

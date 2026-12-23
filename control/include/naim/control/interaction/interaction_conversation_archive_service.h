@@ -64,10 +64,6 @@ class InteractionConversationArchiveService final {
   std::string DecompressStringZstd(const std::string& input) const;
 
   std::string ReadBinaryFile(const std::filesystem::path& path) const;
-
-  void WriteBinaryFile(
-      const std::filesystem::path& path,
-      const std::string& contents) const;
 };
 
 }  // namespace naim::controller

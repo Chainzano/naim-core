@@ -16,6 +16,7 @@
 #include "naim/control/interaction/interaction_request_identity_support.h"
 #include "naim/control/skills/plane_skills_service.h"
 #include "naim/security/crypto_utils.h"
+#include "naim/state/store_transaction.h"
 #include "naim/text/unicode_casefold.h"
 
 namespace naim::controller {
@@ -433,9 +434,11 @@ InteractionConversationService::PersistResponse(
   updated.created_at = session.has_value() ? session->created_at : now;
   updated.updated_at = now;
 
+  const auto transaction = store.BeginTransaction();
   if (session.has_value()) {
     updated.archived_at.clear();
-    if (!store.UpdateInteractionSessionVersioned(updated, session->version)) {
+    if (session->state == "archived" ||
+        !store.UpdateInteractionSessionVersioned(updated, session->version)) {
       return InteractionValidationError{
           "session_conflict",
           "conversation session was modified concurrently",
@@ -449,6 +452,7 @@ InteractionConversationService::PersistResponse(
 
   store.ReplaceInteractionMessages(updated.session_id, message_records);
   store.ReplaceInteractionSummaries(updated.session_id, summary_records);
+  transaction->Commit();
   archive_service.MaybeArchiveInactiveSessions(db_path);
   return std::nullopt;
 }

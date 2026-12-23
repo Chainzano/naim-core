@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <fstream>
+#include <iostream>
 #include <map>
 #include <mutex>
 #include <sstream>
@@ -12,7 +13,9 @@
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/control/interaction/interaction_conversation_payload_builder.h"
 #include "naim/control/interaction/interaction_conversation_record_builder.h"
+#include "naim/core/atomic_file.h"
 #include "naim/security/crypto_utils.h"
+#include "naim/state/store_transaction.h"
 #include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
@@ -130,10 +133,35 @@ InteractionConversationArchiveService::RestoreArchivedSession(
         session_json.value("estimated_context_tokens", 0);
     session.compression_state =
         session_json.value("compression_state", std::string{"none"});
-    session.version = session_json.value("version", 1) + 1;
     session.created_at = session_json.value("created_at", session.last_used_at);
     session.updated_at = session.last_used_at;
-    store.UpsertInteractionSession(session);
+    if (session.session_id != session_id || session.plane_name != plane_name ||
+        session.owner_kind != owner_kind || session.owner_user_id != owner_user_id) {
+      throw std::runtime_error("conversation archive identity mismatch");
+    }
+
+    const auto transaction = store.BeginTransaction();
+    const auto current_archive =
+        store.LoadInteractionArchiveForOwner(plane_name, session_id, owner_kind, owner_user_id);
+    const auto current =
+        store.LoadInteractionSessionForOwner(plane_name, session_id, owner_kind, owner_user_id);
+    if (!current_archive || current_archive->restore_state == "restored" ||
+        current_archive->archive_sha256 != archive->archive_sha256 ||
+        current_archive->archive_path != archive->archive_path ||
+        (current && current->state != "archived")) {
+      return InteractionValidationError{
+          "session_conflict", "conversation changed during restore", true, json::object()};
+    }
+    if (current) {
+      session.version = current->version + 1;
+      if (!store.UpdateInteractionSessionVersioned(session, current->version)) {
+        return InteractionValidationError{
+            "session_conflict", "conversation changed during restore", true, json::object()};
+      }
+    } else {
+      session.version = session_json.value("version", 1) + 1;
+      store.UpsertInteractionSession(session);
+    }
 
     store.ReplaceInteractionMessages(
         session.session_id,
@@ -148,6 +176,7 @@ InteractionConversationArchiveService::RestoreArchivedSession(
     restored_archive.restore_state = "restored";
     restored_archive.updated_at = session.updated_at;
     store.UpsertInteractionArchive(restored_archive);
+    transaction->Commit();
     return std::nullopt;
   } catch (const std::exception& error) {
     return InteractionValidationError{
@@ -161,84 +190,99 @@ InteractionConversationArchiveService::RestoreArchivedSession(
 
 void InteractionConversationArchiveService::MaybeArchiveInactiveSessions(
     const std::string& db_path) const {
-  if (!SweepIsDue(db_path)) {
-    return;
-  }
-  const InteractionConversationPayloadBuilder payload_builder;
-  const InteractionConversationRecordBuilder record_builder;
-  naim::ControllerStore store(db_path);
-  store.Initialize();
-  const std::string cutoff = SqlTimestampBeforeSeconds(kArchiveAgeSeconds);
-  const auto sessions = store.LoadArchiveEligibleInteractionSessions(cutoff, 8);
-  for (const auto& session : sessions) {
-    const auto messages = store.LoadInteractionMessages(session.session_id);
-    const auto summaries = store.LoadInteractionSummaries(session.session_id);
-
-    json archive_payload{
-        {"session",
-         json{
-             {"session_id", session.session_id},
-             {"plane_name", session.plane_name},
-             {"owner_kind", session.owner_kind},
-             {"owner_user_id",
-              session.owner_user_id.has_value() ? json(*session.owner_user_id)
-                                                : json(nullptr)},
-             {"auth_session_kind", session.auth_session_kind},
-             {"created_at", session.created_at},
-             {"updated_at", session.updated_at},
-             {"context_state", payload_builder.ParseJsonObject(session.context_state_json)},
-             {"latest_prompt_tokens", session.latest_prompt_tokens},
-             {"estimated_context_tokens", session.estimated_context_tokens},
-             {"compression_state", session.compression_state},
-             {"version", session.version},
-         }},
-        {"messages", record_builder.MessagesForArchive(messages)},
-        {"summaries", json::array()},
-    };
-    for (const auto& summary : summaries) {
-      archive_payload["summaries"].push_back(json{
-          {"turn_range_start", summary.turn_range_start},
-          {"turn_range_end", summary.turn_range_end},
-          {"summary", payload_builder.ParseJsonObject(summary.summary_json)},
-          {"created_at", summary.created_at},
-      });
+  try {
+    if (!SweepIsDue(db_path)) {
+      return;
     }
+    const InteractionConversationPayloadBuilder payload_builder;
+    const InteractionConversationRecordBuilder record_builder;
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    const std::string cutoff = SqlTimestampBeforeSeconds(kArchiveAgeSeconds);
+    const auto sessions = store.LoadArchiveEligibleInteractionSessions(cutoff, 8);
+    for (const auto& session : sessions) {
+      try {
+        const auto messages = store.LoadInteractionMessages(session.session_id);
+        const auto summaries = store.LoadInteractionSummaries(session.session_id);
 
-    const std::filesystem::path archive_path =
-        ArchiveRootPath(db_path) / session.plane_name /
-        ArchiveFileName(session.session_id);
-    const std::string compressed =
-        CompressStringZstd(payload_builder.JsonString(archive_payload));
-    const std::string checksum = naim::ComputeSha256Hex(compressed);
-    WriteBinaryFile(archive_path, compressed);
+        json archive_payload{
+            {"session",
+             json{
+                 {"session_id", session.session_id},
+                 {"plane_name", session.plane_name},
+                 {"owner_kind", session.owner_kind},
+                 {"owner_user_id",
+                  session.owner_user_id.has_value() ? json(*session.owner_user_id)
+                                                    : json(nullptr)},
+                 {"auth_session_kind", session.auth_session_kind},
+                 {"created_at", session.created_at},
+                 {"updated_at", session.updated_at},
+                 {"context_state", payload_builder.ParseJsonObject(session.context_state_json)},
+                 {"latest_prompt_tokens", session.latest_prompt_tokens},
+                 {"estimated_context_tokens", session.estimated_context_tokens},
+                 {"compression_state", session.compression_state},
+                 {"version", session.version},
+             }},
+            {"messages", record_builder.MessagesForArchive(messages)},
+            {"summaries", json::array()},
+        };
+        for (const auto& summary : summaries) {
+          archive_payload["summaries"].push_back(json{
+              {"turn_range_start", summary.turn_range_start},
+              {"turn_range_end", summary.turn_range_end},
+              {"summary", payload_builder.ParseJsonObject(summary.summary_json)},
+              {"created_at", summary.created_at},
+          });
+        }
 
-    naim::InteractionSessionRecord archived_session = session;
-    archived_session.state = "archived";
-    archived_session.archived_at = UtcNowSqlTimestamp();
-    archived_session.archive_path = archive_path.string();
-    archived_session.archive_codec = "zstd";
-    archived_session.archive_sha256 = checksum;
-    archived_session.last_used_at = archived_session.archived_at;
-    archived_session.updated_at = archived_session.archived_at;
-    archived_session.version = session.version + 1;
-    if (!store.UpdateInteractionSessionVersioned(archived_session, session.version)) {
-      continue;
+        const std::filesystem::path archive_path =
+            ArchiveRootPath(db_path) / session.plane_name /
+            ArchiveFileName(session.session_id);
+        const std::string compressed =
+            CompressStringZstd(payload_builder.JsonString(archive_payload));
+        const std::string checksum = naim::ComputeSha256Hex(compressed);
+        if (!IsPlainFileName(session.plane_name) || !IsPlainFileName(session.session_id)) {
+          throw std::runtime_error("invalid conversation archive name");
+        }
+
+        naim::InteractionSessionRecord archived_session = session;
+        archived_session.state = "archived";
+        archived_session.archived_at = UtcNowSqlTimestamp();
+        archived_session.archive_path = archive_path.string();
+        archived_session.archive_codec = "zstd";
+        archived_session.archive_sha256 = checksum;
+        archived_session.last_used_at = archived_session.archived_at;
+        archived_session.updated_at = archived_session.archived_at;
+        archived_session.version = session.version + 1;
+        const auto transaction = store.BeginTransaction();
+        if (!store.UpdateInteractionSessionVersioned(archived_session, session.version)) {
+          continue;
+        }
+        store.ReplaceInteractionMessages(session.session_id, {});
+        store.ReplaceInteractionSummaries(session.session_id, {});
+        store.UpsertInteractionArchive(naim::InteractionArchiveRecord{
+            session.session_id,
+            session.plane_name,
+            session.owner_kind,
+            session.owner_user_id,
+            archive_path.string(),
+            "zstd",
+            checksum,
+            archived_session.archived_at,
+            "archived",
+            archived_session.archived_at,
+            archived_session.updated_at,
+        });
+        // A failed write leaves the live rows intact. Only the transaction
+        // that won the version check can publish the archive.
+        naim::WriteLocalFileAtomically(archive_path, compressed);
+        transaction->Commit();
+      } catch (const std::exception& error) {
+        std::cerr << "conversation archive skipped one session: " << error.what() << '\n';
+      }
     }
-    store.ReplaceInteractionMessages(session.session_id, {});
-    store.ReplaceInteractionSummaries(session.session_id, {});
-    store.UpsertInteractionArchive(naim::InteractionArchiveRecord{
-        session.session_id,
-        session.plane_name,
-        session.owner_kind,
-        session.owner_user_id,
-        archive_path.string(),
-        "zstd",
-        checksum,
-        archived_session.archived_at,
-        "archived",
-        archived_session.archived_at,
-        archived_session.updated_at,
-    });
+  } catch (const std::exception& error) {
+    std::cerr << "conversation archive maintenance failed: " << error.what() << '\n';
   }
 }
 
@@ -359,20 +403,6 @@ std::string InteractionConversationArchiveService::ReadBinaryFile(
   std::ostringstream buffer;
   buffer << input.rdbuf();
   return buffer.str();
-}
-
-void InteractionConversationArchiveService::WriteBinaryFile(
-    const std::filesystem::path& path,
-    const std::string& contents) const {
-  std::filesystem::create_directories(path.parent_path());
-  std::ofstream output(path, std::ios::binary);
-  if (!output.is_open()) {
-    throw std::runtime_error("failed to create archive file");
-  }
-  output.write(contents.data(), static_cast<std::streamsize>(contents.size()));
-  if (!output.good()) {
-    throw std::runtime_error("failed to write archive file");
-  }
 }
 
 }  // namespace naim::controller
