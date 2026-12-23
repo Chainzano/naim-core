@@ -778,24 +778,23 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
               .has_value(),
          "controller-only service account must not access protected planes");
 
-  HttpRequest ensure_pool_account;
-  ensure_pool_account.method = "POST";
-  ensure_pool_account.path = "/api/v1/auth/service-accounts";
-  ensure_pool_account.headers["authorization"] = "Bearer " + installer_token;
-  ensure_pool_account.body =
-      json{{"name", "sentinel-runtime:a2"},
-           {"plane_name", "sentinel-analysis-a2"},
-           {"scopes", json::array({"plane:access"})},
-           {"ensure", true}}
-          .dump();
-  const auto ensured_by_service =
-      service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(ensure_pool_account));
-  Expect(ensured_by_service.has_value() && ensured_by_service->status_code == 200 &&
-             json::parse(ensured_by_service->body).value("ensured", false) &&
-             json::parse(ensured_by_service->body)
-                 .value("token", std::string{})
-                 .starts_with("naim_key_"),
-         "scoped controller service account should reconcile plane credentials");
+  auto delegated = create;
+  delegated.headers.erase("x-naim-session-token");
+  delegated.headers["authorization"] = "Bearer " + installer_token;
+  for (const bool ensure : {false, true}) {
+    const std::string name = ensure ? "sentinel-runtime:a1" : "sentinel-runtime:a2";
+    delegated.body = json{{"name", name}, {"scopes", {"plane:access"}}, {"ensure", ensure}}.dump();
+    const auto denied =
+        service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(delegated));
+    Expect(denied && denied->status_code == 403 && !json::parse(denied->body).contains("token"),
+           "a service key must not issue or replace credentials");
+  }
+  const auto unchanged = store.LoadServiceAccountByName("sentinel-runtime:a1");
+  Expect(!store.LoadServiceAccountByName("sentinel-runtime:a2") && unchanged &&
+             unchanged->id == id && unchanged->token_hash == stored->token_hash &&
+             unchanged->scopes_json == stored->scopes_json &&
+             unchanged->plane_name == stored->plane_name,
+         "denied issuance must leave all credentials unchanged");
 
   HttpRequest rotate;
   rotate.method = "POST";

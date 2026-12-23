@@ -91,19 +91,20 @@ class Fixture final {
 void TestAccessKeys() {
   Fixture fixture;
   const json body{{"name", "runtime"}, {"scopes", {"controller:read"}}, {"ensure", true}};
-  const auto created = fixture.Call("POST", "service-accounts", true, body);
+  const auto created = fixture.Call("POST", "service-accounts", false, body);
+  const auto listed = fixture.Call("GET", "service-accounts", true);
+  Expect(listed.contains("items") && !listed.dump().contains(created.at("token").get<std::string>()),
+         "an installer can read account metadata without the secret");
   const auto id = created.at("id").get<std::string>();
   const json scopes = json::array({"controller:read"});
   const auto detail = [&](const std::string& type) {
     return json::parse(fixture.Event(type).detail_json);
   };
-  Expect(detail("access_key.issue") == json{{"id", id},
-                                            {"name", "runtime"},
-                                            {"change", "create"},
-                                            {"scopes", scopes},
-                                            {"actor_key_id", "sa-installer"}},
-         "the event does not name the key that makes a key");
-  fixture.Call("POST", "service-accounts", true, body);
+  Expect(fixture.Event("access_key.issue").actor_user_id == fixture.admin &&
+             detail("access_key.issue") ==
+                 json{{"id", id}, {"name", "runtime"}, {"change", "create"}, {"scopes", scopes}},
+         "the event must identify the administrator who issued the key");
+  fixture.Call("POST", "service-accounts", false, body);
   Expect(detail("access_key.issue").at("change") == "replace", "a replacement is not recorded");
 
   const auto rotated = fixture.Call("POST", "service-accounts/" + id + "/rotate", false);
