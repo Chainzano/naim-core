@@ -168,7 +168,7 @@ if(NAIM_ENABLE_TESTS)
   set_tests_properties(plane_schema_tests PROPERTIES TIMEOUT 300)
 
   # ---------------------------------------------------------------------------
-  # Genuinely separate binaries: the EXCLUDE_FROM_ALL transfer benchmark,
+  # Genuinely separate binaries: the transfer benchmark,
   # helper probes for the Python contract tests, and the dedicated tests
   # that cannot join the combined binary (self-reexecuting storage test,
   # llama/vulkan-conditional tests). Every other *_tests.cpp is a suite of
@@ -181,7 +181,7 @@ if(NAIM_ENABLE_TESTS)
       "${CMAKE_SOURCE_DIR}/control/include")
     target_link_libraries(naim-interaction-dispatch-benchmark PRIVATE
       nlohmann_json::nlohmann_json CURL::libcurl Threads::Threads)
-    add_executable(naim-transfer-benchmark EXCLUDE_FROM_ALL
+    add_executable(naim-transfer-benchmark
       file_transfer_benchmark.cpp)
     target_link_libraries(
       naim-transfer-benchmark
@@ -263,6 +263,11 @@ if(NAIM_ENABLE_TESTS)
   if(UNIX)
     find_package(Python3 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
+      add_dependencies(naim-tests naim-transfer-benchmark)
+      add_test(NAME transfer-batch-contract
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/file_transfer_benchmark_test.py"
+          $<TARGET_FILE:naim-transfer-benchmark>)
+      set_tests_properties(transfer-batch-contract PROPERTIES TIMEOUT 150)
       add_test(NAME task-delegation-http
         COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/task_delegation_http_test.py"
           --controller $<TARGET_FILE:naim-control-server-fixture>

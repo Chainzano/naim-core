@@ -25,7 +25,9 @@ std::string Payload(std::size_t i) {
   return out;
 }
 std::string Path(const std::string &mode, std::size_t i) {
-  return "training/artifacts/benchmark/" + mode + "/" + std::to_string(i);
+  static const auto root = "training/artifacts/v2/" +
+                           naim::ComputeSha256Hex("naim-transfer-fixture") + "/payload/";
+  return root + mode + "/" + std::to_string(i);
 }
 std::vector<naim::storage::BatchFile>
 Files(const fs::path &root, std::size_t begin, std::size_t end) {
@@ -147,7 +149,9 @@ int main(int argc, char **argv) {
                                            start)
           .count();
     };
-    const auto old_seconds = measure([&] {
+    // A WAN run can measure batches alone without 30,000 single-file requests.
+    const bool batch_only = config.value("batch_only", false);
+    const auto old_seconds = batch_only ? 0.0 : measure([&] {
       for (std::size_t i = 0; i < count; ++i) {
         const auto ticket = token + ":single:" + std::to_string(i);
         Post(endpoint, "upload-start", Json{{"ticket_id", ticket}}.dump());
@@ -223,19 +227,20 @@ int main(int argc, char **argv) {
     };
     const auto batch_seconds = measure([&] { batch(false); });
     const auto repeat_seconds = measure([&] { batch(true); });
-    const Json result{{"files", count},
-                      {"payload_bytes", count * 4096ULL},
-                      {"channels", 2},
-                      {"single_seconds", old_seconds},
-                      {"batch_seconds", batch_seconds},
-                      {"repeat_seconds", repeat_seconds},
-                      {"speedup", old_seconds / batch_seconds},
-                      {"scope",
-                       "LAN peer transport with pre-authorized fixture grants; "
-                       "excludes Controller ticket latency"}};
+    Json result{{"files", count},
+                {"payload_bytes", count * 4096ULL},
+                {"channels", 2},
+                {"batch_seconds", batch_seconds},
+                {"repeat_seconds", repeat_seconds},
+                {"scope", "Peer transport with pre-authorized fixture grants. "
+                          "Excludes controller ticket latency."}};
+    if (!batch_only) {
+      result["single_seconds"] = old_seconds;
+      result["speedup"] = old_seconds / batch_seconds;
+    }
     std::ofstream(root / "result.json") << result.dump(2);
     std::cout << result.dump() << '\n';
-    return old_seconds / batch_seconds >= 5 ? 0 : 2;
+    return batch_only || old_seconds / batch_seconds >= 5 ? 0 : 2;
   } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
     return 1;

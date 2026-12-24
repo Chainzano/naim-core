@@ -2,13 +2,14 @@
 ARG TRAINING_DEPS_IMAGE=naim/training-python-deps:dev
 FROM ${TRAINING_DEPS_IMAGE}
 
+ARG NAIM_RUNTIME_BACKEND=cuda
 COPY runtime/training /runtime/training
 
 # Speech-only extras. The shared training stack (peft, bitsandbytes, ...) is
 # already installed by the training-python-deps base image.
 # flashlight-text ships only as an sdist and compiles its C++ extensions with
 # CMake, so a build toolchain is needed at image build time. It is installed
-# for this step and purged afterwards to keep the runtime image slim.
+# for this step. GPU runtimes also need a C compiler and headers for Triton.
 # pybind11 is preinstalled through pip and exposed via pybind11_DIR: the
 # flashlight build would otherwise fetch pybind11 v2.10.3 from source, whose
 # CMakeLists is rejected by CMake 4 (the ubuntu 26.04 base) and whose age
@@ -27,10 +28,20 @@ RUN python3 -c 'import importlib.metadata as m, pathlib; pathlib.Path("/tmp/naim
          https://github.com/kpu/kenlm/archive/4cb443e60b7bf2c0ddf3c745378f76cb59e254e5.tar.gz \
     && PIP_CONSTRAINT=/tmp/naim-training-torch-constraints.txt USE_KENLM=0 \
        python3 -m pip install --break-system-packages --no-cache-dir -r /runtime/training/requirements-speech.txt \
-    && apt-get purge -y --autoremove --no-install-recommends build-essential cmake python3-dev \
+    && case "$NAIM_RUNTIME_BACKEND" in \
+         cuda|rocm) apt-get install -y --no-install-recommends gcc libc6-dev python3-dev \
+                    && apt-get purge -y --autoremove build-essential cmake ;; \
+         cpu|vulkan) apt-get purge -y --autoremove build-essential cmake python3-dev ;; \
+         *) exit 1 ;; \
+       esac \
     && python3 -m pip uninstall --break-system-packages -y pybind11 \
     && python3 -m pip check \
     && rm -rf /var/lib/apt/lists/*
+
+# Check the final package set without a GPU or a warm cache.
+RUN case "$NAIM_RUNTIME_BACKEND" in \
+      cuda|rocm) cd /runtime/training && python3 -c 'from framework_compiler_check import check_compiler; check_compiler()' ;; \
+    esac
 
 WORKDIR /runtime
 ENTRYPOINT ["/usr/bin/tini", "--"]
