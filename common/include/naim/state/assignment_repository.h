@@ -23,6 +23,8 @@ class AssignmentRepository final {
       const std::string& plane_name,
       const std::string& status_message);
   std::optional<HostAssignment> LoadHostAssignment(int assignment_id) const;
+  std::optional<HostAssignment> LoadActiveTransferAssignment(
+      const std::string& node_name, int assignment_id, int* cache_seconds = nullptr) const;
   std::vector<HostAssignment> LoadHostAssignments(
       const std::optional<std::string>& node_name,
       const std::optional<HostAssignmentStatus>& status,

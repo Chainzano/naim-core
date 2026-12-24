@@ -1,14 +1,28 @@
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
+#include "naim/host/app/hostd_bootstrap_model_support.h"
 #include "naim/host/app/hostd_bootstrap_transfer_support.h"
+#include "naim/security/crypto_utils.h"
+
+#if defined(__linux__)
+#include <arpa/inet.h>
+#include <poll.h>
+#include <sys/socket.h>
+
+#include "naim/core/bounded_http_socket.h"
+#include "naim/platform/posix_file_descriptor.h"
+#endif
 
 namespace {
 
@@ -48,7 +62,7 @@ public:
     const std::string&,
     const std::string&,
     std::uintmax_t,
-    std::uintmax_t) override {
+    std::uintmax_t, int) override {
     return nlohmann::json::object();
   }
 
@@ -61,7 +75,7 @@ public:
   nlohmann::json RequestModelArtifactManifest(
     const std::string&,
     const std::string&,
-    const std::vector<std::string>&) override {
+    const std::vector<std::string>&, int) override {
     return nlohmann::json::object();
   }
 
@@ -74,7 +88,7 @@ public:
   nlohmann::json RequestFileTransferTicket(
     const std::string&,
     const std::string&,
-    const std::vector<std::string>&) override {
+    const std::vector<std::string>&, int) override {
     return nlohmann::json::object();
   }
 
@@ -90,7 +104,7 @@ public:
     const std::string&,
     const std::string&,
     std::uintmax_t,
-    bool) override {
+    bool, int) override {
     return nlohmann::json::object();
   }
 
@@ -132,6 +146,139 @@ std::string ReadFile(const std::filesystem::path& path) {
     std::istreambuf_iterator<char>());
 }
 
+#if defined(__linux__)
+void TestPeerBatchResponseLimits(
+    const naim::hostd::HostdBootstrapModelSupport& support,
+    const std::filesystem::path& root) {
+  using namespace std::chrono_literals;
+  using naim::platform::PosixFileDescriptor;
+  namespace fs = std::filesystem;
+
+  const auto source = root / "batch-source";
+  const std::string payload = "Checked training input.";
+  std::ofstream(source) << payload;
+  const auto digest = naim::ComputeSha256Hex(payload);
+  const auto archive =
+      naim::storage::PackDownloadBatch({{source, "input", digest, payload.size()}});
+  const auto headers = [](std::size_t length) {
+    return "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(length) + "\r\n\r\n";
+  };
+  struct Reply {
+    std::string headers;
+    std::string_view body;
+    std::size_t fill_bytes = 0;
+    bool expect_close = false;
+  };
+  const auto run = [&](const std::string& name, const std::vector<Reply>& replies) {
+    const PosixFileDescriptor listener(socket(AF_INET, SOCK_STREAM, 0));
+    Expect(listener.Get() >= 0, "could not create the batch test listener");
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    Expect(bind(listener.Get(), reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0 &&
+               listen(listener.Get(), 2) == 0,
+           "could not bind the batch test listener");
+    socklen_t address_size = sizeof(address);
+    Expect(getsockname(listener.Get(), reinterpret_cast<sockaddr*>(&address), &address_size) == 0,
+           "could not read the batch test port");
+    const auto endpoint = "http://127.0.0.1:" + std::to_string(ntohs(address.sin_port));
+    std::size_t served = 0;
+    std::exception_ptr peer_error;
+    std::jthread peer([&](std::stop_token stop) {
+      try {
+        const std::string padding(64 * 1024, 'x');
+        for (const auto& reply : replies) {
+          pollfd ready{listener.Get(), POLLIN, 0};
+          while (!stop.stop_requested() && (ready.revents & POLLIN) == 0) {
+            Expect(poll(&ready, 1, 50) >= 0, "could not poll the batch test listener");
+          }
+          if (stop.stop_requested()) {
+            return;
+          }
+          const PosixFileDescriptor connection(accept(listener.Get(), nullptr, nullptr));
+          Expect(connection.Get() >= 0, "could not accept a batch test connection");
+          const timeval deadline{2, 0};
+          setsockopt(connection.Get(), SOL_SOCKET, SO_RCVTIMEO, &deadline, sizeof(deadline));
+          setsockopt(connection.Get(), SOL_SOCKET, SO_SNDTIMEO, &deadline, sizeof(deadline));
+          const auto request = naim::core::ReadBoundedHttpRequest(
+              connection.Get(),
+              {.max_header_bytes = 4096, .max_request_bytes = 8192,
+               .idle_timeout = 2s, .total_timeout = 2s},
+              [](const std::string& received) {
+                const auto end = received.find("\r\n\r\n");
+                constexpr std::string_view length_header = "\r\nContent-Length: ";
+                const auto length = received.find(length_header);
+                return end == std::string::npos || length == std::string::npos
+                           ? std::size_t{0}
+                           : end + 4 + std::stoul(received.substr(length + length_header.size()));
+              });
+          Expect(request.status == naim::core::BoundedHttpReadStatus::complete &&
+                     request.request_data.starts_with("POST /peer/v1/files/batch-download "),
+                 "the batch test peer did not receive a complete request");
+          const auto send_all = [&](std::string_view bytes) {
+            while (!bytes.empty()) {
+              const auto sent = send(connection.Get(), bytes.data(), bytes.size(), MSG_NOSIGNAL);
+              if (sent <= 0) {
+                return false;
+              }
+              bytes.remove_prefix(static_cast<std::size_t>(sent));
+            }
+            return true;
+          };
+          Expect(send_all(reply.headers) && send_all(reply.body),
+                 "could not send the batch test response");
+          std::size_t fill_bytes = reply.fill_bytes;
+          while (fill_bytes > 0) {
+            const auto size = std::min(padding.size(), fill_bytes);
+            if (!send_all(std::string_view(padding).substr(0, size))) {
+              break;
+            }
+            fill_bytes -= size;
+          }
+          if (reply.expect_close) {
+            char byte = 0;
+            Expect(recv(connection.Get(), &byte, 1, 0) == 0,
+                   "the batch client waited for EOF despite a decisive Content-Length");
+          }
+          ++served;
+        }
+      } catch (...) {
+        peer_error = std::current_exception();
+        shutdown(listener.Get(), SHUT_RDWR);
+      }
+    });
+    const auto target = root / name;
+    RecordingHostdBackend backend;
+    const auto allowed = [] { return true; };
+    const naim::hostd::StorageDownloadGrant grant{
+        [&] { return nlohmann::json{{"status", "issued"},
+                                     {"ticket_id", "fixture"},
+                                     {"source_endpoint", endpoint}}; },
+        allowed};
+    support.AcquireStorageArtifactFiles({{target, "/storage/input", digest, payload.size()}},
+                                        "source", "target", &backend, std::nullopt, allowed, &grant);
+    peer.request_stop();
+    peer.join();
+    if (peer_error) {
+      std::rethrow_exception(peer_error);
+    }
+    Expect(served == replies.size() && ReadFile(target) == payload,
+           "the batch client did not recover and verify the input after retry");
+  };
+
+  const std::string without_length = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n";
+  run("batch-limit", {
+      {headers(naim::storage::kDownloadArchiveLimit + 1), {}, 0, true},
+      {without_length, {}, naim::storage::kDownloadArchiveLimit + 1},
+      {headers(archive.size()), archive, 0, true},
+  });
+  run("batch-truncated", {
+      {headers(archive.size() + 1), archive},
+      {without_length, archive},
+  });
+}
+#endif
+
 }  // namespace
 
 int hostd_bootstrap_transfer_support_tests() {
@@ -154,6 +301,15 @@ int hostd_bootstrap_transfer_support_tests() {
   std::error_code cleanup_error;
   fs::remove_all(temp_root, cleanup_error);
   fs::create_directories(temp_root);
+
+#if defined(__linux__)
+  const naim::hostd::HostdDesiredStatePathSupport path_support;
+  const naim::hostd::HostdBootstrapModelArtifactSupport artifact_support(path_support);
+  const naim::hostd::HostdBootstrapActiveModelSupport active_support(artifact_support);
+  const naim::hostd::HostdBootstrapModelSupport model_support(
+      artifact_support, active_support, support, command_support, file_support, reporting_support);
+  TestPeerBatchResponseLimits(model_support, temp_root);
+#endif
 
   {
     const fs::path source_file = temp_root / "sha256.txt";
@@ -258,7 +414,7 @@ int hostd_bootstrap_transfer_support_tests() {
     fs::create_directories(target_file.parent_path());
     {
       std::ofstream output(part_file, std::ios::binary | std::ios::trunc);
-      output << source_payload.substr(0, 10);
+      output << std::string(source_payload.size(), 'x');
     }
     RecordingHostdBackend backend;
     support.DownloadFileWithProgress(
@@ -271,33 +427,32 @@ int hostd_bootstrap_transfer_support_tests() {
     Expect(fs::exists(target_file), "DownloadFileWithProgress should create target file");
     Expect(
       !fs::exists(part_file),
-      "DownloadFileWithProgress should rename resumed partial file to final target");
+      "DownloadFileWithProgress should clear the old partial file");
     Expect(
       ReadFile(target_file) == source_payload,
-      "DownloadFileWithProgress should resume existing partial downloads");
+      "DownloadFileWithProgress should replace a same-size old partial file");
   }
 
   {
+    const fs::path source_file = temp_root / "fresh-source.gguf";
     const fs::path target_file = temp_root / "download-target" / "already-present.gguf";
-    const std::string existing_payload = "already-present";
     {
-      std::ofstream output(target_file, std::ios::binary | std::ios::trunc);
-      output << existing_payload;
+      std::ofstream source(source_file);
+      source << "fresh-model";
+      std::ofstream target(target_file);
+      target << "stale-model";
     }
     RecordingHostdBackend backend;
     support.DownloadFileWithProgress(
-      "file://" + (temp_root / "missing-source.gguf").string(),
+      "file://" + source_file.string(),
       target_file.string(),
       &backend,
       9,
       "plane-a",
       "node-a");
     Expect(
-      ReadFile(target_file) == existing_payload,
-      "DownloadFileWithProgress should skip already-present final targets");
-    Expect(
-      backend.updated_assignment_id.has_value() && *backend.updated_assignment_id == 9,
-      "DownloadFileWithProgress should publish progress when reusing final target");
+      ReadFile(target_file) == "fresh-model",
+      "DownloadFileWithProgress should replace a same-size stale target");
   }
 
 #if !defined(_WIN32)
@@ -406,8 +561,7 @@ int hostd_bootstrap_transfer_support_tests() {
   }
 
   {
-    // The "http" transport uses curl for a Hugging Face URL. curl continues
-    // from the partial file, and the token stays out of the command line.
+    // The HTTP transport starts a new file and keeps the token out of the command line.
     const std::string token = "hf_transporttesttoken0123456789";
     const fs::path hf_home = temp_root / "hf-home";
     fs::create_directories(hf_home);
@@ -430,19 +584,18 @@ int hostd_bootstrap_transfer_support_tests() {
 set -eu
 if [ "$1" = -fsSLI ]; then printf 'HTTP/1.1 200 OK\r\ncontent-length: 12\r\n\r\n'; exit 0; fi
 printf '%s\n' "$@" > "$NAIM_CURL_TEST_LOG"
-out=; header=; resume=
+out=; header=
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --output) out=$2; shift 2;;
     -H) header=${2#@}; shift 2;;
-    -C) resume=$2; shift 2;;
     *) shift;;
   esac
 done
 stat -c %a "$header" > "$NAIM_CURL_TEST_LOG.mode"
 cat "$header" > "$NAIM_CURL_TEST_LOG.header"
-test "$resume" = -
-printf rest >> "$out"
+test ! -e "$out"
+printf '%s' "${NAIM_CURL_TEST_BODY:-fresh-model!}" > "$out"
 )SH";
     }
     fs::permissions(
@@ -469,14 +622,37 @@ printf rest >> "$out"
       "http",
       true);
 
+    setenv("NAIM_CURL_TEST_BODY", "short", 1);
+    bool rejected_truncated_file = false;
+    try {
+      support.DownloadFileWithProgress(
+        "https://huggingface.co/example/model/resolve/revision-1/http/model.gguf",
+        target_file.string(),
+        &backend,
+        12,
+        "model-library",
+        "node-a",
+        0,
+        1,
+        0,
+        std::nullopt,
+        "http",
+        true);
+    } catch (const std::runtime_error& error) {
+      rejected_truncated_file =
+        std::string(error.what()) == "Model download size does not match the source size.";
+    }
+    unsetenv("NAIM_CURL_TEST_BODY");
     unsetenv("NAIM_CURL_PATH");
     unsetenv("NAIM_CURL_TEST_LOG");
     hugging_face = {};
     const std::string arguments = ReadFile(curl_log);
-    Expect(completed && ReadFile(target_file) == "partial-rest",
-           "the http transport did not continue from the partial file");
-    Expect(arguments.find("\n-C\n-\n") != std::string::npos,
-           "the http transport did not ask curl to continue the download");
+    Expect(completed && ReadFile(target_file) == "fresh-model!",
+           "the HTTP transport did not start a new file");
+    Expect(rejected_truncated_file && ReadFile(target_file) == "fresh-model!",
+           "a truncated transfer must leave the previous final file intact");
+    Expect(arguments.find("\n-C\n-\n") == std::string::npos,
+           "the HTTP transport should not ask curl to continue an old partial file");
     Expect(arguments.find(token) == std::string::npos,
            "the Hugging Face token was on the curl command line");
     Expect(ReadFile(curl_log.string() + ".header") == "Authorization: Bearer " + token + "\n",
@@ -496,8 +672,8 @@ printf rest >> "$out"
   std::cout << "ok: hostd-bootstrap-transfer-support-file-size-and-sha256\n";
   std::cout << "ok: hostd-bootstrap-transfer-support-copy-file-progress\n";
   std::cout << "ok: hostd-bootstrap-transfer-support-copy-directory-progress\n";
-  std::cout << "ok: hostd-bootstrap-transfer-support-resumable-download\n";
-  std::cout << "ok: hostd-bootstrap-transfer-support-skip-existing-download\n";
+  std::cout << "ok: hostd-bootstrap-transfer-support-stale-partial\n";
+  std::cout << "ok: hostd-bootstrap-transfer-support-stale-target\n";
   std::cout << "ok: hostd-bootstrap-transfer-support-hugging-face-xet-download\n";
   std::cout << "ok: hostd-bootstrap-transfer-support-stopped-download\n";
   std::cout << "ok: hostd-bootstrap-transfer-support-http-transport\n";

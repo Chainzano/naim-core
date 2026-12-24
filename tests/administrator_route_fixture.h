@@ -13,6 +13,7 @@
 #include "naim/http/controller_http_transport.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
+#include "ssh_session_test_support.h"
 
 // A controller store with an administrator, a user and an access key, for the
 // tests of a route handler that only an administrator can use.
@@ -61,7 +62,7 @@ class AdministratorRouteFixture final {
 
   void ExpectOnlyAdministrator(const std::string& method, const std::string& path,
                                const nlohmann::json& body = nullptr) {
-    const auto ssh = auth.CreateControllerSession(store, admin, "ssh", "demo");
+    const auto ssh = naim::test::OpenSshSession(store, admin, "ssh", "demo");
     Expect(Call(method, path, "", body).status_code == 401, path + " needs a session");
     Expect(Call(method, path, "", body, {{"authorization", "Bearer naim_key_client"}})
                    .status_code == 401,

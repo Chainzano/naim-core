@@ -9,9 +9,27 @@
 #include <unistd.h>
 #include <utility>
 
+#include <nlohmann/json.hpp>
+
 #include "naim/runtime/infer/runtime/infer_runtime_support.h"
 
 namespace naim::infer {
+
+std::optional<SimpleResponse> runtime_support::LocalHttpFailureResponse(
+    std::exception_ptr error, bool response_started) {
+  if (response_started || !error) {
+    return std::nullopt;
+  }
+  try {
+    std::rethrow_exception(error);
+  } catch (const nlohmann::json::exception&) {
+    return SimpleResponse{
+        400, "application/json", R"({"status":"error","message":"invalid JSON request"})"};
+  } catch (...) {
+    return SimpleResponse{
+        500, "application/json", R"({"status":"error","message":"internal inference error"})"};
+  }
+}
 
 LocalHttpServer::LocalHttpServer(
     std::string host,
@@ -79,7 +97,26 @@ void LocalHttpServer::AcceptLoop() {
   running_ = false;
 }
 
-void LocalHttpServer::HandleClient(int client_fd) {
+void LocalHttpServer::HandleClient(int client_fd) noexcept {
+  bool response_started = false;
+  try {
+    ServeClient(client_fd, response_started);
+  } catch (...) {
+    try {
+      const auto response =
+          runtime_support::LocalHttpFailureResponse(std::current_exception(), response_started);
+      if (response) {
+        runtime_support::SendResponse(client_fd, *response);
+      }
+    } catch (...) {
+      // Close the connection if the worker cannot send an error response.
+    }
+  }
+  shutdown(client_fd, SHUT_RDWR);
+  close(client_fd);
+}
+
+void LocalHttpServer::ServeClient(int client_fd, bool& response_started) {
   const auto read_result = naim::core::ReadBoundedHttpRequest(
       client_fd, naim::core::BoundedHttpReadLimits{},
       [](const std::string &request_data) {
@@ -119,7 +156,6 @@ void LocalHttpServer::HandleClient(int client_fd) {
         upstream = runtime_support::ResolveRuntimeUpstreamTarget(config_);
       }
       bool proxied = false;
-      bool response_started = false;
       std::string timings;
       try {
         proxied = upstream.has_value() &&
@@ -148,22 +184,25 @@ void LocalHttpServer::HandleClient(int client_fd) {
         std::cerr << " replica_upstreams=" << config_.replica_upstreams.size();
         std::cerr << std::endl;
         if (!response_started) {
+          response_started = true;
           runtime_support::SendErrorResponse(client_fd, 503, "upstream runtime is unavailable");
         }
       }
     } else if (upstream_.has_value()) {
-      bool response_started = false;
       if (!runtime_support::ProxyHttpRequest(
               config_, client_fd, request_data, *upstream_, nullptr, &response_started) &&
           !response_started) {
+        response_started = true;
         runtime_support::SendErrorResponse(client_fd, 503, "upstream runtime is unavailable");
       }
     } else {
       if (runtime_support::RequestWantsStream(request)) {
+        response_started = true;
         runtime_support::HandleStreamingChatRequest(client_fd, config_, request, engine_);
       } else {
         const SimpleResponse response =
             runtime_support::HandleLocalRequest(config_, request, service_name_, engine_);
+        response_started = true;
         runtime_support::SendResponse(client_fd, response);
       }
     }
@@ -171,12 +210,11 @@ void LocalHttpServer::HandleClient(int client_fd) {
     const int status_code =
         naim::core::BoundedHttpReadStatusCode(read_result.status);
     if (status_code != 0) {
+      response_started = true;
       runtime_support::SendErrorResponse(client_fd, status_code,
                                          read_result.message);
     }
   }
-  shutdown(client_fd, SHUT_RDWR);
-  close(client_fd);
 }
 
 }  // namespace naim::infer

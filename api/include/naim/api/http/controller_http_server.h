@@ -75,12 +75,13 @@ class ControllerHttpServer {
 
  private:
   static constexpr std::size_t kMaxConcurrentConnections = 256;
+  static constexpr std::size_t kMaxPendingPerPeer = 32;
 
   enum class Stream { kTelemetry, kEvents, kLive, kInteraction };
 
   struct SharedState {
     std::atomic<bool> stop_requested{false};
-    ClientConnections connections{kMaxConcurrentConnections};
+    ClientConnections connections{kMaxConcurrentConnections, kMaxPendingPerPeer};
   };
 
   static std::string BuildSseEventName(const naim::EventRecord& event);

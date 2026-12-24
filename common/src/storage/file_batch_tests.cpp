@@ -3,6 +3,8 @@
 #include <archive.h>
 #include <archive_entry.h>
 #include <chrono>
+#include <cstdlib>
+#include <iostream>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -47,12 +49,106 @@ int file_batch_tests() {
        naim::ComputeSha256Hex("audio"), 5},
       {root / "source/empty", "training/artifacts/v2/a/empty",
        naim::ComputeSha256Hex(""), 0}};
+  if (std::getenv("NAIM_TEST_TRANSFER_BENCHMARK")) {
+    // Exercise both download limits together. Match the former HTTP body
+    // staging on both sides, including directory and checksum checks.
+    const std::string sample(128 * 1024, 'x');
+    const auto sha = naim::ComputeSha256Hex(sample);
+    const auto source = root / "source/block";
+    std::ofstream(source, std::ios::binary).write(sample.data(), sample.size());
+    std::vector<BatchFile> send, receive;
+    for (int i = 0; i < 256; ++i) {
+      const auto name = std::to_string(i);
+      send.push_back({source, name, sha, sample.size()});
+      receive.push_back({root / "extracted" / name, name, sha, sample.size()});
+    }
+    const auto outgoing = root / "outgoing.tar";
+    const auto incoming = root / "incoming.tar";
+    for (const bool memory : {false, true, true, false, false, true}) {
+      const auto start = std::chrono::steady_clock::now();
+      if (memory) {
+        UnpackDownloadBatch(PackDownloadBatch(send), receive);
+      } else {
+        WriteBatchArchive(send, outgoing);
+        std::ifstream saved(outgoing, std::ios::binary);
+        const std::string wire((std::istreambuf_iterator<char>(saved)), {});
+        std::ofstream(incoming, std::ios::binary).write(wire.data(), wire.size());
+        ReadBatchArchive(incoming, receive);
+      }
+      const auto elapsed = std::chrono::steady_clock::now() - start;
+      std::cout << "download " << (memory ? "memory" : "staged")
+                << " files=256 MiB=32 ms="
+                << std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count()
+                << std::endl;
+    }
+  }
+  {
+    const std::string large(2 * 1024 * 1024, 'b');
+    const auto source = root / "source/large";
+    std::ofstream(source, std::ios::binary).write(large.data(), large.size());
+    const std::vector<BatchFile> send{
+        files.front(), {source, "training/second", naim::ComputeSha256Hex(large), large.size()}};
+    const auto body = PackDownloadBatch(send);
+    auto receive = send;
+    const auto folder = root / "retry";
+    receive.front().source = folder / "first";
+    receive.back().source = folder / "second";
+    bool interrupted = false;
+    Reject([&] {
+      UnpackDownloadBatch(body, receive, [&] {
+        if (!fs::exists(receive.front().source)) return;
+        for (const auto &entry : fs::directory_iterator(folder)) {
+          if (entry.path() != receive.front().source && entry.file_size() > 0) {
+            interrupted = true;
+            throw std::runtime_error("cancel the second file");
+          }
+        }
+      });
+    }, "The partial download was not interrupted.");
+    Expect(interrupted && naim::ComputeFileSha256Hex(receive.front().source.string()) ==
+                              send.front().sha256 &&
+               std::distance(fs::directory_iterator(folder), fs::directory_iterator{}) == 1,
+           "A cancellation lost a checked member or left a partial member.");
+    UnpackDownloadBatch(body, receive);
+    Expect(naim::ComputeFileSha256Hex(receive.back().source.string()) == send.back().sha256,
+           "Retry on the same cache paths failed.");
+  }
   const auto manifest = BatchManifest(files);
   const auto id = naim::ComputeSha256Hex(manifest.dump());
   const auto archive = root / "batch.tar";
   WriteBatchArchive(files, archive);
   std::ifstream input(archive, std::ios::binary);
   const std::string bytes((std::istreambuf_iterator<char>(input)), {});
+  {
+    auto output = files;
+    output[0].source = root / "download/data";
+    output[1].source = root / "download/empty";
+    const auto body = PackDownloadBatch(files);
+    UnpackDownloadBatch(body, output);
+    Expect(naim::ComputeFileSha256Hex(output.front().source.string()) == files.front().sha256 &&
+               fs::file_size(output.back().source) == 0,
+           "Memory batch changed a file or lost an empty file.");
+    UnpackDownloadBatch(bytes, output);
+    const auto wire = root / "wire.tar";
+    std::ofstream(wire, std::ios::binary).write(body.data(), body.size());
+    ReadBatchArchive(wire, output);
+    Reject([&] { UnpackDownloadBatch(std::string_view(body).substr(0, 512), output); },
+           "A truncated download was accepted.");
+    auto changed = body;
+    changed.at(512) ^= 1;
+    Reject([&] { UnpackDownloadBatch(changed, output); },
+           "The memory reader skipped a checksum.");
+    Reject([&] { UnpackDownloadBatch(body, output, [] { throw std::runtime_error("stop"); }); },
+           "A cancelled batch was unpacked.");
+    Expect(naim::ComputeFileSha256Hex(output.front().source.string()) == files.front().sha256,
+           "A rejected archive changed a previously checked file.");
+    auto oversized = files;
+    oversized[0].size_bytes = 32ULL * 1024 * 1024 + 1;
+    Reject([&] { PackDownloadBatch(oversized); }, "Oversized download payload accepted.");
+    Reject([&] { UnpackDownloadBatch(body, oversized); }, "Oversized file accepted.");
+    Reject([&] { PackDownloadBatch(std::vector<BatchFile>(257, files[1])); },
+           "Too many download entries accepted.");
+  }
   {
     FileBatchStore store(root / "storage");
     auto state = store.Prepare(manifest);
@@ -196,6 +292,10 @@ int file_batch_tests() {
     extraction.front().source = root / "unsafe-target";
     Reject([&] { ReadBatchArchive(malicious, extraction); },
            "A TAR symbolic link was extracted.");
+    std::ifstream link_input(malicious, std::ios::binary);
+    const std::string link_body((std::istreambuf_iterator<char>(link_input)), {});
+    Reject([&] { UnpackDownloadBatch(link_body, extraction); },
+           "The memory reader extracted a link.");
     Expect(!fs::exists(root / "unsafe-target"),
            "An unsafe TAR entry created a destination.");
   }

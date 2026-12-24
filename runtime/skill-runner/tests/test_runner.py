@@ -10,6 +10,7 @@ import base64
 import time
 import unittest
 from datetime import datetime, timezone
+from unittest.mock import Mock, patch
 
 from naim_skill_runner import (BackendError, BackendReply, JournalEntry,
                                Limits, SkillRunner)
@@ -60,6 +61,63 @@ class RunnerTests(PackageTestCase):
             input_schema=options.pop("input_schema", ANY_INPUT),
             output_schema=options.pop("output_schema", ANY_OUTPUT),
             **options)
+
+    def test_schema_references_stay_local(self):
+        local = {"$defs": {"value": {"type": "object"}}, "$ref": "#/$defs/value"}
+        self.assertEqual(self.simple("return {}", input_schema=local,
+                                    output_schema=local).status, "completed")
+        missing = {"$ref": "urn:naim:test:unregistered"}
+        self.assertEqual(self.simple("return {}", input_schema=missing).error,
+                         "invalid_arguments: unresolved schema reference")
+        self.assertEqual(self.simple("return {}", output_schema=missing).violation,
+                         "output_schema: unresolved schema reference")
+
+    def test_input_schema_timeout_does_not_start_the_program(self):
+        launcher_fixture = Mock()
+        runner = SkillRunner(launcher_fixture)
+        journal = [JournalEntry(0, "clock.now", {}, True,
+                                "2026-01-01T00:00:00+00:00")]
+        with patch("naim_skill_runner.runner.validate",
+                   side_effect=TimeoutError) as validate:
+            outcome = runner.run(
+                self.csv_chain(), {"grantId": "g", "path": "sales.csv"},
+                input_schema=CSV_INPUT, output_schema=CSV_OUTPUT,
+                journal=journal)
+
+        validate.assert_called_once()
+        launcher_fixture.start.assert_not_called()
+        self.assertEqual((outcome.status, outcome.error, outcome.violation),
+                         ("failed", "timeout", ""))
+        self.assertEqual(outcome.journal, tuple(journal))
+        self.assertIsNone(outcome.result)
+
+    def test_output_schema_timeout_keeps_the_call_journal(self):
+        files = FileBackend({"sales.csv": SALES.encode()})
+        deadlines = []
+
+        def validate_fixture(schema, instance, deadline, *, output_schema=None):
+            deadlines.append(deadline)
+            if schema == CSV_OUTPUT:
+                self.assertEqual(instance["total"], 16.5)
+                raise TimeoutError
+            self.assertEqual(schema, CSV_INPUT)
+            self.assertEqual(output_schema, CSV_OUTPUT)
+            return ""
+
+        with patch("naim_skill_runner.runner.validate", side_effect=validate_fixture):
+            outcome = self.runner(files=files).run(
+                self.csv_chain(), {"grantId": "g", "path": "sales.csv"},
+                input_schema=CSV_INPUT, output_schema=CSV_OUTPUT)
+
+        self.assertEqual((outcome.status, outcome.error, outcome.violation),
+                         ("failed", "timeout", ""))
+        self.assertIsNone(outcome.result)
+        self.assertEqual(len(deadlines), 2)
+        self.assertEqual(deadlines[0], deadlines[1])
+        self.assertEqual(files.calls, ["files.read_bytes"])
+        self.assertEqual([entry.receipt for entry in outcome.journal],
+                         [{"op": "files.read_bytes", "path": "sales.csv",
+                           "size": len(SALES)}])
 
     def test_design_example_completes(self):
         files = FileBackend({"sales.csv": SALES.encode()})

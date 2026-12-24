@@ -177,6 +177,89 @@ bool LooksLikeUtcApiTimestamp(const std::string &value) {
          value.at(13) == ':' && value.at(16) == ':' && value.back() == 'Z';
 }
 
+void TestBootstrapRequiresDirectLoopback() {
+  const auto temp = MakeTempDir("naim-auth-bootstrap");
+  const auto db_path = (temp.path / "controller.sqlite").string();
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+
+  AuthSupportService auth_support;
+  AuthHttpService service{AuthHttpSupport(auth_support, naim::test::kDefaultSettings)};
+  const auto send = [&](const HttpRequest &request) {
+    return service.HandleRequest(db_path, naim::controller::RoutedRequest(request));
+  };
+
+  HttpRequest direct;
+  direct.method = "POST";
+  direct.remote_address = "127.0.0.1";
+  direct.headers["host"] = "localhost:18080";
+  direct.headers["content-type"] = "application/json";
+  direct.body = "{}";
+
+  for (const std::string action : {"begin", "finish"}) {
+    direct.path = "/api/v1/auth/bootstrap/" + action;
+    const auto expect_forbidden = [&](const HttpRequest &request, const std::string &reason) {
+      const auto response = send(request);
+      Expect(response && response->status_code == 403 &&
+                 !response->headers.contains("Set-Cookie"),
+             "bootstrap " + action + " must refuse " + reason);
+    };
+
+    auto remote = direct;
+    remote.remote_address = "203.0.113.10";
+    expect_forbidden(remote, "a nonlocal peer");
+
+    auto unknown_peer = direct;
+    unknown_peer.remote_address.clear();
+    expect_forbidden(unknown_peer, "a missing peer address");
+
+    auto missing_host = direct;
+    missing_host.headers.erase("host");
+    expect_forbidden(missing_host, "a missing Host");
+
+    auto nonlocal_host = direct;
+    nonlocal_host.headers["host"] = "controller.example.test:18080";
+    expect_forbidden(nonlocal_host, "a nonlocal Host");
+
+    for (const auto &[name, value] : {
+             std::pair{"forwarded", "for=127.0.0.1;host=localhost"},
+             std::pair{"x-forwarded-for", "127.0.0.1"},
+             std::pair{"x-forwarded-host", "localhost:18080"},
+             std::pair{"x-forwarded-proto", "http"},
+             std::pair{"X-Forwarded-Port", "18080"},
+             std::pair{"X-Real-IP", "127.0.0.1"},
+             std::pair{"Via", "1.1 local-proxy"},
+         }) {
+      auto forwarded = direct;
+      forwarded.headers[name] = value;
+      expect_forbidden(forwarded, std::string("the ") + name + " header");
+    }
+
+    auto ipv6 = direct;
+    ipv6.remote_address = "::1";
+    ipv6.headers["host"] = "[::1]:18080";
+    const auto ipv6_response = send(ipv6);
+    Expect(ipv6_response && ipv6_response->status_code == 400,
+           "direct IPv6 bootstrap must reach field validation");
+
+    const auto invalid_body = send(direct);
+    Expect(invalid_body && invalid_body->status_code == 400,
+           "direct local bootstrap " + action + " must reach normal field validation");
+  }
+
+  direct.path = "/api/v1/auth/bootstrap/begin";
+  direct.body = json{{"username", "local-admin"}}.dump();
+  const auto begun = send(direct);
+  Expect(begun && begun->status_code == 200,
+         "direct local bootstrap begin should accept a fresh controller");
+  const auto payload = json::parse(begun->body);
+  Expect(!payload.at("flow_id").get<std::string>().empty() &&
+             payload.at("options").at("rp").at("id") == "localhost" &&
+             store.LoadUsers().empty(),
+         "bootstrap begin must return local registration options without creating a user");
+  std::cout << "ok: bootstrap-requires-direct-loopback" << '\n';
+}
+
 void TestSshVerifyCanIssueCookieOnlySession() {
   auto temp = MakeTempDir("naim-auth-http-tests");
   const auto db_path = temp.path / "controller.sqlite";
@@ -778,24 +861,23 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
               .has_value(),
          "controller-only service account must not access protected planes");
 
-  HttpRequest ensure_pool_account;
-  ensure_pool_account.method = "POST";
-  ensure_pool_account.path = "/api/v1/auth/service-accounts";
-  ensure_pool_account.headers["authorization"] = "Bearer " + installer_token;
-  ensure_pool_account.body =
-      json{{"name", "sentinel-runtime:a2"},
-           {"plane_name", "sentinel-analysis-a2"},
-           {"scopes", json::array({"plane:access"})},
-           {"ensure", true}}
-          .dump();
-  const auto ensured_by_service =
-      service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(ensure_pool_account));
-  Expect(ensured_by_service.has_value() && ensured_by_service->status_code == 200 &&
-             json::parse(ensured_by_service->body).value("ensured", false) &&
-             json::parse(ensured_by_service->body)
-                 .value("token", std::string{})
-                 .starts_with("naim_key_"),
-         "scoped controller service account should reconcile plane credentials");
+  auto delegated = create;
+  delegated.headers.erase("x-naim-session-token");
+  delegated.headers["authorization"] = "Bearer " + installer_token;
+  for (const bool ensure : {false, true}) {
+    const std::string name = ensure ? "sentinel-runtime:a1" : "sentinel-runtime:a2";
+    delegated.body = json{{"name", name}, {"scopes", {"plane:access"}}, {"ensure", ensure}}.dump();
+    const auto denied =
+        service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(delegated));
+    Expect(denied && denied->status_code == 403 && !json::parse(denied->body).contains("token"),
+           "a service key must not issue or replace credentials");
+  }
+  const auto unchanged = store.LoadServiceAccountByName("sentinel-runtime:a1");
+  Expect(!store.LoadServiceAccountByName("sentinel-runtime:a2") && unchanged &&
+             unchanged->id == id && unchanged->token_hash == stored->token_hash &&
+             unchanged->scopes_json == stored->scopes_json &&
+             unchanged->plane_name == stored->plane_name,
+         "denied issuance must leave all credentials unchanged");
 
   HttpRequest rotate;
   rotate.method = "POST";
@@ -1560,6 +1642,7 @@ void TestSkillCallRoutes() {
 }
 
 int auth_http_service_tests() {
+  TestBootstrapRequiresDirectLoopback();
   TestSshVerifyCanIssueCookieOnlySession();
   TestUserStorageAdminApiAndSecuredChallengeGuards();
   TestPlaneServiceSessionIsScopedAndAccepted();

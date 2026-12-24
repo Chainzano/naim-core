@@ -32,6 +32,7 @@ class UserAccounts final {
   nlohmann::json Passkeys(const naim::UserRecord& user) const;
   // `registration` is the registrationInfo of a verified WebAuthn registration.
   // The user adds it, so it is no administration and has no audit event.
+  static naim::WebAuthnCredentialRecord Passkey(const nlohmann::json& registration);
   void AddPasskey(const naim::UserRecord& user, const nlohmann::json& registration);
   ServiceResult DeletePasskey(const naim::UserRecord& user, int passkey_id,
                               const AuditActor& actor);

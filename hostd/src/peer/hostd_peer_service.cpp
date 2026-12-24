@@ -39,6 +39,7 @@
 #include "naim/runtime/peer_image_policy.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/storage/file_batch.h"
+#include "naim/storage/upload_paths.h"
 
 namespace naim::hostd {
 
@@ -1083,10 +1084,15 @@ void HostdPeerService::FlushPeerStateForTesting() {
 
 void HostdPeerService::AuthorizeImageForTesting(const std::string& ticket_id,
                                                 const std::string& image) {
-  std::lock_guard lock(backend_mutex_);
+  std::lock_guard lock(ticket_mutex_);
   transfer_ticket_cache_[ticket_id] = {{naim::PeerImagePolicy::TicketEntry(image)},
                                        kMaxPeerTransferChunkBytes,
                                        std::time(nullptr) + 60};
+}
+
+void HostdPeerService::SetBackendForTesting(std::unique_ptr<HostdBackend> backend) {
+  std::lock_guard lock(backend_mutex_);
+  cached_backend_ = std::move(backend);
 }
 
 void HostdPeerService::ScanLocalImagesForTesting() {
@@ -1097,7 +1103,7 @@ void HostdPeerService::ScanLocalImagesForTesting() {
 }
 void HostdPeerService::AuthorizeDownloadForTesting(
     const std::string &id, const std::vector<std::string> &paths) {
-  std::lock_guard lock(backend_mutex_);
+  std::lock_guard lock(ticket_mutex_);
   transfer_ticket_cache_[id] =
       {paths, kMaxPeerTransferChunkBytes, std::time(nullptr) + 60};
 }
@@ -1107,7 +1113,7 @@ void HostdPeerService::AuthorizeUploadForTesting(const std::string &id,
                                                  const std::string &sha,
                                                  std::uintmax_t size,
                                                  const std::string &purpose) {
-  std::lock_guard lock(backend_mutex_);
+  std::lock_guard lock(ticket_mutex_);
   CachedUploadTicket ticket;
   ticket.relative_path = path;
   ticket.purpose = purpose;
@@ -1399,21 +1405,32 @@ std::string HostdPeerService::HandlePeerJsonRequest(
   const std::string ticket_id = request.value("ticket_id", std::string{});
   const bool defer_sha256 = request.value("defer_sha256", false);
   std::vector<std::string> source_paths;
-  std::uintmax_t max_chunk_bytes = 0;
   for (const auto& path_value : request.value("source_paths", json::array())) {
-    if (!path_value.is_string()) {
-      continue;
+    if (!path_value.is_string() || source_paths.size() >= kMaxTicketSourcePaths) {
+      *status_code = 400;
+      return json{{"status", "bad_request"}}.dump();
     }
-    const std::string source_path = path_value.get<std::string>();
-    if (!ValidateTicketForPath(ticket_id, source_path, nullptr, &max_chunk_bytes)) {
-      *status_code = 403;
-      return json{{"status", "forbidden"}}.dump();
-    }
-    source_paths.push_back(source_path);
+    source_paths.push_back(path_value.get<std::string>());
   }
   if (source_paths.empty()) {
     *status_code = 400;
     return json{{"status", "bad_request"}, {"message", "source_paths is empty"}}.dump();
+  }
+  std::uintmax_t max_chunk_bytes = 0;
+  const auto allowed_paths = ValidTicketEntries(ticket_id, &max_chunk_bytes);
+  if (!allowed_paths) {
+    *status_code = 403;
+    return json{{"status", "forbidden"}}.dump();
+  }
+  const auto path_allowed = [&](const std::string& path) {
+    return std::filesystem::path(path).is_absolute() &&
+           IsPathUnderStorageRoot(path) && IsPathAllowed(path, *allowed_paths);
+  };
+  for (const auto& source_path : source_paths) {
+    if (!path_allowed(source_path)) {
+      *status_code = 403;
+      return json{{"status", "forbidden"}}.dump();
+    }
   }
 
   json files = json::array();
@@ -1432,13 +1449,18 @@ std::string HostdPeerService::HandlePeerJsonRequest(
         if (!entry.is_regular_file()) {
           continue;
         }
+        const auto source_path = entry.path().string();
+        if (!path_allowed(source_path)) {
+          *status_code = 403;
+          return json{{"status", "forbidden"}}.dump();
+        }
         const std::string relative =
             std::filesystem::relative(entry.path(), root).generic_string();
         const auto size = std::filesystem::file_size(entry.path());
         total += size;
         files.push_back(json{
             {"root_index", root_index},
-            {"source_path", entry.path().string()},
+            {"source_path", source_path},
             {"relative_path", relative},
             {"size_bytes", size},
             {"sha256",
@@ -1558,7 +1580,7 @@ std::string HostdPeerService::HandlePeerUploadStartRequest(
           &sha256,
           &size_bytes,
           &if_missing,
-          &max_chunk_bytes)) {
+          &max_chunk_bytes, nullptr, nullptr, true)) {
     *status_code = 403;
     return json{{"status", "forbidden"}}.dump();
   }
@@ -1705,7 +1727,7 @@ std::string HostdPeerService::HandlePeerUploadCompleteRequest(
           &sha256,
           &size_bytes,
           &if_missing,
-          &max_chunk_bytes)) {
+          &max_chunk_bytes, nullptr, nullptr, true)) {
     *status_code = 403;
     return json{{"status", "forbidden"}}.dump();
   }
@@ -1762,7 +1784,7 @@ HostdPeerService::HandlePeerBatchRequest(const HttpPeerRequest &request,
   std::uintmax_t size = 0, max_chunk = 0;
   bool if_missing = true;
   if (!ValidateUploadTicket(ticket, &prefix, &digest, &size, &if_missing,
-                            &max_chunk, &purpose, &sources) ||
+                            &max_chunk, &purpose, &sources, !chunk) ||
       purpose != "batch-v1") {
     *status_code = 403;
     return json{{"status", "forbidden"}}.dump();
@@ -1779,9 +1801,8 @@ HostdPeerService::HandlePeerBatchRequest(const HttpPeerRequest &request,
       }
       naim::storage::ValidateBatchManifest(manifest);
       for (const auto &file : manifest.at("files"))
-        if (!file.at("relative_path")
-                 .get<std::string>()
-                 .starts_with(prefix + "/")) {
+        if (!naim::storage::IsArtifactUpload(file.at("relative_path").get<std::string>(),
+                                              file.at("sha256").get<std::string>())) {
           *status_code = 403;
           return json{{"status", "path_not_authorized"}}.dump();
         }
@@ -1832,24 +1853,27 @@ HostdPeerService::HandlePeerBatchDownload(const std::string &body,
   *content_type = "application/json";
   const auto request = json::parse(body);
   const auto &files = request.at("files");
-  if (!files.is_array() || files.empty() || files.size() > 256) {
+  if (!files.is_array() || files.empty() || files.size() > naim::storage::kDownloadFileLimit) {
     *status_code = 400;
     return json{{"status", "invalid_batch"}}.dump();
+  }
+  const auto allowed_paths =
+      ValidTicketEntries(request.at("ticket_id"), nullptr);
+  if (!allowed_paths) {
+    *status_code = 403;
+    return json{{"status", "forbidden"}}.dump();
   }
   std::vector<naim::storage::BatchFile> selected;
   std::uintmax_t bytes = 0;
   for (const auto &file : files) {
     const auto path = file.at("source_path").get<std::string>();
-    std::vector<std::string> allowed;
-    std::uintmax_t max_chunk = 0;
-    if (!ValidateTicketForPath(request.at("ticket_id"), path, &allowed,
-                               &max_chunk) ||
-        !IsPathAllowed(path, allowed)) {
+    if (!std::filesystem::path(path).is_absolute() ||
+        !IsPathUnderStorageRoot(path) || !IsPathAllowed(path, *allowed_paths)) {
       *status_code = 403;
       return json{{"status", "forbidden"}}.dump();
     }
     const auto size = file.at("size_bytes").get<std::uintmax_t>();
-    if (size > 32ULL * 1024 * 1024 - bytes) {
+    if (size > naim::storage::kDownloadPayloadLimit - bytes) {
       *status_code = 400;
       return json{{"status", "batch_too_large"}}.dump();
     }
@@ -1857,25 +1881,9 @@ HostdPeerService::HandlePeerBatchDownload(const std::string &body,
     selected.push_back(
         {path, std::to_string(selected.size()), file.at("sha256"), size});
   }
-  // A unique request file is removed before returning the response. This
-  // bounded operation does not build a second copy of a dataset.
-  const auto directory = std::filesystem::path(options_.storage_root) /
-                         ".naim-transfers/downloads";
-  std::filesystem::create_directories(directory);
-  const auto archive =
-      directory /
-      (naim::ComputeSha256Hex(naim::RandomTokenBase64(24)) + ".tar");
-  struct Remove {
-    std::filesystem::path path;
-    ~Remove() {
-      std::error_code ignored;
-      std::filesystem::remove(path, ignored);
-    }
-  } cleanup{archive};
-  naim::storage::WriteBatchArchive(selected, archive);
-  std::ifstream input(archive, std::ios::binary);
+  auto body_bytes = naim::storage::PackDownloadBatch(selected);
   *content_type = "application/x-tar";
-  return std::string((std::istreambuf_iterator<char>(input)), {});
+  return body_bytes;
 }
 
 std::string HostdPeerService::ReadPrivateKey() const {
@@ -1891,11 +1899,12 @@ std::optional<std::vector<std::string>> HostdPeerService::ValidTicketEntries(
   if (ticket_id.empty()) {
     return std::nullopt;
   }
-  std::lock_guard<std::mutex> lock(backend_mutex_);
-  const std::time_t now = std::time(nullptr);
+  std::unique_lock lock(ticket_mutex_);
+  const auto now = std::time(nullptr);
   PruneTransferTicketsLocked(now);
   const auto cached = transfer_ticket_cache_.find(ticket_id);
-  if (cached != transfer_ticket_cache_.end() && cached->second.expires_at_epoch > now) {
+  if (cached != transfer_ticket_cache_.end() && cached->second.expires_at_epoch > now &&
+      cached->second.refresh_at > std::chrono::steady_clock::now()) {
     if (max_chunk_bytes != nullptr) {
       *max_chunk_bytes = cached->second.max_chunk_bytes == 0
                              ? kMaxPeerTransferChunkBytes
@@ -1906,6 +1915,9 @@ std::optional<std::vector<std::string>> HostdPeerService::ValidTicketEntries(
   if (cached != transfer_ticket_cache_.end()) {
     transfer_ticket_cache_.erase(cached);
   }
+  lock.unlock();
+  std::lock_guard backend_lock(backend_mutex_);
+  const auto started = std::chrono::steady_clock::now();
   static LauncherHostdBackendSupport support;
   if (!cached_backend_) {
     cached_backend_ = std::make_unique<naim::hostd::HttpHostdBackend>(
@@ -1949,9 +1961,15 @@ std::optional<std::vector<std::string>> HostdPeerService::ValidTicketEntries(
   resolved_max_chunk_bytes =
       std::min<std::uintmax_t>(resolved_max_chunk_bytes, kMaxPeerTransferChunkBytes);
   std::time_t expires_at_epoch = ParseSqlTimestampUtc(response.value("expires_at", std::string{}));
-  if (expires_at_epoch <= now) {
-    expires_at_epoch = now + 60;
-  }
+  if (expires_at_epoch <= std::time(nullptr)) return std::nullopt;
+  const bool worker = response.value("requester_kind", "") != "controller" &&
+                      !(paths.size() == 1 && paths.front().starts_with("naim-image:"));
+  const auto refresh_at = worker
+      ? started + std::chrono::seconds(std::clamp(response.value("cache_seconds", 0), 0, 2))
+      : std::chrono::steady_clock::time_point::max();
+  if (max_chunk_bytes) *max_chunk_bytes = resolved_max_chunk_bytes;
+  if (refresh_at <= std::chrono::steady_clock::now()) return paths;
+  lock.lock();
   if (transfer_ticket_cache_.size() >= max_transfer_tickets_) {
     const auto earliest = std::min_element(
         transfer_ticket_cache_.begin(),
@@ -1967,10 +1985,8 @@ std::optional<std::vector<std::string>> HostdPeerService::ValidTicketEntries(
       paths,
       resolved_max_chunk_bytes,
       expires_at_epoch,
+      refresh_at,
   };
-  if (max_chunk_bytes != nullptr) {
-    *max_chunk_bytes = resolved_max_chunk_bytes;
-  }
   return paths;
 }
 
@@ -2081,9 +2097,9 @@ bool HostdPeerService::ValidateUploadTicket(
     const std::string &ticket_id, std::string *target_relative_path,
     std::string *sha256, std::uintmax_t *size_bytes, bool *if_missing,
     std::uintmax_t *max_chunk_bytes, std::string *purpose,
-    std::string *reuse_manifests) const {
+    std::string *reuse_manifests, bool refresh) const {
   if (ticket_id.empty() || options_.storage_root.empty()) return false;
-  std::lock_guard<std::mutex> lock(backend_mutex_);
+  std::unique_lock lock(ticket_mutex_);
   const auto now = std::time(nullptr);
   PruneTransferTicketsLocked(now);
   const auto assign = [&](const CachedUploadTicket &ticket) {
@@ -2105,8 +2121,16 @@ bool HostdPeerService::ValidateUploadTicket(
       *max_chunk_bytes = ticket.max_chunk_bytes;
     return true;
   };
-  if (const auto found = upload_ticket_cache_.find(ticket_id); found != upload_ticket_cache_.end())
-    return assign(found->second);
+  if (const auto found = upload_ticket_cache_.find(ticket_id); found != upload_ticket_cache_.end()) {
+    const auto& cached = found->second;
+    if (cached.expires_at_epoch > now && cached.refresh_at > std::chrono::steady_clock::now() &&
+        (!refresh || cached.refresh_at == std::chrono::steady_clock::time_point::max()))
+      return assign(cached);
+    upload_ticket_cache_.erase(found);
+  }
+  lock.unlock();
+  std::lock_guard backend_lock(backend_mutex_);
+  const auto started = std::chrono::steady_clock::now();
   static LauncherHostdBackendSupport support;
   if (!cached_backend_) cached_backend_ = std::make_unique<naim::hostd::HttpHostdBackend>(
       options_.controller_url, ReadPrivateKey(),
@@ -2141,17 +2165,20 @@ bool HostdPeerService::ValidateUploadTicket(
   if (!ticket.max_chunk_bytes) ticket.max_chunk_bytes = kMaxPeerTransferChunkBytes;
   ticket.max_chunk_bytes = std::min<std::uintmax_t>(ticket.max_chunk_bytes, kMaxPeerTransferChunkBytes);
   ticket.expires_at_epoch = ParseSqlTimestampUtc(response.value("expires_at", std::string{}));
-  if (ticket.expires_at_epoch <= now || ticket.sha256.empty())
+  if (ticket.expires_at_epoch <= std::time(nullptr) || ticket.sha256.empty())
     return false;
-  if (upload_ticket_cache_.size() >= max_transfer_tickets_) {
-    const auto earliest = std::min_element(upload_ticket_cache_.begin(), upload_ticket_cache_.end(),
-        [](const auto& left, const auto& right) {
-          return left.second.expires_at_epoch < right.second.expires_at_epoch;
-        });
-    upload_ticket_cache_.erase(earliest);
+  // Only chunk writes can reuse a decision. Start and commit check the live attempt.
+  ticket.refresh_at = started +
+      std::chrono::seconds(std::clamp(response.value("cache_seconds", 0), 0, 2));
+  if (!assign(ticket)) return false;
+  if (ticket.refresh_at > std::chrono::steady_clock::now()) {
+    ticket.reuse_manifests.clear();
+    lock.lock();
+    if (upload_ticket_cache_.size() >= max_transfer_tickets_)
+      upload_ticket_cache_.erase(upload_ticket_cache_.begin());
+    upload_ticket_cache_[ticket_id] = std::move(ticket);
   }
-  upload_ticket_cache_[ticket_id] = std::move(ticket);
-  return assign(upload_ticket_cache_.at(ticket_id));
+  return true;
 }
 
 std::filesystem::path HostdPeerService::ResolveUploadTargetPath(

@@ -21,6 +21,8 @@ void EnsurePasskeyOnlyUserSchema(sqlite3* db) {
   // A browser session that a login link opened keeps the id of the link.
   EnsureColumn(db, "auth_sessions", "login_link_id",
                "login_link_id INTEGER NOT NULL DEFAULT 0");
+  EnsureColumn(db, "auth_sessions", "ssh_key_id",
+               "ssh_key_id INTEGER NOT NULL DEFAULT 0");
 }
 
 // Version 1 is today's DDL verbatim: the bootstrap tables plus every later
@@ -107,6 +109,7 @@ void ApplyBaselineSchema(sqlite3* db, std::string_view bootstrap_sql) {
       "adapter_artifact_path TEXT NOT NULL DEFAULT ''");
   EnsureColumn(db, "planes", "control_root", "control_root TEXT NOT NULL DEFAULT ''");
   EnsureColumn(db, "planes", "artifacts_root", "artifacts_root TEXT NOT NULL DEFAULT ''");
+  EnsureColumn(db, "planes", "storage_namespace", "storage_namespace TEXT NOT NULL DEFAULT ''");
   EnsureColumn(db, "planes", "plane_mode", "plane_mode TEXT NOT NULL DEFAULT 'compute'");
   EnsureColumn(
       db,
@@ -453,6 +456,8 @@ void ApplyBaselineSchema(sqlite3* db, std::string_view bootstrap_sql) {
       "interaction_sessions",
       "last_used_at",
       "last_used_at TEXT NOT NULL DEFAULT ''");
+  Exec(db, "CREATE INDEX IF NOT EXISTS idx_interaction_sessions_archive_sweep "
+           "ON interaction_sessions(last_used_at, session_id) WHERE state = 'active';");
   EnsureColumn(
       db,
       "interaction_sessions",

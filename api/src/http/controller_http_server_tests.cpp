@@ -13,6 +13,7 @@
 #include <thread>
 
 #include "local_server_test_support.h"
+#include "request_read_deadline.h"
 #include "naim/control/telemetry/telemetry_live_store.h"
 #include "naim/http/controller_network_manager.h"
 #include "naim/http/scoped_interaction_client_cancellation.h"
@@ -125,6 +126,22 @@ class Server final {
 
 constexpr const char* kWait = "GET /wait HTTP/1.1\r\n\r\n";
 
+void TestReadDeadline() {
+  using naim::controller::RequestReadDeadline;
+  const RequestReadDeadline::Time start{};
+  RequestReadDeadline deadline(start);
+  Expect(deadline.Until(false) == start + 15s, "the initial idle limit changed");
+  deadline.Progress(start + 12s);
+  Expect(deadline.Until(false) == start + 27s, "header progress must reset the idle clock");
+  deadline.Progress(start + 24s);
+  Expect(deadline.Until(false) == start + 30s, "progress extended the header deadline");
+  Expect(deadline.Until(true) == start + 39s, "the body must retain the idle limit");
+  for (int seconds = 36; seconds < 120; seconds += 12) {
+    deadline.Progress(start + std::chrono::seconds(seconds));
+  }
+  Expect(deadline.Until(true) == start + 120s, "progress extended the total read deadline");
+}
+
 void TestIdleConnections() {
   Server server;
   const LocalSocket silent;
@@ -232,6 +249,7 @@ void TestFullFileTable() {
 }  // namespace
 
 int controller_http_server_tests() {
+  TestReadDeadline();
   TestIdleConnections();
   TestOpenRequest();
   TestLongRequest();

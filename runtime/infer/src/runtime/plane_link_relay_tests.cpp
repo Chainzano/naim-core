@@ -1,14 +1,19 @@
 #include "naim/runtime/infer/runtime/plane_link_relay.h"
 
+#include "plane_link_handshake.h"
+
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
 
+#include <array>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <future>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -23,6 +28,70 @@ void Expect(bool condition, const std::string& message) {
   if (!condition) {
     throw std::runtime_error("plane link relay: " + message);
   }
+}
+
+class SocketPair final {
+ public:
+  SocketPair() {
+    Expect(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets_.data()) == 0,
+           "could not create a local handshake socket pair");
+  }
+  ~SocketPair() {
+    close(sockets_[0]);
+    close(sockets_[1]);
+  }
+  SocketPair(const SocketPair&) = delete;
+  SocketPair& operator=(const SocketPair&) = delete;
+
+  int Local() const { return sockets_[0]; }
+  int Peer() const { return sockets_[1]; }
+
+ private:
+  std::array<int, 2> sockets_{-1, -1};
+};
+
+void TestHandshakeDeadline() {
+  using namespace std::chrono_literals;
+  using Clock = std::chrono::steady_clock;
+  using naim::infer::plane_link::ReadLine;
+  using naim::infer::plane_link::SendLine;
+
+  const SocketPair sockets;
+  const std::string input = "hello\nx";
+  Expect(send(sockets.Peer(), input.data(), input.size(), MSG_NOSIGNAL) ==
+             static_cast<ssize_t>(input.size()),
+         "could not queue a line and a stream byte");
+
+  const auto expired = Clock::now() - 1ms;
+  std::string line;
+  Expect(!ReadLine(sockets.Local(), &line, expired),
+         "an expired read must refuse a queued handshake line");
+  Expect(!SendLine(sockets.Local(), "late\n", expired),
+         "an expired send must refuse a writable socket");
+  char byte = 0;
+  Expect(recv(sockets.Peer(), &byte, 1, MSG_DONTWAIT) < 0 &&
+             (errno == EAGAIN || errno == EWOULDBLOCK),
+         "an expired send must leave the peer socket empty");
+
+  Expect(ReadLine(sockets.Local(), &line, Clock::now() + 1s) && line == "hello",
+         "a current deadline must allow the queued line without its newline");
+  Expect(recv(sockets.Local(), &byte, 1, MSG_DONTWAIT) == 1 && byte == 'x',
+         "reading a handshake line must leave the next stream byte available");
+  Expect(SendLine(sockets.Local(), "reply\n", Clock::now() + 1s) &&
+             ReadLine(sockets.Peer(), &line, Clock::now() + 1s) && line == "reply",
+         "the peer must receive a handshake line sent before the deadline");
+
+  const SocketPair empty;
+  auto timed_read = std::async(std::launch::async, [&empty] {
+    std::string ignored;
+    const auto deadline = Clock::now() + 20ms;
+    return !ReadLine(empty.Local(), &ignored, deadline) && Clock::now() >= deadline;
+  });
+  if (timed_read.wait_for(2s) != std::future_status::ready) {
+    shutdown(empty.Peer(), SHUT_RDWR);
+    Expect(false, "an empty handshake read waited beyond its short deadline");
+  }
+  Expect(timed_read.get(), "an empty handshake read must expire at the deadline");
 }
 
 int FreePort() {
@@ -110,6 +179,9 @@ std::string TempPath(const std::string& name) {
 }  // namespace
 
 int plane_link_relay_tests() {
+  TestHandshakeDeadline();
+  std::cout << "ok: plane link handshake deadline" << '\n';
+
   const std::string proof = PlaneLinkRelay::Proof("key-a", "challenge");
   Expect(proof.size() == 64, "proof is a SHA-256 hex value");
   Expect(PlaneLinkRelay::ProofMatches("key-a", "challenge", proof), "proof matches");

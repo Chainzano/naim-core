@@ -327,6 +327,11 @@ void TestProgramValidation() {
   auto schema = payload;
   schema["inputSchema"] = {{"type", "array"}};
   refused(schema, "the input schema is an object schema");
+  for (const auto* name : {"inputSchema", "outputSchema"}) {
+    auto external = payload;
+    external[name]["properties"]["value"]["$ref"] = "urn:naim:test:unregistered";
+    refused(external, "skill schemas must use local references");
+  }
   auto runtime = payload;
   runtime["runtime"] = {{"python", "2.7"}};
   refused(runtime, "the runtime is fixed by the platform");

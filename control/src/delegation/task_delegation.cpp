@@ -1,5 +1,6 @@
 #include "naim/control/delegation/task_delegation.h"
 
+#include "task_message_binding.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store_support.h"
@@ -116,7 +117,8 @@ TaskDelegation::TaskDelegation(const std::string &database, Adapter adapter,
       "phase TEXT NOT NULL,result TEXT NOT NULL DEFAULT '{}',"
       "cancelled INTEGER NOT NULL DEFAULT 0,deadline INTEGER NOT NULL,"
       "reservation_deadline INTEGER NOT NULL,sequence INTEGER NOT NULL DEFAULT "
-      "0,updated INTEGER NOT NULL,PRIMARY KEY(peer,id));"
+      "0,updated INTEGER NOT NULL,requester_user_id INTEGER NOT NULL DEFAULT "
+      "0,PRIMARY KEY(peer,id));"
       "CREATE TABLE IF NOT EXISTS events(peer TEXT NOT NULL,id TEXT NOT NULL,"
       "sequence INTEGER NOT NULL,payload TEXT NOT NULL,"
       "PRIMARY KEY(peer,id,sequence),FOREIGN KEY(peer,id) REFERENCES "
@@ -125,6 +127,8 @@ TaskDelegation::TaskDelegation(const std::string &database, Adapter adapter,
       "NULL,digest TEXT NOT NULL,peer TEXT NOT NULL,operation TEXT NOT NULL "
       "DEFAULT '',state TEXT NOT NULL,updated INTEGER NOT NULL,cancelled "
       "INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(owner,id));");
+  naim::sqlite_store_support::EnsureColumn(
+      db_.get(), "tasks", "requester_user_id", "requester_user_id INTEGER NOT NULL DEFAULT 0");
   // Journals created before the journal listed operations keep working.
   naim::sqlite_store_support::EnsureColumn(
       db_.get(), "outbound", "operation", "operation TEXT NOT NULL DEFAULT ''");
@@ -264,17 +268,17 @@ TaskDelegation::Json TaskDelegation::Seal(const std::string &fingerprint,
   if (!payload.is_object() || payload.dump().size() > Maximum)
     Fail("message_too_large", "Use a bounded task message.");
   const auto peer = Peer(fingerprint);
-  Json message = {{"issued_at_ms", clock_()},
-                  {"request_nonce", request_nonce},
-                  {"payload", payload}};
-  Json envelope = {
-      {"protocol", Protocol},
-      {"from", Identity().at("fingerprint")},
-      {"to", fingerprint},
-      {"nonce", naim::RandomTokenBase64(24)},
-      {"ciphertext",
-       naim::SealForSigningPublicKeyBase64(
-           message.dump(), peer.at("identity").at("public_key_base64"))}};
+  Json envelope = {{"protocol", Protocol},
+                   {"from", Identity().at("fingerprint")},
+                   {"to", fingerprint},
+                   {"nonce", naim::RandomTokenBase64(24)}};
+  // Seal the same routing fields that the connector forwards unchanged.
+  Json message = envelope;
+  message["issued_at_ms"] = clock_();
+  message["request_nonce"] = request_nonce;
+  message["payload"] = payload;
+  envelope["ciphertext"] = naim::SealForSigningPublicKeyBase64(
+      message.dump(), peer.at("identity").at("public_key_base64"));
   envelope["signature"] =
       naim::SignDetachedBase64(envelope.dump(), PrivateKey());
   return envelope;
@@ -300,6 +304,8 @@ TaskDelegation::Json TaskDelegation::Open(const Json &envelope,
     Fail("invalid_signature", "The task message signature is invalid.");
   const auto message = Json::parse(naim::OpenSealedWithSigningPrivateKeyBase64(
       envelope.at("ciphertext"), PrivateKey()));
+  if (!MatchesTaskEnvelope(message, envelope))
+    Fail("invalid_envelope", "The task message does not match its envelope.");
   const auto now = clock_();
   if (!message.at("issued_at_ms").is_number_integer() ||
       message.at("issued_at_ms") < now - Window ||
@@ -414,9 +420,14 @@ bool TaskDelegation::Fits(const Json &task, const Json &capability) {
   return capability.value("available_slots", 0) > 0;
 }
 
+bool TaskDelegation::LocalUserPermits(int user_id, const Json &capability) const {
+  return user_id > 0 && adapter_.permits && adapter_.permits(user_id, capability);
+}
+
 TaskDelegation::Json TaskDelegation::Reserve(const std::string &peer,
                                              const Json &policy,
-                                             const Json &task) {
+                                             const Json &task,
+                                             int requester_user_id) {
   std::lock_guard lock(mutex_);
   ValidateTask(task, clock_());
   const std::string id = task.at("id");
@@ -470,7 +481,8 @@ TaskDelegation::Json TaskDelegation::Reserve(const std::string &peer,
     Fail("no_capacity", "No task execution slot is available.");
   Json selected;
   for (const auto &capability : adapter_.capabilities(operation)) {
-    if (!Fits(task, capability))
+    if (!Fits(task, capability) ||
+        (peer == "local" && !LocalUserPermits(requester_user_id, capability)))
       continue;
     const auto runtime = capability.at("runtime").get<std::string>();
     const auto used =
@@ -497,8 +509,8 @@ TaskDelegation::Json TaskDelegation::Reserve(const std::string &peer,
     Fail("no_capacity", "No compatible task runtime is available.");
   Statement save(db_.get(),
                  "INSERT INTO tasks(peer,id,digest,request,capability,phase,"
-                 "deadline,reservation_deadline,updated) "
-                 "VALUES(?1,?2,?3,?4,?5,'reserved',?6,?7,?8)");
+                 "deadline,reservation_deadline,updated,requester_user_id) "
+                 "VALUES(?1,?2,?3,?4,?5,'reserved',?6,?7,?8,?9)");
   save.BindText(1, peer);
   save.BindText(2, id);
   save.BindText(3, Digest(task));
@@ -508,6 +520,7 @@ TaskDelegation::Json TaskDelegation::Reserve(const std::string &peer,
   save.BindInt64(7, std::min(task.at("deadline_ms").get<std::int64_t>(),
                              clock_() + 30000));
   save.BindInt64(8, clock_());
+  save.BindInt(9, requester_user_id);
   save.StepDone();
   transaction.Commit();
   return State(peer, id, 0);
@@ -626,7 +639,7 @@ TaskDelegation::Json TaskDelegation::Start(const std::string &peer,
                                            const std::string &id) {
   std::lock_guard lock(mutex_);
   Statement query(db_.get(),
-                  "SELECT request,capability,phase,reservation_deadline "
+                  "SELECT request,capability,phase,reservation_deadline,requester_user_id "
                   "FROM tasks WHERE peer=?1 AND id=?2");
   query.BindText(1, peer);
   query.BindText(2, id);
@@ -639,6 +652,13 @@ TaskDelegation::Json TaskDelegation::Start(const std::string &peer,
     Fail("reservation_expired", "The task reservation is no longer active.");
   const auto task = Json::parse(ToColumnText(query.raw(), 0));
   const auto capability = Json::parse(ToColumnText(query.raw(), 1));
+  const int requester_user_id = sqlite3_column_int(query.raw(), 4);
+  if (peer == "local" && !LocalUserPermits(requester_user_id, capability)) {
+    Finish(peer, id, "failed",
+           {{"error", {{"code", "executor_denied"},
+                       {"message", "The local user no longer has executor permission."}}}});
+    return State(peer, id, 0);
+  }
   Finish(peer, id, "running", Json::object());
   // Completed thread handles are reclaimed without waiting on running work.
   // Concurrency is bounded by the reservations above.
@@ -646,7 +666,7 @@ TaskDelegation::Json TaskDelegation::Start(const std::string &peer,
                 [](const Worker &worker) { return worker.done->load(); });
   const auto done = std::make_shared<std::atomic<bool>>(false);
   workers_.push_back(Worker{
-      done, std::jthread([this, peer, id, task, capability, done] {
+      done, std::jthread([this, peer, id, task, capability, requester_user_id, done] {
         struct Completion {
           std::shared_ptr<std::atomic<bool>> done;
           ~Completion() { done->store(true); }
@@ -659,6 +679,9 @@ TaskDelegation::Json TaskDelegation::Start(const std::string &peer,
         };
         try {
           if (!capability.at("ready").get<bool>()) {
+            if (peer == "local" && !LocalUserPermits(requester_user_id, capability)) {
+              Fail("executor_denied", "The local user no longer has executor permission.");
+            }
             if (!adapter_.prepare ||
                 !capability.value("prepare_allowed", false))
               Fail("preparation_denied",
@@ -668,6 +691,9 @@ TaskDelegation::Json TaskDelegation::Start(const std::string &peer,
           if (cancelled()) {
             Finish(peer, id, "cancelled", Json::object());
             return;
+          }
+          if (peer == "local" && !LocalUserPermits(requester_user_id, capability)) {
+            Fail("executor_denied", "The local user no longer has executor permission.");
           }
           const auto result =
               adapter_.execute(task, capability, emit, cancelled);
@@ -760,7 +786,9 @@ TaskDelegation::Json TaskDelegation::LocalState(const std::string &owner,
 }
 
 TaskDelegation::Json TaskDelegation::Submit(const std::string &owner,
-                                            const Json &request) {
+                                            int user_id, const Json &request) {
+  if (user_id <= 0)
+    Fail("executor_denied", "An authenticated local user is required.");
   if (stopping_)
     Fail("service_stopping", "Task execution is stopping.");
   Text(owner);
@@ -832,7 +860,7 @@ TaskDelegation::Json TaskDelegation::Submit(const std::string &owner,
   };
   const Json uncertain = {{"id", remote_task.at("id")}, {"phase", "uncertain"}};
   try {
-    const auto reserved = Reserve("local", Json::object(), remote_task);
+    const auto reserved = Reserve("local", Json::object(), remote_task, user_id);
     save("local", reserved);
     if (cancelled())
       return Cancel(owner, id);

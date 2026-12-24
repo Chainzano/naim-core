@@ -11,6 +11,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "internal_listen_host.h"
+#include "naim/core/atomic_file.h"
 #include "naim/core/platform_compat.h"
 #include "naim/install/install/install_options_error.h"
 #include "naim/install/install/node_security_files.h"
@@ -300,11 +302,7 @@ void LauncherInstallService::StoreOnboardingKey(
     throw InstallOptionsError("hostd onboarding key must not be empty");
   }
   const auto managed_secret = layout.state_root / "secrets" / "hostd-onboarding.key";
-  WriteTextFile(managed_secret, secret + "\n");
-  std::filesystem::permissions(
-      managed_secret,
-      std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
-      std::filesystem::perm_options::replace);
+  naim::WriteLocalFileAtomically(managed_secret, secret + "\n");
   connection.onboarding_key.clear();
   connection.onboarding_key_file = managed_secret;
 }
@@ -600,23 +598,18 @@ std::string LauncherInstallService::DefaultInternalListenHost() const {
     return route_probe;
   }
 
-  const std::string host_ips = Trim(process_runner_.CaptureShellOutput("hostname -I 2>/dev/null"));
-  if (!host_ips.empty()) {
-    std::istringstream input(host_ips);
-    std::string host_ip;
-    while (input >> host_ip) {
-      if (IsPrivateIpv4Address(host_ip)) {
-        return host_ip;
-      }
-    }
-    input.clear();
-    input.str(host_ips);
-    while (input >> host_ip) {
-      if (IsIpv4Address(host_ip) && host_ip != "127.0.0.1") {
-        return host_ip;
-      }
+  return SelectInternalListenHost(process_runner_.CaptureShellOutput("hostname -I 2>/dev/null"));
+}
+
+std::string SelectInternalListenHost(const std::string& addresses) {
+  std::istringstream input(addresses);
+  std::string address;
+  while (input >> address) {
+    if (IsPrivateIpv4Address(address)) {
+      return address;
     }
   }
+  // An additional public listener requires an explicit operator decision.
   return "127.0.0.1";
 }
 
@@ -667,18 +660,33 @@ void LauncherInstallService::MaybeRunSystemctl(
 void LauncherInstallService::EnsureKeypair(
     const std::filesystem::path& private_key_path,
     const std::filesystem::path& public_key_path) const {
-  if (std::filesystem::exists(private_key_path) &&
-      std::filesystem::exists(public_key_path)) {
+  const auto private_status = fs::symlink_status(private_key_path);
+  const auto public_status = fs::symlink_status(public_key_path);
+  if (fs::exists(private_status)) {
+    if (!fs::is_regular_file(private_status) || fs::hard_link_count(private_key_path) != 1) {
+      throw std::runtime_error("Expected a private key file without links.");
+    }
+    fs::permissions(private_key_path, fs::perms::owner_read | fs::perms::owner_write,
+                    fs::perm_options::replace | fs::perm_options::nofollow);
+  }
+  if (fs::exists(public_status)) {
+    if (!fs::is_regular_file(public_status)) {
+      throw std::runtime_error("Expected a regular public key file.");
+    }
+    if (!fs::exists(private_status)) {
+      throw std::runtime_error("Restore the missing private key before installation.");
+    }
     return;
   }
-  std::filesystem::create_directories(private_key_path.parent_path());
+  if (fs::exists(private_status)) {
+    // A previous installation can stop after it publishes the private key.
+    const auto public_key = naim::DerivePublicKeyBase64(Trim(ReadTextFile(private_key_path)));
+    WriteTextFile(public_key_path, public_key + "\n");
+    return;
+  }
   const auto keypair = naim::GenerateSigningKeypair();
-  WriteTextFile(private_key_path, keypair.private_key_base64 + "\n");
+  naim::WriteLocalFileAtomically(private_key_path, keypair.private_key_base64 + "\n");
   WriteTextFile(public_key_path, keypair.public_key_base64 + "\n");
-  std::filesystem::permissions(
-      private_key_path,
-      std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
-      std::filesystem::perm_options::replace);
 }
 
 std::string LauncherInstallService::ReadTextFile(

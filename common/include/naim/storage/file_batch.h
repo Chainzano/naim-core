@@ -1,10 +1,12 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <nlohmann/json.hpp>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace naim::storage {
@@ -30,6 +32,14 @@ void WriteBatchArchive(const std::vector<BatchFile> &files,
 void ReadBatchArchive(const std::filesystem::path &archive,
                       const std::vector<BatchFile> &files,
                       const std::function<void()> &check = {});
+// Small peer downloads use the HTTP body directly. Resumable uploads stay on disk.
+inline constexpr std::size_t kDownloadFileLimit = 256;
+inline constexpr std::uintmax_t kDownloadPayloadLimit = 32ULL * 1024 * 1024;
+inline constexpr std::size_t kDownloadArchiveLimit = 34ULL * 1024 * 1024;
+std::string PackDownloadBatch(const std::vector<BatchFile> &files);
+void UnpackDownloadBatch(std::string_view body, const std::vector<BatchFile> &files,
+                         const std::function<void()> &check = {});
+
 // The caller authenticates the manifest digest and allowed destination prefix.
 // Sessions and the content index survive a worker restart. Files are never
 // reused on the strength of index metadata alone: bytes are checked again.

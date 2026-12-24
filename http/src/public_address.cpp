@@ -1,5 +1,6 @@
 #include "naim/http/public_address.h"
 
+#include <string_view>
 #include <utility>
 
 #include "naim/http/http_request_reader.h"
@@ -61,6 +62,34 @@ std::string PublicAddress::RemoteAddress(const HttpRequest& request) const {
 
 bool PublicAddress::IsLoopbackAddress(const std::string& address) {
   return address == "127.0.0.1" || address == "::1";
+}
+
+bool PublicAddress::IsDirectLoopbackRequest(const HttpRequest& request) {
+  if (!IsLoopbackAddress(request.remote_address)) {
+    return false;
+  }
+  for (const auto& [name, value] : request.headers) {
+    const auto key = HttpRequestReader::Lowercase(name);
+    if (key == "forwarded" || key == "via" || key == "x-real-ip" || key.starts_with("x-forwarded-")) {
+      return false;
+    }
+  }
+  const auto host = HttpRequestReader::Header(request, "host");
+  if (!host) {
+    return false;
+  }
+  const auto authority = HttpRequestReader::Lowercase(HttpRequestReader::Trim(*host));
+  for (const std::string_view local : {"localhost", "127.0.0.1", "[::1]"}) {
+    if (authority == local) {
+      return true;
+    }
+    if (authority.starts_with(local) && authority.size() > local.size() + 1 &&
+        authority[local.size()] == ':' &&
+        authority.find_first_not_of("0123456789", local.size() + 1) == std::string::npos) {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool PublicAddress::IsTrustedProxyAddress(const std::string& address) const {

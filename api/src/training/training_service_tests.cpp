@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -65,6 +66,12 @@ json Body(const HttpResponse& response) {
   return json::parse(response.body);
 }
 
+std::string FileContents(const fs::path& path) {
+  std::ifstream input(path, std::ios::binary);
+  Expect(input.is_open(), "training test file should be readable");
+  return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+}
+
 }  // namespace
 
 int training_service_tests() {
@@ -72,9 +79,10 @@ int training_service_tests() {
   const fs::path db_path = root / "controller.sqlite";
   const fs::path artifacts_root = root / "artifacts";
   const fs::path model_root = root / "models" / "base-model";
-  const fs::path dataset_path = root / "datasets" / "train.jsonl";
-  const fs::path chat_dataset_path = root / "datasets" / "chat.jsonl";
-  const fs::path docs_dataset_path = root / "datasets" / "docs.md";
+  const fs::path source_root = artifacts_root / "training-dataset-sources";
+  const fs::path dataset_path = source_root / "train.jsonl";
+  const fs::path chat_dataset_path = source_root / "chat.jsonl";
+  const fs::path docs_dataset_path = source_root / "docs.md";
   fs::create_directories(model_root);
   fs::create_directories(dataset_path.parent_path());
   {
@@ -148,6 +156,125 @@ int training_service_tests() {
       dataset_preparation.at("prepared_dataset").at("format").get<std::string>() == "json",
       "training dataset preparation should produce json dataset format");
 
+  const fs::path output_root = artifacts_root / "training-datasets";
+  Expect(prepared_path == output_root / "docs-prepared" / "train.jsonl",
+         "training dataset preparation should use the fixed output path");
+  const auto original_rows = FileContents(prepared_path);
+  const auto dataset_request = [&](const std::string& action, const json& body) {
+    const auto response = client.Send(
+        db_path.string(),
+        artifacts_root.string(),
+        JsonRequest("POST", "/api/v1/training/datasets/" + action, body));
+    Expect(response.has_value(), "training dataset route should be handled");
+    return *response;
+  };
+
+  const auto inspect_prepared = dataset_request(
+      "inspect", {{"dataset_source", prepared_path.string()}, {"dataset_format", "json"}});
+  Expect(inspect_prepared.status_code == 200 &&
+             Body(inspect_prepared).at("inspection").at("ok").get<bool>(),
+         "a prepared dataset should be available for controller inspection");
+  const auto reimport_prepared = dataset_request(
+      "prepare", {{"dataset_source", prepared_path.string()}, {"output_name", "reimport"}});
+  Expect(reimport_prepared.status_code == 422 && !fs::exists(output_root / "reimport"),
+         "a prepared dataset must not be used as a controller import source");
+
+  const auto directory_source = source_root / "multiple-inputs";
+  fs::create_directories(directory_source / "nested");
+  std::ofstream(directory_source / "notes.md") << "First example.\n";
+  std::ofstream(directory_source / "nested" / "examples.jsonl")
+      << "{\"text\":\"Second example.\"}\n";
+  const auto prepare_directory = dataset_request(
+      "prepare",
+      {{"dataset_source", directory_source.string()}, {"output_name", "directory-output"}});
+  Expect(prepare_directory.status_code == 200,
+         "training dataset preparation should accept an approved directory");
+  const auto prepared_directory = Body(prepare_directory).at("preparation").at("prepared_dataset");
+  Expect(prepared_directory.at("input_files") == 2 && prepared_directory.at("rows") == 2,
+         "directory preparation should include supported nested files");
+
+  const auto outside_file = root / "outside.jsonl";
+  const std::string outside_rows = "{\"text\":\"Outside fixture.\"}\n";
+  std::ofstream(outside_file) << outside_rows;
+  const auto outside_prepare = dataset_request(
+      "prepare", {{"dataset_source", outside_file.string()}, {"output_name", "outside"}});
+  Expect(outside_prepare.status_code == 422 &&
+             Body(outside_prepare).at("error").at("message").get<std::string>().find(
+                 "<artifacts_root>/training-dataset-sources/") != std::string::npos &&
+             !fs::exists(output_root / "outside"),
+         "controller preparation must reject an outside source and show the approved input directory");
+  const auto outside_inspect = dataset_request(
+      "inspect", {{"dataset_source", outside_file.string()}});
+  Expect(outside_inspect.status_code == 422 &&
+             Body(outside_inspect).at("error").at("message").get<std::string>().find(
+                 "<artifacts_root>/training-datasets/<name>/train.jsonl") != std::string::npos,
+         "controller inspection must reject an outside source and show the prepared dataset path");
+
+  Expect(dataset_request("prepare", {{"dataset_source", docs_dataset_path.string()},
+                                    {"output_name", "invalid/name"}})
+                 .status_code == 422 &&
+             !fs::exists(output_root / "invalid"),
+         "training dataset preparation must reject a multi-component output name");
+
+  for (const auto& name : json::array({"", "a b", "..", std::string(129, 'a'), 12})) {
+    Expect(dataset_request("prepare", {{"dataset_source", docs_dataset_path.string()},
+                                       {"output_name", name}}).status_code == 422,
+           "dataset preparation must reject invalid output names");
+  }
+  const auto automatic = dataset_request("prepare", {{"dataset_source", docs_dataset_path.string()}});
+  Expect(automatic.status_code == 200 && Body(automatic).at("preparation").at("ok").get<bool>(),
+         "dataset preparation should generate an output name when omitted");
+
+  const auto empty_source = source_root / "empty.jsonl";
+  std::ofstream(empty_source).close();
+  const auto empty_preparation = dataset_request(
+      "prepare", {{"dataset_source", empty_source.string()}, {"output_name", "docs-prepared"}});
+  Expect(empty_preparation.status_code == 422 ||
+             (empty_preparation.status_code == 200 &&
+              !Body(empty_preparation).at("preparation").at("ok").get<bool>()),
+         "preparation with no valid rows should fail");
+  Expect(FileContents(prepared_path) == original_rows,
+         "failed preparation must preserve the previous dataset bytes");
+
+#if !defined(_WIN32)
+  const auto source_link = source_root / "linked.jsonl";
+  fs::create_symlink(outside_file, source_link);
+  Expect(dataset_request("prepare", {{"dataset_source", source_link.string()},
+                                    {"output_name", "source-link"}})
+                 .status_code == 422 &&
+             !fs::exists(output_root / "source-link"),
+         "training dataset preparation must reject a source symbolic link");
+  Expect(dataset_request("inspect", {{"dataset_source", source_link.string()}}).status_code == 422,
+         "controller inspection must reject a source symbolic link");
+
+  const auto linked_directory = source_root / "directory-with-link";
+  fs::create_directories(linked_directory / "nested");
+  fs::create_symlink(outside_file, linked_directory / "nested" / "sample.jsonl");
+  const auto prepare_linked_directory = dataset_request(
+      "prepare", {{"dataset_source", linked_directory.string()}, {"output_name", "nested-link"}});
+  Expect(prepare_linked_directory.status_code == 422 ||
+             (prepare_linked_directory.status_code == 200 &&
+              !Body(prepare_linked_directory).at("preparation").at("ok").get<bool>()),
+         "preparation must not read a symbolic link inside an input directory");
+  Expect(!fs::exists(output_root / "nested-link" / "train.jsonl"),
+         "a nested source link must not produce a training file");
+
+  fs::create_directory_symlink(root, output_root / "linked-parent");
+  Expect(dataset_request("prepare", {{"dataset_source", docs_dataset_path.string()},
+                                     {"output_name", "linked-parent"}}).status_code == 422 &&
+             !fs::exists(root / "train.jsonl"),
+         "dataset preparation must reject a linked output directory");
+
+  const auto linked_output = output_root / "linked-output" / "train.jsonl";
+  fs::create_directories(linked_output.parent_path());
+  fs::create_symlink(outside_file, linked_output);
+  Expect(dataset_request("prepare", {{"dataset_source", docs_dataset_path.string()},
+                                    {"output_name", "linked-output"}})
+                 .status_code == 422 &&
+             fs::is_symlink(linked_output) && FileContents(outside_file) == outside_rows,
+         "training dataset preparation must leave a linked output and its target intact");
+#endif
+
   const auto missing_preflight_response = client.Send(
       db_path.string(),
       artifacts_root.string(),
@@ -206,6 +333,46 @@ int training_service_tests() {
       "valid preflight without node should warn that assignment will not run "
       "automatically");
 
+  const auto preflight_for_dataset = [&](const fs::path& source) {
+    const auto response = client.Send(
+        db_path.string(),
+        artifacts_root.string(),
+        JsonRequest("POST", "/api/v1/training/preflight",
+                    {{"method", "sft_lora"},
+                     {"runner_profile", "hf-trl-sft"},
+                     {"base_model_path", model_root.string()},
+                     {"dataset_source", source.string()},
+                     {"dataset_format", "json"},
+                     {"node_name", "train-node-a"}}));
+    Expect(response.has_value() && response->status_code == 200,
+           "preflight should return validation payload");
+    return Body(*response).at("preflight");
+  };
+  const auto remote_preflight = preflight_for_dataset(outside_file);
+  const auto& remote_summary = remote_preflight.at("dataset_summary");
+  Expect(remote_preflight.at("ok").get<bool>() &&
+             remote_summary.at("reason") == "path_policy" &&
+             !remote_summary.at("available").get<bool>() &&
+             !remote_summary.contains("preview_rows") && !remote_summary.contains("total_rows"),
+         "preflight must defer a source outside its approved directories without failing the job");
+  const auto& remote_checks = remote_preflight.at("checks");
+  Expect(std::any_of(remote_checks.begin(), remote_checks.end(), [](const json& check) {
+           return check.at("code") == "dataset_path_policy" &&
+                  check.at("severity") == "warning" &&
+                  check.at("message").get<std::string>().find("node_name") != std::string::npos;
+         }),
+         "preflight must warn when it skips the sample and explain how to inspect on a node");
+
+  const auto unavailable_preflight =
+      preflight_for_dataset(source_root / "missing.jsonl");
+  const auto& unavailable_checks = unavailable_preflight.at("checks");
+  Expect(unavailable_preflight.at("dataset_summary").at("reason") == "not_local" &&
+             std::any_of(unavailable_checks.begin(), unavailable_checks.end(), [](const json& check) {
+               return check.at("code") == "dataset_not_local" &&
+                      check.at("severity") == "info";
+             }),
+         "preflight must distinguish an unavailable approved path from a policy refusal");
+
   const auto missing_model_response = client.Send(
       db_path.string(),
       artifacts_root.string(),
@@ -258,7 +425,8 @@ int training_service_tests() {
               {"dataset_format", "json"},
               {"node_name", "train-node-a"},
                       {"output_root", (root / "node-output").string()},
-              {"training_config", json{{"dry_run", true}, {"max_seq_length", 256}}},
+              {"training_config", json{{"dry_run", true}, {"max_seq_length", 256},
+                                       {"controller_workflow_inputs", true}}},
           }));
   Expect(create_response.has_value(), "create training response should be handled");
   Expect(create_response->status_code == 202, "training job create should be accepted");
@@ -266,6 +434,8 @@ int training_service_tests() {
   const std::string job_id = create_body.at("job").at("id").get<std::string>();
   const auto stored_job = store.LoadModelTrainingJob(job_id);
   Expect(stored_job.has_value(), "training job should be persisted");
+  Expect(!json::parse(stored_job->training_config_json).contains("controller_workflow_inputs"),
+         "a direct request cannot authorize remote workflow inputs");
   Expect(stored_job->status == "queued", "training job should start queued");
   Expect(fs::exists(stored_job->progress_store_path), "training progress RocksDB should exist");
 

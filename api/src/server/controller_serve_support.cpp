@@ -221,14 +221,13 @@ int ServeControllerHttp(
               "usage-index recalculation returned HTTP " +
               std::to_string(response.status_code));
         }
-      },
-      [db_path, &settings]() {
-        const auto response =
-            KnowledgeVaultService(settings.control).CleanUnusageData(db_path).AsAnswer();
-        if (response.status_code >= 400) {
-          throw std::runtime_error(
-              "unused-data cleanup returned HTTP " +
-              std::to_string(response.status_code));
+        // A low reserve must never authorize removal of live knowledge.
+        const auto report = json::parse(response.body);
+        if (report.contains("available_size") && report.contains("recommended_size_reserve") &&
+            report.at("available_size") < report.at("recommended_size_reserve")) {
+          std::cerr << "knowledge vault below reserve: available_bytes="
+                    << report.at("available_size") << " reserve_bytes="
+                    << report.at("recommended_size_reserve") << '\n';
         }
       },
       ControllerKnowledgeMaintenanceService::Schedule{});

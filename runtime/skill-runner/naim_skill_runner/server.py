@@ -40,20 +40,19 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Callable
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from jsonschema import Draft202012Validator
-from jsonschema.exceptions import SchemaError
-
 from .cgroups import DEFAULT_ROOT, CgroupManager, is_cgroup2, mount_cgroup2
 from .checks import PACKAGE_LIMIT, check_package
 from .runner import (LIBRARIES, JournalEntry, Limits, SkillPackage,
                      SkillRunner)
 from .sandbox import BubblewrapLauncher
+from .schema_validation import MAX_VALIDATION_SECONDS, validate
 from .seccomp_filter import build_filter
 
 RUNTIME = {"python": "3.13", "libraries": LIBRARIES}
@@ -139,14 +138,19 @@ def check_chain(chain: list[SkillPackage],
     problems = [problem.to_json() for problem in
                 check_package(leaf.directory, leaf.skill_id, leaf.entrypoint,
                               ancestors, leaf.ctx_groups)]
+    deadline = time.monotonic() + MAX_VALIDATION_SECONDS
     for name in ("inputSchema", "outputSchema"):
         if name not in schemas:
             continue
         try:
-            Draft202012Validator.check_schema(schemas[name])
-        except SchemaError as error:
-            problems.append({"check": "schemas", "path": name, "line": 0,
-                             "message": error.message[:500]})
+            validate(schemas[name], deadline=deadline)
+            continue
+        except TimeoutError:
+            message = "Schema validation timed out"
+        except (ValueError, RuntimeError) as error:
+            message = str(error)[:500]
+        problems.append({"check": "schemas", "path": name, "line": 0,
+                         "message": message})
     return {"passed": not problems, "problems": problems}
 
 

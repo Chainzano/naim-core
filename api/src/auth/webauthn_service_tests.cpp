@@ -42,7 +42,7 @@ std::string EncodeBase64Url(const ByteVector& bytes) {
   static constexpr char kAlphabet[] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
   std::string out;
-  int value = 0;
+  std::uint32_t value = 0;
   int bits = -6;
   for (unsigned char byte : bytes) {
     value = (value << 8) | byte;
@@ -129,18 +129,36 @@ ByteVector BuildCoseP256PublicKey(const ByteVector& x, const ByteVector& y) {
   return cose;
 }
 
-ByteVector BuildAttestationObject(const ByteVector& authenticator_data) {
+ByteVector BuildAttestationObject(const ByteVector& authenticator_data,
+                                  const ByteVector& extra_item) {
   ByteVector empty_map;
   AppendMapHeader(empty_map, 0);
 
   ByteVector out;
-  AppendMapHeader(out, 3);
+  AppendMapHeader(out, extra_item.empty() ? 3 : 4);
   AppendText(out, "fmt");
   AppendText(out, "none");
   AppendText(out, "attStmt");
   out.insert(out.end(), empty_map.begin(), empty_map.end());
   AppendText(out, "authData");
   AppendBytes(out, authenticator_data);
+  if (!extra_item.empty()) {
+    AppendText(out, "testData");
+    out.insert(out.end(), extra_item.begin(), extra_item.end());
+  }
+  return out;
+}
+
+ByteVector BuildNestedCbor(std::size_t layers) {
+  ByteVector out;
+  for (std::size_t index = 0; index < layers; ++index) {
+    if (index % 2 == 0) {
+      AppendUint(out, 1, 4);
+    } else {
+      AppendUint(out, 55799, 6);
+    }
+  }
+  AppendInt(out, 0);
   return out;
 }
 
@@ -262,30 +280,73 @@ void TestNativeRegistrationAndAuthentication() {
                                          };
 
   naim::controller::auth::WebAuthnService service;
-  const json registration = service.Run(
-    "verify-registration",
-    json{
-         {"expectedChallenge", challenge},
-         {"expectedOrigin", origin},
-         {"expectedRPID", rp_id},
-         {"response",
-          {
-            {"id", EncodeBase64Url(credential_id)},
+  const auto verify_registration = [&](const ByteVector& extra_item) {
+    return service.Run(
+        "verify-registration",
+        json{
+            {"expectedChallenge", challenge},
+            {"expectedOrigin", origin},
+            {"expectedRPID", rp_id},
             {"response",
-             {
-              {"clientDataJSON", EncodeBase64Url(JsonBytes(registration_client_data))},
-              {"attestationObject",
-               EncodeBase64Url(BuildAttestationObject(registration_auth_data))},
-              {"transports", json::array({"internal"})},
-              }},
-            }},
-         });
+             {{"id", EncodeBase64Url(credential_id)},
+              {"response",
+               {{"clientDataJSON", EncodeBase64Url(JsonBytes(registration_client_data))},
+                {"attestationObject", EncodeBase64Url(
+                    BuildAttestationObject(registration_auth_data, extra_item))},
+                {"transports", json::array({"internal"})}}}}}});
+  };
+  const json registration = verify_registration({});
   Expect(registration.value("verified", false), "registration should verify");
   const json registration_info = registration.at("registrationInfo");
   Expect(
     registration_info.value("credentialID", std::string{}) ==
       EncodeBase64Url(credential_id),
     "credential id should round-trip");
+
+  const auto expect_cbor_error = [&](const ByteVector& item, std::string_view message) {
+    const auto result = verify_registration(item);
+    Expect(!result.at("verified").get<bool>() && result.at("registrationInfo").is_null(),
+           std::string(message));
+  };
+
+  // The root map and fifteen nested arrays or tags use all sixteen levels.
+  Expect(verify_registration(BuildNestedCbor(15)).value("verified", false),
+         "registration should accept CBOR at the nesting limit");
+  expect_cbor_error(BuildNestedCbor(16), "CBOR nesting limit exceeded");
+
+  // The CBOR root and its four key-value pairs use nine items before the
+  // elements of the last value (an array). The authData bytes are one item.
+  constexpr std::size_t kMaxArrayItems = 4096 - 9;
+  ByteVector boundary_array;
+  AppendUint(boundary_array, kMaxArrayItems, 4);
+  boundary_array.insert(boundary_array.end(), kMaxArrayItems, 0);
+  Expect(verify_registration(boundary_array).value("verified", false),
+         "registration should accept exactly 4096 CBOR items");
+
+  ByteVector oversized_array;
+  AppendUint(oversized_array, kMaxArrayItems + 1, 4);
+  oversized_array.insert(oversized_array.end(), kMaxArrayItems + 1, 0);
+  expect_cbor_error(oversized_array, "registration must reject 4097 CBOR items");
+
+  ByteVector oversized_map;
+  AppendMapHeader(oversized_map, kMaxArrayItems / 2 + 1);
+  oversized_map.insert(oversized_map.end(), 2 * (kMaxArrayItems / 2 + 1), 0);
+  expect_cbor_error(oversized_map, "the item limit must include both keys and values");
+
+  ByteVector incomplete_array;
+  AppendUint(incomplete_array, 2, 4);
+  expect_cbor_error(incomplete_array, "truncated CBOR collection");
+
+  ByteVector incomplete_text;
+  AppendUint(incomplete_text, 3, 3);
+  expect_cbor_error(incomplete_text, "truncated CBOR bytes");
+  ByteVector truncated_bytes;
+  AppendUint(truncated_bytes, 8, 2);
+  expect_cbor_error(truncated_bytes, "registration must reject a truncated byte string");
+  ByteVector truncated_collection;
+  AppendMapHeader(truncated_collection, 1);
+  expect_cbor_error(truncated_collection, "registration must reject an incomplete map");
+  std::cout << "ok: native-webauthn-cbor-bounds" << '\n';
 
   const ByteVector authentication_auth_data =
     BuildAuthenticatorData(rp_id, 0x01 | 0x04, 1, {}, {});
@@ -330,6 +391,13 @@ void TestNativeRegistrationAndAuthentication() {
          "authentication should verify");
   Expect(authentication.at("authenticationInfo").value("newCounter", 0) == 1,
          "authentication counter should be returned");
+
+  auto invalid_key = authentication_payload;
+  invalid_key["credential"]["publicKey"] = EncodeBase64Url(BuildNestedCbor(17));
+  const auto invalid_result = service.Run("verify-authentication", invalid_key);
+  Expect(!invalid_result.at("verified").get<bool>() &&
+             invalid_result.at("authenticationInfo").is_null(),
+         "authentication must reject a credential beyond the CBOR depth limit");
 
   for (const auto counter : {1, 2}) {
     authentication_payload["credential"]["counter"] = counter;

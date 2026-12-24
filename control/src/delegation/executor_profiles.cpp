@@ -20,6 +20,10 @@ constexpr auto kSetting = "delegation.executor-profiles";
 constexpr std::size_t kMaxProfiles = 32;
 constexpr std::size_t kMaxBytes = 256 * 1024;
 
+bool AllowsUser(const json& profile, int user_id) {
+  return std::ranges::contains(profile.at("allowed_user_ids"), json(user_id));
+}
+
 ServiceResult Refused(const std::string& error) {
   return ServiceResult{ServiceOutcome::Unprocessable, json{{"error", error}}};
 }
@@ -64,12 +68,23 @@ json ExecutorProfiles::Find(const json& capability) const {
 bool ExecutorProfiles::Permits(int user_id, const json& task) const {
   for (const auto& profile : Load()) {
     if (profile.at("operation") == task.at("operation") &&
-        std::ranges::contains(profile.at("allowed_user_ids"), json(user_id))) {
+        AllowsUser(profile, user_id)) {
       (void)ExecutorProfile::BuildRequest(profile, task);
       return true;
     }
   }
   return false;
+}
+
+bool ExecutorProfiles::PermitsCapability(int user_id, const json& capability) const {
+  try {
+    return AllowsUser(Find(capability), user_id);
+  } catch (const TaskDelegationError& error) {
+    if (error.code() != "executor_revoked") {
+      throw;
+    }
+    return false;
+  }
 }
 
 ServiceResult ExecutorProfiles::Replace(const std::string& text) const {

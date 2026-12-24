@@ -51,14 +51,14 @@ class HostdBackend {
       const std::string& source_node_name,
       const std::string& source_path,
       std::uintmax_t offset,
-      std::uintmax_t max_bytes) = 0;
+      std::uintmax_t max_bytes, int assignment_id) = 0;
   virtual nlohmann::json LoadModelArtifactChunk(
       const std::string& requester_node_name,
       int assignment_id) = 0;
   virtual nlohmann::json RequestModelArtifactManifest(
       const std::string& requester_node_name,
       const std::string& source_node_name,
-      const std::vector<std::string>& source_paths) = 0;
+      const std::vector<std::string>& source_paths, int assignment_id) = 0;
   virtual nlohmann::json LoadModelArtifactManifest(
       const std::string& requester_node_name,
       int assignment_id) = 0;
@@ -67,7 +67,7 @@ class HostdBackend {
   virtual nlohmann::json RequestFileTransferTicket(
       const std::string& requester_node_name,
       const std::string& source_node_name,
-      const std::vector<std::string>& source_paths) = 0;
+      const std::vector<std::string>& source_paths, int assignment_id) = 0;
   virtual nlohmann::json ValidateFileTransferTicket(
       const std::string& source_node_name,
       const std::string& ticket_id) = 0;
@@ -77,7 +77,7 @@ class HostdBackend {
       const std::string& target_relative_path,
       const std::string& sha256,
       std::uintmax_t size_bytes,
-      bool if_missing) = 0;
+      bool if_missing, int assignment_id) = 0;
   virtual nlohmann::json ValidateFileUploadTicket(
       const std::string& target_node_name,
       const std::string& ticket_id) = 0;
@@ -94,12 +94,12 @@ class HostdBackend {
   virtual nlohmann::json
   RequestFileBatchDownloadTicket(const std::string &node,
                                  const std::string &source,
-                                 const std::vector<std::string> &paths) {
-    return RequestFileTransferTicket(node, source, paths);
+                                 const std::vector<std::string> &paths, int assignment_id) {
+    return RequestFileTransferTicket(node, source, paths, assignment_id);
   }
   virtual nlohmann::json RequestFileBatchTicket(const std::string &,
                                                 const std::string &,
-                                                const nlohmann::json &) {
+                                                const nlohmann::json &, int) {
     throw std::runtime_error(
         "Batch publication requires a controller session.");
   }

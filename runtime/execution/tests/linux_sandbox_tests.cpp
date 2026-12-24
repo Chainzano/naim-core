@@ -7,6 +7,7 @@
 #include <atomic>
 #endif
 
+#include <algorithm>
 #include <arpa/inet.h>
 #include <cerrno>
 #include <chrono>
@@ -16,8 +17,10 @@
 #include <iostream>
 #include <sched.h>
 #include <stdexcept>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <thread>
@@ -58,11 +61,47 @@ bool connect_inet(const char *address, int port, bool datagram = false) {
   ::close(fd);
   return connected;
 }
+int filter_count() {
+  std::ifstream status("/proc/self/status");
+  for (std::string line; std::getline(status, line);)
+    if (line.starts_with("Seccomp_filters:"))
+      return std::stoi(line.substr(line.find(':') + 1));
+  throw std::runtime_error("The kernel did not report seccomp filters");
+}
+
+std::string limits(bool capped) {
+  std::string result;
+  const auto record = [&](int resource, rlim_t maximum) {
+    rlimit value{};
+    if (::getrlimit(resource, &value) != 0)
+      throw std::runtime_error("Cannot read process limits");
+    if (capped)
+      value.rlim_max = value.rlim_cur = std::min(value.rlim_cur, maximum);
+    result += std::to_string(value.rlim_cur) + "/" +
+              std::to_string(value.rlim_max) + ",";
+  };
+  record(RLIMIT_CORE, 0);
+  record(RLIMIT_NOFILE, 4096);
+  record(RLIMIT_NPROC, 1024);
+  record(RLIMIT_FSIZE, 1073741824);
+  record(RLIMIT_DATA, 2147483648UL);
+  record(RLIMIT_CPU, 3600);
+  return result;
+}
+
 int fixture(int argc, char **argv) {
   const std::string name = argv[2];
   if (name == "boundary") {
-    if (argc != 6)
-      return 90;
+    if (argc != 8 || filter_count() <= std::stoi(argv[6]) ||
+        limits(false) != argv[7])
+      return 89;
+    for (const auto &[path, maximum] :
+         {std::pair{"/tmp", 256UL}, {"/run", 16UL}, {"/home", 64UL}}) {
+      struct statvfs volume{};
+      if (::statvfs(path, &volume) != 0 ||
+          volume.f_blocks * volume.f_frsize > maximum * 1024 * 1024)
+        return 88;
+    }
     if (std::getenv("NAIM_SANDBOX_HOST_SECRET"))
       return 91;
     if (::access(argv[3], F_OK) == 0 ||
@@ -291,7 +330,9 @@ int main(int argc, char **argv) {
     ::setenv("NAIM_SANDBOX_HOST_SECRET", "not inherited", 1);
     request.arguments.insert(request.arguments.end(),
                              {(scratch.root / "private").string(),
-                              std::to_string(ntohs(host.sin_port)), name});
+                              std::to_string(ntohs(host.sin_port)), name,
+                              std::to_string(filter_count()), limits(true)});
+    const auto host_limits = limits(false);
     auto launch = sandbox.Admit(request);
     launch.output_path = scratch.root / "boundary-output";
     {
@@ -300,6 +341,7 @@ int main(int argc, char **argv) {
                  output(process).find("boundary passed") != std::string::npos,
              ("Sandbox boundary probe failed: " + output(process)).c_str());
     }
+    expect(limits(false) == host_limits, "Launcher changed the owner limits");
     expect(TaskFile(work, "result", {}).read_bytes(100) == "exact effect\n",
            "Authorized effect was lost");
     auto readonly = scope;

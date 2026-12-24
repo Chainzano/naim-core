@@ -1,5 +1,6 @@
 #include "naim/state/stored_placement_upgrade.h"
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <iostream>
@@ -9,8 +10,10 @@
 #include <nlohmann/json.hpp>
 #include <sqlite3.h>
 
+#include "naim/control/plane/plane_realization_service.h"
 #include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/sqlite_store.h"
+#include "naim/state/state_json.h"
 
 namespace {
 
@@ -219,6 +222,112 @@ void TestStoredRecords() {
   std::cout << "ok: stored records\n";
 }
 
+void TestPlaneDiskStorageNamespaces() {
+  const auto suffix = std::chrono::steady_clock::now().time_since_epoch().count();
+  const auto db_path = std::filesystem::temp_directory_path() /
+                       ("naim-plane-disk-namespace-tests-" + std::to_string(suffix) + ".sqlite");
+  auto fixture = naim::StoredPlacementUpgrade::UpgradeState(LegacyState());
+  auto state = naim::DesiredStateV2Renderer::Render(fixture);
+  Expect(state.disks.size() > 1, "the fixture needs a shared disk and private disks");
+  const std::string supplied_namespace(32, 'f');
+  for (auto& disk : state.disks) {
+    disk.storage_namespace = supplied_namespace;
+  }
+  const auto disks_have_namespace = [](const naim::DesiredState& desired,
+                                        const std::string& expected) {
+    return !desired.disks.empty() &&
+           std::ranges::all_of(desired.disks, [&](const naim::DiskSpec& disk) {
+             return disk.storage_namespace == expected;
+           });
+  };
+
+  std::string first_namespace;
+  {
+    naim::ControllerStore store(db_path.string());
+    store.Initialize();
+    store.ReplaceDesiredState(state, 1);
+    const auto persisted = store.LoadDesiredState(state.plane_name);
+    Expect(persisted.has_value() && persisted->disks.size() == state.disks.size(),
+           "a new plane must reload all disks");
+    first_namespace = persisted->disks.front().storage_namespace;
+    Expect(first_namespace.size() == 32 &&
+               first_namespace.find_first_not_of("0123456789abcdef") == std::string::npos &&
+               first_namespace != supplied_namespace,
+           "the controller must assign a new 32-digit lowercase hexadecimal namespace");
+    Expect(disks_have_namespace(*persisted, first_namespace),
+           "all disks in a plane must use the assigned namespace");
+    const auto projected = naim::SerializeDesiredStateV2Json(*persisted);
+    Expect(projected.find("storage_namespace") == std::string::npos &&
+               projected.find(first_namespace) == std::string::npos &&
+               LoadStoredJson(db_path, state.plane_name).find("storage_namespace") ==
+                   std::string::npos,
+           "v2 state must omit the internal disk namespace");
+    const auto slice = naim::SliceDesiredStateForNode(*persisted, "buildhost");
+    const auto round_trip = naim::DeserializeDesiredStateJson(naim::SerializeDesiredStateJson(slice));
+    Expect(disks_have_namespace(slice, first_namespace) &&
+               disks_have_namespace(round_trip, first_namespace),
+           "node slices and expanded assignment round trips must carry the disk namespace");
+
+    const naim::ComposeSettings compose;
+    const naim::controller::ControllerRuntimeSupportService runtime;
+    const naim::controller::PlaneRealizationService realization(&runtime, 30, compose);
+    const auto stop = realization.BuildStopPlaneAssignments(*persisted, 1, "", {});
+    const auto restart = realization.BuildHostAssignments(*persisted, "", 1, {}, {}, std::nullopt);
+    Expect(stop.size() == 1 && restart.size() == 1 &&
+               disks_have_namespace(naim::DeserializeDesiredStateJson(stop.front().desired_state_json),
+                                    first_namespace) &&
+               disks_have_namespace(naim::DeserializeDesiredStateJson(restart.front().desired_state_json),
+                                    first_namespace),
+           "stop and subsequent start must use the same namespace in their assignments");
+
+    store.ReplaceDesiredState(state, 2);
+    Expect(store.LoadDesiredGeneration(state.plane_name) == 2 &&
+               disks_have_namespace(store.LoadDesiredState(state.plane_name).value(), first_namespace),
+           "replacing configuration must keep the existing namespace and ignore the supplied value");
+  }
+  {
+    naim::ControllerStore store(db_path.string());
+    store.Initialize();
+    Expect(disks_have_namespace(store.LoadDesiredState(state.plane_name).value(), first_namespace),
+           "the namespace must survive a controller store restart");
+    // Exercise the normalized table fallback on this single-plane test database.
+    sqlite3* db = nullptr;
+    Expect(sqlite3_open(db_path.c_str(), &db) == SQLITE_OK, "open the fallback fixture");
+    const int cleared = sqlite3_exec(db, "UPDATE planes SET desired_state_json = '';",
+                                     nullptr, nullptr, nullptr);
+    sqlite3_close(db);
+    Expect(cleared == SQLITE_OK &&
+               disks_have_namespace(store.LoadDesiredState(state.plane_name).value(), first_namespace),
+           "normalized disk records must use the same namespace as the JSON representation");
+    store.DeletePlane(state.plane_name);
+    Expect(!store.LoadDesiredState(state.plane_name), "the plane row must be gone before recreation");
+    store.ReplaceDesiredState(state, 1);
+    const auto recreated = store.LoadDesiredState(state.plane_name).value();
+    const auto new_namespace = recreated.disks.front().storage_namespace;
+    Expect(new_namespace.size() == 32 && new_namespace != first_namespace &&
+               new_namespace != supplied_namespace && disks_have_namespace(recreated, new_namespace),
+           "recreating the same plane name must assign a different namespace");
+  }
+  // An old row has an empty namespace even if its expanded payload supplies one.
+  fixture["plane_name"] = "legacy-disk-namespace";
+  auto legacy = naim::DesiredStateV2Renderer::Render(fixture);
+  for (auto& disk : legacy.disks) {
+    disk.storage_namespace = supplied_namespace;
+  }
+  InsertPlane(db_path, legacy.plane_name, naim::SerializeDesiredStateJson(legacy));
+  {
+    naim::ControllerStore store(db_path.string());
+    store.Initialize();
+    Expect(disks_have_namespace(store.LoadDesiredState(legacy.plane_name).value(), ""),
+           "a legacy plane must use the default empty namespace from its row");
+    store.ReplaceDesiredState(legacy, 2);
+    Expect(disks_have_namespace(store.LoadDesiredState(legacy.plane_name).value(), ""),
+           "replacing legacy state must not move existing disks to a new namespace");
+  }
+  std::filesystem::remove(db_path);
+  std::cout << "ok: plane disk namespaces\n";
+}
+
 }  // namespace
 
 int stored_placement_upgrade_tests() {
@@ -228,5 +337,6 @@ int stored_placement_upgrade_tests() {
   TestCurrentStateStaysUnchanged();
   TestServiceOnOtherNodeIsRejected();
   TestStoredRecords();
+  TestPlaneDiskStorageNamespaces();
   return 0;
 }

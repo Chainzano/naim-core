@@ -61,6 +61,9 @@ public:
   explicit TrainingArtifacts(ControllerStore &store);
   void RegisterJob(const std::string &job_id, const std::string &name);
   nlohmann::json List();
+  nlohmann::json ReadyReplicas(const std::string &sha256);
+  std::vector<int> DatasetReceiptAssignments(const std::string &storage_node,
+                                             const nlohmann::json &references);
   nlohmann::json Resolve(const std::string &sha256, const std::string &node,
                          bool require_local);
   void CommitJob(naim::ModelTrainingJobRecord &job);

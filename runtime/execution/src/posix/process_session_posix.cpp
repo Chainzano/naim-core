@@ -11,6 +11,10 @@
 #include <poll.h>
 #include <stdexcept>
 #include <sys/ioctl.h>
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <sys/mman.h>
+#include <sys/resource.h>
+#endif
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <system_error>
@@ -25,6 +29,25 @@
 
 namespace naim::execution {
 namespace {
+#if defined(__linux__) && !defined(__ANDROID__)
+// Called after fork in the launcher child. Never raise a stricter host limit.
+bool apply_sandbox_limits() noexcept {
+  const auto cap = [](int resource, rlim_t maximum) {
+    rlimit limit{};
+    if (::getrlimit(resource, &limit) != 0)
+      return false;
+    limit.rlim_cur = std::min(limit.rlim_cur, maximum);
+    limit.rlim_max = limit.rlim_cur;
+    return ::setrlimit(resource, &limit) == 0;
+  };
+  constexpr rlim_t gib = 1024UL * 1024 * 1024;
+  // Linux counts threads for the real UID, including other active sessions.
+  return cap(RLIMIT_CORE, 0) && cap(RLIMIT_NOFILE, 4096) &&
+         cap(RLIMIT_NPROC, 1024) && cap(RLIMIT_FSIZE, gib) &&
+         cap(RLIMIT_DATA, 2 * gib) && cap(RLIMIT_CPU, 3600);
+}
+#endif
+
 class FileDescriptor final {
 public:
   explicit FileDescriptor(int fd = -1) : fd_(fd) {}
@@ -58,6 +81,25 @@ void configure_fd(FileDescriptor &descriptor, bool nonblocking) {
       (nonblocking && ::fcntl(fd, F_SETFL, O_NONBLOCK) < 0))
     system_error("Configure process descriptor");
 }
+
+#if defined(__linux__) && !defined(__ANDROID__)
+#include "../linux/sandbox_filter.inc"
+
+void prepare_filter(FileDescriptor &descriptor) {
+  if (sandbox_filter.empty())
+    throw std::runtime_error("Unsupported Linux Hands filter architecture");
+  descriptor.Reset(::memfd_create("naim-hands-filter", MFD_CLOEXEC));
+  if (descriptor.Get() < 0)
+    system_error("Create Linux Hands filter");
+  configure_fd(descriptor, false);
+  const auto count = ::write(descriptor.Get(), sandbox_filter.data(),
+                             sandbox_filter.size());
+  if (count < 0 || ::lseek(descriptor.Get(), 0, SEEK_SET) < 0)
+    system_error("Prepare Linux Hands filter");
+  if (static_cast<std::size_t>(count) != sandbox_filter.size())
+    throw std::runtime_error("Incomplete Linux Hands filter");
+}
+#endif
 
 void validate(const ProcessLaunch &launch) {
   if ((launch.mode != ProcessMode::Pipe &&
@@ -101,6 +143,16 @@ public:
     const auto executable = launch.executable.string();
     const auto directory = launch.working_directory.string();
     std::vector<std::string> args{executable};
+    FileDescriptor filter;
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (launch.linux_sandbox) {
+      prepare_filter(filter);
+      args.insert(args.end(), {"--seccomp", std::to_string(filter.Get())});
+    }
+#else
+    if (launch.linux_sandbox)
+      throw std::runtime_error("Linux Hands is unavailable on this platform");
+#endif
     args.insert(args.end(), launch.arguments.begin(), launch.arguments.end());
     std::vector<char *> argv;
     for (auto &arg : args)
@@ -201,8 +253,14 @@ public:
         fail(errno);
       // Never inherit unrelated application sockets or files.
       for (int fd = 3; fd < max_fd; ++fd)
-        if (fd != error_write.Get())
+        if (fd != error_write.Get() && fd != filter.Get())
           ::close(fd);
+#if defined(__linux__) && !defined(__ANDROID__)
+      // Only bubblewrap inherits the filter. It loads it after mount setup.
+      if (launch.linux_sandbox &&
+          (::fcntl(filter.Get(), F_SETFD, 0) < 0 || !apply_sandbox_limits()))
+        fail(errno);
+#endif
       ::execve(executable.c_str(), argv.data(), envp.data());
       fail(errno);
     }

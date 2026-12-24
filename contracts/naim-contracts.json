@@ -2396,7 +2396,7 @@
       },
       "mount_path": {
        "description": "Absolute path in the container.",
-       "pattern": "^/",
+       "pattern": "^/[^\\x00-\\x1f\\x7f]*$",
        "type": "string"
       },
       "name": {
@@ -2486,6 +2486,9 @@
       "type": "string"
      },
      "description": "Environment variables: names with text values.",
+     "propertyNames": {
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+     },
      "type": "object"
     },
     "features": {
@@ -2749,7 +2752,7 @@
            "examples": [
             "/models/whisper/model.bin"
            ],
-           "pattern": "^/",
+           "pattern": "^/[^\\x00-\\x1f\\x7f]*$",
            "type": "string"
           },
           "name": {
@@ -2907,7 +2910,7 @@
            "examples": [
             "/models/qwen3-tts"
            ],
-           "pattern": "^/",
+           "pattern": "^/[^\\x00-\\x1f\\x7f]*$",
            "type": "string"
           },
           "name": {
@@ -5418,7 +5421,8 @@
        },
        "host_ip": {
         "default": "127.0.0.1",
-        "description": "Address on the node.",
+        "description": "IPv4 or IPv6 address on the node. The server checks the address.",
+        "pattern": "^(([0-9]{1,3}\\.){3}[0-9]{1,3}|[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*|)$",
         "type": "string"
        },
        "host_port": {
@@ -6714,7 +6718,8 @@
      "description": "Scripts of the plane.",
      "properties": {
       "post_deploy_script": {
-       "description": "Script of the bundle that runs after the deployment.",
+       "description": "Relative script path in the plane bundle, optionally prefixed with bundle://.",
+       "pattern": "^(?!/)(?!.*/$)(?!bundle://(?:/|$))(?!.*(?:^|/)\\.{1,2}(?:/|$))[^\\x00-\\x1f\\x7f]+$",
        "type": [
         "string",
         "null"
@@ -7145,6 +7150,16 @@
    "exempt": "sign-in.ssh.challenge",
    "method": "POST",
    "path": "/api/v1/auth/ssh/challenge"
+  },
+  {
+   "exempt": "sign-in.ssh.register.begin",
+   "method": "POST",
+   "path": "/api/v1/auth/ssh/register/begin"
+  },
+  {
+   "exempt": "sign-in.ssh.register.finish",
+   "method": "POST",
+   "path": "/api/v1/auth/ssh/register/finish"
   },
   {
    "exempt": "sign-in.ssh.verify",

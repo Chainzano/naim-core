@@ -14,7 +14,6 @@ class ControllerKnowledgeMaintenanceService final {
  public:
   struct Schedule {
     std::chrono::milliseconds recalculation_interval{std::chrono::hours(1)};
-    std::chrono::milliseconds cleanup_delay{std::chrono::minutes(5)};
   };
 
   using MaintenanceTask = std::function<void()>;
@@ -22,7 +21,6 @@ class ControllerKnowledgeMaintenanceService final {
   ControllerKnowledgeMaintenanceService(
       std::filesystem::path controller_db_path,
       MaintenanceTask recalculate_usage_indexes,
-      MaintenanceTask clean_unused_data,
       Schedule schedule);
   ~ControllerKnowledgeMaintenanceService();
 
@@ -43,7 +41,6 @@ class ControllerKnowledgeMaintenanceService final {
 
   std::filesystem::path lock_path_;
   MaintenanceTask recalculate_usage_indexes_;
-  MaintenanceTask clean_unused_data_;
   Schedule schedule_;
   std::atomic<bool> stop_requested_{false};
   mutable std::mutex lifecycle_mutex_;

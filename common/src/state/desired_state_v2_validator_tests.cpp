@@ -153,6 +153,16 @@ int desired_state_v2_validator_tests() {
       ExpectInvalid(invalid, "bad-district");
     }
   }
+  {
+    json state{{"version", 2}, {"plane_name", "hook-check"}, {"plane_mode", "compute"},
+               {"runtime", {{"engine", "custom"}, {"workers", 1}}}};
+    state["hooks"]["post_deploy_script"] = "bundle://deploy/post.sh";
+    RenderValid(state, "plane-bundle-hook");
+    for (const auto* path : {"/tmp/post.sh", "../post.sh", "bundle://../post.sh"}) {
+      state["hooks"]["post_deploy_script"] = path;
+      ExpectInvalid(state, "non-plane-hook");
+    }
+  }
   json llama_state{{"version", 2},
            {"plane_name", "llama-plane"},
            {"plane_mode", "llm"},
@@ -3522,6 +3532,15 @@ int desired_state_v2_validator_tests() {
                         {"env", "WHISPER_MODEL_PATH"},
                         {"required", true}}})}}})},
       };
+      auto invalid = app_model_plane;
+      invalid["apps"][0]["env"]["BAD NAME"] = "value";
+      ExpectInvalid(invalid, "app-env-name");
+      invalid = app_model_plane;
+      invalid["apps"][0]["publish"] = json::array({{{"host_ip", "not-an-address"}}});
+      ExpectInvalid(invalid, "app-publish-address");
+      invalid = app_model_plane;
+      invalid["apps"][1]["models"][0]["mount_path"] = "/models/bad\tname";
+      ExpectInvalid(invalid, "app-mount-path");
       const auto state = RenderValid(app_model_plane, "app-model-plane");
       const auto voice = FindInstance(state, "app-app-model-plane-voice-asr");
       Expect(voice.app_model_mounts.size() == 1,

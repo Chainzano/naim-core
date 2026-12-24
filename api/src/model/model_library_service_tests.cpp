@@ -697,6 +697,17 @@ int model_library_service_tests() {
 
     // The download tool selects the transport. The job, the API and the
     // hostd assignment keep it, so a resumed job uses the same transport.
+    const auto absolute_destination = CallHttp(
+        service, db_path.string(),
+        JsonRequest("POST", "/api/v1/model-library/download",
+                    nlohmann::json{{"model_id", "model-root-check"},
+                                   {"target_node_name", "storage-node-a"},
+                                   {"target_subdir", dst_root.string()},
+                                   {"source_urls", nlohmann::json::array({FileUrlForPath(source_path)})},
+                                   {"format", "gguf"}}));
+    Expect(absolute_destination.status_code == 400,
+           "model destination subdirectories must be relative");
+
     const auto http_download_response = CallHttp(service,
         db_path.string(),
         JsonRequest(
@@ -1269,14 +1280,8 @@ int model_library_service_tests() {
       }
     }
     {
-      const auto full = fs::file_size(resumable_source_path);
-      const std::size_t prefix_size =
-          static_cast<std::size_t>(std::min<std::uintmax_t>(full / 3, 200000));
-      std::ifstream input(resumable_source_path, std::ios::binary);
       std::ofstream out(resumed_part_path, std::ios::binary);
-      std::string prefix(prefix_size, '\0');
-      input.read(prefix.data(), static_cast<std::streamsize>(prefix.size()));
-      out.write(prefix.data(), static_cast<std::streamsize>(input.gcount()));
+      out << std::string(200000, 'x');
     }
     store.UpsertModelLibraryDownloadJob(naim::ModelLibraryDownloadJobRecord{
         .id = "job-5",
@@ -1324,14 +1329,34 @@ int model_library_service_tests() {
     }
     Expect(
         resumable_completed,
-        "partial download should complete after resume without restarting from zero");
+        "the restarted download should complete after replacing the old partial file");
     Expect(fs::exists(resumed_target_path), "resumed target should exist");
     Expect(
         !fs::exists(resumed_part_path),
-        "resumed partial file should be renamed into final target after completion");
+        "the old partial file should be absent after completion");
     Expect(
-        fs::file_size(resumed_target_path) == fs::file_size(resumable_source_path),
-        "resumed target should match source file size");
+        ReadFile(resumed_target_path) == ReadFile(resumable_source_path),
+        "the restarted download should replace the old partial file contents");
+
+    {
+      auto stale_job = *store.LoadModelLibraryDownloadJob("job-5");
+      stale_job.id = "job-stale-same-size";
+      stale_job.status = "stopped";
+      stale_job.phase = "stopped";
+      store.UpsertModelLibraryDownloadJob(stale_job);
+      {
+        std::ofstream out(resumed_target_path, std::ios::binary);
+        out << std::string(fs::file_size(resumable_source_path), 'x');
+      }
+      const auto response = CallHttp(service,
+          db_path.string(),
+          JsonRequest("POST", "/api/v1/model-library/jobs/resume",
+                      {{"job_id", stale_job.id}}));
+      Expect(response.status_code == 202, "the stale-target download should be accepted");
+      WaitForJobStatus(store, stale_job.id, "completed");
+      Expect(ReadFile(resumed_target_path) == ReadFile(resumable_source_path),
+             "a download should replace an existing target of the same size");
+    }
 
     const fs::path multipart_dir = dst_root / "multipart";
     fs::create_directories(multipart_dir);

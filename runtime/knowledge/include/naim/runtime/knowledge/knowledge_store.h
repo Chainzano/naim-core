@@ -191,6 +191,9 @@ private:
   nlohmann::json WithBlockId(nlohmann::json record) const;
   naim::knowledge::KnowledgeSequence LatestEventSequence() const;
   void EnsureLineageMetadata();
+  void BuildSourceRevisionIndex();
+  static std::string SourceRevisionKey(const nlohmann::json& block);
+  bool IsCurrentSourceRevision(const nlohmann::json& block) const;
   std::string EventChainHash(naim::knowledge::KnowledgeSequence sequence) const;
   static std::string RetrievalTermPrefix(
     const std::string& plane_id,

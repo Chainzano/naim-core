@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -18,6 +19,9 @@ namespace naim::controller {
 
 class InteractionConversationArchiveService final {
  public:
+  explicit InteractionConversationArchiveService(
+      std::chrono::steady_clock::duration sweep_interval = std::chrono::minutes{1});
+
   std::optional<InteractionValidationError> RestoreArchivedSession(
       naim::ControllerStore& store,
       const std::string& plane_name,
@@ -43,8 +47,7 @@ class InteractionConversationArchiveService final {
       const std::vector<naim::InteractionSessionArchivePaths>& sessions) const;
 
  private:
-  // True at most one time in a minute for each database.
-  static bool SweepIsDue(const std::string& db_path);
+  std::chrono::steady_clock::duration sweep_interval_;
 
   nlohmann::json ReadArchivePayload(
       const std::string& path, const std::string& checksum) const;
@@ -64,10 +67,6 @@ class InteractionConversationArchiveService final {
   std::string DecompressStringZstd(const std::string& input) const;
 
   std::string ReadBinaryFile(const std::filesystem::path& path) const;
-
-  void WriteBinaryFile(
-      const std::filesystem::path& path,
-      const std::string& contents) const;
 };
 
 }  // namespace naim::controller

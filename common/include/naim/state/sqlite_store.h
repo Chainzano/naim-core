@@ -4,6 +4,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include "naim/planning/scheduling_policy.h"
@@ -315,6 +316,8 @@ struct AuthSessionRecord {
   std::string principal_id;
   // The login link that opened this browser session, or 0.
   int login_link_id = 0;
+  // The key that opened a CLI or personal plane session, or 0.
+  int ssh_key_id = 0;
 
   // true: a person signed in, in the browser ("web") or with naim-cli ("cli").
   bool IsPersonal() const { return session_kind == "web" || session_kind == "cli"; }
@@ -441,7 +444,7 @@ struct ModelLibraryDownloadJobRecord {
   std::string created_at;
   std::string updated_at;
   // Hugging Face transport: "xet" uses the Hugging Face client, "http" uses
-  // curl, which continues a stopped download from its partial file.
+  // curl.
   std::string transport = "xet";
 };
 
@@ -773,6 +776,8 @@ struct PlaneMigrationBundle {
 
 };
 
+using InvitedCredential = std::variant<UserSshKeyRecord, WebAuthnCredentialRecord>;
+
 class ControllerStore {
 public:
   explicit ControllerStore(std::string db_path);
@@ -841,6 +846,8 @@ public:
   LoadUserByUsername(const std::string &username) const;
   std::vector<UserRecord> LoadUsers() const;
   UserRecord CreateBootstrapAdmin(const std::string &username);
+  std::optional<UserRecord> EnrollInvitedCredential(
+      const std::string &hash, const std::string &username, int target_id, InvitedCredential credential);
   UserRecord CreateInvitedUser(const std::string &invite_token_hash,
                                const std::string &username);
   void UpdateUserLastLoginAt(int user_id, const std::string &last_login_at);
@@ -865,9 +872,6 @@ public:
   std::optional<RegistrationInviteRecord>
   LoadRegistrationInviteByTokenHash(const std::string &token_hash) const;
   std::vector<RegistrationInviteRecord> LoadActiveRegistrationInvites() const;
-  bool MarkRegistrationInviteUsed(const std::string &token_hash,
-                                  int used_by_user_id,
-                                  const std::string &used_at);
   bool RevokeRegistrationInvite(int invite_id, const std::string &revoked_at);
   void InsertUserSshKey(const UserSshKeyRecord &ssh_key);
   std::vector<UserSshKeyRecord> LoadActiveUserSshKeys(int user_id) const;
@@ -878,7 +882,7 @@ public:
   LoadActiveUserSshKeyById(int ssh_key_id) const;
   bool RevokeUserSshKey(int ssh_key_id, const std::string &revoked_at);
   void TouchUserSshKey(int ssh_key_id, const std::string &last_used_at);
-  void InsertAuthSession(const AuthSessionRecord &session);
+  bool InsertAuthSession(const AuthSessionRecord &session);
   std::optional<AuthSessionRecord> LoadActiveAuthSession(
       const std::string &token_hash,
       const std::optional<std::string> &session_kind = std::nullopt,
@@ -888,7 +892,6 @@ public:
                          const std::string &revoked_at);
   int RevokeAuthSessionsForUser(int user_id, const std::string &revoked_at);
   // The sessions of naim-cli, which an SSH key opened.
-  int RevokeCliSessionsForUser(int user_id, const std::string &revoked_at);
   bool TouchAuthSession(const std::string &token_hash,
                         const std::string &last_used_at);
   LoginLinkRecord InsertLoginLink(const LoginLinkRecord &link);
@@ -1146,7 +1149,9 @@ public:
                                     const std::string &subject_hash) const;
   std::vector<InteractionSessionRecord>
   LoadArchiveEligibleInteractionSessions(const std::string &cutoff_timestamp,
-                                         int limit) const;
+                                         int limit,
+                                         const std::string &after_last_used_at,
+                                         const std::string &after_session_id) const;
   void ReplaceInteractionMessages(
       const std::string &session_id,
       const std::vector<InteractionMessageRecord> &messages);
@@ -1266,6 +1271,8 @@ public:
   void EnqueueHostAssignments(const std::vector<HostAssignment> &assignments,
                               const std::string &supersede_reason = "");
   std::optional<HostAssignment> LoadHostAssignment(int assignment_id) const;
+  std::optional<HostAssignment> LoadActiveTransferAssignment(
+      const std::string& node_name, int assignment_id, int* cache_seconds = nullptr) const;
   std::vector<HostAssignment> LoadHostAssignments(
       const std::optional<std::string> &node_name = std::nullopt,
       const std::optional<HostAssignmentStatus> &status = std::nullopt,

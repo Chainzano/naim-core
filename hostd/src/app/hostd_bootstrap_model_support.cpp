@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -18,6 +19,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -26,6 +28,7 @@
 
 #include "naim/core/platform_compat.h"
 #include "naim/security/crypto_utils.h"
+#include "naim/storage/upload_paths.h"
 
 namespace naim::hostd {
 
@@ -440,104 +443,108 @@ PeerHttpResponse SendPeerHttpRawRequest(
     data += written;
     remaining -= static_cast<std::size_t>(written);
   }
-  std::string response_text;
-  std::vector<char> buffer(1024 * 1024);
-  bool reserved_body = false;
-  while (true) {
-    const ssize_t read_count = naim::platform::ReceiveSocket(fd, buffer.data(), buffer.size(), 0);
-    if (read_count < 0) {
-      const std::string error = naim::platform::LastSocketErrorMessage();
-      naim::platform::CloseSocket(fd);
-      throw std::runtime_error("failed to read peer response: " + error);
-    }
-    if (read_count == 0) {
-      break;
-    }
-    constexpr std::size_t response_limit = 64U * 1024U * 1024U + 64U * 1024U;
-    if (static_cast<std::size_t>(read_count) >
-        response_limit - response_text.size()) {
-      naim::platform::CloseSocket(fd);
-      throw std::runtime_error("The peer response exceeded its size limit.");
-    }
-    response_text.append(buffer.data(), static_cast<std::size_t>(read_count));
-    if (!reserved_body) {
-      const std::size_t headers_end = response_text.find("\r\n\r\n");
-      if (headers_end != std::string::npos) {
-        const std::string headers = response_text.substr(0, headers_end);
-        std::istringstream header_lines(headers);
-        std::string header_line;
-        while (std::getline(header_lines, header_line)) {
-          if (!header_line.empty() && header_line.back() == '\r') {
-            header_line.pop_back();
+  constexpr std::size_t header_allowance = 64U * 1024U;
+  constexpr std::size_t general_response_limit = 64U * 1024U * 1024U + header_allowance;
+  const bool download_batch = path == "/peer/v1/files/batch-download";
+  const std::size_t header_limit = download_batch ? header_allowance : general_response_limit;
+  std::size_t body_limit = naim::storage::kDownloadArchiveLimit;
+  PeerHttpResponse response;
+  try {
+    std::string header_text;
+    std::vector<char> buffer(1024 * 1024);
+    std::optional<std::size_t> content_length;
+    bool headers_complete = false;
+    while (true) {
+      const auto read_limit = headers_complete
+          ? content_length.value_or(body_limit) - response.body.size() + 1
+          : header_limit - header_text.size();
+      const auto read_size = std::min(buffer.size(), read_limit);
+      if (read_size == 0) {
+        throw std::runtime_error("The peer response headers exceeded their size limit.");
+      }
+      const ssize_t count = naim::platform::ReceiveSocket(fd, buffer.data(), read_size, 0);
+      if (count < 0) {
+        throw std::runtime_error("failed to read peer response: " +
+                                 naim::platform::LastSocketErrorMessage());
+      }
+      if (count == 0) {
+        if (!headers_complete) {
+          throw std::runtime_error("The peer response ended before its headers were complete.");
+        }
+        if (content_length && response.body.size() != *content_length) {
+          throw std::runtime_error("The peer response ended before its Content-Length was satisfied.");
+        }
+        break;
+      }
+      std::string_view bytes(buffer.data(), static_cast<std::size_t>(count));
+      if (!headers_complete) {
+        const auto search_from = header_text.size() > 3 ? header_text.size() - 3 : 0;
+        header_text.append(bytes);
+        const auto end = header_text.find("\r\n\r\n", search_from);
+        if (end == std::string::npos) {
+          continue;
+        }
+        headers_complete = true;
+        const auto body_start = end + 4;
+        if (!download_batch) {
+          body_limit = general_response_limit - body_start;
+        }
+        bytes = std::string_view(header_text).substr(body_start);
+
+        std::istringstream lines(header_text.substr(0, end));
+        std::string line;
+        std::getline(lines, line);
+        std::istringstream status(line);
+        std::string version;
+        status >> version >> response.status_code;
+        while (std::getline(lines, line)) {
+          if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
           }
-          const std::size_t colon = header_line.find(':');
+          const auto colon = line.find(':');
           if (colon == std::string::npos) {
             continue;
           }
-          std::string key = header_line.substr(0, colon);
-          std::transform(key.begin(), key.end(), key.begin(), [](unsigned char ch) {
-            return static_cast<char>(std::tolower(ch));
-          });
-          if (key != "content-length") {
-            continue;
+          std::string key = NormalizeLowercase(line.substr(0, colon));
+          std::string value = line.substr(colon + 1);
+          value.erase(0, value.find_first_not_of(" \t"));
+          if (key == "content-length") {
+            const auto last_nonspace = value.find_last_not_of(" \t");
+            const auto* const number_end = value.data() +
+                (last_nonspace == std::string::npos ? 0 : last_nonspace + 1);
+            std::size_t length = 0;
+            const auto parsed = std::from_chars(value.data(), number_end, length);
+            if (parsed.ec == std::errc::result_out_of_range || length > body_limit) {
+              throw std::runtime_error("The peer response exceeded its size limit.");
+            }
+            if (parsed.ec != std::errc{} || parsed.ptr != number_end ||
+                (content_length && *content_length != length)) {
+              throw std::runtime_error("The peer response has an invalid Content-Length.");
+            }
+            content_length = length;
           }
-          std::string value = header_line.substr(colon + 1);
-          while (!value.empty() && value.front() == ' ') {
-            value.erase(value.begin());
-          }
-          try {
-            const std::size_t content_length =
-                static_cast<std::size_t>(std::stoull(value));
-            if (content_length <= 64U * 1024U * 1024U)
-              response_text.reserve(headers_end + 4 + content_length);
-          } catch (const std::exception&) {
-          }
-          break;
+          response.headers[key] = std::move(value);
         }
-        reserved_body = true;
+        if (content_length || download_batch) {
+          response.body.reserve(content_length.value_or(body_limit));
+        }
+      }
+      const auto remaining_body = content_length.value_or(body_limit) - response.body.size();
+      if (bytes.size() > remaining_body) {
+        throw std::runtime_error("The peer response exceeded its size limit.");
+      }
+      response.body.append(bytes);
+      if (content_length && response.body.size() == *content_length) {
+        break;
       }
     }
+  } catch (...) {
+    naim::platform::CloseSocket(fd);
+    throw;
   }
   naim::platform::CloseSocket(fd);
-  const std::size_t headers_end = response_text.find("\r\n\r\n");
-  const std::string headers =
-      headers_end == std::string::npos ? response_text : response_text.substr(0, headers_end);
-  PeerHttpResponse response;
-  std::istringstream status(headers.substr(0, headers.find("\r\n")));
-  std::string version;
-  status >> version >> response.status_code;
-  std::istringstream header_lines(headers);
-  std::string header_line;
-  bool first_header = true;
-  while (std::getline(header_lines, header_line)) {
-    if (!header_line.empty() && header_line.back() == '\r') {
-      header_line.pop_back();
-    }
-    if (first_header) {
-      first_header = false;
-      continue;
-    }
-    const std::size_t colon = header_line.find(':');
-    if (colon == std::string::npos) {
-      continue;
-    }
-    std::string key = header_line.substr(0, colon);
-    std::transform(key.begin(), key.end(), key.begin(), [](unsigned char ch) {
-      return static_cast<char>(std::tolower(ch));
-    });
-    std::string value = header_line.substr(colon + 1);
-    while (!value.empty() && value.front() == ' ') {
-      value.erase(value.begin());
-    }
-    response.headers[key] = value;
-  }
-  response.body =
-      headers_end == std::string::npos ? std::string{} : response_text.substr(headers_end + 4);
   if (response.status_code >= 400) {
-    std::string detail = response.body;
-    if (detail.size() > 512) {
-      detail = detail.substr(0, 512);
-    }
+    const auto detail = response.body.substr(0, 512);
     throw std::runtime_error(
         "peer request failed with status " + std::to_string(response.status_code) +
         (detail.empty() ? std::string{} : ": " + detail));
@@ -622,23 +629,6 @@ std::string NormalizeLowercase(std::string value) {
 std::string EnvString(const char* name) {
   const char* value = std::getenv(name);
   return value == nullptr ? std::string{} : std::string(value);
-}
-
-std::string SanitizePathPart(std::string value) {
-  for (char& ch : value) {
-    const bool ok = std::isalnum(static_cast<unsigned char>(ch)) || ch == '-' || ch == '_' ||
-                    ch == '.';
-    if (!ok) {
-      ch = '-';
-    }
-  }
-  while (value.find("--") != std::string::npos) {
-    value.replace(value.find("--"), 2, "-");
-  }
-  if (value.empty() || value == "." || value == "..") {
-    return "model";
-  }
-  return value;
 }
 
 bool EndsWithIgnoreCase(const std::string& value, const std::string& suffix) {
@@ -1024,7 +1014,7 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
     if (grant && grant->may_continue && !grant->may_continue())
       throw std::runtime_error("The controller input copy was stopped.");
     auto ticket = grant ? grant->ticket() : backend->RequestFileTransferTicket(
-        node_name, *bootstrap_model.source_node_name, source_paths);
+        node_name, *bootstrap_model.source_node_name, source_paths, assignment_id.value_or(0));
     grant_refreshed = std::chrono::steady_clock::now();
     if (grant) {
       if (ticket.value("status", std::string{}) != "issued" ||
@@ -1087,7 +1077,7 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
     const nlohmann::json manifest_request = backend->RequestModelArtifactManifest(
         node_name,
         *bootstrap_model.source_node_name,
-        source_paths);
+        source_paths, assignment_id.value_or(0));
     if (manifest_request.value("status", std::string{}) != "queued") {
       throw std::runtime_error(
           "controller did not queue model artifact manifest relay: " +
@@ -1102,7 +1092,7 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
       const nlohmann::json poll =
           backend->LoadModelArtifactManifest(node_name, manifest_assignment_id);
       const std::string status = poll.value("status", std::string{});
-      if (status == "failed" || status == "superseded") {
+      if (status == "failed" || status == "superseded" || status == "denied") {
         throw std::runtime_error(
             "model artifact manifest relay failed: " +
             poll.value("status_message", std::string("unknown error")));
@@ -1360,7 +1350,7 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
           *bootstrap_model.source_node_name,
           source_path,
           offset,
-          kControllerRelayedChunkBytes);
+          kControllerRelayedChunkBytes, assignment_id.value_or(0));
       if (request.value("status", std::string{}) != "queued") {
         throw std::runtime_error(
             "controller did not queue model artifact chunk relay: " +
@@ -1376,7 +1366,7 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
         const nlohmann::json poll =
             backend->LoadModelArtifactChunk(node_name, chunk_assignment_id);
         const std::string status = poll.value("status", std::string{});
-        if (status == "failed" || status == "superseded") {
+        if (status == "failed" || status == "superseded" || status == "denied") {
           throw std::runtime_error(
               "model artifact chunk relay failed: " +
               poll.value("status_message", std::string("unknown error")));
@@ -1502,17 +1492,10 @@ bool HostdBootstrapModelSupport::TryPrepareWorkerBootstrapModel(
           NormalizeLowercase(quantization);
   const bool should_quantize =
       !preserve_model_directory && quantization != "base" && !source_quantization_matches;
-  const std::string base_stem =
-      SanitizePathPart(target_base.stem().string().empty()
-                           ? bootstrap_model.model_id
-                           : target_base.stem().string());
   const fs::path prepared_path = preserve_model_directory
                                      ? target_base
-                                     : output_dir /
-                                           (quantization == "base"
-                                                ? base_stem + ".gguf"
-                                                : base_stem + "-" +
-                                                      SanitizePathPart(quantization) + ".gguf");
+                                     : output_dir / storage::PreparedFilename(
+                                           bootstrap_model, target_base);
   const fs::path signature_path = prepared_path.string() + ".naim-prep.json";
   const nlohmann::json signature_request = {
       {"version", 1},
@@ -1570,6 +1553,7 @@ bool HostdBootstrapModelSupport::TryPrepareWorkerBootstrapModel(
   }
 
   fs::create_directories(output_dir, error);
+  const auto base_stem = storage::PreparedStem(bootstrap_model, target_base);
   const fs::path staging_root = output_dir / (base_stem + ".prepare");
   std::string source_cache_name = "source";
   if (!bootstrap_model.source_paths.empty()) {
@@ -1861,7 +1845,7 @@ void HostdBootstrapModelSupport::UploadStorageArtifactFiles(
         const auto manifest = naim::storage::BatchManifest(selected);
         const auto id = naim::ComputeSha256Hex(manifest.dump());
         const auto ticket =
-            backend->RequestFileBatchTicket(node, target, manifest);
+            backend->RequestFileBatchTicket(node, target, manifest, assignment.value_or(0));
         if (ticket.value("status", std::string{}) != "issued" ||
             ticket.value("purpose", std::string{}) != "batch-v1" ||
             ticket.at("sha256") != id)
@@ -2061,7 +2045,7 @@ void HostdBootstrapModelSupport::AcquireStorageArtifactFiles(
     }
     const auto ticket =
         grant ? grant->ticket()
-              : backend->RequestFileBatchDownloadTicket(node, source, paths);
+              : backend->RequestFileBatchDownloadTicket(node, source, paths, assignment.value_or(0));
     if (ticket.value("status", std::string{}) != "issued")
       throw std::runtime_error("The input batch ticket is unavailable.");
     std::unique_ptr<naim::storage::FileBatchStore> local_cache;
@@ -2108,30 +2092,10 @@ void HostdBootstrapModelSupport::AcquireStorageArtifactFiles(
         ticket.at("source_endpoint"), "/peer/v1/files/batch-download",
         {{"ticket_id", ticket.at("ticket_id")}, {"files", list}},
         "input batch transfer", PeerFinalizeTimeoutSeconds());
-    if (response.body.size() > 34ULL * 1024 * 1024)
-      throw std::runtime_error("The received input batch is too large.");
-    const auto archive =
-        selected.front().source.parent_path() /
-        (".input-batch-" + naim::ComputeSha256Hex(list.dump()) + ".tar");
-    fs::create_directories(archive.parent_path());
-    struct Remove {
-      fs::path path;
-      ~Remove() {
-        std::error_code ignored;
-        fs::remove(path, ignored);
-      }
-    } cleanup{archive};
-    {
-      std::ofstream output(archive, std::ios::binary);
-      output.write(response.body.data(), response.body.size());
-      output.close();
-      if (!output)
-        throw std::runtime_error("The input batch could not be saved.");
-    }
     auto unpack = selected;
     for (std::size_t i = 0; i < unpack.size(); ++i)
       unpack[i].relative_path = std::to_string(i);
-    naim::storage::ReadBatchArchive(archive, unpack, check);
+    naim::storage::UnpackDownloadBatch(response.body, unpack, check);
     if (local_cache) {
       const auto indexed = local_cache->Prepare(local_manifest);
       if (!indexed.at("missing").empty())
@@ -2153,14 +2117,14 @@ void HostdBootstrapModelSupport::AcquireStorageArtifactFiles(
         fs::file_size(file.source) == file.size_bytes &&
         naim::ComputeFileSha256Hex(file.source.string()) == file.sha256)
       continue;
-    if (file.size_bytes > 32ULL * 1024 * 1024) {
+    if (file.size_bytes > naim::storage::kDownloadPayloadLimit) {
       flush();
       AcquireStorageArtifact(source, file.relative_path, file.source.string(),
                              file.sha256, node, backend, assignment, grant);
       continue;
     }
-    if (selected.size() == 256 ||
-        file.size_bytes > 32ULL * 1024 * 1024 - bytes ||
+    if (selected.size() == naim::storage::kDownloadFileLimit ||
+        file.size_bytes > naim::storage::kDownloadPayloadLimit - bytes ||
         file.relative_path.size() > 64U * 1024U - path_bytes)
       flush();
     if (file.relative_path.size() > 64U * 1024U)
@@ -2219,7 +2183,7 @@ void HostdBootstrapModelSupport::VerifyStorageArtifactFiles(
         break;
     }
     auto ticket =
-        backend->RequestFileTransferTicket(node_name, source_node, relative);
+        backend->RequestFileTransferTicket(node_name, source_node, relative, assignment_id.value_or(0));
     while (ticket.value("status", std::string{}) == "not_available") {
       check();
       PublishAssignmentProgress(
@@ -2231,7 +2195,7 @@ void HostdBootstrapModelSupport::VerifyStorageArtifactFiles(
       std::this_thread::sleep_for(std::chrono::seconds(1));
       check();
       ticket =
-          backend->RequestFileTransferTicket(node_name, source_node, relative);
+          backend->RequestFileTransferTicket(node_name, source_node, relative, assignment_id.value_or(0));
     }
     if (ticket.value("status", std::string{}) != "issued")
       throw std::runtime_error(
@@ -2327,7 +2291,7 @@ bool HostdBootstrapModelSupport::UploadStorageArtifact(
       throw std::runtime_error("Storage publication needs a SHA-256 checksum.");
     const nlohmann::json ticket =
         backend->RequestFileUploadTicket(node_name, target_node, relative_path,
-                                         sha256, *size, options.if_missing);
+                                         sha256, *size, options.if_missing, assignment_id.value_or(0));
     if (ticket.value("status", std::string{}) != "issued") {
       if (failure_reason) *failure_reason = ticket.value("message", std::string("upload ticket unavailable"));
       PublishAssignmentProgress(
@@ -2473,11 +2437,8 @@ bool HostdBootstrapModelSupport::TryWriteBackPreparedModel(
           node_name);
       return false;
     }
-    const std::string quantization = bootstrap_model.quantization.value_or("base");
-    const std::string relative_path =
-        "prepared/" + SanitizePathPart(bootstrap_model.model_id) + "/" +
-        SanitizePathPart(quantization) + "/" +
-        SanitizePathPart(fs::path(prepared_path).filename().string());
+    const auto relative_path = storage::PreparedUploadPath(
+        bootstrap_model, fs::path(prepared_path).filename().string());
     return UploadStorageArtifact(
         prepared_path, target_node, relative_path, node_name, backend,
         assignment_id,

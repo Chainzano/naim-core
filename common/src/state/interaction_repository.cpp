@@ -1,9 +1,11 @@
 #include "naim/state/interaction_repository.h"
 
 #include <algorithm>
+#include <optional>
 #include <stdexcept>
 
 #include "naim/state/sqlite_statement.h"
+#include "naim/state/store_transaction.h"
 #include "naim/text/unicode_casefold.h"
 
 namespace naim {
@@ -298,7 +300,9 @@ std::vector<InteractionMessageRecord> InteractionRepository::SearchInteractionMe
 std::vector<InteractionSessionRecord>
 InteractionRepository::LoadArchiveEligibleInteractionSessions(
     const std::string& cutoff_timestamp,
-    int limit) const {
+    int limit,
+    const std::string& after_last_used_at,
+    const std::string& after_session_id) const {
   std::vector<InteractionSessionRecord> sessions;
   Statement statement(
       db_,
@@ -308,9 +312,12 @@ InteractionRepository::LoadArchiveEligibleInteractionSessions(
       "version, created_at, updated_at "
       "FROM interaction_sessions "
       "WHERE state = 'active' AND last_used_at != '' AND last_used_at < ?1 "
-      "ORDER BY last_used_at ASC LIMIT ?2;");
+      "AND (last_used_at, session_id) > (?3, ?4) "
+      "ORDER BY last_used_at, session_id LIMIT ?2;");
   statement.BindText(1, cutoff_timestamp);
   statement.BindInt(2, limit);
+  statement.BindText(3, after_last_used_at);
+  statement.BindText(4, after_session_id);
   while (statement.StepRow()) {
     sessions.push_back(ReadInteractionSession(statement.raw()));
   }
@@ -320,34 +327,34 @@ InteractionRepository::LoadArchiveEligibleInteractionSessions(
 void InteractionRepository::ReplaceInteractionMessages(
     const std::string& session_id,
     const std::vector<InteractionMessageRecord>& messages) {
-  Exec(db_, "BEGIN IMMEDIATE TRANSACTION;");
-  try {
-    {
-      Statement clear_statement(
-          db_,
-          "DELETE FROM interaction_messages WHERE session_id = ?1;");
-      clear_statement.BindText(1, session_id);
-      clear_statement.StepDone();
-    }
-    for (const auto& message : messages) {
-      Statement insert_statement(
-          db_,
-          "INSERT INTO interaction_messages("
-          "session_id, seq, role, kind, content_json, usage_json, created_at) "
-          "VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7);");
-      insert_statement.BindText(1, session_id);
-      insert_statement.BindInt(2, message.seq);
-      insert_statement.BindText(3, message.role);
-      insert_statement.BindText(4, message.kind);
-      insert_statement.BindText(5, message.content_json);
-      insert_statement.BindText(6, message.usage_json);
-      insert_statement.BindText(7, message.created_at);
-      insert_statement.StepDone();
-    }
-    Exec(db_, "COMMIT;");
-  } catch (...) {
-    Exec(db_, "ROLLBACK;");
-    throw;
+  std::optional<StoreTransaction> transaction;
+  if (sqlite3_get_autocommit(db_) != 0) {
+    transaction.emplace(db_);
+  }
+  {
+    Statement clear_statement(
+        db_,
+        "DELETE FROM interaction_messages WHERE session_id = ?1;");
+    clear_statement.BindText(1, session_id);
+    clear_statement.StepDone();
+  }
+  for (const auto& message : messages) {
+    Statement insert_statement(
+        db_,
+        "INSERT INTO interaction_messages("
+        "session_id, seq, role, kind, content_json, usage_json, created_at) "
+        "VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7);");
+    insert_statement.BindText(1, session_id);
+    insert_statement.BindInt(2, message.seq);
+    insert_statement.BindText(3, message.role);
+    insert_statement.BindText(4, message.kind);
+    insert_statement.BindText(5, message.content_json);
+    insert_statement.BindText(6, message.usage_json);
+    insert_statement.BindText(7, message.created_at);
+    insert_statement.StepDone();
+  }
+  if (transaction) {
+    transaction->Commit();
   }
 }
 
@@ -368,32 +375,32 @@ std::vector<InteractionMessageRecord> InteractionRepository::LoadInteractionMess
 void InteractionRepository::ReplaceInteractionSummaries(
     const std::string& session_id,
     const std::vector<InteractionSummaryRecord>& summaries) {
-  Exec(db_, "BEGIN IMMEDIATE TRANSACTION;");
-  try {
-    {
-      Statement clear_statement(
-          db_,
-          "DELETE FROM interaction_summaries WHERE session_id = ?1;");
-      clear_statement.BindText(1, session_id);
-      clear_statement.StepDone();
-    }
-    for (const auto& summary : summaries) {
-      Statement insert_statement(
-          db_,
-          "INSERT INTO interaction_summaries("
-          "session_id, turn_range_start, turn_range_end, summary_json, created_at) "
-          "VALUES(?1, ?2, ?3, ?4, ?5);");
-      insert_statement.BindText(1, session_id);
-      insert_statement.BindInt(2, summary.turn_range_start);
-      insert_statement.BindInt(3, summary.turn_range_end);
-      insert_statement.BindText(4, summary.summary_json);
-      insert_statement.BindText(5, summary.created_at);
-      insert_statement.StepDone();
-    }
-    Exec(db_, "COMMIT;");
-  } catch (...) {
-    Exec(db_, "ROLLBACK;");
-    throw;
+  std::optional<StoreTransaction> transaction;
+  if (sqlite3_get_autocommit(db_) != 0) {
+    transaction.emplace(db_);
+  }
+  {
+    Statement clear_statement(
+        db_,
+        "DELETE FROM interaction_summaries WHERE session_id = ?1;");
+    clear_statement.BindText(1, session_id);
+    clear_statement.StepDone();
+  }
+  for (const auto& summary : summaries) {
+    Statement insert_statement(
+        db_,
+        "INSERT INTO interaction_summaries("
+        "session_id, turn_range_start, turn_range_end, summary_json, created_at) "
+        "VALUES(?1, ?2, ?3, ?4, ?5);");
+    insert_statement.BindText(1, session_id);
+    insert_statement.BindInt(2, summary.turn_range_start);
+    insert_statement.BindInt(3, summary.turn_range_end);
+    insert_statement.BindText(4, summary.summary_json);
+    insert_statement.BindText(5, summary.created_at);
+    insert_statement.StepDone();
+  }
+  if (transaction) {
+    transaction->Commit();
   }
 }
 

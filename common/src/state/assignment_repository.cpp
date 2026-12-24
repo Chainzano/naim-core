@@ -1,5 +1,6 @@
 #include "naim/state/assignment_repository.h"
 
+#include "naim/runtime/training_publication_control.h"
 #include "naim/state/retention_repository.h"
 #include "naim/state/sqlite_statement.h"
 
@@ -189,6 +190,25 @@ std::optional<HostAssignment> AssignmentRepository::LoadHostAssignment(
   return ReadHostAssignment(statement.raw());
 }
 
+std::optional<HostAssignment> AssignmentRepository::LoadActiveTransferAssignment(
+    const std::string& node_name, int assignment_id, int* cache_seconds) const {
+  // A stale claim can still be marked claimed until the next queue poll.
+  Statement statement(
+      db_, "SELECT id, node_name, plane_name, desired_generation, attempt_count, max_attempts, "
+           "assignment_type, desired_state_json, artifacts_root, status, status_message, progress_json, "
+           "CASE WHEN updated_at > datetime('now', '-58 seconds') THEN 2 ELSE 0 END "
+           "FROM host_assignments WHERE id = ?2 AND node_name = ?1 AND status = 'claimed' "
+           "AND updated_at > datetime('now', '-60 seconds') "
+           "AND assignment_type IN ('apply-node-state', 'model-training-run', "
+           "'model-training-inspect', 'model-training-workspace-release')");
+  statement.BindText(1, node_name);
+  statement.BindInt(2, assignment_id);
+  if (!statement.StepRow()) return std::nullopt;
+  // Reserve one second for SQL timestamp precision. The peer counts from RPC start.
+  if (cache_seconds) *cache_seconds = sqlite3_column_int(statement.raw(), 12);
+  return ReadHostAssignment(statement.raw());
+}
+
 std::vector<HostAssignment> AssignmentRepository::LoadHostAssignments(
     const std::optional<std::string>& node_name,
     const std::optional<HostAssignmentStatus>& status,
@@ -343,26 +363,25 @@ AssignmentRepository::ClaimNextHostAssignment(const std::string &node_name,
       return std::nullopt;
     }
 
+    if (!HasTrainingPublicationProgress(*assignment))
+      assignment->progress_json =
+          "{\"phase\":\"queued\",\"title\":\"Assignment claimed\",\"detail\":"
+          "\"Hostd accepted the assignment and is starting work.\",\"percent\":5}";
     {
       Statement statement(
           db_,
           "UPDATE host_assignments "
-          "SET status = 'claimed', "
-          "status_message = '', "
-          "progress_json = '{\"phase\":\"queued\",\"title\":\"Assignment claimed\",\"detail\":\"Hostd accepted the assignment and is starting work.\",\"percent\":5}', "
-          "attempt_count = attempt_count + 1, "
-          "updated_at = CURRENT_TIMESTAMP "
+          "SET status = 'claimed', status_message = '', progress_json = ?2, "
+          "attempt_count = attempt_count + 1, updated_at = CURRENT_TIMESTAMP "
           "WHERE id = ?1 AND status = 'pending';");
       statement.BindInt(1, assignment->id);
+      statement.BindText(2, assignment->progress_json);
       statement.StepDone();
     }
 
     Exec(db_, "COMMIT;");
     assignment->status = HostAssignmentStatus::Claimed;
     assignment->attempt_count += 1;
-    assignment->progress_json =
-        "{\"phase\":\"queued\",\"title\":\"Assignment claimed\",\"detail\":"
-        "\"Hostd accepted the assignment and is starting work.\",\"percent\":5}";
     return assignment;
   } catch (...) {
     Exec(db_, "ROLLBACK;");
@@ -389,8 +408,10 @@ bool AssignmentRepository::UpdateHostAssignmentProgress(
       "json_type(?2,'$.report') IS NULL AND "
       "json_type(progress_json,'$.report')='object' AND "
       "json_extract(progress_json,'$.report.assignment_id')=id AND "
-      "json_extract(progress_json,'$.report.compute_status') IN "
-      "('completed','stopped') "
+      "(json_extract(progress_json,'$.report.compute_status') IN "
+      "('completed','stopped') OR "
+      "json_extract(progress_json,'$.report.storage_publication.status') "
+      "IN ('publishing','verified','failed')) "
       "THEN json_set(?2,'$.report',json_extract(progress_json,'$.report')) "
       "ELSE ?2 END ELSE ?2 END, updated_at = CURRENT_TIMESTAMP "
       "WHERE id = ?1 AND status = 'claimed';");
@@ -480,6 +501,11 @@ bool AssignmentRepository::RetryFailedHostAssignment(
       db_, "UPDATE host_assignments "
            "SET status = 'pending', "
            "status_message = ?2, "
+           // An explicit CPU finalization supersedes the last publication attempt.
+           "progress_json = CASE WHEN assignment_type='model-training-run' "
+           "AND ?3 IS NOT NULL AND json_valid(?3) THEN "
+           "CASE WHEN json_type(?3,'$.result_finalization_image')='text' "
+           "THEN '{}' ELSE progress_json END ELSE progress_json END, "
            "desired_state_json = COALESCE(?3, desired_state_json), "
            "max_attempts = CASE "
            "  WHEN max_attempts < attempt_count + 1 THEN attempt_count + 1 "

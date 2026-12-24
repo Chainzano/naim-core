@@ -14,6 +14,7 @@
 #include "naim/planning/planner.h"
 #include "naim/planning/compose_renderer.h"
 #include "naim/state/demo_state.h"
+#include "naim/state/plane_request_refused.h"
 #include "naim/state/state_json.h"
 
 namespace {
@@ -34,9 +35,57 @@ std::size_t CountOccurrences(const std::string& text, const std::string& pattern
   return count;
 }
 
+void TestComposeFields() {
+  naim::NodeComposePlan plan;
+  plan.plane_name = "compose-fields";
+  plan.node_name = "test-node";
+  naim::ComposeService service;
+  service.name = "fixture";
+  service.image = "example/fixture:test";
+  service.environment["FIXTURE_VALUE"] = "value";
+  service.volumes.push_back({"/fixtures/source folder", "/data/target folder", true});
+  service.published_ports.push_back({"::1", 18080, 8080});
+  plan.services.push_back(std::move(service));
+
+  const auto yaml = naim::RenderComposeYaml(plan);
+  Expect(yaml.find(R"(source: "/fixtures/source folder")") != std::string::npos &&
+             yaml.find(R"(target: "/data/target folder")") != std::string::npos,
+         "Compose should quote valid bind paths that contain spaces");
+  Expect(yaml.find(R"(- "[::1]:18080:8080")") != std::string::npos,
+         "Compose should bracket an IPv6 host address before the ports");
+
+  const auto expect_refused = [](const naim::NodeComposePlan& invalid,
+                                 const std::string& field) {
+    try {
+      (void)naim::RenderComposeYaml(invalid);
+    } catch (const naim::PlaneRequestRefused&) {
+      return;
+    }
+    throw std::runtime_error("Compose should refuse " + field);
+  };
+
+  auto invalid_environment = plan;
+  invalid_environment.services.front().environment["BAD NAME"] = "value";
+  expect_refused(invalid_environment, "an invalid environment key");
+
+  auto invalid_host = plan;
+  invalid_host.services.front().published_ports.front().host_ip = "fixture-host";
+  expect_refused(invalid_host, "a nonnumeric host IP address");
+
+  auto invalid_bind_source = plan;
+  invalid_bind_source.services.front().volumes.front().source = "/fixtures/control\tcharacter";
+  expect_refused(invalid_bind_source, "a control character in a bind source");
+
+  auto invalid_bind_target = plan;
+  invalid_bind_target.services.front().volumes.front().target = "/data/control\tcharacter";
+  expect_refused(invalid_bind_target, "a control character in a bind target");
+}
+
 }  // namespace
 
 int compose_renderer_tests() {
+  TestComposeFields();
+
   const auto syslog = naim::ResolveContainerLoggingConfig(
       {}, {{"NAIM_CONTAINER_LOG_DRIVER", "syslog"},
      {"NAIM_CONTAINER_LOG_MAX_SIZE", "1m"}});

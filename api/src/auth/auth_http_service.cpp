@@ -23,6 +23,7 @@
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/control/infra/service_outcome_code.h"
 #include "naim/http/http_message_support.h"
+#include "naim/http/public_address.h"
 #include "naim/security/crypto_utils.h"
 
 namespace naim::controller {
@@ -32,6 +33,21 @@ using nlohmann::json;
 namespace {
 
 const std::map<std::string, std::string> kNoStore{{"Cache-Control", "no-store"}};
+
+std::optional<HttpResponse> CheckBootstrapRequest(const AuthHttpSupport &support,
+                                                  const HttpRequest &request) {
+  if (request.method != "POST") {
+    return support.build_json_response(
+        405, json{{"status", "method_not_allowed"}}, {});
+  }
+  if (!PublicAddress::IsDirectLoopbackRequest(request)) {
+    return support.build_json_response(
+        403, json{{"status", "forbidden"},
+                  {"message", "Create the first administrator directly on the controller."}},
+        kNoStore);
+  }
+  return std::nullopt;
+}
 
 bool ParseOptionalBooleanField(const json &body, const char *key,
                                bool default_value) {
@@ -247,13 +263,11 @@ AuthHttpService::HandleServiceAccounts(const std::string &db_path,
   try {
     naim::ControllerStore store(db_path);
     store.Initialize();
-    auto actor = support_.AuthenticateAdministrator(store, request);
-    if (!actor.has_value()) {
-      if (const auto service = support_.authenticate_controller_service_account(
-              store, request, "service-accounts:write"))
-        actor = support_.ActorOf(*service, request);
-    }
-    if (!actor.has_value())
+    const auto actor = support_.AuthenticateAdministrator(store, request);
+    // A service key can list accounts. Only an administrator can issue or replace a key.
+    if (!actor && !(request.method == "GET" &&
+                    support_.authenticate_controller_service_account(
+                        store, request, "service-accounts:write")))
       return support_.build_json_response(403, json{{"status", "forbidden"}},
                                           {});
     if (request.method == "GET") {
@@ -468,9 +482,8 @@ HttpResponse AuthHttpService::HandleLogout(const std::string &db_path,
 HttpResponse
 AuthHttpService::HandleBootstrapBegin(const std::string &db_path,
                                       const HttpRequest &request) const {
-  if (request.method != "POST") {
-    return support_.build_json_response(
-        405, json{{"status", "method_not_allowed"}}, {});
+  if (auto refusal = CheckBootstrapRequest(support_, request)) {
+    return *refusal;
   }
   try {
     const json body = HttpMessageSupport::ParseJsonBody(request);
@@ -526,9 +539,8 @@ AuthHttpService::HandleBootstrapBegin(const std::string &db_path,
 HttpResponse
 AuthHttpService::HandleBootstrapFinish(const std::string &db_path,
                                        const HttpRequest &request) const {
-  if (request.method != "POST") {
-    return support_.build_json_response(
-        405, json{{"status", "method_not_allowed"}}, {});
+  if (auto refusal = CheckBootstrapRequest(support_, request)) {
+    return *refusal;
   }
   try {
     const json body = HttpMessageSupport::ParseJsonBody(request);
@@ -858,15 +870,15 @@ AuthHttpService::HandleRegisterFinish(const std::string &db_path,
     naim::ControllerStore store(db_path);
     store.Initialize();
     const auto user = RegistrationInvites(store, support_.links()).Accept(
-        {flow->invite_token_hash, flow->username, flow->user_id});
+        {flow->invite_token_hash, flow->username, flow->user_id},
+        UserAccounts::Passkey(verification.at("registrationInfo")));
     if (!user.has_value()) {
       return support_.build_json_response(
           410,
           json{{"status", "expired"},
-               {"message", "the recovery invite is no longer valid"}},
+               {"message", "the invitation or credential is no longer available"}},
           {});
     }
-    naim::controller::UserAccounts(store).AddPasskey(*user, verification.at("registrationInfo"));
     const std::string session_token =
         support_.create_controller_session(store, user->id, "web", "");
     support_.erase_pending_webauthn_flow(flow_id);

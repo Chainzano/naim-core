@@ -15,6 +15,7 @@
 #include "naim/control/auth/plane_service_tokens.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
+#include "ssh_session_test_support.h"
 
 namespace {
 
@@ -50,8 +51,8 @@ class Fixture final {
     user = Invite("user");
     admin_session = auth.CreateControllerSession(store, admin, "web");
     user_session = auth.CreateControllerSession(store, user, "web");
-    admin_cli_session = auth.CreateControllerSession(store, admin, "cli");
-    user_cli_session = auth.CreateControllerSession(store, user, "cli");
+    admin_cli_session = naim::test::OpenSshSession(store, admin, "cli");
+    user_cli_session = naim::test::OpenSshSession(store, user, "cli");
     Sql("INSERT INTO planes(name,shared_disk_name,state) VALUES('demo','demo','running')");
     naim::ServiceAccountRecord account;
     account.id = "sa-1";
@@ -151,7 +152,7 @@ void TestOnlyAnAdministratorSession() {
   PlaneServiceTokens(store).Save("demo", "sampleapp", "kept",
                                  naim::controller::AuditActor::LocalCommand());
   const auto audit = store.LoadAuthAuditEvents().size();
-  const auto ssh = fixture.auth.CreateControllerSession(store, fixture.admin, "ssh", "demo");
+  const auto ssh = naim::test::OpenSshSession(store, fixture.admin, "ssh", "demo");
   const std::string key = "naim_key_client";
   const auto link = fixture.Call("POST", "/api/v1/auth/login-links", fixture.admin_session,
                                  json::object());

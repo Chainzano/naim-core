@@ -78,6 +78,34 @@ bool Checked(const fs::path &path, const std::string &sha,
          fs::file_size(path) == size &&
          naim::ComputeFileSha256Hex(path.string()) == sha;
 }
+// Match the input downloader's cutoff for resumable chunks.
+// Called with the digest lock held.
+bool RecoverSmallBatchPartial(const naim::storage::BatchFile &file,
+                              const fs::path &partial,
+                              const fs::path &payload) {
+  struct stat existing{};
+  if (::lstat(partial.c_str(), &existing) != 0) {
+    if (errno == ENOENT)
+      return false;
+    throw std::system_error(errno, std::generic_category(),
+                            "Cannot inspect a Training cache download");
+  }
+  if (!S_ISREG(existing.st_mode) || existing.st_uid != ::geteuid())
+    throw std::runtime_error(
+        "The Training cache download is not an owned regular file.");
+  if (Checked(partial, file.sha256, file.size_bytes)) {
+    fs::rename(partial, payload);
+    return true;
+  }
+  if (existing.st_nlink != 1)
+    throw std::runtime_error(
+        "A pinned Training cache download changed. Keep its links for inspection.");
+  if (::unlink(partial.c_str()) != 0)
+    throw std::system_error(errno, std::generic_category(),
+                            "Cannot remove an interrupted Training cache download");
+  return false;
+}
+
 // Returns the number of removed files.
 std::uintmax_t Evict(const fs::path &root, std::uintmax_t required,
                      const std::set<std::string> &selected,
@@ -156,7 +184,28 @@ void AcquireTrainingCachedFiles(
     return missing + job.at("training_config")
                          .value("storage_reserve_bytes", std::uintmax_t{0});
   };
-  Evict(root, required(), selected, may_continue);
+  // A stopped batch may already occupy the space counted as missing.
+  // Recover those members before evicting other jobs or waiting for space.
+  auto needed_bytes = required();
+  if (batch && fs::space(root).available < needed_bytes) {
+    for (const auto &[sha, views] : unique) {
+      if (views.front()->size_bytes > naim::storage::kDownloadPayloadLimit)
+        continue;
+      const auto directory = root / sha;
+      const auto partial = directory / "payload.partial";
+      if (fs::is_symlink(directory) || !fs::exists(fs::symlink_status(partial)))
+        continue;
+      FileLock lock(root / (sha + ".lock"), true, may_continue);
+      paths.ValidateOutput(directory);
+      if (fs::is_symlink(directory))
+        throw std::runtime_error("A Training cache directory is a symbolic link.");
+      const auto payload = directory / "payload";
+      if (!fs::exists(payload) && !fs::is_symlink(payload))
+        RecoverSmallBatchPartial(*views.front(), partial, payload);
+    }
+    needed_bytes = required();
+  }
+  Evict(root, needed_bytes, selected, may_continue);
   // Check actual cache misses before writing, not only after preparation.
   // Another consumer can finish the same transfer while this one waits.
   WaitForTrainingStorageSpace(
@@ -208,7 +257,8 @@ void AcquireTrainingCachedFiles(
         throw std::runtime_error(
             "A Training cache directory is a symbolic link.");
       fs::create_directories(directory);
-      if (fs::is_symlink(directory / "payload.partial"))
+      const auto partial = directory / "payload.partial";
+      if (fs::is_symlink(partial))
         throw std::runtime_error(
             "A Training cache download is a symbolic link.");
       const auto payload = directory / "payload";
@@ -217,8 +267,10 @@ void AcquireTrainingCachedFiles(
           throw std::runtime_error("A pinned Training cache file changed. Keep "
                                    "its consumers for inspection.");
         fs::remove(payload);
-        pending.push_back({directory / "payload.partial", file.relative_path,
-                           sha, file.size_bytes});
+        if (batch && file.size_bytes <= naim::storage::kDownloadPayloadLimit &&
+            RecoverSmallBatchPartial(file, partial, payload))
+          continue;
+        pending.push_back({partial, file.relative_path, sha, file.size_bytes});
       }
     }
     if (batch && !pending.empty())

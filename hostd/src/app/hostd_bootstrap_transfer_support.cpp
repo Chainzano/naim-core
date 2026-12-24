@@ -22,6 +22,7 @@
 
 #include "naim/runtime/hugging_face_auth_header_file.h"
 #include "naim/runtime/hugging_face_download.h"
+#include "naim/runtime/model_download_staging.h"
 #include "naim/security/crypto_utils.h"
 
 namespace naim::hostd {
@@ -87,7 +88,7 @@ std::optional<std::uintmax_t> HostdBootstrapTransferSupport::ProbeContentLength(
   }
   const std::string output = command_support_.RunCommandCapture(
       command_support_.ShellQuote(CurlPath()) + " -fsSLI " + header_argument +
-      command_support_.ShellQuote(source_url) + " 2>/dev/null || true");
+      "-- " + command_support_.ShellQuote(source_url) + " 2>/dev/null || true");
   std::optional<std::uintmax_t> content_length;
   std::istringstream input(output);
   std::string line;
@@ -95,6 +96,9 @@ std::optional<std::uintmax_t> HostdBootstrapTransferSupport::ProbeContentLength(
     const std::string trimmed = command_support_.Trim(line);
     if (trimmed.empty()) {
       continue;
+    }
+    if (trimmed.starts_with("HTTP/")) {
+      content_length.reset();
     }
     const auto colon = trimmed.find(':');
     if (colon == std::string::npos) {
@@ -319,8 +323,7 @@ bool HostdBootstrapTransferSupport::DownloadFileWithProgress(
     const std::string& transport,
     const bool stoppable) const {
   file_support_.EnsureParentDirectory(target_path);
-  const std::string temp_path = target_path + ".part";
-  const auto hugging_face_plan =
+  auto hugging_face_plan =
       transport == naim::kHuggingFaceHttpTransport
           ? std::nullopt
           : naim::BuildHuggingFaceDownloadPlan(source_url, target_path);
@@ -331,37 +334,10 @@ bool HostdBootstrapTransferSupport::DownloadFileWithProgress(
   const auto content_length =
       use_hugging_face ? std::nullopt : ProbeContentLength(source_url);
 
-  if (const auto final_size = FileSizeIfExists(target_path);
-      final_size.has_value() &&
-      (!content_length.has_value() || *content_length == 0 || *final_size == *content_length)) {
-    const std::uintmax_t overall_done = aggregate_prefix + *final_size;
-    PublishAssignmentProgress(
-        backend,
-        assignment_id,
-        "acquiring-model",
-        "Acquiring model",
-        part_count > 1
-            ? ("Using existing bootstrap model part " + std::to_string(part_index + 1) + "/" +
-               std::to_string(part_count) + " in the plane shared disk.")
-            : "Using existing bootstrap model in the plane shared disk.",
-        60,
-        plane_name,
-        node_name,
-        aggregate_total.has_value() ? std::optional<std::uintmax_t>(overall_done)
-                                    : std::optional<std::uintmax_t>(*final_size),
-        aggregate_total.has_value() ? aggregate_total : content_length);
-    return true;
-  }
-
-  if (content_length.has_value() && *content_length > 0) {
-    const auto partial_size = FileSizeIfExists(temp_path).value_or(0);
-    if (partial_size == *content_length) {
-      fs::rename(temp_path, target_path);
-      return true;
-    }
-    if (partial_size > *content_length) {
-      fs::remove(temp_path);
-    }
+  const naim::ModelDownloadStaging staging(
+      target_path, use_hugging_face ? fs::path(hugging_face_plan->relative_path) : fs::path{});
+  if (use_hugging_face) {
+    hugging_face_plan->local_directory = staging.Directory();
   }
 
   // The header file lives until the curl process ends. The token never
@@ -383,12 +359,12 @@ bool HostdBootstrapTransferSupport::DownloadFileWithProgress(
     }
   } else {
     command = command_support_.ShellQuote(CurlPath()) +
-              " -fL -C - --silent --show-error --output " +
-              command_support_.ShellQuote(temp_path) + " ";
+              " -fL --silent --show-error --output " +
+              command_support_.ShellQuote(staging.File().string()) + " ";
     if (auth_header != nullptr) {
       command += "-H " + command_support_.ShellQuote("@" + auth_header->path().string()) + " ";
     }
-    command += command_support_.ShellQuote(source_url);
+    command += "-- " + command_support_.ShellQuote(source_url);
   }
   constexpr auto kControlInterval = std::chrono::seconds(5);
   const int process_id = StartProcessGroup(command);
@@ -413,7 +389,7 @@ bool HostdBootstrapTransferSupport::DownloadFileWithProgress(
         }
       }
       const auto bytes_done =
-          FileSizeIfExists(use_hugging_face ? target_path : temp_path).value_or(0);
+          FileSizeIfExists(staging.File().string()).value_or(0);
       const std::uintmax_t overall_done = aggregate_prefix + bytes_done;
       int percent = 40;
       if (aggregate_total.has_value() && *aggregate_total > 0) {
@@ -445,17 +421,11 @@ bool HostdBootstrapTransferSupport::DownloadFileWithProgress(
   if (!WIFEXITED(wait_status) || WEXITSTATUS(wait_status) != 0) {
     throw std::runtime_error("failed to download bootstrap model from " + source_url);
   }
-  if (use_hugging_face) {
-    if (!FileSizeIfExists(target_path).has_value()) {
-      throw std::runtime_error(
-          "Hugging Face client completed without the requested model artifact: " +
-          source_url);
-    }
-    std::error_code cleanup_error;
-    fs::remove(temp_path, cleanup_error);
-  } else {
-    fs::rename(temp_path, target_path);
+  if (stoppable && backend != nullptr && assignment_id.has_value() &&
+      !MayContinueDownload(backend, *assignment_id)) {
+    return false;
   }
+  staging.Publish(content_length);
   return true;
 }
 
