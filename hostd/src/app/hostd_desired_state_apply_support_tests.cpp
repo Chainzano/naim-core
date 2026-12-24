@@ -258,18 +258,8 @@ int hostd_desired_state_apply_support_tests() {
     nullptr,
     {});
 
-  local_state_repository.SaveLocalAppliedState(
-    state_root,
-    node_name,
-    node_state,
-    plane_name);
-  local_state_repository.SaveLocalAppliedGeneration(
-    state_root,
-    node_name,
-    5,
-    plane_name);
+  local_state_repository.SaveLocalAppliedState(state_root, node_name, node_state, plane_name, 5);
   local_state_repository.RewriteAggregateLocalState(state_root, node_name);
-  local_state_repository.RewriteAggregateLocalGeneration(state_root, node_name);
 
   std::optional<std::string> infer_runtime_config_path;
   for (const auto& operation : execution_plan->operations) {
@@ -330,6 +320,16 @@ int hostd_desired_state_apply_support_tests() {
     fs::is_regular_file(execution_plan->compose_file_path),
     "no-change apply should restore a missing compose artifact");
 
+  support.AdoptDesiredNodeState(node_state, artifacts_root, runtime_root, state_root, std::nullopt);
+  Expect(local_state_repository.LoadLocalAppliedGeneration(state_root, node_name, plane_name) == 7,
+         "adoption without a generation should preserve a readable generation");
+  std::ofstream(local_state_path_support.LocalPlaneStatePath(state_root, node_name, plane_name))
+    << "broken";
+  support.AdoptDesiredNodeState(node_state, artifacts_root, runtime_root, state_root, std::nullopt);
+  const auto recovered = local_state_repository.LoadPlaneSnapshot(state_root, node_name, plane_name);
+  Expect(recovered.state && !recovered.generation,
+         "verified adoption should recover an unreadable snapshot without guessing a generation");
+
   naim::DesiredState stopped_node_state = node_state;
   stopped_node_state.instances.clear();
   local_state_repository.RemoveLocalAppliedPlaneState(
@@ -337,7 +337,6 @@ int hostd_desired_state_apply_support_tests() {
     node_name,
     plane_name);
   local_state_repository.RewriteAggregateLocalState(state_root, node_name);
-  local_state_repository.RewriteAggregateLocalGeneration(state_root, node_name);
   fs::create_directories(fs::path(artifacts_root) / plane_name / node_name);
   const fs::path stale_compose_path =
     fs::path(artifacts_root) / plane_name / node_name / "docker-compose.yml";

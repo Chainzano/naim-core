@@ -16,6 +16,7 @@
 #include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/desired_state_v2_validator.h"
 #include "naim/state/skill_record_codec.h"
+#include "naim/state/state_json_document.h"
 #include "naim/state/state_json_runtime_codecs.h"
 #include "naim/state/state_json_settings_codecs.h"
 #include "naim/state/worker_group_topology.h"
@@ -1118,8 +1119,16 @@ DesiredState ResolvePlacementTargetAliases(DesiredState state) {
   return state;
 }
 
+nlohmann::json DesiredStateDocument(const DesiredState& state) {
+  return DesiredStateToJson(state);
+}
+
+DesiredState ReadDesiredStateDocument(const nlohmann::json& document) {
+  return ResolvePlacementTargetAliases(DesiredStateFromJson(document));
+}
+
 std::string SerializeDesiredStateJson(const DesiredState& state) {
-  return DesiredStateToJson(state).dump(2);
+  return DesiredStateDocument(state).dump(2);
 }
 
 std::string SerializeDesiredStateV2Json(const DesiredState& state) {
@@ -1127,7 +1136,7 @@ std::string SerializeDesiredStateV2Json(const DesiredState& state) {
 }
 
 DesiredState DeserializeDesiredStateJson(const std::string& json_text) {
-  return ResolvePlacementTargetAliases(DesiredStateFromJson(json::parse(json_text)));
+  return ReadDesiredStateDocument(json::parse(json_text));
 }
 
 std::optional<DesiredState> LoadDesiredStateJson(const std::string& path) {

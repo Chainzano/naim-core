@@ -81,10 +81,9 @@ naim::HostObservation HostdObservedStateSnapshotBuilder::BuildObservedStateSnaps
   observation.status = status;
   observation.status_message = status_message;
   observation.last_assignment_id = assignment_id;
-  observation.applied_generation =
-      local_state_repository_.LoadLocalAppliedGeneration(state_root, node_name);
-
-  const auto local_state = local_state_repository_.LoadLocalAppliedState(state_root, node_name);
+  const auto [local_state, generation] =
+      local_state_repository_.LoadNodeSnapshot(state_root, node_name);
+  observation.applied_generation = generation;
   if (local_state.has_value()) {
     observation.plane_name = local_state->plane_name;
     auto reported_state = *local_state;

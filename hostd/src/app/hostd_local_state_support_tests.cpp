@@ -23,6 +23,7 @@
 #include "naim/host/app/hostd_runtime_telemetry_support.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/state/desired_state_v2_renderer.h"
+#include "naim/state/state_json.h"
 
 namespace {
 
@@ -106,28 +107,17 @@ int hostd_local_state_support_tests() {
     local_state_repository,
     runtime_telemetry_support);
 
-  local_state_repository.SaveLocalAppliedState(
-    state_root,
-    node_name,
-    BuildState(plane_a, node_name),
-    plane_a);
-  local_state_repository.SaveLocalAppliedGeneration(
-    state_root,
-    node_name,
-    11,
-    plane_a);
-  local_state_repository.SaveLocalAppliedState(
-    state_root,
-    node_name,
-    BuildState(plane_b, node_name),
-    plane_b);
-  local_state_repository.SaveLocalAppliedGeneration(
-    state_root,
-    node_name,
-    12,
-    plane_b);
+  // Existing installations have separate state and generation files.
+  const auto legacy = [&](const std::string& plane, int generation) {
+    fs::create_directories(local_state_path_support.LocalPlaneRoot(state_root, node_name, plane));
+    std::ofstream(local_state_path_support.LocalPlaneStatePath(state_root, node_name, plane))
+      << naim::SerializeDesiredStateJson(BuildState(plane, node_name));
+    std::ofstream(local_state_path_support.LocalPlaneGenerationPath(state_root, node_name, plane))
+      << generation << "\n";
+  };
+  legacy(plane_a, 11);
+  legacy(plane_b, 12);
   local_state_repository.RewriteAggregateLocalState(state_root, node_name);
-  local_state_repository.RewriteAggregateLocalGeneration(state_root, node_name);
 
   {
     const auto aggregate = local_state_path_support.LocalGenerationPath(state_root, node_name);
@@ -137,7 +127,8 @@ int hostd_local_state_support_tests() {
         local_state_path_support.LocalPlaneGenerationPath(state_root, node_name, plane_b);
     bool write_rejected = false;
     try {
-      local_state_repository.SaveLocalAppliedGeneration(state_root, node_name, -1, plane_b);
+      local_state_repository.SaveLocalAppliedState(
+        state_root, node_name, BuildState(plane_b, node_name), plane_b, -1);
     } catch (const std::invalid_argument&) {
       write_rejected = true;
     }
@@ -157,13 +148,13 @@ int hostd_local_state_support_tests() {
     std::ofstream(aggregate) << "bad";
     Expect(local_state_repository.LoadLocalAppliedGeneration(state_root, node_name) == 11,
            "a corrupt summary must fall back to readable plane generations");
-    local_state_repository.RewriteAggregateLocalGeneration(state_root, node_name);
+    local_state_repository.RewriteAggregateLocalState(state_root, node_name);
     std::ifstream saved(aggregate);
     int value = 0;
     Expect((saved >> value) && value == 11, "a rewrite must skip a corrupt plane generation");
     saved.close();
     std::ofstream(first) << "broken";
-    local_state_repository.RewriteAggregateLocalGeneration(state_root, node_name);
+    local_state_repository.RewriteAggregateLocalState(state_root, node_name);
     Expect(!fs::exists(aggregate) &&
              !local_state_repository.LoadLocalAppliedGeneration(state_root, node_name),
            "no valid generation must leave no stale summary");
@@ -173,8 +164,41 @@ int hostd_local_state_support_tests() {
     Expect(local_state_repository.LoadLocalAppliedGeneration(state_root, node_name, plane_a) == 0 &&
              local_state_repository.LoadLocalAppliedGeneration(state_root, node_name) == 12,
            "zero and a trailing line break must remain valid");
-    local_state_repository.SaveLocalAppliedGeneration(state_root, node_name, 11, plane_a);
-    local_state_repository.RewriteAggregateLocalGeneration(state_root, node_name);
+    legacy(plane_a, 11);
+    const auto old = local_state_repository.LoadPlaneSnapshot(state_root, node_name, plane_a);
+    Expect(old.state && old.generation == 11, "read the previous two-file format");
+    auto next = *old.state;
+    next.control_root = "/control/updated";
+    local_state_repository.SaveLocalAppliedState(state_root, node_name, next, plane_a, 21);
+    std::ofstream(first) << "broken";
+    std::ofstream(aggregate) << "13";
+    const auto node = local_state_repository.LoadNodeSnapshot(state_root, node_name);
+    Expect(node.state && node.generation == 21,
+           "a current plane snapshot must take priority over a stale node summary");
+    const auto snapshot = local_state_repository.LoadPlaneSnapshot(state_root, node_name, plane_a);
+    Expect(snapshot.state && snapshot.state->control_root == next.control_root &&
+             snapshot.generation == 21,
+           "the new state and generation must take priority over the old file");
+    const auto path = local_state_path_support.LocalPlaneStatePath(state_root, node_name, plane_a);
+    auto damaged = json::parse(std::ifstream(path));
+    damaged["hostd_applied_generation"] = 4294967296ULL;
+    std::ofstream(path) << damaged;
+    std::ofstream(first) << "99";
+    bool rejected = false;
+    try {
+      (void)local_state_repository.LoadPlaneSnapshot(state_root, node_name, plane_a);
+    } catch (const std::runtime_error&) {
+      rejected = true;
+    }
+    Expect(rejected, "an invalid snapshot must not use the old generation file");
+    local_state_repository.RewriteAggregateLocalState(state_root, node_name);
+    Expect(local_state_repository.LoadLocalAppliedGeneration(state_root, node_name) == 12,
+           "a damaged snapshot must not block other planes");
+    local_state_repository.SaveLocalAppliedState(state_root, node_name, next, plane_a, std::nullopt);
+    Expect(!local_state_repository.LoadLocalAppliedGeneration(state_root, node_name, plane_a),
+           "an explicit null generation must not use the old generation file");
+    local_state_repository.SaveLocalAppliedState(state_root, node_name, next, plane_a, 21);
+    local_state_repository.RewriteAggregateLocalState(state_root, node_name);
   }
 
 #if defined(__linux__)
@@ -188,7 +212,7 @@ int hostd_local_state_support_tests() {
       }
       try {
         local_state_repository.SaveLocalAppliedState(
-          state_root, node_name, BuildState(plane_a, node_name), plane_a);
+          state_root, node_name, BuildState(plane_a, node_name), plane_a, 22);
       } catch (const std::runtime_error&) {
         ::_exit(0);
       }
@@ -197,9 +221,11 @@ int hostd_local_state_support_tests() {
     int status = 0;
     Expect(::waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0,
            "a partial file write must report an error");
-    const auto saved = local_state_repository.LoadLocalAppliedState(state_root, node_name, plane_a);
-    Expect(saved.has_value() && saved->plane_name == plane_a,
-           "a partial file write must preserve the preceding plane state");
+    const naim::hostd::HostdLocalStateRepository reopened(local_state_path_support);
+    const auto saved = reopened.LoadPlaneSnapshot(state_root, node_name, plane_a);
+    Expect(saved.state && saved.state->control_root == "/control/updated" &&
+             saved.generation == 21,
+           "a partial file write must preserve both values of the previous snapshot");
     const fs::path plane_root =
       local_state_path_support.LocalPlaneRoot(state_root, node_name, plane_a);
     for (const auto& entry : fs::directory_iterator(plane_root)) {
@@ -263,7 +289,6 @@ int hostd_local_state_support_tests() {
     node_name,
     plane_a);
   local_state_repository.RewriteAggregateLocalState(state_root, node_name);
-  local_state_repository.RewriteAggregateLocalGeneration(state_root, node_name);
 
   Expect(!fs::exists(plane_a_root), "plane-a root should be removed recursively");
   Expect(
