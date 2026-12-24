@@ -7,6 +7,7 @@
 #include <array>
 #include <cctype>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -28,6 +29,7 @@
 #include "naim/planning/planner.h"
 #include "naim/runtime/infer_runtime_config.h"
 #include "naim/security/crypto_utils.h"
+#include "naim/state/plane_field_checks.h"
 #include "naim/state/state_json.h"
 
 namespace naim::hostd {
@@ -760,7 +762,48 @@ void PrepareSingleFileAppModelTarget(const std::string& target_path) {
   }
 }
 
+// Use only operator settings. Paths in a plane cannot add a library root.
+std::vector<std::filesystem::path> LocalModelRoots(const std::string& storage_root) {
+  namespace fs = std::filesystem;
+  std::vector<fs::path> roots;
+  const char* configured = std::getenv("NAIM_NODE_MODEL_LIBRARY_ROOTS");
+  if (configured && *configured) {
+    const std::string paths(configured);
+    for (std::size_t begin = 0; begin < paths.size();) {
+      const auto end = std::min(paths.find_first_of(":;", begin), paths.size());
+      if (end > begin) roots.emplace_back(paths.substr(begin, end - begin));
+      begin = end + 1;
+    }
+  } else if (fs::path(storage_root).is_absolute()) {
+    const auto models = fs::path(storage_root) / "models";
+    if (!fs::is_symlink(models)) roots.push_back(models);
+  }
+  return roots;
+}
+
+void CheckLocalModelPath(const std::string& source,
+                         const std::vector<std::filesystem::path>& roots) {
+  namespace fs = std::filesystem;
+  const fs::path path(source);
+  if (path.is_absolute() && !HasPlaneControl(source)) {
+    for (const auto& root : roots) {
+      if (!root.is_absolute() || !IsRelativePlanePath(path.lexically_relative(root).string()))
+        continue;
+      std::error_code error;
+      const auto base = fs::canonical(root, error);
+      if (error || base == base.root_path()) continue;
+      const auto resolved = fs::weakly_canonical(path, error);
+      if (!error && IsRelativePlanePath(resolved.lexically_relative(base).string())) return;
+    }
+  }
+  throw std::runtime_error("local app model must be inside a configured model library");
+}
+
 void CopyLocalAppModelDirectory(const std::string& source_path, const std::string& target_path) {
+  for (const auto& entry : std::filesystem::recursive_directory_iterator(source_path)) {
+    if (entry.is_symlink() || (!entry.is_regular_file() && !entry.is_directory()))
+      throw std::runtime_error("local app model directory contains a link or special file");
+  }
   std::error_code error;
   const std::filesystem::path target(target_path);
   std::filesystem::create_directories(target.parent_path(), error);
@@ -785,6 +828,7 @@ void CopyLocalAppModelDirectory(const std::string& source_path, const std::strin
   std::filesystem::copy(
       source_path,
       target_path,
+      std::filesystem::copy_options::skip_symlinks |
       std::filesystem::copy_options::recursive |
           std::filesystem::copy_options::overwrite_existing,
       error);
@@ -970,6 +1014,7 @@ void MaterializeAppModelMount(
     const std::string& node_name,
     const naim::InstanceSpec& instance,
     const naim::AppModelMountSpec& mount,
+    const std::string& storage_root,
     HostdBackend* backend,
     const HostdDesiredStateApplySupport::ProgressPublisher& publish_progress) {
   if (mount.host_path.empty() || mount.mount_path.empty() || mount.source_path.empty()) {
@@ -997,17 +1042,24 @@ void MaterializeAppModelMount(
     }
   };
 
+  const bool local = mount.source_node_name.empty() || mount.source_node_name == node_name;
+  if (local) {
+    const auto roots = LocalModelRoots(storage_root);
+    CheckLocalModelPath(source_path, roots);
+    for (const auto& path : source_paths) CheckLocalModelPath(path, roots);
+  }
+
   std::error_code error;
-  if (std::filesystem::exists(source_path, error) && !error &&
+  if (local && std::filesystem::exists(source_path, error) && !error &&
       std::filesystem::is_directory(source_path, error) && !error) {
-    CopyLocalAppModelDirectory(source_path, mount.host_path);
+    CopyLocalAppModelDirectory(std::filesystem::canonical(source_path).string(), mount.host_path);
     publish("app-model-ready", "Using app model directory from local storage.", 72);
     return;
   }
 
   const std::string first_source_path = source_paths.empty() ? source_path : source_paths.front();
 
-  if (source_paths.size() == 1 && std::filesystem::exists(first_source_path, error) && !error &&
+  if (local && source_paths.size() == 1 && std::filesystem::exists(first_source_path, error) && !error &&
       std::filesystem::is_regular_file(first_source_path, error) && !error) {
     PrepareSingleFileAppModelTarget(mount.host_path);
     if (std::filesystem::exists(mount.host_path, error) && !error &&
@@ -1263,6 +1315,7 @@ void MaterializeAppModelMount(
 void MaterializeAppModelMounts(
     const naim::DesiredState& desired_node_state,
     const std::string& node_name,
+    const std::string& storage_root,
     HostdBackend* backend,
     const HostdDesiredStateApplySupport::ProgressPublisher& publish_progress) {
   for (const auto& instance : desired_node_state.instances) {
@@ -1275,6 +1328,7 @@ void MaterializeAppModelMounts(
           node_name,
           instance,
           mount,
+          storage_root,
           backend,
           publish_progress);
     }
@@ -1590,6 +1644,7 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
     MaterializeAppModelMounts(
         desired_node_state,
         node_name,
+        storage_root,
         backend,
         maybe_publish_progress);
     if (desired_node_state.instances.empty()) {
@@ -1650,6 +1705,7 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
   MaterializeAppModelMounts(
       desired_node_state,
       node_name,
+      storage_root,
       backend,
       maybe_publish_progress);
 

@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -382,7 +383,11 @@ int hostd_desired_state_apply_support_tests() {
       stop_phases.end(),
     "stopped empty state should publish stale runtime cleanup progress");
 
-  const fs::path app_model_source = temp_root / "voice-source.bin";
+  unsetenv("NAIM_NODE_MODEL_LIBRARY_ROOTS");
+  const auto model_storage = temp_root / "storage";
+  const auto library = model_storage / "models";
+  fs::create_directories(library);
+  const fs::path app_model_source = library / "voice-source.bin";
   const fs::path app_model_target =
       temp_root / "runtime" / "app-models" / "voice-module" / "model.bin";
   {
@@ -425,10 +430,34 @@ int hostd_desired_state_apply_support_tests() {
       });
   voice_model_state.instances.push_back(std::move(voice_instance));
 
+  const auto expect_denied = [&](naim::DesiredState state, const std::string& reason) {
+    try {
+      support.ApplyDesiredNodeState(state, artifacts_root, model_storage.string(), runtime_root,
+                                    state_root, naim::hostd::ComposeMode::Skip, "model-test",
+                                    9, 44, nullptr, {});
+    } catch (const std::runtime_error& error) {
+      if (std::string(error.what()).contains(reason)) return;
+      throw;
+    }
+    throw std::runtime_error("expected rejection of an invalid local model source");
+  };
+  const auto outside = temp_root / "outside.bin";
+  std::ofstream(outside) << "fixture";
+  fs::create_symlink(outside, library / "link.bin");
+  for (const auto& path : {outside, library / "link.bin", library}) {
+    auto invalid = voice_model_state;
+    invalid.instances.front().app_model_mounts.front().source_path = path.string();
+    expect_denied(invalid, "configured model library");
+    invalid = voice_model_state;
+    invalid.instances.front().app_model_mounts.front().source_paths = {path.string()};
+    expect_denied(invalid, "configured model library");
+  }
+  Expect(fs::is_directory(app_model_target), "invalid sources must not change the target");
+
   support.ApplyDesiredNodeState(
     voice_model_state,
     artifacts_root,
-    storage_root,
+    model_storage.string(),
     runtime_root,
     state_root,
     naim::hostd::ComposeMode::Skip,
@@ -449,7 +478,10 @@ int hostd_desired_state_apply_support_tests() {
       "app model materialization should copy source bytes for non-app instances");
   }
 
-  const fs::path directory_model_source = temp_root / "voice-maker-source";
+  const auto additional_root = temp_root / "additional-models";
+  const auto configured_roots = library.string() + ":" + additional_root.string();
+  setenv("NAIM_NODE_MODEL_LIBRARY_ROOTS", configured_roots.c_str(), 1);
+  const fs::path directory_model_source = additional_root / "voice-maker-source";
   const fs::path directory_model_target =
       temp_root / "runtime" / "app-models" / "voice-maker" / "qwen3-tts";
   fs::create_directories(directory_model_source / "audio_tokenizer");
@@ -495,10 +527,14 @@ int hostd_desired_state_apply_support_tests() {
       });
   voice_maker_model_state.instances.push_back(std::move(voice_maker_instance));
 
+  fs::create_symlink(outside, directory_model_source / "nested-link");
+  expect_denied(voice_maker_model_state, "link or special file");
+  fs::remove(directory_model_source / "nested-link");
+
   support.ApplyDesiredNodeState(
     voice_maker_model_state,
     artifacts_root,
-    storage_root,
+    model_storage.string(),
     runtime_root,
     state_root,
     naim::hostd::ComposeMode::Skip,
@@ -514,6 +550,7 @@ int hostd_desired_state_apply_support_tests() {
     fs::is_regular_file(directory_model_target / "audio_tokenizer" / "config.json"),
     "app model materialization should preserve directory model subdirectories");
 
+  unsetenv("NAIM_NODE_MODEL_LIBRARY_ROOTS");
   const fs::path remote_directory_model_target =
       temp_root / "runtime" / "app-models" / "voice-maker-remote" / "qwen3-tts";
   naim::DesiredState remote_voice_maker_state = voice_maker_model_state;

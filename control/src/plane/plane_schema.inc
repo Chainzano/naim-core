@@ -67,7 +67,8 @@ R"SCHEMA({
       "properties": {
         "post_deploy_script": {
           "type": ["string", "null"],
-          "description": "Script of the bundle that runs after the deployment."
+          "description": "Relative script path in the plane bundle, optionally prefixed with bundle://.",
+          "pattern": "^(?!/)(?!.*/$)(?!bundle://(?:/|$))(?!.*(?:^|/)\\.{1,2}(?:/|$))[^\\x00-\\x1f\\x7f]+$"
         }
       }
     },
@@ -420,6 +421,7 @@ R"SCHEMA({
     "environment": {
       "type": "object",
       "description": "Environment variables: names with text values.",
+      "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
       "additionalProperties": {"type": "string"}
     },
     "ports": {
@@ -430,7 +432,8 @@ R"SCHEMA({
         "properties": {
           "host_ip": {
             "type": "string",
-            "description": "Address on the node.",
+            "description": "IPv4 or IPv6 address on the node. The server checks the address.",
+            "pattern": "^(([0-9]{1,3}\\.){3}[0-9]{1,3}|[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*|)$",
             "default": "127.0.0.1"
           },
           "host_port": {"type": "integer", "description": "Port on the node."},
@@ -626,7 +629,7 @@ R"SCHEMA({
         "mount_path": {
           "type": "string",
           "description": "Absolute path in the container.",
-          "pattern": "^/"
+          "pattern": "^/[^\\x00-\\x1f\\x7f]*$"
         },
         "env": {
           "type": "string",
@@ -1946,7 +1949,7 @@ R"SCHEMA({
                 "mount_path": {
                   "type": "string",
                   "description": "Absolute path in the container.",
-                  "pattern": "^/",
+                  "pattern": "^/[^\\x00-\\x1f\\x7f]*$",
                   "examples": ["/models/whisper/model.bin"]
                 },
                 "env": {
@@ -1991,7 +1994,7 @@ R"SCHEMA({
                 "mount_path": {
                   "type": "string",
                   "description": "Absolute path in the container.",
-                  "pattern": "^/",
+                  "pattern": "^/[^\\x00-\\x1f\\x7f]*$",
                   "examples": ["/models/qwen3-tts"]
                 },
                 "env": {

@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "naim/state/plane_field_checks.h"
 #include "naim/state/plane_request_refused.h"
 
 namespace naim {
@@ -56,11 +57,26 @@ std::string EscapeYamlDoubleQuoted(const std::string& value) {
   return escaped;
 }
 
+std::string BindPath(const std::string& path) {
+  if (path.empty() || HasPlaneControl(path))
+    throw PlaneRequestRefused("invalid Compose bind path");
+  std::string quoted = "\"";
+  // Compose expands dollar signs even inside double quotes.
+  for (const char ch : EscapeYamlDoubleQuoted(path)) {
+    if (ch == '$') quoted += '$';
+    quoted += ch;
+  }
+  return quoted + '"';
+}
+
 void RenderKeyValueMap(
   std::ostringstream& out,
   const std::string& indent,
   const std::map<std::string, std::string>& values) {
   for (const auto& [key, value] : values) {
+    if (key.empty() || key.find_first_not_of(
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-") != std::string::npos)
+      throw PlaneRequestRefused("invalid Compose mapping key");
     out << indent << key << ": \"" << EscapeYamlDoubleQuoted(value) << "\"\n";
   }
 }
@@ -346,6 +362,10 @@ std::string RenderComposeYaml(const NodeComposePlan& plan) {
 
     if (!service.environment.empty()) {
       out << "    environment:\n";
+      for (const auto& entry : service.environment) {
+        if (!IsValidEnvName(entry.first))
+          throw PlaneRequestRefused("invalid Compose environment variable name");
+      }
       RenderKeyValueMap(out, "      ", service.environment);
     }
 
@@ -424,8 +444,8 @@ std::string RenderComposeYaml(const NodeComposePlan& plan) {
       out << "    volumes:\n";
       for (const auto& volume : service.volumes) {
         out << "      - type: bind\n";
-        out << "        source: " << volume.source << "\n";
-        out << "        target: " << volume.target << "\n";
+        out << "        source: " << BindPath(volume.source) << "\n";
+        out << "        target: " << BindPath(volume.target) << "\n";
         if (volume.read_only) {
           out << "        read_only: true\n";
         }
@@ -435,7 +455,10 @@ std::string RenderComposeYaml(const NodeComposePlan& plan) {
     if (!service.published_ports.empty()) {
       out << "    ports:\n";
       for (const auto& port : service.published_ports) {
-        out << "      - \"" << port.host_ip << ":" << port.host_port << ":"
+        if (!IsPublishAddress(port.host_ip))
+          throw PlaneRequestRefused("invalid Compose publish address");
+        const auto host = port.host_ip.contains(':') ? "[" + port.host_ip + "]" : port.host_ip;
+        out << "      - \"" << host << ":" << port.host_port << ":"
             << port.container_port << "\"\n";
       }
     }
