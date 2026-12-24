@@ -286,6 +286,11 @@ void TestSshSessionKeyRevocation() {
 
 void TestLegacyUnboundSshSessions() {
   Fixture fixture;
+  // A pre-versioning database carries no registry and no bound SSH key
+  // column: dropping both reproduces that state. The version gate skips a
+  // database that is already current, so Initialize() only re-runs the
+  // baseline DDL for a database without the registry.
+  fixture.Sql("DROP TABLE schema_migrations;");
   fixture.Sql("ALTER TABLE auth_sessions DROP COLUMN ssh_key_id;");
   fixture.Sql(
       "INSERT INTO auth_sessions(token_hash, user_id, session_kind, expires_at) "

@@ -179,6 +179,7 @@ int account_services_tests();
 int sign_in_services_tests();
 int executor_profiles_tests();
 int event_repository_tests();
+int sqlite_store_schema_tests();
 int stored_placement_upgrade_tests();
 int desired_state_policy_service_tests();
 int hostd_repo_root_support_tests();
@@ -470,6 +471,7 @@ int main(int argc, char** argv) {
          controller_knowledge_maintenance_service_tests},
         {"dashboard_service_tests", dashboard_service_tests},
         {"event_repository_tests", event_repository_tests},
+        {"sqlite_store_schema_tests", sqlite_store_schema_tests},
         {"stored_placement_upgrade_tests", stored_placement_upgrade_tests},
         {"desired_state_policy_service_tests", desired_state_policy_service_tests},
         {"generated_config_loader_tests", generated_config_loader_tests},
