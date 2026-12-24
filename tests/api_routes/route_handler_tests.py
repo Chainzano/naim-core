@@ -20,6 +20,9 @@ ANSWER_FIELD = re.compile(r'"path",\s*$')
 FOLDERS = ("api/src", "api/include", "control/src/auth", "control/include/naim/control/auth")
 # The other uses: the code around the path -> what it does. None selects a handler.
 PATH_USES = {
+    "api/include/naim/api/delegation/planning_channel.h": {
+        "channel_->OpenRequest(envelope, request.path)": "checks the authenticated route",
+        "channel_->Reply(envelope, request.path,": "binds the reply to the request route"},
     "api/src/auth/auth_request_credentials.cpp": {
         "credentials.path = request.path": "copies the path for the access check"},
     "api/src/delegation/controller_api_client.cpp": {

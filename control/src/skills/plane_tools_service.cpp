@@ -9,6 +9,7 @@
 #include <sstream>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include <nlohmann/json-schema.hpp>
 #include <openssl/rand.h>
@@ -145,6 +146,30 @@ std::vector<std::string> VersionEffects(const naim::SkillVersionRecord& version)
   return effects;
 }
 
+// The controller validator uses synchronous regular expressions. The plane
+// runner validates these schemas in a separate process with a time limit.
+bool NeedsRunnerSchemaValidation(const json& schema) {
+  std::vector<const json*> pending{&schema};
+  while (!pending.empty()) {
+    const auto& value = *pending.back();
+    pending.pop_back();
+    if (value.is_object()) {
+      const auto pattern = value.find("pattern");
+      const auto patterns = value.find("patternProperties");
+      if ((pattern != value.end() && pattern->is_string()) ||
+          (patterns != value.end() && patterns->is_object() && !patterns->empty())) {
+        return true;
+      }
+    }
+    if (value.is_structured()) {
+      for (const auto& child : value) {
+        pending.push_back(&child);
+      }
+    }
+  }
+  return false;
+}
+
 int VersionTimeoutMs(const naim::SkillVersionRecord& version) {
   const auto limits = ParsePlaneToolJson(version.limits_json, json::object());
   const auto value = limits.is_object() ? limits.value("timeout_ms", json(kDefaultTimeoutMs))
@@ -233,9 +258,16 @@ json Admit(naim::ControllerStore& store, const PlaneTools& tools, const PlaneToo
   } catch (const std::exception& error) {
     return PlaneToolErrorContent("chain_invalid", error.what());
   }
+  const auto binding = store.LoadPlaneSkillBinding(tools.scope().desired_state.plane_name,
+                                                    skill->id);
+  if (binding && !binding->enabled) {
+    return PlaneToolErrorContent("skill_unavailable", "The plane binding is disabled");
+  }
+  const auto allowed_effects = binding ? binding->allowed_effects
+                                       : naim::PlaneSkillBindingRecord{}.allowed_effects;
   for (const auto& effect : VersionEffects(*version)) {
-    if (std::find(skill->allowed_effects.begin(), skill->allowed_effects.end(), effect) ==
-        skill->allowed_effects.end()) {
+    if (std::find(allowed_effects.begin(), allowed_effects.end(), effect) ==
+        allowed_effects.end()) {
       return PlaneToolErrorContent("effect_not_allowed", "The plane binding of skill '" + skill->id +
                                                     "' does not allow the effect " + effect);
     }
@@ -941,19 +973,24 @@ PlaneToolsLoop::Drive PlaneToolsLoop::RunSkill(const std::string& tool_call_id,
     return Drive{std::move(problem), std::nullopt};
   }
   const auto schema = ParsePlaneToolJson(version->input_schema_json, json::object());
-  nlohmann::json_schema::json_validator validator;
-  bool schema_loaded = false;
-  try {
-    validator.set_root_schema(schema);
-    schema_loaded = true;
-  } catch (const std::exception&) {
-    // The runner checks the arguments with its own validator too.
-  }
-  if (schema_loaded) {
+  const auto output_schema = ParsePlaneToolJson(version->output_schema_json, json::object());
+  const bool runner_validates_input = NeedsRunnerSchemaValidation(schema);
+  const bool runner_validates_output = NeedsRunnerSchemaValidation(output_schema);
+  if (!runner_validates_input) {
+    nlohmann::json_schema::json_validator validator;
+    bool schema_loaded = false;
     try {
-      validator.validate(program_arguments);
-    } catch (const std::exception& error) {
-      return Drive{PlaneToolErrorContent("invalid_arguments", error.what()), std::nullopt};
+      validator.set_root_schema(schema);
+      schema_loaded = true;
+    } catch (const std::exception&) {
+      // The runner checks the arguments with its own validator too.
+    }
+    if (schema_loaded) {
+      try {
+        validator.validate(program_arguments);
+      } catch (const std::exception& error) {
+        return Drive{PlaneToolErrorContent("invalid_arguments", error.what()), std::nullopt};
+      }
     }
   }
   // Placement: code goes to the data. A program with device groups runs in
@@ -971,7 +1008,8 @@ PlaneToolsLoop::Drive PlaneToolsLoop::RunSkill(const std::string& tool_call_id,
     device_groups.push_back(group);
   }
   json device_chain = json::array();
-  if (!device_groups.empty() && tools_->executor()) {
+  if (!device_groups.empty() && tools_->executor() &&
+      !runner_validates_input && !runner_validates_output) {
     const auto runtime = ParsePlaneToolJson(version->runtime_json, json::object());
     std::int64_t chain_bytes = 0;
     try {
@@ -1028,7 +1066,7 @@ PlaneToolsLoop::Drive PlaneToolsLoop::RunSkill(const std::string& tool_call_id,
       {"chain", device_chain},
       {"arguments", program_arguments},
       {"inputSchema", schema},
-      {"outputSchema", ParsePlaneToolJson(version->output_schema_json, json::object())},
+      {"outputSchema", output_schema},
       {"limits", ParsePlaneToolJson(version->limits_json, json::object())},
       {"runtime", tools_->executor()->runtime},
       {"libs", tools_->executor()->libs},
@@ -1424,9 +1462,13 @@ PlaneToolsLoop::Drive PlaneToolsLoop::FinishDeviceCall(naim::SkillCallRecord cal
     return fail("client_result_invalid", "The result is larger than limits.output_kb");
   }
   if (result.at("status") == "ok") {
+    const auto output_schema = ParsePlaneToolJson(version->output_schema_json, json::object());
+    if (NeedsRunnerSchemaValidation(output_schema)) {
+      return fail("client_result_invalid", "The output schema requires the plane runner");
+    }
     try {
       nlohmann::json_schema::json_validator validator;
-      validator.set_root_schema(ParsePlaneToolJson(version->output_schema_json, json::object()));
+      validator.set_root_schema(output_schema);
       validator.validate(result.at("data"));
     } catch (const std::exception& error) {
       return fail("client_result_invalid",
@@ -1685,7 +1727,7 @@ PlaneSkillCallReply LoadSkillCallPackage(const PlaneTools& tools, const std::str
   store.Initialize();
   const auto call = OpenDeviceCall(tools, store, call_id);
   const auto version = call ? store.LoadSkillVersion(call->skill_id, call->version) : std::nullopt;
-  if (version) {
+  if (version && Admit(store, tools, tools.FindSkill(call->skill_id), version).is_null()) {
     for (const auto& item : SkillRunnerVersions(store, *version)) {
       if (item.package_sha256 != sha256) continue;
       const auto blob = store.LoadSkillPackage(sha256);
@@ -1704,6 +1746,11 @@ PlaneSkillCallReply ServeSkillCallCtx(const PlaneTools& tools, const std::string
   const auto version = call ? store.LoadSkillVersion(call->skill_id, call->version) : std::nullopt;
   if (!version || !version->ctx_groups) {
     return SkillCallRouteError(404, "skill_call_not_found", "No open device call of the caller");
+  }
+  if (const auto problem = Admit(store, tools, tools.FindSkill(call->skill_id), version);
+      !problem.is_null()) {
+    return SkillCallRouteError(403, problem.at("error").get<std::string>(),
+                               problem.at("message").get<std::string>());
   }
   if (!body.is_object() || !body.value("seq", json()).is_number_integer() ||
       body.at("seq").get<long long>() < 0 || !body.value("op", json()).is_string() ||

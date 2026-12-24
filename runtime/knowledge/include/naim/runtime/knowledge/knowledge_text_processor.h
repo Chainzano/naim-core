@@ -6,7 +6,7 @@
 #include <nlohmann/json.hpp>
 
 namespace rocksdb {
-class WriteBatch;
+class WriteBatchBase;
 }
 
 namespace naim::knowledge_runtime {
@@ -20,9 +20,9 @@ class KnowledgeTextProcessor final {
   static std::string Lowercase(std::string value);
   static bool ShouldIndexTerms(const nlohmann::json& block);
   static std::vector<std::string> TermsForBlock(const nlohmann::json& block);
-  static void IndexTerms(rocksdb::WriteBatch& batch, const nlohmann::json& block);
+  static void IndexTerms(rocksdb::WriteBatchBase& batch, const nlohmann::json& block);
   static void IndexTerms(
-      rocksdb::WriteBatch& batch,
+      rocksdb::WriteBatchBase& batch,
       const nlohmann::json& block,
       const std::vector<std::string>& terms);
   static std::vector<nlohmann::json> ChunkSource(

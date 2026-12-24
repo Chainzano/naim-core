@@ -81,7 +81,7 @@ void ClientTestTlsServer::Serve() {
     std::string request;
     std::array<char, 4096> buffer;
     // A client that does not trust the certificate closes the connection.
-    while (!request.ends_with("\r\n\r\n")) {
+    while (!request.contains("\r\n\r\n")) {
       const int length =
           BIO_read(connection.get(), buffer.data(), static_cast<int>(buffer.size()));
       if (length <= 0) {
@@ -89,7 +89,7 @@ void ClientTestTlsServer::Serve() {
       }
       request.append(buffer.data(), static_cast<std::size_t>(length));
     }
-    if (request.ends_with("\r\n\r\n")) {
+    if (request.contains("\r\n\r\n")) {
       ++requests_;
       constexpr std::string_view kAnswer =
           "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n"

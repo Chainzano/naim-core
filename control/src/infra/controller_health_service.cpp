@@ -5,6 +5,7 @@
 #include <string>
 
 #include "naim/state/sqlite_store.h"
+#include "naim/control/planning/network_leader_state.h"
 
 using nlohmann::json;
 
@@ -31,6 +32,12 @@ json ControllerHealthService::BuildPayload(const std::string& db_path) const {
                                 ? json(desired_state->plane_name)
                                 : json(nullptr);
     payload["plane_count"] = planes.size();
+    // The persisted network leader (written by the controller's leader
+    // reconcile worker); nullopt until the first successful election.
+    const auto network_leader = store.LoadControllerSetting(kNetworkLeaderSettingKey);
+    if (network_leader.has_value()) {
+      payload["network_leader"] = *network_leader;
+    }
   } catch (const std::exception& error) {
     payload["store_ready"] = false;
     payload["error"] = error.what();

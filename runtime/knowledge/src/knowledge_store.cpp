@@ -21,6 +21,7 @@
 #include <stdexcept>
 #include <utility>
 #include <thread>
+#include <rocksdb/utilities/write_batch_with_index.h>
 #include <rocksdb/write_batch.h>
 #include "naim/runtime/knowledge/knowledge_server.h"
 
@@ -313,7 +314,7 @@ nlohmann::json KnowledgeStore::WriteBlock(const nlohmann::json& payload) {
                                                                     : Refused();
 }
 
-nlohmann::json KnowledgeStore::WriteBlockRecord(const nlohmann::json& payload) {
+nlohmann::json KnowledgeStore::WriteBlockRecord(const nlohmann::json& payload, rocksdb::WriteBatchWithIndex* pending) {
   std::lock_guard lock(mutation_mutex_);
   auto block = naim::knowledge::KnowledgeJsonCodec::BlockFromJson(payload);
   if (block.text_index_mode != "full" && block.text_index_mode != "none") {
@@ -328,7 +329,7 @@ nlohmann::json KnowledgeStore::WriteBlockRecord(const nlohmann::json& payload) {
       throw std::runtime_error("expected_version_id must be a string");
     }
     // A deleted block has no current version: "" creates it again.
-    const auto existing = repository_->GetJson("blocks:" + block.block_id);
+    const auto existing = repository_->GetJson("blocks:" + block.block_id, pending);
     const auto current = existing.has_value() && !IsDeletedRecord(*existing)
         ? existing->value("version_id", std::string{}) : std::string{};
     if (current != payload.at("expected_version_id").get<std::string>()) {
@@ -351,7 +352,7 @@ nlohmann::json KnowledgeStore::WriteBlockRecord(const nlohmann::json& payload) {
   }
 
   // An identical rewrite changes nothing; a deleted block is written again.
-  if (const auto existing = repository_->GetJson("blocks:" + block.block_id);
+  if (const auto existing = repository_->GetJson("blocks:" + block.block_id, pending);
       existing.has_value() && !IsDeletedRecord(*existing) &&
       existing->value("version_id", std::string{}) == block.version_id &&
       existing->value("knowledge_id", std::string{}) == block.knowledge_id &&
@@ -363,17 +364,19 @@ nlohmann::json KnowledgeStore::WriteBlockRecord(const nlohmann::json& payload) {
       existing->value("payload", nlohmann::json::object()) == block.payload) {
     return nlohmann::json{
       {"block", *existing},
-      {"event_sequence", LatestEventSequence()},
+      {"event_sequence", LatestEventSequence(pending)},
       {"idempotent", true},
     };
   }
 
-  if (const auto previous = repository_->GetJson("blocks:" + block.block_id);
+  if (const auto previous = repository_->GetJson("blocks:" + block.block_id, pending);
       previous && previous->value("knowledge_id", "") != block.knowledge_id)
     throw std::invalid_argument(
         "block id belongs to a different knowledge object");
-  rocksdb::WriteBatch batch;
-  auto old_header = repository_->GetJson("heads:" + block.knowledge_id);
+  rocksdb::WriteBatch local_batch;
+  rocksdb::WriteBatchBase& batch = pending
+      ? static_cast<rocksdb::WriteBatchBase&>(*pending) : local_batch;
+  auto old_header = repository_->GetJson("heads:" + block.knowledge_id, pending);
   time_t current_time = time(0);
 
   auto head = UpdateHeadImpl(
@@ -386,11 +389,11 @@ nlohmann::json KnowledgeStore::WriteBlockRecord(const nlohmann::json& payload) {
           : current_time,
       (old_header.has_value()) ? old_header->value("expires_at_utc", 0) : 0,
 
-      false, 0, &batch);
+      false, 0, &batch, pending);
 
   const auto block_json = naim::knowledge::KnowledgeJsonCodec::ToJson(block);
   const auto head_json = naim::knowledge::KnowledgeJsonCodec::ToJson(head);
-  if (const auto existing = repository_->GetJson("blocks:" + block.block_id);
+  if (const auto existing = repository_->GetJson("blocks:" + block.block_id, pending);
       existing.has_value()) {
     RemoveInteractionBlockIndex(batch, *existing);
     for (const auto& term : KnowledgeTextProcessor::TermsForBlock(*existing)) {
@@ -406,25 +409,35 @@ nlohmann::json KnowledgeStore::WriteBlockRecord(const nlohmann::json& payload) {
   for (const auto& scope_id : block.scope_ids) {
     batch.Put("acl:" + scope_id + ":" + block.block_id, block_reference);
   }
-  repository_->Write(batch, "write knowledge block");
-
-  const auto block_sequence = AppendEvent(
+  auto sequence = LatestEventSequence(pending);
+  auto previous_hash = EventChainHash(sequence, pending);
+  const auto block_sequence = AppendEventToBatch(
+    batch,
+    ++sequence,
+    previous_hash,
     "block.created",
     {block.knowledge_id},
     {block.block_id},
-    nlohmann::json{{"block_id", block.block_id}, {"knowledge_id", block.knowledge_id}});
-  const auto head_sequence = AppendEvent(
+    nlohmann::json{{"block_id", block.block_id}, {"knowledge_id", block.knowledge_id}},
+    false);
+  const auto head_sequence = AppendEventToBatch(
+    batch,
+    ++sequence,
+    previous_hash,
     "head.updated",
     {block.knowledge_id},
     {block.block_id},
     nlohmann::json{{"knowledge_id", block.knowledge_id}, {"head_block_id", block.block_id}});
+  if (!pending) {
+    repository_->Write(local_batch, "write knowledge block");
+  }
   return nlohmann::json{
-                        {"block", block_json},
-                        {"head", head_json},
-                        {"event_sequence", head_sequence},
-                        {"block_event_sequence", block_sequence},
-                        {"head_event_sequence", head_sequence},
-                        };
+    {"block", block_json},
+    {"head", head_json},
+    {"event_sequence", head_sequence},
+    {"block_event_sequence", block_sequence},
+    {"head_event_sequence", head_sequence},
+  };
 }
 
 nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
@@ -855,7 +868,8 @@ naim::knowledge::KnowledgeHead KnowledgeStore::UpdateHeadImpl(const knowledge::K
                                                               int expires_at_utc,
                                                               bool prune_flag,
                                                               double obsolescence_index,
-                                                              rocksdb::WriteBatch* batch) {
+                                                              rocksdb::WriteBatchBase* batch,
+                                                              rocksdb::WriteBatchWithIndex* pending) {
 
 
   naim::knowledge::KnowledgeHead head;
@@ -881,7 +895,7 @@ naim::knowledge::KnowledgeHead KnowledgeStore::UpdateHeadImpl(const knowledge::K
     batch->Put("heads:" + block.knowledge_id, head_json.dump());
     if (index_links_)
       index_links_->UpdateSource(
-          *batch, naim::knowledge::KnowledgeJsonCodec::ToJson(block));
+          *batch, naim::knowledge::KnowledgeJsonCodec::ToJson(block), pending);
   } else {
     rocksdb::WriteBatch update;
     update.Put("heads:" + block.knowledge_id, head_json.dump());
@@ -917,7 +931,8 @@ nlohmann::json KnowledgeStore::Refused() {
 }
 
 nlohmann::json KnowledgeStore::WriteRelationWithAccess(const nlohmann::json& payload,
-    const naim::knowledge::ClientSyncAccessContext* access) {
+    const naim::knowledge::ClientSyncAccessContext* access,
+    rocksdb::WriteBatchWithIndex* pending) {
   std::lock_guard lock(mutation_mutex_);
   if (access != nullptr) naim::knowledge::ClientSyncAccessCodec{}.Validate(*access);
   auto relation = naim::knowledge::KnowledgeJsonCodec::RelationFromJson(payload);
@@ -934,7 +949,7 @@ nlohmann::json KnowledgeStore::WriteRelationWithAccess(const nlohmann::json& pay
     relation.created_by = "naim-knowledged";
   }
   const std::string primary_key = "relations:" + relation.relation_id;
-  const auto previous_key = repository_->GetRaw(primary_key);
+  const auto previous_key = repository_->GetRaw(primary_key, pending);
   if (previous_key.has_value() && access == nullptr) {
     throw std::runtime_error("relation_id already exists");
   }
@@ -946,9 +961,11 @@ nlohmann::json KnowledgeStore::WriteRelationWithAccess(const nlohmann::json& pay
   const std::string outgoing_key =
     "edges_out:" + relation.from_block_id + ":" + relation.type + ":" +
     relation.to_block_id + ":" + relation.relation_id;
-  rocksdb::WriteBatch batch;
+  rocksdb::WriteBatch local_batch;
+  rocksdb::WriteBatchBase& batch = pending
+      ? static_cast<rocksdb::WriteBatchBase&>(*pending) : local_batch;
   if (previous_key.has_value()) {
-    const auto previous = repository_->GetJson(*previous_key);
+    const auto previous = repository_->GetJson(*previous_key, pending);
     if (!previous.has_value() ||
         previous->value("scope_ids", nlohmann::json::array()) !=
             nlohmann::json::array({access->owner_scope})) {
@@ -967,13 +984,15 @@ nlohmann::json KnowledgeStore::WriteRelationWithAccess(const nlohmann::json& pay
   batch.Delete("tombstones:relations:" + relation.relation_id);
   batch.Put(primary_key, outgoing_key);
   if (access != nullptr) IndexClientSyncRelationWrite(batch, relation_json, payload, *access);
-  const auto sequence = LatestEventSequence() + 1;
-  auto previous_hash = EventChainHash(sequence - 1);
+  const auto sequence = LatestEventSequence(pending) + 1;
+  auto previous_hash = EventChainHash(sequence - 1, pending);
   AppendEventToBatch(batch, sequence, previous_hash,
     previous_key.has_value() ? "relation.updated" : "relation.created", {},
     {relation.from_block_id, relation.to_block_id},
     nlohmann::json{{"relation_id", relation.relation_id}});
-  repository_->Write(batch, "write relation");
+  if (!pending) {
+    repository_->Write(local_batch, "write relation");
+  }
   return nlohmann::json{{"relation", relation_json}, {"event_sequence", sequence}};
 }
 
@@ -2651,9 +2670,12 @@ nlohmann::json KnowledgeStore::TriggerReplicaMerge(const nlohmann::json& payload
       if (overlay_seq < checkpoint.overlay_event_seq_from) {
         continue;
       }
-      if (overlay_json.value("protected_plane", false)) {
-        ++rejected;
-      } else {
+      // Reads within the proposal include the writes of earlier records.
+      rocksdb::WriteBatchWithIndex pending(rocksdb::BytewiseComparator(), 0, true);
+      int written = 0;
+      bool queued_review = false;
+      const bool protected_overlay = overlay_json.value("protected_plane", false);
+      if (!protected_overlay) {
         const auto proposal = naim::knowledge::KnowledgeJsonCodec::OverlayFromJson(overlay_json);
         std::string conflict_knowledge_id;
         if (proposal.base_versions.is_object()) {
@@ -2690,7 +2712,7 @@ nlohmann::json KnowledgeStore::TriggerReplicaMerge(const nlohmann::json& payload
           }
         }
         if (records) {
-          WriteProposal(*records, accepted);
+          written = WriteProposal(*records, pending);
         } else {
           naim::knowledge::ReviewItem item;
           item.review_id = "rev_overlay_" + std::to_string(overlay_seq);
@@ -2701,14 +2723,18 @@ nlohmann::json KnowledgeStore::TriggerReplicaMerge(const nlohmann::json& payload
           item.safe_summary = "Knowledge overlay requires review";
           item.conflicts = nlohmann::json::array({overlay_json});
           if (!repository_->GetRaw("review_items:" + item.review_id)) {
-            PersistReviewItem(item);
+            PersistReviewItem(item, &pending);
           }
-          ++review;
+          queued_review = true;
         }
       }
       // Only advance after the overlay has been applied, reviewed, or skipped.
       const auto progress = std::max(last_overlay_seq, overlay_seq);
-      repository_->PutJson("replica_progress:" + replica_key, progress);
+      pending.Put("replica_progress:" + replica_key, std::to_string(progress));
+      repository_->Write(*pending.GetWriteBatch(), "apply knowledge overlay");
+      accepted += written;
+      review += queued_review ? 1 : 0;
+      rejected += protected_overlay ? 1 : 0;
       last_overlay_seq = progress;
     }
     checkpoint.overlay_event_seq_to = last_overlay_seq;
@@ -2924,15 +2950,18 @@ std::optional<KnowledgeStore::ProposalRecords> KnowledgeStore::AdmitProposal(
              : std::nullopt;
 }
 
-void KnowledgeStore::WriteProposal(const ProposalRecords& records, int& written) {
+int KnowledgeStore::WriteProposal(const ProposalRecords& records,
+    rocksdb::WriteBatchWithIndex& pending) {
   for (const auto& block : records.first) {
-    WriteBlockRecord(block);
-    ++written;
+    const auto result = WriteBlockRecord(block, &pending);
+    if (result.value("status", "") == "version_conflict") {
+      throw std::runtime_error("knowledge proposal block version changed");
+    }
   }
   for (const auto& relation : records.second) {
-    WriteRelationWithAccess(relation, nullptr);
-    ++written;
+    WriteRelationWithAccess(relation, nullptr, &pending);
   }
+  return static_cast<int>(records.first.size() + records.second.size());
 }
 
 nlohmann::json KnowledgeStore::DecideReviewItem(
@@ -2948,6 +2977,7 @@ nlohmann::json KnowledgeStore::DecideReviewItem(
   if (kAllowedActions.find(action) == kAllowedActions.end()) {
     throw std::runtime_error("unsupported review action");
   }
+  std::lock_guard lock(mutation_mutex_);
   const auto existing = repository_->GetJson("review_items:" + review_id);
   if (!existing.has_value()) {
     return nlohmann::json{{"error", "not_found"}, {"message", "review item not found"}};
@@ -2958,7 +2988,6 @@ nlohmann::json KnowledgeStore::DecideReviewItem(
                            ? conflicts.front()
                            : nlohmann::json::object();
   // All records of the proposal are checked before the first write.
-  std::lock_guard lock(mutation_mutex_);
   const ClientSyncPlaneWriteGuard guard(*repository_, payload);
   if (guard.active() &&
       overlay.value("plane_id", std::string{}) != payload.value("plane_id", std::string{})) {
@@ -2984,16 +3013,18 @@ nlohmann::json KnowledgeStore::DecideReviewItem(
                                          {"reason", payload.value("reason", std::string{})},
                                          {"decided_at", UtcNow()},
                                          };
-  repository_->PutJson("review_items:" + review_id, item_json);
-  if (records.has_value()) {
-    int written = 0;
-    WriteProposal(*records, written);
+  rocksdb::WriteBatchWithIndex pending(rocksdb::BytewiseComparator(), 0, true);
+  if (records) {
+    WriteProposal(*records, pending);
   }
+  pending.Put("review_items:" + review_id, item_json.dump());
   AppendEvent(
     "review." + new_status,
     {},
     {},
-    nlohmann::json{{"review_id", review_id}, {"action", action}});
+    nlohmann::json{{"review_id", review_id}, {"action", action}},
+    &pending);
+  repository_->Write(*pending.GetWriteBatch(), "decide knowledge review");
   return nlohmann::json{{"review_id", review_id}, {"status", new_status}, {"item", item_json}};
 }
 
@@ -4410,8 +4441,9 @@ std::string KnowledgeStore::NewId(const std::string& prefix) const {
   return stream.str();
 }
 
-naim::knowledge::KnowledgeSequence KnowledgeStore::LatestEventSequence() const {
-  const auto value = repository_->GetRaw("meta:latest_event_sequence");
+naim::knowledge::KnowledgeSequence KnowledgeStore::LatestEventSequence(
+    rocksdb::WriteBatchWithIndex* pending) const {
+  const auto value = repository_->GetRaw("meta:latest_event_sequence", pending);
   if (!value.has_value()) {
     return 0;
   }
@@ -4432,7 +4464,7 @@ std::string KnowledgeStore::ScopedRetrievalTermPrefix(
 }
 
 void KnowledgeStore::IndexInteractionBlock(
-  rocksdb::WriteBatch& batch,
+  rocksdb::WriteBatchBase& batch,
   const nlohmann::json& block) const {
   const std::string block_id = block.value("block_id", std::string{});
   const std::string plane_id = block.value("owner_plane_id", std::string{});
@@ -4464,7 +4496,7 @@ void KnowledgeStore::IndexInteractionBlock(
 }
 
 void KnowledgeStore::RemoveInteractionBlockIndex(
-  rocksdb::WriteBatch& batch,
+  rocksdb::WriteBatchBase& batch,
   const nlohmann::json& block) const {
   const std::string block_id = block.value("block_id", std::string{});
   const std::string plane_id = block.value("owner_plane_id", std::string{});
@@ -4555,12 +4587,13 @@ void KnowledgeStore::EnsureLineageMetadata() {
 }
 
 std::string KnowledgeStore::EventChainHash(
-  naim::knowledge::KnowledgeSequence sequence) const {
+  naim::knowledge::KnowledgeSequence sequence,
+    rocksdb::WriteBatchWithIndex* pending) const {
   if (sequence <= 0) {
     return {};
   }
   return repository_->GetRaw(
-    "meta:event_chain_hash:" + std::to_string(sequence)).value_or("");
+    "meta:event_chain_hash:" + std::to_string(sequence), pending).value_or("");
 }
 
 naim::knowledge::KnowledgeSequence KnowledgeStore::LastCheckpointSequence(
@@ -4584,11 +4617,14 @@ naim::knowledge::KnowledgeSequence KnowledgeStore::AppendEvent(
   const std::string& type,
   const std::vector<std::string>& knowledge_ids,
   const std::vector<std::string>& block_ids,
-  const nlohmann::json& payload) {
+  const nlohmann::json& payload,
+  rocksdb::WriteBatchWithIndex* pending) {
   std::lock_guard lock(mutation_mutex_);
-  const auto sequence = LatestEventSequence() + 1;
-  std::string previous_hash = EventChainHash(sequence - 1);
-  rocksdb::WriteBatch batch;
+  const auto sequence = LatestEventSequence(pending) + 1;
+  std::string previous_hash = EventChainHash(sequence - 1, pending);
+  rocksdb::WriteBatch local_batch;
+  rocksdb::WriteBatchBase& batch = pending
+      ? static_cast<rocksdb::WriteBatchBase&>(*pending) : local_batch;
   AppendEventToBatch(
     batch,
     sequence,
@@ -4597,12 +4633,14 @@ naim::knowledge::KnowledgeSequence KnowledgeStore::AppendEvent(
     knowledge_ids,
     block_ids,
     payload);
-  repository_->Write(batch, "append knowledge event");
+  if (!pending) {
+    repository_->Write(local_batch, "append knowledge event");
+  }
   return sequence;
 }
 
 naim::knowledge::KnowledgeSequence KnowledgeStore::AppendEventToBatch(
-  rocksdb::WriteBatch& batch,
+  rocksdb::WriteBatchBase& batch,
   naim::knowledge::KnowledgeSequence sequence,
   std::string& previous_hash,
   const std::string& type,
@@ -4634,17 +4672,24 @@ naim::knowledge::KnowledgeSequence KnowledgeStore::AppendEventToBatch(
   return sequence;
 }
 
-void KnowledgeStore::PersistReviewItem(const naim::knowledge::ReviewItem& item) {
+void KnowledgeStore::PersistReviewItem(const naim::knowledge::ReviewItem& item,
+    rocksdb::WriteBatchWithIndex* pending) {
   auto item_json = naim::knowledge::KnowledgeJsonCodec::ToJson(item);
   if (!item_json.contains("status")) {
     item_json["status"] = item.status.empty() ? "pending" : item.status;
   }
-  repository_->PutJson("review_items:" + item.review_id, item_json);
+  const auto key = "review_items:" + item.review_id;
+  if (pending) {
+    pending->Put(key, item_json.dump());
+  } else {
+    repository_->PutJson(key, item_json);
+  }
   AppendEvent(
     "review.queued",
     {item.knowledge_id},
     {},
-    nlohmann::json{{"review_id", item.review_id}, {"overlay_change_id", item.overlay_change_id}});
+    nlohmann::json{{"review_id", item.review_id}, {"overlay_change_id", item.overlay_change_id}},
+    pending);
 }
 
 bool KnowledgeStore::ScopeAllowed(

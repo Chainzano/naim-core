@@ -115,10 +115,13 @@ void ControllerHttpServer::StreamEventsSse(
     return;
   }
 
+  // One store per stream: after the schema version gate Initialize() is a
+  // single registry read, and reopening the store every poll only re-acquired
+  // the canonical store lock once per second per client.
+  naim::ControllerStore store(db_path);
+  store.Initialize();
   auto last_keepalive = std::chrono::steady_clock::now();
   while (!state->stop_requested.load()) {
-    naim::ControllerStore store(db_path);
-    store.Initialize();
     const auto events = store.LoadEvents(
         stream_request.plane_name,
         stream_request.node_name,
@@ -366,10 +369,12 @@ void ControllerHttpServer::StreamLiveSse(
     last_sequence = std::max(last_sequence, telemetry.LatestSequence());
   }
 
+  // One store per stream, like StreamEventsSse: the schema gate makes
+  // Initialize cheap, and a per-poll store only re-acquired the store lock.
+  naim::ControllerStore store(db_path);
+  store.Initialize();
   auto last_keepalive = std::chrono::steady_clock::now();
   while (!state->stop_requested.load()) {
-    naim::ControllerStore store(db_path);
-    store.Initialize();
     const auto events = store.LoadEvents(
         event_request.plane_name,
         event_request.node_name,

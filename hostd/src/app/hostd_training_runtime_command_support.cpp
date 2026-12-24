@@ -1,5 +1,6 @@
 #include "naim/host/app/hostd_training_runtime_command_support.h"
 
+#include "naim/host/app/hostd_mount_roots.h"
 #include "naim/host/state_apply/hostd_training_paths.h"
 #include "naim/security/crypto_utils.h"
 #include <algorithm>
@@ -35,10 +36,19 @@ std::string RequiredString(const nlohmann::json &payload,
   return value;
 }
 
+void CheckVolumePath(const std::string& path) {
+  const auto root_name = std::filesystem::path(path).root_name().string();
+  if (path.find(':', root_name.size()) != std::string::npos ||
+      std::any_of(path.begin(), path.end(), [](unsigned char ch) { return ch < 32 || ch == 127; })) {
+    throw std::runtime_error("Training bind mount path contains an unsupported character.");
+  }
+}
+
 std::string MountParent(const HostdCommandSupport &command_support,
                         const std::string &source_path, bool read_only,
                         std::set<std::string> &mounted,
-                        const TrainingPaths &paths) {
+                        const TrainingPaths &paths,
+                        const HostdMountRoots &roots) {
   std::filesystem::path path(source_path);
   if (path.empty() || !path.is_absolute()) {
     return {};
@@ -48,6 +58,8 @@ std::string MountParent(const HostdCommandSupport &command_support,
       std::filesystem::is_directory(path, error) && !error ? path
                                                            : path.parent_path();
   paths.ValidateMount(mount_path);
+  roots.Validate(mount_path);
+  CheckVolumePath(mount_path.string());
   if (mount_path == "/")
     throw std::runtime_error("training must not mount the host root");
   if (mount_path.empty() || !std::filesystem::exists(mount_path, error) ||
@@ -142,17 +154,22 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
       payload.value("dataset_source", std::string{});
   const std::string output_root = payload.value("output_root", std::string{});
   const std::filesystem::path output_path(output_root);
-  const TrainingPaths paths(payload.at("_training_path_context"));
+  const auto& path_context = payload.at("_training_path_context");
+  const TrainingPaths paths(path_context);
+  const HostdMountRoots mount_roots("NAIM_NODE_TRAINING_MOUNT_ROOTS",
+                                  {path_context.at("storage_root").get<std::string>()});
+  mount_roots.Validate(output_path);
+  CheckVolumePath(output_path.string());
 
   const auto config =
       payload.value("training_config", nlohmann::json::object());
   if (cpu_only &&
       (payload.value("runner_profile", "") != "naim-executor" ||
        image.find("@sha256:") == std::string::npos ||
-       config.value("executor_manifest", nlohmann::json::object())
-                   .value("image", std::string{}) != image &&
-           (!result_finalization || payload.value("result_finalization_image",
-                                                  std::string{}) != image)))
+       (config.value("executor_manifest", nlohmann::json::object())
+                    .value("image", std::string{}) != image &&
+        (!result_finalization ||
+         payload.value("result_finalization_image", std::string{}) != image))))
     throw std::runtime_error(
         "Checkpoint recovery requires the pinned executor image.");
   const auto devices = cpu_only
@@ -169,7 +186,7 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
   const auto mount_parent = [&](const HostdCommandSupport &support,
                                 const std::string &source, bool read_only,
                                 std::set<std::string> &mounts) {
-    return MountParent(support, source, read_only, mounts, paths);
+    return MountParent(support, source, read_only, mounts, paths, mount_roots);
   };
   std::string command =
       command_support.ResolvedDockerCommand() +
@@ -224,6 +241,7 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
       cpu_only ? std::string{}
                : payload.value("training_credentials_file", std::string{});
   if (!credentials.empty()) {
+    CheckVolumePath(credentials);
     const std::filesystem::path file(credentials);
     if (!file.is_absolute() || !std::filesystem::is_regular_file(file) ||
         std::filesystem::is_symlink(file))

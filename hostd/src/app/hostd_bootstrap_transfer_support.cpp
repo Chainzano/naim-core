@@ -87,7 +87,8 @@ std::optional<std::uintmax_t> HostdBootstrapTransferSupport::ProbeContentLength(
         "-H " + command_support_.ShellQuote("@" + auth_header->path().string()) + " ";
   }
   const std::string output = command_support_.RunCommandCapture(
-      command_support_.ShellQuote(CurlPath()) + " -fsSLI " + header_argument +
+      command_support_.ShellQuote(CurlPath()) + " --disable --globoff --proto =http,https,file --proto-redir =http,https --max-redirs " +
+              naim::ModelDownloadRedirectLimit() + " -fsSLI " + header_argument +
       "-- " + command_support_.ShellQuote(source_url) + " 2>/dev/null || true");
   std::optional<std::uintmax_t> content_length;
   std::istringstream input(output);
@@ -359,7 +360,8 @@ bool HostdBootstrapTransferSupport::DownloadFileWithProgress(
     }
   } else {
     command = command_support_.ShellQuote(CurlPath()) +
-              " -fL --silent --show-error --output " +
+              " --disable --globoff --proto =http,https,file --proto-redir =http,https --max-redirs " +
+              naim::ModelDownloadRedirectLimit() + " -fL --silent --show-error --output " +
               command_support_.ShellQuote(staging.File().string()) + " ";
     if (auth_header != nullptr) {
       command += "-H " + command_support_.ShellQuote("@" + auth_header->path().string()) + " ";

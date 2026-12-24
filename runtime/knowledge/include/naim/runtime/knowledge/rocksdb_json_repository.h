@@ -16,6 +16,8 @@ class ColumnFamilyHandle;
 class DB;
 class Status;
 class WriteBatch;
+class WriteBatchBase;
+class WriteBatchWithIndex;
 class Snapshot;
 class Iterator;
 }
@@ -59,11 +61,15 @@ class RocksDbJsonRepository final {
   const std::filesystem::path& path() const { return store_path_; }
   nlohmann::json StorageMetrics() const;
   nlohmann::json CompactStorage(bool force = false);
-  std::optional<std::string> GetRaw(const std::string& key) const;
+  std::optional<std::string> GetRaw(const std::string& key,
+      rocksdb::WriteBatchWithIndex* pending = nullptr) const;
   std::vector<std::optional<std::string>> MultiGetRaw(
       const std::vector<std::string>& keys) const;
   void PutRaw(const std::string& key, const std::string& value);
-  std::optional<nlohmann::json> GetJson(const std::string& key) const;
+  std::optional<nlohmann::json> GetJson(const std::string& key,
+      rocksdb::WriteBatchWithIndex* pending = nullptr) const;
+  std::optional<nlohmann::json> GetIndexJson(const std::string& key,
+      rocksdb::WriteBatchWithIndex& pending) const;
   std::vector<std::optional<nlohmann::json>> MultiGetJson(
       const std::vector<std::string>& keys) const;
   void PutJson(const std::string& key, const nlohmann::json& value);
@@ -86,15 +92,15 @@ class RocksDbJsonRepository final {
       const std::string& prefix,
       std::size_t limit) const;
   void PutRetrieval(
-      rocksdb::WriteBatch& batch,
+      rocksdb::WriteBatchBase& batch,
       const std::string& key,
       const std::string& value) const;
   void DeleteRetrieval(
-      rocksdb::WriteBatch& batch,
+      rocksdb::WriteBatchBase& batch,
       const std::string& key) const;
-  void PutIndex(rocksdb::WriteBatch &batch, const std::string &key,
+  void PutIndex(rocksdb::WriteBatchBase &batch, const std::string &key,
                 const nlohmann::json &value) const;
-  void DeleteIndex(rocksdb::WriteBatch &batch, const std::string &key) const;
+  void DeleteIndex(rocksdb::WriteBatchBase &batch, const std::string &key) const;
 
 private:
   void RequireWritable() const;

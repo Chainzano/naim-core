@@ -11,6 +11,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
+#if defined(__linux__) && !defined(__ANDROID__)
+#include "linux/hands_cgroup.h"
+#endif
 
 namespace naim::execution {
 namespace {
@@ -115,6 +118,12 @@ LinuxSandbox::LinuxSandbox(LinuxSandboxScope scope) : scope_(std::move(scope)) {
   throw std::runtime_error(
       "Linux process isolation is unavailable on this host");
 #else
+#if !defined(__ANDROID__)
+  if (const char *cgroup = std::getenv(detail::kHandsCgroupEnvironment)) {
+    cgroup_ = cgroup;
+    static_cast<void>(detail::OpenHandsCgroup(cgroup_));
+  }
+#endif
   text(scope_.task_id);
   if (::geteuid() == 0)
     throw std::invalid_argument(
@@ -227,6 +236,7 @@ ProcessLaunch LinuxSandbox::Admit(const ProcessStartRequest &request) const {
   launch.resource_access = scope_.access;
   launch.runtime_limit = scope_.runtime_limit;
   launch.linux_sandbox = true;
+  launch.linux_cgroup = cgroup_;
   launch.arguments = {"--unshare-all",
                       "--unshare-user",
                       "--disable-userns",

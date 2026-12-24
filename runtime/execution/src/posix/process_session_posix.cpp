@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <sys/ioctl.h>
 #if defined(__linux__) && !defined(__ANDROID__)
+#include "../linux/hands_cgroup.h"
 #include <sys/mman.h>
 #include <sys/resource.h>
 #endif
@@ -145,12 +146,15 @@ public:
     std::vector<std::string> args{executable};
     FileDescriptor filter;
 #if defined(__linux__) && !defined(__ANDROID__)
+    auto cgroup = launch.linux_cgroup.empty()
+        ? detail::TaskFileDescriptor()
+        : detail::OpenHandsCgroup(launch.linux_cgroup);
     if (launch.linux_sandbox) {
       prepare_filter(filter);
       args.insert(args.end(), {"--seccomp", std::to_string(filter.Get())});
     }
 #else
-    if (launch.linux_sandbox)
+    if (launch.linux_sandbox || !launch.linux_cgroup.empty())
       throw std::runtime_error("Linux Hands is unavailable on this platform");
 #endif
     args.insert(args.end(), launch.arguments.begin(), launch.arguments.end());
@@ -251,6 +255,17 @@ public:
           ::dup2(child_output.Get(), STDERR_FILENO) < 0 ||
           ::chdir(directory.c_str()) < 0)
         fail(errno);
+#if defined(__linux__) && !defined(__ANDROID__)
+      if (cgroup.value >= 0) {
+        // PID 0 moves the calling child before any untrusted code can run.
+        ssize_t written;
+        do {
+          written = ::write(cgroup.value, "0", 1);
+        } while (written < 0 && errno == EINTR);
+        if (written != 1)
+          fail(-(written < 0 ? errno : EIO));
+      }
+#endif
       // Never inherit unrelated application sockets or files.
       for (int fd = 3; fd < max_fd; ++fd)
         if (fd != error_write.Get() && fd != filter.Get())
@@ -277,6 +292,9 @@ public:
       ::kill(pid_, SIGKILL);
       while (::waitpid(pid_, nullptr, 0) < 0 && errno == EINTR) {
       }
+      if (error < 0)
+        throw std::system_error(-error, std::generic_category(),
+                                "Join the delegated Hands cgroup");
       throw std::system_error(error, std::generic_category(), "Launch process");
     }
     try {

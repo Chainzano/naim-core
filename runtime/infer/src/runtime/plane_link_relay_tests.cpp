@@ -17,6 +17,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -171,15 +172,87 @@ std::string Exchange(int port, const std::string& text) {
   return answer;
 }
 
+class RelayClient final {
+ public:
+  explicit RelayClient(int port) : fd_(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)) {
+    Expect(fd_ >= 0, "could not open a client socket");
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(static_cast<std::uint16_t>(port));
+    const timeval timeout{2, 0};
+    if (setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) != 0 ||
+        connect(fd_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
+      close(fd_);
+      throw std::runtime_error("could not connect to the test relay");
+    }
+  }
+  ~RelayClient() { close(fd_); }
+  RelayClient(const RelayClient&) = delete;
+  RelayClient& operator=(const RelayClient&) = delete;
+  int Fd() const { return fd_; }
+
+ private:
+  int fd_;
+};
+
 std::string TempPath(const std::string& name) {
   const char* root = std::getenv("TMPDIR");
   return (std::filesystem::path(root != nullptr ? root : "/tmp") / name).string();
+}
+
+void TestPendingHandshakeSlots() {
+  using namespace std::chrono_literals;
+  using Clock = std::chrono::steady_clock;
+  using naim::infer::plane_link::ReadLine;
+  using naim::infer::plane_link::SendLine;
+
+  const int echo = StartEchoServer();
+  const int port = FreePort();
+  StartRelay({PlaneLinkRelay::Mode::In, port, "127.0.0.1", echo, "slots-test-key", 2,
+              TempPath("naim-plane-link-pending-ready"), 1});
+
+  const RelayClient active(port);
+  std::string hello;
+  constexpr std::string_view prefix = "NAIM-PLANE-LINK-1 ";
+  Expect(ReadLine(active.Fd(), &hello, Clock::now() + 2s) && hello.starts_with(prefix),
+         "the first client did not receive a handshake");
+  const auto proof = PlaneLinkRelay::Proof("slots-test-key", hello.substr(prefix.size()));
+  Expect(SendLine(active.Fd(), proof + "\nworking\n", Clock::now() + 2s),
+         "the first client could not send a proof and stream data");
+  std::string answer;
+  Expect(ReadLine(active.Fd(), &answer, Clock::now() + 2s) && answer == "working",
+         "the first client did not become an active relay");
+
+  {
+    const RelayClient pending(port);
+    Expect(ReadLine(pending.Fd(), &hello, Clock::now() + 2s) && hello.starts_with(prefix),
+           "an active relay still holds a pending handshake slot");
+
+    const RelayClient extra(port);
+    char byte = 0;
+    Expect(recv(extra.Fd(), &byte, 1, 0) == 0,
+           "the relay admitted a connection above the handshake limit");
+    Expect(SendLine(active.Fd(), "continuous\n", Clock::now() + 2s) &&
+               ReadLine(active.Fd(), &answer, Clock::now() + 2s) && answer == "continuous",
+           "the established stream stopped while a pending handshake occupied its slot");
+  }
+
+  bool recovered = false;
+  const auto deadline = Clock::now() + 2s;
+  while (!recovered && Clock::now() < deadline) {
+    const RelayClient next(port);
+    recovered = ReadLine(next.Fd(), &hello, deadline) && hello.starts_with(prefix);
+    if (!recovered) std::this_thread::sleep_for(10ms);
+  }
+  Expect(recovered, "a closed pending connection did not release its handshake slot");
 }
 
 }  // namespace
 
 int plane_link_relay_tests() {
   TestHandshakeDeadline();
+  TestPendingHandshakeSlots();
   std::cout << "ok: plane link handshake deadline" << '\n';
 
   const std::string proof = PlaneLinkRelay::Proof("key-a", "challenge");

@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <iostream>
 #include <optional>
+#include <set>
 #include <thread>
 #include <vector>
 
@@ -40,26 +42,70 @@ json TaskExecutor::Capabilities(const std::string& operation) const {
       // frame timestamp (observed_at_ms = 0).
       /*node_name=*/std::string{},
       /*observed_at_ms=*/0);
-  for (const auto& profile : profiles_.Load()) {
+  for (const auto& profile : MergedProfiles()) {
     if (!operation.empty() && profile.at("operation") != operation) {
       continue;
     }
     const double load = profile.at("backend") == "cpu"
                             ? controller_load.cpu
                             : std::max(controller_load.cpu, controller_load.gpu);
-    result.push_back({{"operation", profile.at("operation")},
-                      {"runtime", profile.at("runtime")},
-                      {"backend", profile.at("backend")},
-                      {"platform", profile.at("platform")},
-                      {"model", profile.value("model", std::string{})},
-                      {"available_slots", load >= 0.5 ? 0 : profile.at("slots").get<int>()},
-                      {"available_memory_bytes", profile.at("memory_bytes")},
-                      {"ready", IsReady(profile)},
-                      {"prepare_allowed", profile.value("prepare_allowed", false)},
-                      {"profile_digest", ExecutorProfile::Digest(profile)}});
+    json capability = {
+        {"operation", profile.at("operation")},
+        {"runtime", profile.at("runtime")},
+        {"backend", profile.at("backend")},
+        {"platform", profile.at("platform")},
+        {"model", profile.value("model", std::string{})},
+        {"available_slots",
+         load >= overload_threshold_ ? 0 : profile.at("slots").get<int>()},
+        {"available_memory_bytes", profile.at("memory_bytes")},
+        {"ready", IsReady(profile)},
+        {"prepare_allowed", profile.value("prepare_allowed", false)},
+        {"profile_digest", ExecutorProfile::Digest(profile)}};
+    // The executor source: "plane" for the derived catalog (carrying the
+    // plane name the sender's task journal records), "profile" for the
+    // manual registry. Observability only — no consumer decision depends
+    // on it.
+    capability["source"] = profile.value("source", std::string("profile"));
+    if (profile.contains("plane_name"))
+      capability["plane_name"] = profile.at("plane_name");
+    result.push_back(std::move(capability));
   }
   return result;
 }
+
+std::vector<json> TaskExecutor::MergedProfiles(json* left_out) const {
+  std::vector<json> result;
+  const json loaded = profiles_.Load(left_out);
+  if (loaded.is_array()) {
+    for (const auto& profile : loaded)
+      result.push_back(profile);
+  }
+  std::set<std::string> runtimes;
+  for (const auto& profile : result)
+    runtimes.insert(profile.value("runtime", std::string{}));
+  // Plane-derived executors merge BEHIND the manual registry: a manual
+  // profile with the same runtime id wins (the administrator override), and
+  // a derivation failure degrades to the manual registry only — it never
+  // breaks the advertised capabilities.
+  if (plane_executors_enabled_) {
+    try {
+      naim::ControllerStore store(database_);
+      store.Initialize();
+      for (const auto& profile : plane_executors_.Profiles(store)) {
+        const auto runtime = profile.at("runtime").get<std::string>();
+        if (!runtimes.insert(runtime).second)
+          continue;
+        result.push_back(profile);
+      }
+    } catch (const std::exception& error) {
+      std::cerr << "delegation plane_executors derivation skipped: "
+                << error.what() << "\n";
+    }
+  }
+  return result;
+}
+
+json TaskExecutor::Executors(json* left_out) const { return MergedProfiles(left_out); }
 
 void TaskExecutor::Prepare(const json& capability,
                            const TaskDelegation::Cancelled& cancelled) const {

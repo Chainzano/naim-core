@@ -82,7 +82,7 @@ json KnowledgeStore::ClientSyncRelationRecord(const json& relation, const Access
   return item;
 }
 
-void KnowledgeStore::IndexClientSyncRelationWrite(rocksdb::WriteBatch& batch,
+void KnowledgeStore::IndexClientSyncRelationWrite(rocksdb::WriteBatchBase& batch,
     const json& relation, const json& client_record, const Access& access) const {
   naim::knowledge::ClientSyncAccessCodec{}.Validate(access);
   const auto id = relation.at("relation_id").get<std::string>();

@@ -317,6 +317,12 @@ bool HostdAppAssignmentSupport::DownloadModelLibraryArtifacts(
   }
 
   const auto root = payload.at("target_root").get<std::string>();
+  if (!naim::ModelDownloadRootAllowed(root))
+    throw std::runtime_error("Model download root is not allowed.");
+  for (const auto& url : source_urls) {
+    if (!naim::ModelDownloadSourceAllowed(url))
+      throw std::runtime_error("Model download source is not allowed.");
+  }
   for (const auto& target : target_paths) {
     if (!naim::ModelDownloadWithinRoot(target, root)) {
       throw std::runtime_error("Model destination is outside the download root.");

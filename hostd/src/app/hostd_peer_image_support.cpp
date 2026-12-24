@@ -1,12 +1,16 @@
 #include "naim/host/app/hostd_peer_image_support.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -17,16 +21,20 @@
 #if !defined(_WIN32)
 #include <cerrno>
 #include <fcntl.h>
+#include <sodium.h>
 #include <spawn.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 extern char** environ;
+
 #endif
 
 #include "naim/host/app/hostd_image_archive_filter.h"
+#include "naim/host/app/hostd_pinned_image_archive.h"
 #include "naim/runtime/peer_image_policy.h"
+#include "naim/security/crypto_utils.h"
 
 namespace naim::hostd {
 namespace {
@@ -61,6 +69,118 @@ std::string ImagePin(const char* setting, const std::string& image) {
   }
   return pins.value(image, std::string{});
 }
+
+#if !defined(_WIN32)
+// Hold only the signature tail, and hash the tar as it arrives.
+std::string DownloadArchive(const std::string& command, const std::string& image,
+                            const std::filesystem::path& path, std::string* archive_hash,
+                            std::string* signature) {
+  constexpr auto signature_size = naim::PeerImagePolicy::kTransferSignatureBytes;
+  std::ofstream archive(path, std::ios::binary);
+  if (!archive) return "could not open staging archive";
+  std::string block(kStreamBlockBytes + signature_size, '\0');
+  HostdImageArchiveFilter filter(image);
+  crypto_hash_sha256_state hash{};
+  crypto_hash_sha256_init(&hash);
+  std::string failure;
+  const auto close_download = [](FILE* pipe) { pclose(pipe); };
+  std::unique_ptr<FILE, decltype(close_download)> download(popen(command.c_str(), "r"),
+                                                         close_download);
+  if (!download) return "curl did not start";
+
+  std::size_t tail_size = 0;
+  while (failure.empty()) {
+    const auto count = fread(block.data() + tail_size, 1, kStreamBlockBytes, download.get());
+    if (count == 0) break;
+    const auto buffered = tail_size + count;
+    tail_size = std::min(buffered, signature_size);
+    const auto size = buffered - tail_size;
+    const std::string_view data(block.data(), size);
+    crypto_hash_sha256_update(&hash, reinterpret_cast<const unsigned char*>(data.data()), size);
+    if (!filter.Feed(data, nullptr)) {
+      failure = "archive refused: " + filter.error();
+      break;
+    }
+    archive.write(data.data(), static_cast<std::streamsize>(data.size()));
+    if (!archive) failure = "could not write staging archive";
+    std::memmove(block.data(), block.data() + size, tail_size);
+  }
+  if (ferror(download.get())) failure = "download could not be read";
+  const int status = pclose(download.release());
+  if (!failure.empty()) return failure;
+  if (status == -1 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) return "download failed";
+  archive.close();
+  if (!archive) return "could not close staging archive";
+  if (tail_size != signature_size || !filter.Complete()) return "archive is cut";
+
+  std::array<unsigned char, crypto_hash_sha256_BYTES> digest{};
+  std::array<char, crypto_hash_sha256_BYTES * 2 + 1> hex{};
+  crypto_hash_sha256_final(&hash, digest.data());
+  sodium_bin2hex(hex.data(), hex.size(), digest.data(), digest.size());
+  *archive_hash = hex.data();
+  signature->assign(block.data(), tail_size);
+  return {};
+}
+// The socket lets a stopped Docker process return EPIPE without sending SIGPIPE
+// to Hostd. This starts only after the archive proof, settings and layers pass.
+std::string LoadPinnedArchive(std::string command, const std::filesystem::path& path,
+                              const PinnedImageArchive& approved) {
+  int sockets[2];
+  if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) != 0) {
+    return "socketpair failed";
+  }
+  posix_spawn_file_actions_t actions;
+  int result = posix_spawn_file_actions_init(&actions);
+  if (result != 0) {
+    close(sockets[0]);
+    close(sockets[1]);
+    return "could not set up docker load";
+  }
+  result = posix_spawn_file_actions_adddup2(&actions, sockets[1], STDIN_FILENO);
+  if (result == 0) {
+    result = posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+  }
+  if (result == 0) {
+    result = posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+  }
+  std::string shell = "/bin/sh";
+  std::string flag = "-c";
+  char* arguments[] = {shell.data(), flag.data(), command.data(), nullptr};
+  pid_t pid = -1;
+  if (result == 0) result = posix_spawn(&pid, shell.c_str(), &actions, nullptr, arguments, environ);
+  posix_spawn_file_actions_destroy(&actions);
+  close(sockets[1]);
+  if (result != 0) {
+    close(sockets[0]);
+    return "docker load did not start";
+  }
+
+  std::string failure;
+  try {
+    WritePinnedImageArchive(path, approved, [&](std::string_view data) {
+      while (!data.empty()) {
+        const auto written = send(sockets[0], data.data(), data.size(), MSG_NOSIGNAL);
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) return false;
+        data.remove_prefix(static_cast<std::size_t>(written));
+      }
+      return true;
+    });
+  } catch (const std::exception& error) {
+    failure = error.what();
+  }
+  close(sockets[0]);
+  int status = 0;
+  pid_t waited;
+  do {
+    waited = waitpid(pid, &status, 0);
+  } while (waited < 0 && errno == EINTR);
+  if (failure.empty() && (waited != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0)) {
+    failure = "docker load failed";
+  }
+  return failure;
+}
+#endif
 
 }  // namespace
 
@@ -216,9 +336,13 @@ bool HostdPeerImageSupport::LoadFromPeer(
   };
   const std::string endpoint = text("source_endpoint");
   const std::string ticket_id = text("ticket_id");
+  const std::string public_key = text("source_public_key_base64");
   // The discovery snapshot and the controller must select the same route.
   // A stale ticket can be skipped without stopping the other candidates.
-  if (text("status") != "issued" || ticket_id.empty() || endpoint != peer.endpoint ||
+  constexpr auto key_size =
+      sodium_base64_ENCODED_LEN(crypto_sign_PUBLICKEYBYTES, sodium_base64_VARIANT_ORIGINAL) - 1;
+  if (text("status") != "issued" || ticket_id.empty() || public_key.size() != key_size ||
+      endpoint != peer.endpoint ||
       text("requester_node_name") != source.node_name || text("source_node_name") != peer.name ||
       text("image") != image) {
     std::cerr << "peer_image_ticket_refused image=" << image << " source=" << peer_node_name
@@ -235,13 +359,16 @@ bool HostdPeerImageSupport::LoadFromPeer(
   const std::filesystem::path directory(directory_template);
   const auto started = std::chrono::steady_clock::now();
   std::string expected_content;
+  std::string loaded_content;
   std::string failure;
   try {
     const auto request_path = directory / "request.json";
     const auto headers_path = directory / "headers.txt";
+    const auto archive_path = directory / "image.tar";
     {
       std::ofstream request(request_path, std::ios::trunc);
-      request << nlohmann::json{{"ticket_id", ticket_id}, {"image", image}}.dump();
+      request << nlohmann::json{{"ticket_id", ticket_id}, {"image", image},
+                                {"signed_archive", true}}.dump();
     }
     const char* curl_override = std::getenv("NAIM_CURL_PATH");
     const std::string curl = curl_override != nullptr && *curl_override != '\0'
@@ -255,7 +382,9 @@ bool HostdPeerImageSupport::LoadFromPeer(
         " -H 'Content-Type: application/json' --data-binary @" +
         command_support_.ShellQuote(request_path.string()) + " " +
         command_support_.ShellQuote(endpoint + "/peer/v1/images/export") + " 2>/dev/null";
-    failure = StreamIntoDockerLoad(curl_command, image);
+    std::string archive_hash;
+    std::string signature;
+    failure = DownloadArchive(curl_command, image, archive_path, &archive_hash, &signature);
     std::ifstream headers(headers_path);
     for (std::string line; std::getline(headers, line);) {
       std::string lower = line;
@@ -265,24 +394,43 @@ bool HostdPeerImageSupport::LoadFromPeer(
         expected_content = command_support_.Trim(line.substr(line.find(':') + 1));
       }
     }
+    if (failure.empty() &&
+        (expected_content.empty() ||
+         !naim::VerifyDetachedBase64(
+             naim::PeerImagePolicy::TransferProof(ticket_id, image, expected_content, archive_hash),
+             signature, public_key))) {
+      failure = "image proof differs from the controller ticket";
+    }
+    if (failure.empty() && !pins.layers.empty() && pins.layers != expected_content) {
+      failure = "content differs from the operator layer pin";
+    }
+    if (failure.empty()) {
+      const auto docker_load = command_support_.ResolvedDockerCommand() + " load -q";
+      if (!pins.layers.empty() || !pins.runtime.empty()) {
+        const auto approved =
+            VerifyPinnedImageArchive(archive_path, image, expected_content, pins.runtime);
+        failure = LoadPinnedArchive(docker_load, archive_path, approved);
+      } else if (!command_support_.RunCommandOk(docker_load + " < " +
+                     command_support_.ShellQuote(archive_path.string()) + " >/dev/null 2>&1")) {
+        failure = "docker load failed";
+      }
+    }
+    if (failure.empty()) {
+      const auto actual = Inspect(image, !pins.runtime.empty());
+      loaded_content = actual ? actual->layers : std::string{};
+      if (!actual || !pins.Matches(*actual) || loaded_content != expected_content) {
+        failure = "loaded content differs from the authenticated archive";
+        if (actual) {
+          command_support_.RunCommandOk(command_support_.ResolvedDockerCommand() + " image rm " +
+                                        command_support_.ShellQuote(image) + " >/dev/null 2>&1");
+        }
+      }
+    }
   } catch (const std::exception& error) {
     failure = error.what();
   }
   std::error_code ignored;
   std::filesystem::remove_all(directory, ignored);
-
-  // Only the layer ID comes from the source. Runtime settings stay local.
-  const auto actual = failure.empty() ? Inspect(image, !pins.runtime.empty()) : std::nullopt;
-  const auto loaded_content = actual ? actual->layers : std::string{};
-  const bool wrong_pin = actual && !pins.Matches(*actual);
-  if (failure.empty() &&
-      (wrong_pin || expected_content.empty() || loaded_content != expected_content)) {
-    failure = wrong_pin ? "content differs from the operator pin" : "content differs from the source";
-    if (actual) {
-      command_support_.RunCommandOk(command_support_.ResolvedDockerCommand() + " image rm " +
-                                    command_support_.ShellQuote(image) + " >/dev/null 2>&1");
-    }
-  }
   if (!failure.empty()) {
     std::cerr << "peer_image_load_failed image=" << image << " source=" << peer_node_name
               << " reason=" << failure << " expected_content=" << expected_content
@@ -298,85 +446,5 @@ bool HostdPeerImageSupport::LoadFromPeer(
 #endif
 }
 
-std::string HostdPeerImageSupport::StreamIntoDockerLoad(
-    const std::string& curl_command, const std::string& image) const {
-#if defined(_WIN32)
-  (void)curl_command;
-  (void)image;
-  return "not supported";
-#else
-  // `docker load` reads from a socket: a send to a stopped `docker load`
-  // gives EPIPE (MSG_NOSIGNAL), not SIGPIPE in Hostd.
-  int sockets[2] = {-1, -1};
-  if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) != 0) {
-    return "socketpair failed";
-  }
-  posix_spawn_file_actions_t actions;
-  posix_spawn_file_actions_init(&actions);
-  posix_spawn_file_actions_adddup2(&actions, sockets[1], STDIN_FILENO);
-  posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
-  posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
-  std::string shell = "/bin/sh";
-  std::string flag = "-c";
-  std::string load_command = command_support_.ResolvedDockerCommand() + " load -q";
-  char* arguments[] = {shell.data(), flag.data(), load_command.data(), nullptr};
-  pid_t load_pid = -1;
-  const int spawned =
-      posix_spawn(&load_pid, shell.c_str(), &actions, nullptr, arguments, environ);
-  posix_spawn_file_actions_destroy(&actions);
-  close(sockets[1]);
-  if (spawned != 0) {
-    close(sockets[0]);
-    return "docker load did not start";
-  }
-
-  std::string failure;
-  FILE* download = popen(curl_command.c_str(), "r");
-  if (download == nullptr) {
-    failure = "curl did not start";
-  } else {
-    HostdImageArchiveFilter filter(image);
-    std::string block(kStreamBlockBytes, '\0');
-    std::string forward;
-    std::size_t count = 0;
-    while (failure.empty() && (count = fread(block.data(), 1, block.size(), download)) > 0) {
-      forward.clear();
-      if (!filter.Feed(std::string_view(block.data(), count), &forward)) {
-        failure = "archive refused: " + filter.error();
-        break;
-      }
-      std::size_t offset = 0;
-      while (offset < forward.size()) {
-        const ssize_t sent =
-            send(sockets[0], forward.data() + offset, forward.size() - offset, MSG_NOSIGNAL);
-        if (sent <= 0) {
-          failure = "docker load stopped";
-          break;
-        }
-        offset += static_cast<std::size_t>(sent);
-      }
-    }
-    if (failure.empty() && !filter.Complete()) {
-      failure = "archive is cut";
-    }
-    // After a refusal `docker load` gets a cut archive and applies no name.
-    close(sockets[0]);
-    sockets[0] = -1;
-    const int download_status = pclose(download);
-    if (failure.empty() &&
-        (download_status == -1 || !WIFEXITED(download_status) || WEXITSTATUS(download_status) != 0)) {
-      failure = "download failed";
-    }
-  }
-  if (sockets[0] >= 0) close(sockets[0]);
-  int load_status = 0;
-  while (waitpid(load_pid, &load_status, 0) < 0 && errno == EINTR) {
-  }
-  if (failure.empty() && (!WIFEXITED(load_status) || WEXITSTATUS(load_status) != 0)) {
-    failure = "docker load failed";
-  }
-  return failure;
-#endif
-}
 
 }  // namespace naim::hostd

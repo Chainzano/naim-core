@@ -1,3 +1,6 @@
+#include <httplib.h>
+
+#include <atomic>
 #include <chrono>
 #include <exception>
 #if !defined(_WIN32)
@@ -5,12 +8,14 @@
 #include <pthread.h>
 #endif
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
 
+#include "client_test_tls_server.h"
 #include "naim/core/platform_compat.h"
 #include "naim/host/app/hostd_controller_transport_support.h"
 
@@ -65,6 +70,100 @@ class ScopedEnvironmentVariable final {
   std::optional<std::string> previous_value_;
 };
 
+using naim::hostd::controller_transport_support::SendControllerJsonRequest;
+
+template <class Request>
+void ExpectTransportError(Request&& request, const std::string& reason) {
+  try {
+    request();
+  } catch (const std::runtime_error& error) {
+    Expect(std::string(error.what()).contains(reason), error.what());
+    return;
+  }
+  throw std::runtime_error("expected a controller request error: " + reason);
+}
+
+void TestControllerHttpPolicy() {
+  httplib::Server server;
+  std::atomic<int> requests = 0;
+  const auto handler = [&](const httplib::Request& request, httplib::Response& response) {
+    ++requests;
+    const bool valid = request.get_header_value("X-Naim-Host-Session") == "session-fixture" &&
+                       request.body == R"({"encrypted":true})";
+    response.set_content(valid ? R"({"ok":true})" : R"({"ok":false})", "application/json");
+  };
+  server.Post("/prefix/api/v1/hostd/session/heartbeat", handler);
+  server.Post("/prefix/api/v1/hostd/register", handler);
+  const int port = server.bind_to_any_port("127.0.0.1");
+  Expect(port > 0, "controller HTTP policy test listener should bind");
+  std::thread thread([&] { server.listen_after_bind(); });
+  server.wait_until_ready();
+  std::exception_ptr failure;
+  try {
+    const auto url = "http://localhost:" + std::to_string(port) + "/prefix/";
+    const auto send = [&] {
+      return SendControllerJsonRequest(
+          url, "POST", "/api/v1/hostd/session/heartbeat",
+          nlohmann::json{{"encrypted", true}}, {{"X-Naim-Host-Session", "session-fixture"}});
+    };
+    {
+      const ScopedEnvironmentVariable disable_http("NAIM_HOSTD_CONTROLLER_ALLOW_HTTP", "0");
+      ExpectTransportError(send, "Remote Hostd requires a trusted HTTPS controller");
+      Expect(requests == 0, "Hostd contacted an HTTP controller without explicit permission");
+    }
+    {
+      const ScopedEnvironmentVariable allow_http("NAIM_HOSTD_CONTROLLER_ALLOW_HTTP", "1");
+      Expect(send().at("ok") == true, "Hostd lost the session header or JSON body");
+      ExpectTransportError([&] {
+        SendControllerJsonRequest(url, "POST", "/api/v1/hostd/register",
+                                  nlohmann::json{{"onboarding_key", "onboarding-fixture"}});
+      }, "Remote Hostd onboarding requires a trusted HTTPS controller");
+      Expect(requests == 1, "Hostd sent an extra request to the HTTP controller");
+    }
+  } catch (...) {
+    failure = std::current_exception();
+  }
+  server.stop();
+  thread.join();
+  if (failure) std::rethrow_exception(failure);
+}
+
+void TestControllerHttpsOnboarding() {
+  const auto folder = std::filesystem::temp_directory_path() /
+      ("naim-hostd-tls-" +
+       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  Expect(std::filesystem::create_directory(folder), "cannot make the Hostd TLS fixture directory");
+  std::exception_ptr failure;
+  try {
+    const naim::client::ClientTestTlsServer server(folder);
+    const auto url = "https://127.0.0.1:" + server.Port();
+    const auto register_host = [](const std::string& target) {
+      return SendControllerJsonRequest(target, "POST", "/api/v1/hostd/register",
+                                       nlohmann::json{{"onboarding_key", "onboarding-fixture"}});
+    };
+    {
+      const ScopedEnvironmentVariable ca_file("NAIM_HOSTD_CONTROLLER_CA_FILE", "");
+      const ScopedEnvironmentVariable allow_http("NAIM_HOSTD_CONTROLLER_ALLOW_HTTP", "1");
+      ExpectTransportError([&] { register_host(url); }, "certificate");
+      Expect(server.Requests() == 0, "Hostd sent onboarding to an untrusted HTTPS controller");
+    }
+    {
+      const ScopedEnvironmentVariable ca_file("NAIM_HOSTD_CONTROLLER_CA_FILE",
+                                              server.Certificate().string());
+      ExpectTransportError([&] { register_host("https://localhost:" + server.Port()); },
+                           "certificate");
+      Expect(server.Requests() == 0, "Hostd sent onboarding to a mismatched TLS name");
+      Expect(register_host(url) == nlohmann::json::object(), "trusted Hostd HTTPS request failed");
+      Expect(server.Requests() == 1, "Hostd did not send exactly one trusted HTTPS request");
+    }
+  } catch (...) {
+    failure = std::current_exception();
+  }
+  std::error_code ignored;
+  std::filesystem::remove_all(folder, ignored);
+  if (failure) std::rethrow_exception(failure);
+}
+
 void TestControllerResponseWaitIsBounded() {
   naim::platform::EnsureSocketsInitialized();
   const auto listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -118,8 +217,7 @@ void TestControllerResponseWaitIsBounded() {
         "/health",
         nlohmann::json{});
   } catch (const std::runtime_error& error) {
-    timed_out = std::string(error.what()).find("failed to read HTTP response") !=
-                std::string::npos;
+    timed_out = std::string(error.what()).contains("timed out");
   }
   const auto elapsed = std::chrono::steady_clock::now() - started_at;
   server.join();
@@ -186,6 +284,8 @@ void TestInterruptedControllerResponseKeepsConnection() {
 }  // namespace
 
 int hostd_controller_transport_support_tests() {
+  TestControllerHttpPolicy();
+  TestControllerHttpsOnboarding();
   TestControllerResponseWaitIsBounded();
 #if !defined(_WIN32)
   TestInterruptedControllerResponseKeepsConnection();

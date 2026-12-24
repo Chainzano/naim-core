@@ -981,13 +981,22 @@ bool HostdPeerService::ServeImageExport(
     *response_body = json{{"status", "not_found"}, {"image", image}}.dump();
     return false;
   }
-  // No Content-Length: the stream ends when the connection closes. The
-  // receiver checks the loaded image against X-Naim-Image-Content.
+  const bool signed_archive =
+      request.contains("signed_archive") && request.at("signed_archive") == true;
+  const std::string signing_key = signed_archive ? ReadPrivateKey() : std::string{};
+  if (signed_archive && signing_key.empty()) {
+    *status_code = 503;
+    *response_body = json{{"status", "signing_key_unavailable"}}.dump();
+    return false;
+  }
+  // Closing the connection ends the stream. Signed clients reserve the final
+  // bytes for the signature. Older clients receive the original tar stream.
   const std::string headers =
       "HTTP/1.1 200 OK\r\nContent-Type: application/x-tar\r\nX-Naim-Image-Content: " +
       *content_id + "\r\nConnection: close\r\n\r\n";
   if (SendAll(client_fd, headers.data(), headers.size()) &&
-      !image_exporter_.StreamImage(client_fd, image, stop_requested_)) {
+      !image_exporter_.StreamImage(client_fd, image, stop_requested_, ticket_id, *content_id,
+                                   signing_key)) {
     std::cerr << "hostd peer image export stopped node=" << options_.node_name
               << " image=" << image << std::endl;
   }

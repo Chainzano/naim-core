@@ -22,6 +22,8 @@ struct ClientOptions {
   std::stop_token stop = {};
   // PEM file with the certificate authorities. Empty: those of the system.
   std::string ca_file = {};
+  // For a non-streaming request. 0: no limit. Upload and download reset this limit.
+  std::chrono::milliseconds idle_timeout{0};
 };
 
 }  // namespace naim::client

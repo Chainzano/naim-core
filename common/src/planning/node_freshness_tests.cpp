@@ -67,6 +67,11 @@ void TestRegistryMonotonicUpdate() {
   newer.cpu = 0.4;
   newer.observed_at_ms = 2000;
   Expect(registry.Update("node-a", newer), "newer frame accepted");
+  const auto stored = registry.Snapshot("node-a", 2000);
+  Expect(stored.has_value(), "the stored snapshot is readable");
+  Expect(stored->observed_at_ms == 2000,
+         "the newer observed_at replaced the older one");
+  Expect(stored->cpu == 0.4, "the newer load replaced the older one");
 
   Expect(!registry.Update("", newer), "empty node name rejected");
   std::cout << "ok: node-freshness-monotonic-update\n";

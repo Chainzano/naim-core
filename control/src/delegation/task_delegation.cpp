@@ -1,5 +1,7 @@
 #include "naim/control/delegation/task_delegation.h"
 
+#include "naim/planning/node_freshness.h"
+#include "naim/planning/node_snapshot_exchange.h"
 #include "task_message_binding.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
@@ -7,6 +9,7 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <iostream>
 #include <limits>
 #include <set>
 
@@ -74,9 +77,12 @@ TaskDelegationError::TaskDelegationError(std::string code,
     : std::runtime_error(message), code_(std::move(code)) {}
 
 TaskDelegation::TaskDelegation(const std::string &database, Adapter adapter,
-                               Exchange exchange, Clock clock)
-    : adapter_(std::move(adapter)), exchange_(std::move(exchange)),
-      clock_(clock ? std::move(clock) : Clock(Now)) {
+                               Exchange exchange, Clock clock,
+                               naim::NodeLoadRegistry *peer_loads)
+    : adapter_(std::move(adapter)),
+      exchange_(std::move(exchange)),
+      clock_(clock ? std::move(clock) : Clock(Now)),
+      peer_loads_(peer_loads) {
   if (database != ":memory:" && std::filesystem::exists(database)) {
     if (!std::filesystem::is_regular_file(
             std::filesystem::symlink_status(database)) ||
@@ -152,6 +158,12 @@ void TaskDelegation::Shutdown() {
       worker.thread.join();
 }
 
+void TaskDelegation::SetLeaderPairingResolver(
+    std::function<Json(const Json &)> resolver) {
+  std::lock_guard lock(mutex_);
+  leader_pairing_resolver_ = std::move(resolver);
+}
+
 std::string TaskDelegation::PrivateKey() {
   Statement query(db_.get(), "SELECT private_key FROM identity LIMIT 1");
   if (query.StepRow())
@@ -185,7 +197,9 @@ TaskDelegation::Json TaskDelegation::Approve(const Json &approval) {
       Identity().at("fingerprint") == fingerprint)
     Fail("invalid_identity", "Approve a distinct controller signing key.");
   const auto endpoint = approval.at("endpoint").get<std::string>();
-  if (endpoint.empty() || endpoint.size() > 2048)
+  if (endpoint.empty() || endpoint.size() > 2048 ||
+      std::any_of(endpoint.begin(), endpoint.end(),
+                  [](unsigned char ch) { return ch <= 32 || ch == 127; }))
     Fail("invalid_endpoint", "Use a bounded approved controller endpoint.");
   const auto policy = approval.at("policy");
   for (const auto *field : {"send_operations", "receive_operations"}) {
@@ -331,6 +345,31 @@ TaskDelegation::Json TaskDelegation::Open(const Json &envelope,
     Fail("replayed_envelope", "The task message was already used.");
   transaction.Commit();
   return {{"peer", peer}, {"payload", message.at("payload")}, {"nonce", nonce}};
+}
+
+TaskDelegation::Json TaskDelegation::PlanningPeer(const std::string &endpoint) {
+  Json match;
+  for (const auto &entry : Peers()) {
+    const auto &approval = entry.at("approval");
+    if (entry.at("active") != true || approval.at("endpoint") != endpoint)
+      continue;
+    if (!match.is_null())
+      Fail("ambiguous_peer", "Use a unique controller endpoint.");
+    match = approval;
+  }
+  if (match.is_null())
+    Fail("peer_not_approved", "Use an approved controller endpoint.");
+  return match;
+}
+
+TaskDelegation::Json TaskDelegation::OpenPlanningMessage(
+    const Json &envelope, const std::string &path, const std::string &request_nonce) {
+  auto opened = Open(envelope, request_nonce);
+  const auto &payload = opened.at("payload");
+  if (payload.at("planning_route") != path || !payload.at("body").is_object() ||
+      PlanningPeer(opened.at("peer").at("endpoint")) != opened.at("peer"))
+    Fail("invalid_envelope", "The planning route or peer does not match.");
+  return opened;
 }
 
 TaskDelegation::Json TaskDelegation::Receive(const Json &envelope) {
@@ -732,7 +771,18 @@ TaskDelegation::Json TaskDelegation::Handle(const std::string &peer,
     for (const auto &capability : adapter_.capabilities(operation))
       if (Allowed(policy, "receive_operations", capability.at("operation")))
         capabilities.push_back(capability);
-    return {{"capabilities", capabilities}, {"observed_at_ms", clock_()}};
+    Json response = {{"capabilities", capabilities},
+                     {"observed_at_ms", clock_()}};
+    // ADDITIVE per-node load report: the local controller's own
+    // self-report. Absent or non-object when the adapter does not provide
+    // one — the peer then behaves as an old peer, and the consumer keeps
+    // its controller-level fallback.
+    if (adapter_.node_load_report) {
+      const auto report = adapter_.node_load_report();
+      if (report.is_object() && !report.is_null())
+        response["node_load_report"] = std::move(report);
+    }
+    return response;
   }
   const auto id = payload.at("id").get<std::string>();
   std::lock_guard lock(mutex_);
@@ -771,6 +821,69 @@ TaskDelegation::Json TaskDelegation::Handle(const std::string &peer,
     return result;
   }
   Fail("operation_denied", "The task exchange action is not supported.");
+}
+
+void TaskDelegation::RecordPeerNodeLoadReport(const std::string &peer,
+                                              const Json &raw) {
+  // The only gate between a peer's untrusted load claims and any consumer:
+  // parse (structural) -> validate (semantic) -> record the ACCEPTED
+  // claims. Everything that is malformed is logged with a stable reason
+  // code and dropped; a rejection never crashes and never affects the
+  // task flow that called this.
+  const auto report = naim::ParsePeerNodeLoadReport(raw);
+  if (!report) {
+    std::cerr << "delegation node_load_report dropped peer=" << peer
+              << " reason=parse malformed or non-object report\n";
+    return;
+  }
+  // Identity binding: the report must name the CALLING peer. An approved
+  // controller cannot claim another controller's load.
+  if (report->controller_name != peer) {
+    std::cerr << "delegation node_load_report dropped peer=" << peer
+              << " reason=identity report names '" << report->controller_name
+              << "'\n";
+    return;
+  }
+  const auto result = naim::ValidatePeerNodeLoadReport(
+      *report, clock_(), naim::kPeerNodeLoadWindowMs);
+  if (result.report_rejected) {
+    std::cerr << "delegation node_load_report rejected peer=" << peer
+              << " reason=" << result.report_rejection_reason << "\n";
+    return;
+  }
+  for (const auto &rejection : result.rejected) {
+    std::cerr << "delegation node_load_report rejected peer=" << peer
+              << " node=" << (rejection.node_name.empty()
+                                  ? std::string("<unnamed>")
+                                  : rejection.node_name)
+              << " reason=" << rejection.reason << "\n";
+  }
+  std::string expected_name = peer;
+  if (planning_name_) {
+    try {
+      std::lock_guard lock(mutex_);
+      const auto endpoint = Peer(peer).at("endpoint").get<std::string>();
+      if (PlanningPeer(endpoint).at("identity").at("fingerprint") != peer)
+        return;
+      expected_name = planning_name_(endpoint);
+    } catch (const std::exception &) {
+      return;
+    }
+  }
+  for (const auto &load : result.accepted) {
+    if (load.node_name != expected_name)
+      continue;
+    naim::NodeLoadSnapshot snapshot;
+    snapshot.node_name = load.node_name;
+    snapshot.cpu = load.cpu;
+    snapshot.gpu = load.gpu;
+    snapshot.disk = load.disk;
+    snapshot.min = load.min;
+    snapshot.max = load.max;
+    snapshot.observed_at_ms = load.observed_at_ms;
+    // Keyed by the node name the L2 snapshot source looks peers up by.
+    peer_loads_->Update(load.node_name, std::move(snapshot));
+  }
 }
 
 TaskDelegation::Json TaskDelegation::LocalState(const std::string &owner,
@@ -873,9 +986,34 @@ TaskDelegation::Json TaskDelegation::Submit(const std::string &owner,
       throw;
     }
   }
+  // A leader can rank existing approvals. It cannot change local trust or policy.
+  Json preferred;
+  std::function<Json(const Json &)> resolver;
+  {
+    std::lock_guard lock(mutex_);
+    resolver = leader_pairing_resolver_;
+  }
+  if (resolver) {
+    try {
+      const auto proposal = resolver(remote_task);
+      if (proposal.is_object() && proposal.contains("endpoint")) {
+        const auto approved = PlanningPeer(proposal.at("endpoint"));
+        if (approved.at("identity") == proposal.at("identity"))
+          preferred = approved;
+      }
+    } catch (const std::exception &) {
+      // Continue with the administrator's approved peers.
+    }
+  }
+  auto peers = Peers();
+  if (!preferred.is_null()) {
+    std::stable_partition(peers.begin(), peers.end(), [&](const Json &entry) {
+      return entry.at("approval") == preferred;
+    });
+  }
   const auto discovery_deadline =
       std::chrono::steady_clock::now() + std::chrono::seconds(5);
-  for (const auto &entry : Peers()) {
+  for (const auto &entry : peers) {
     if (std::chrono::steady_clock::now() >= discovery_deadline)
       break;
     if (cancelled())
@@ -911,6 +1049,13 @@ TaskDelegation::Json TaskDelegation::Submit(const std::string &owner,
       // A malformed discovery response cannot claim or execute this task.
       continue;
     }
+    // ADDITIVE per-node load report: untrusted peer data. Its
+    // acceptance never changes the legacy fit decision above; accepted
+    // claims are recorded for the snapshot source, rejections are
+    // logged and dropped (never crash, never select).
+    if (peer_loads_ && capabilities.contains("node_load_report"))
+      RecordPeerNodeLoadReport(
+          fingerprint, capabilities.at("node_load_report"));
     if (!fits)
       continue;
     {

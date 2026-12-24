@@ -16,6 +16,8 @@
 
 namespace rocksdb {
 class WriteBatch;
+class WriteBatchBase;
+class WriteBatchWithIndex;
 }
 
 namespace naim::knowledge_runtime {
@@ -158,7 +160,8 @@ private:
                                           int expires_at_utc,
                                           bool prune_flag,
                                           double obsolescence_index,
-                                          rocksdb::WriteBatch* batch = nullptr);
+                                          rocksdb::WriteBatchBase* batch = nullptr,
+                                          rocksdb::WriteBatchWithIndex* pending = nullptr);
 
   /**
    * @brief MarkAsUsedHeadImpl updates the JSON value of the block header (only updated_at_utc to now).
@@ -189,22 +192,24 @@ private:
   std::string NewId(const std::string& prefix) const;
   // Gives a new block its id before the checks, so that they see the final ids.
   nlohmann::json WithBlockId(nlohmann::json record) const;
-  naim::knowledge::KnowledgeSequence LatestEventSequence() const;
+  naim::knowledge::KnowledgeSequence LatestEventSequence(
+      rocksdb::WriteBatchWithIndex* pending = nullptr) const;
   void EnsureLineageMetadata();
   void BuildSourceRevisionIndex();
   static std::string SourceRevisionKey(const nlohmann::json& block);
   bool IsCurrentSourceRevision(const nlohmann::json& block) const;
-  std::string EventChainHash(naim::knowledge::KnowledgeSequence sequence) const;
+  std::string EventChainHash(naim::knowledge::KnowledgeSequence sequence,
+      rocksdb::WriteBatchWithIndex* pending = nullptr) const;
   static std::string RetrievalTermPrefix(
     const std::string& plane_id,
     const std::string& term);
   static std::string ScopedRetrievalTermPrefix(
     const std::string& plane_id, const std::string& scope_id, const std::string& term);
   void IndexInteractionBlock(
-    rocksdb::WriteBatch& batch,
+    rocksdb::WriteBatchBase& batch,
     const nlohmann::json& block) const;
   void RemoveInteractionBlockIndex(
-    rocksdb::WriteBatch& batch,
+    rocksdb::WriteBatchBase& batch,
     const nlohmann::json& block) const;
   naim::knowledge::KnowledgeSequence LastCheckpointSequence(
     const std::string& plane_id, const std::string& capsule_id) const;
@@ -212,9 +217,10 @@ private:
     const std::string& type,
     const std::vector<std::string>& knowledge_ids,
     const std::vector<std::string>& block_ids,
-    const nlohmann::json& payload);
+    const nlohmann::json& payload,
+    rocksdb::WriteBatchWithIndex* pending = nullptr);
   naim::knowledge::KnowledgeSequence AppendEventToBatch(
-    rocksdb::WriteBatch& batch,
+    rocksdb::WriteBatchBase& batch,
     naim::knowledge::KnowledgeSequence sequence,
     std::string& previous_hash,
     const std::string& type,
@@ -222,7 +228,8 @@ private:
     const std::vector<std::string>& block_ids,
     const nlohmann::json& payload,
     bool update_latest_sequence = true);
-  void PersistReviewItem(const naim::knowledge::ReviewItem& item);
+  void PersistReviewItem(const naim::knowledge::ReviewItem& item,
+      rocksdb::WriteBatchWithIndex* pending = nullptr);
   // The scope rule of naim::knowledge::KnowledgeScopeAllowed. `owner_scope`
   // is the `owner_scope` field of a request.
   bool ScopeAllowed(
@@ -251,10 +258,12 @@ private:
   nlohmann::json ClientSyncRelationRecord(const nlohmann::json& relation,
       const naim::knowledge::ClientSyncAccessContext& access) const;
   // The write of WriteBlock without its limit. For the writes of the store itself.
-  nlohmann::json WriteBlockRecord(const nlohmann::json& payload);
+  nlohmann::json WriteBlockRecord(const nlohmann::json& payload,
+      rocksdb::WriteBatchWithIndex* pending = nullptr);
   nlohmann::json WriteRelationWithAccess(const nlohmann::json& payload,
-      const naim::knowledge::ClientSyncAccessContext* access);
-  void IndexClientSyncRelationWrite(rocksdb::WriteBatch& batch,
+      const naim::knowledge::ClientSyncAccessContext* access,
+      rocksdb::WriteBatchWithIndex* pending = nullptr);
+  void IndexClientSyncRelationWrite(rocksdb::WriteBatchBase& batch,
       const nlohmann::json& relation, const nlohmann::json& client_record,
       const naim::knowledge::ClientSyncAccessContext& access) const;
   void IndexClientSyncBlockDeletion(rocksdb::WriteBatch& batch,
@@ -278,8 +287,7 @@ private:
   // Nothing if one record is refused.
   std::optional<ProposalRecords> AdmitProposal(const ClientSyncPlaneWriteGuard& guard,
                                                const nlohmann::json& overlay) const;
-  // `written` is also correct when a write throws.
-  void WriteProposal(const ProposalRecords& records, int& written);
+  int WriteProposal(const ProposalRecords& records, rocksdb::WriteBatchWithIndex& pending);
   // The fields of a request that limit it to a plane. Empty without a limit.
   static nlohmann::json PlaneLimit(const nlohmann::json& request);
   std::string ClientSyncEncodeCursor(const nlohmann::json& position,

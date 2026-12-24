@@ -75,6 +75,14 @@ std::string PeerImagePolicy::TicketEntry(const std::string_view image) {
   return "naim-image:" + std::string(image);
 }
 
+std::string PeerImagePolicy::TransferProof(const std::string_view ticket_id,
+                                           const std::string_view image,
+                                           const std::string_view content_id,
+                                           const std::string_view archive_hash) {
+  return nlohmann::json::array(
+      {"naim-peer-image-v1", ticket_id, image, content_id, archive_hash}).dump();
+}
+
 std::string PeerImagePolicy::ContentId(std::string_view inspect_output) {
   while (!inspect_output.empty() &&
          (inspect_output.back() == '\n' || inspect_output.back() == '\r' ||

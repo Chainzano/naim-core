@@ -52,7 +52,7 @@ bool KnowledgeTextProcessor::ShouldIndexTerms(const nlohmann::json& block) {
 }
 
 void KnowledgeTextProcessor::IndexTerms(
-    rocksdb::WriteBatch& batch,
+    rocksdb::WriteBatchBase& batch,
     const nlohmann::json& block) {
   if (!ShouldIndexTerms(block)) {
     return;
@@ -61,7 +61,7 @@ void KnowledgeTextProcessor::IndexTerms(
 }
 
 void KnowledgeTextProcessor::IndexTerms(
-    rocksdb::WriteBatch& batch,
+    rocksdb::WriteBatchBase& batch,
     const nlohmann::json& block,
     const std::vector<std::string>& terms) {
   const std::string block_id = block.value("block_id", std::string{});

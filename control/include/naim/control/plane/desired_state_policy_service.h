@@ -5,9 +5,9 @@
 #include <string>
 
 #include "naim/control/infra/controller_runtime_support_service.h"
-
 #include "naim/state/models.h"
 #include "naim/state/sqlite_store.h"
+#include "naim/control/planning/local_node_selector.h"
 
 namespace naim::controller {
 
@@ -106,6 +106,14 @@ class DesiredStatePolicyService {
       const std::optional<std::string>& requested_gpu_device) const;
 
   ControllerRuntimeSupportService runtime_support_;
+  // Task 07 in-process hand-off: the local node selector that picks the
+  // host for auto-placed workers. Terminology: the selector's abstract
+  // "node" is a physical HOST (the machine running hostd); "node" in this
+  // codebase is reserved for the future controller-hierarchy level. The
+  // selector stops at the host level: which GPU on that host fits the
+  // worker stays with SelectAutoPlacement (the INodeSelector hand-off
+  // rule).
+  LocalNodeSelector host_selector_;
 };
 
 }  // namespace naim::controller

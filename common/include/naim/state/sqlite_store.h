@@ -7,6 +7,7 @@
 #include <variant>
 #include <vector>
 
+#include "naim/planning/network_snapshot.h"
 #include "naim/planning/scheduling_policy.h"
 #include "naim/state/models.h"
 #include "naim/state/retention_settings.h"
@@ -830,6 +831,11 @@ public:
   std::vector<HostPeerLinkRecord> LoadHostPeerLinks(
       const std::optional<std::string> &observer_node_name = std::nullopt,
       const std::optional<std::string> &peer_node_name = std::nullopt) const;
+  void SaveNetworkSnapshot(const NetworkSnapshot& snapshot);
+  // Keeps only the newest snapshot: atomically replaces stored rows (no
+  // history retained).
+  void SaveLatestNetworkSnapshot(const NetworkSnapshot& snapshot);
+  std::optional<NetworkSnapshot> LoadLatestNetworkSnapshot() const;
   void InsertFileTransferTicket(const FileTransferTicketRecord &ticket);
   std::optional<FileTransferTicketRecord>
   LoadFileTransferTicket(const std::string &ticket_id) const;

@@ -228,20 +228,9 @@ void DesiredStatePolicyService::ValidateDesiredStateForControllerAdmission(
 bool DesiredStatePolicyService::NodeAllowsInstanceRole(
     naim::HostExecutionMode execution_mode,
     naim::InstanceRole role) const {
-  switch (execution_mode) {
-    case naim::HostExecutionMode::InferOnly:
-      return role == naim::InstanceRole::Infer ||
-             role == naim::InstanceRole::App ||
-             role == naim::InstanceRole::Skills ||
-             role == naim::InstanceRole::SkillRunner ||
-             role == naim::InstanceRole::Interaction ||
-             role == naim::InstanceRole::Office;
-    case naim::HostExecutionMode::WorkerOnly:
-      return role == naim::InstanceRole::Worker;
-    case naim::HostExecutionMode::Mixed:
-      return true;
-  }
-  return true;
+  // The single source of the rule is the free predicate in models.h; the
+  // node-selection capability filter reads the same function.
+  return naim::NodeAllowsInstanceRole(execution_mode, role);
 }
 
 void DesiredStatePolicyService::ValidateDesiredStateExecutionModes(
@@ -695,16 +684,39 @@ void DesiredStatePolicyService::ResolveDesiredStateDynamicPlacements(
       continue;
     }
 
-    const std::optional<std::string> requested_node_name =
+    // A user pin is final. Without one, the task 07 in-process hand-off:
+    // the local node selector picks the host, and SelectAutoPlacement then
+    // performs the GPU-level selection on that host (hand-off rule).
+    const std::optional<std::string> user_requested_node_name =
         instance.node_name.empty() ? std::nullopt
                                    : std::optional<std::string>(instance.node_name);
-    const auto placement = SelectAutoPlacement(
+    std::optional<std::string> requested_node_name = user_requested_node_name;
+    if (!user_requested_node_name.has_value()) {
+      requested_node_name =
+          host_selector_.SelectHost(store, *desired_state, instance);
+    }
+    auto placement = SelectAutoPlacement(
         *desired_state,
         placement_usage,
         observed_gpu_headroom,
         instance,
         requested_node_name,
         std::nullopt);
+    // Safety net: the selector only sees aggregate host load. If the host it
+    // pinned cannot actually fit this worker (capacity, memory cap, ...),
+    // retry unpinned so the legacy combined decision applies. A user pin is
+    // never retried — it must fail loud.
+    if (!placement.has_value() && !user_requested_node_name.has_value() &&
+        requested_node_name.has_value()) {
+      requested_node_name = std::nullopt;
+      placement = SelectAutoPlacement(
+          *desired_state,
+          placement_usage,
+          observed_gpu_headroom,
+          instance,
+          requested_node_name,
+          std::nullopt);
+    }
     if (!placement.has_value()) {
       if (requested_node_name.has_value()) {
         throw naim::PlaneRequestRefused(
@@ -732,10 +744,10 @@ void DesiredStatePolicyService::ResolveDesiredStateDynamicPlacements(
     instance.labels["naim.placement.action"] =
         placement->upgrade_to_exclusive ? "upgrade-to-exclusive" : "auto-assign";
     instance.labels["naim.placement.score"] = std::to_string(placement->score);
-    if (!requested_node_name.has_value()) {
+    if (!user_requested_node_name.has_value()) {
       instance.labels.erase("naim.requested.node");
     } else {
-      instance.labels["naim.requested.node"] = *requested_node_name;
+      instance.labels["naim.requested.node"] = *user_requested_node_name;
     }
     instance.labels.erase("naim.requested.gpu");
 

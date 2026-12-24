@@ -34,6 +34,7 @@ public:
 
 private:
   LinuxSandboxScope scope_;
+  std::filesystem::path cgroup_;
   std::string launcher_stamp_, launcher_version_;
 };
 } // namespace naim::execution

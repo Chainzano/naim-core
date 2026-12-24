@@ -2,9 +2,13 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstdio>
+#include <exception>
 #include <sstream>
 #include <utility>
+
+#include <sodium.h>
 
 #if !defined(_WIN32)
 #include <sys/socket.h>
@@ -12,6 +16,7 @@
 #endif
 
 #include "naim/runtime/peer_image_policy.h"
+#include "naim/security/crypto_utils.h"
 
 namespace naim::hostd {
 namespace {
@@ -74,34 +79,62 @@ std::optional<std::string> HostdPeerImageExporter::ContentId(const std::string& 
 }
 
 bool HostdPeerImageExporter::StreamImage(
-    const int socket_fd, const std::string& image, const std::atomic<bool>& stop) const {
+    const int socket_fd, const std::string& image, const std::atomic<bool>& stop,
+    const std::string& ticket_id, const std::string& content_id,
+    const std::string& signing_key) const {
 #if defined(_WIN32)
   (void)socket_fd;
   (void)image;
   (void)stop;
+  (void)ticket_id;
+  (void)content_id;
+  (void)signing_key;
   return false;
 #else
   if (!naim::PeerImagePolicy::IsTransferable(image)) return false;
   FILE* pipe = popen((docker_command_ + " save '" + image + "' 2>/dev/null").c_str(), "r");
   if (pipe == nullptr) return false;
   std::string block(kStreamBlockBytes, '\0');
+  crypto_hash_sha256_state hash{};
+  const bool sign = !signing_key.empty();
+  if (sign) crypto_hash_sha256_init(&hash);
+  const auto send_all = [&](std::string_view bytes) {
+    while (!bytes.empty() && !stop) {
+      const ssize_t written = send(socket_fd, bytes.data(), bytes.size(), MSG_NOSIGNAL);
+      if (written < 0 && errno == EINTR) continue;
+      if (written <= 0) return false;
+      bytes.remove_prefix(static_cast<std::size_t>(written));
+    }
+    return bytes.empty();
+  };
   bool sent = true;
   std::size_t count = 0;
   while (sent && !stop && (count = fread(block.data(), 1, block.size(), pipe)) > 0) {
-    std::size_t offset = 0;
-    while (offset < count) {
-      const ssize_t written = send(socket_fd, block.data() + offset, count - offset, MSG_NOSIGNAL);
-      if (written <= 0) {
-        sent = false;
-        break;
-      }
-      offset += static_cast<std::size_t>(written);
+    if (sign) {
+      crypto_hash_sha256_update(&hash, reinterpret_cast<const unsigned char*>(block.data()), count);
     }
+    sent = send_all(std::string_view(block.data(), count));
   }
+  const bool read_failed = ferror(pipe) != 0;
   // pclose closes the pipe first: after a socket error `docker save` gets
   // EPIPE and stops, so the rest of the image is not read.
   const int status = pclose(pipe);
-  return sent && !stop && status != -1 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+  if (read_failed || !sent || stop || status == -1 || !WIFEXITED(status) ||
+      WEXITSTATUS(status) != 0) {
+    return false;
+  }
+  if (!sign) return true;
+  std::array<unsigned char, crypto_hash_sha256_BYTES> digest{};
+  std::array<char, crypto_hash_sha256_BYTES * 2 + 1> hex{};
+  crypto_hash_sha256_final(&hash, digest.data());
+  sodium_bin2hex(hex.data(), hex.size(), digest.data(), digest.size());
+  try {
+    return send_all(naim::SignDetachedBase64(
+        naim::PeerImagePolicy::TransferProof(ticket_id, image, content_id, hex.data()),
+        signing_key));
+  } catch (const std::exception&) {
+    return false;
+  }
 #endif
 }
 

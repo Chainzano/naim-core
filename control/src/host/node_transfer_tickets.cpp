@@ -165,7 +165,8 @@ ServiceResult NodeTransferTickets::IssueImage(const std::string& node_name,
                           ? std::nullopt
                           : store_.LoadRegisteredHost(source_name);
   if (!source.has_value() || source->registration_state != "registered" ||
-      source->session_state != "connected" || !naim::PeerImagePolicy::IsTransferable(image)) {
+      source->session_state != "connected" || source->public_key_base64.empty() ||
+      !naim::PeerImagePolicy::IsTransferable(image)) {
     return BadRequest("Select a NAIM release image on another connected host.");
   }
   const auto endpoint = NodePeerLinks(store_).DirectEndpoint(node_name, source_name);
@@ -186,6 +187,7 @@ ServiceResult NodeTransferTickets::IssueImage(const std::string& node_name,
                             {"source_node_name", ticket.source_node_name},
                             {"requester_node_name", ticket.requester_node_name},
                             {"image", image},
+                            {"source_public_key_base64", source->public_key_base64},
                             {"source_endpoint", *endpoint},
                             {"expires_at", ticket.expires_at}}};
 }

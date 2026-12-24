@@ -191,6 +191,31 @@ int hostd_training_runtime_command_support_tests() {
     }
     Expect(rejected, reason);
   };
+  const auto external_root = root / "models" / "external";
+  fs::create_directories(external_root);
+  const auto alternate_storage = output_root.parent_path();
+  auto external = payload;
+  external["_training_path_context"]["storage_root"] = alternate_storage.string();
+  external["base_model_path"] = external_root.string();
+  external["dataset_source"] = output_root.string();
+  setenv("NAIM_NODE_TRAINING_MOUNT_ROOTS", "", 1);
+  reject_command(external, "an opt-in Training policy accepted an external model mount");
+  const auto external_link = alternate_storage / "external-link";
+  fs::create_directory_symlink(external_root, external_link);
+  external["base_model_path"] = external_link.string();
+  reject_command(external, "a Training mount resolved outside the configured roots");
+  setenv("NAIM_NODE_TRAINING_MOUNT_ROOTS", external_root.c_str(), 1);
+  const auto allowed = HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+      command_support, external, output_root / "job.json", image);
+  Expect(Contains(allowed, external_link.string() + ":" + external_link.string() + ":ro"),
+         "an approved external model directory was unavailable to Training");
+  unsetenv("NAIM_NODE_TRAINING_MOUNT_ROOTS");
+  external["base_model_path"] = external_root.string();
+  const auto normal = HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+      command_support, external, output_root / "job.json", image);
+  Expect(Contains(normal, external_root.string()),
+         "the optional Training mount policy changed an existing installation");
+
   auto unsafe = authenticated;
   unsafe["output_root"] = private_file.parent_path().string();
   reject_command(unsafe, "output must not archive private source profiles");

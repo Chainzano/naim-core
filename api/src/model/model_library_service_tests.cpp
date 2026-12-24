@@ -17,6 +17,7 @@
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/control/model/model_library_service.h"
 #include "naim/control/training/training_artifacts.h"
+#include "naim/runtime/model_download_staging.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store.h"
@@ -298,6 +299,17 @@ void CheckDownloadTransportMigration() {
 } // namespace
 
 int model_library_service_tests() {
+  Expect(naim::ModelDownloadRootAllowed("/models/a", "/other;/models") &&
+         !naim::ModelDownloadRootAllowed("/models/../outside", "/models") &&
+         !naim::ModelDownloadRootAllowed("/models2", "/models") &&
+         !naim::ModelDownloadRootAllowed("/models", "/"), "restrict model roots");
+  const auto origins = "https://models.test;http://local:8000";
+  Expect(naim::ModelDownloadSourceAllowed("http://local:8000/file", origins) &&
+         !naim::ModelDownloadSourceAllowed("https://models.test@other/file", origins) &&
+         !naim::ModelDownloadSourceAllowed("https://models.test.other/file", origins) &&
+         !naim::ModelDownloadSourceAllowed("file:///data/model", origins) &&
+         !naim::ModelDownloadSourceAllowed("ftp://models.test/file", "") &&
+         !naim::ModelDownloadSourceAllowed("--config", ""), "restrict model sources");
   CheckRetainedAndReportedTrainingModels();
   CheckDownloadTransportMigration();
   const fs::path temp_root =

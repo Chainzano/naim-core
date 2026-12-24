@@ -7,7 +7,8 @@
 #include <thread>
 
 namespace rocksdb {
-class WriteBatch;
+class WriteBatchBase;
+class WriteBatchWithIndex;
 }
 
 namespace naim::knowledge_runtime {
@@ -39,15 +40,17 @@ public:
                       const std::filesystem::path &cache_path);
   ~KnowledgeIndexLinks();
   void Start();
-  void UpdateSource(rocksdb::WriteBatch &batch, const nlohmann::json &block);
-  void RemoveSource(rocksdb::WriteBatch &batch, const nlohmann::json &block);
+  void UpdateSource(rocksdb::WriteBatchBase &batch, const nlohmann::json &block,
+                    rocksdb::WriteBatchWithIndex* pending = nullptr);
+  void RemoveSource(rocksdb::WriteBatchBase &batch, const nlohmann::json &block);
   nlohmann::json Status() const;
 
 private:
   bool BuildPage();
-  void PutSource(rocksdb::WriteBatch &batch, const nlohmann::json &block,
-                 const std::string &generation);
-  void EraseSource(rocksdb::WriteBatch &batch, const nlohmann::json &previous,
+  void PutSource(rocksdb::WriteBatchBase &batch, const nlohmann::json &block,
+                 const std::string &generation,
+                 rocksdb::WriteBatchWithIndex* pending = nullptr);
+  void EraseSource(rocksdb::WriteBatchBase &batch, const nlohmann::json &previous,
                    const std::string &generation);
   RocksDbJsonRepository &primary_;
   std::recursive_mutex &mutation_;

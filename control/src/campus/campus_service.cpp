@@ -32,6 +32,7 @@ json CampusService::BuildPayload(const std::string& db_path, int stale_after_sec
                {"revision", changes.revision},
                {"full", changes.full},
                {"totals", snapshot.totals},
+               {"network_leader", nullptr},
                {"districts", json::array()},
                {"plants", json::array()},
                {"planes", json::array()},
@@ -43,6 +44,10 @@ json CampusService::BuildPayload(const std::string& db_path, int stale_after_sec
   }
   for (const auto& [kind, name] : changes.removed) {
     payload["removed"][kind + "s"].push_back(name);
+  }
+  if (network_leader_provider_) {
+    if (const auto leader = network_leader_provider_())
+      payload["network_leader"] = *leader;
   }
   return payload;
 }

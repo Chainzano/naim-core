@@ -10,7 +10,12 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
+
+namespace naim {
+class NodeLoadRegistry;
+}
 
 namespace naim::controller {
 
@@ -40,12 +45,19 @@ public:
     std::function<Json(const Json &, const Json &, const Emit &,
                        const Cancelled &)>
         execute;
+    // Optional: the controller's own per-node load report,
+    // attached to the capabilities response as the ADDITIVE
+    // `node_load_report` field. Unset or returning a non-object -> the
+    // field is not sent, so the peer behaves as an old (pre-exchange)
+    // peer and the consumer keeps its controller-level fallback.
+    std::function<Json()> node_load_report;
     // The local authenticated user must have permission for this capability.
     std::function<bool(int user_id, const Json &capability)> permits;
   };
 
   TaskDelegation(const std::string &database, Adapter adapter,
-                 Exchange exchange, Clock clock = {});
+                 Exchange exchange, Clock clock = {},
+                 naim::NodeLoadRegistry *peer_loads = nullptr);
   ~TaskDelegation();
   void Shutdown();
   TaskDelegation(const TaskDelegation &) = delete;
@@ -58,6 +70,11 @@ public:
   Json Seal(const std::string &fingerprint, const Json &payload,
             const std::string &request_nonce = {});
   Json Receive(const Json &envelope);
+  // Open a sealed planning message only for its intended route and reply.
+  Json OpenPlanningMessage(const Json &envelope, const std::string &path,
+                           const std::string &request_nonce = {});
+  Json PlanningPeer(const std::string &endpoint);
+
 
   // The local authenticated caller supplies the owner and user ID.
   Json Submit(const std::string &owner, int user_id, const Json &request);
@@ -75,6 +92,14 @@ public:
   Json ConfirmStopped(const std::string &peer, const std::string &id,
                       const std::string &actor);
 
+  // Resolve a report name from the locally configured endpoint before use.
+  void SetPlanningNameResolver(std::function<std::string(const std::string &)> resolver) {
+    planning_name_ = std::move(resolver);
+  }
+
+  // The leader may only change the order of the already approved peers.
+  void SetLeaderPairingResolver(std::function<Json(const Json &)> resolver);
+
   static Json ValidateTask(const Json &request, std::int64_t now);
   static bool Fits(const Json &task, const Json &capability);
 
@@ -86,6 +111,12 @@ private:
   Json Reserve(const std::string &peer, const Json &policy, const Json &task,
                int requester_user_id = 0);
   bool LocalUserPermits(int user_id, const Json &capability) const;
+  // Records the peer's additive per-node load report: parses,
+  // validates and stores the ACCEPTED claims in peer_loads_ (keyed by
+  // node name); parse failures, report-level rejections and per-node
+  // rejections are logged and dropped — they never crash and never
+  // influence the legacy capabilities decision.
+  void RecordPeerNodeLoadReport(const std::string &peer, const Json &raw);
   Json State(const std::string &peer, const std::string &id,
              std::int64_t after);
   Json Start(const std::string &peer, const std::string &id);
@@ -102,6 +133,12 @@ private:
   Adapter adapter_;
   Exchange exchange_;
   Clock clock_;
+  // Optional registry the ACCEPTED peer load reports are recorded into
+  // null -> the additive field is ignored (old consumer).
+  naim::NodeLoadRegistry *peer_loads_{nullptr};
+  std::function<std::string(const std::string &)> planning_name_;
+  // Optional leader-proposed pairing resolver (see SetLeaderPairingResolver).
+  std::function<Json(const Json &)> leader_pairing_resolver_;
   std::recursive_mutex mutex_;
   std::atomic<bool> stopping_{false};
   struct Worker {
