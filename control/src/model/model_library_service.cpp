@@ -258,12 +258,15 @@ std::string LowercaseAscii(std::string value) {
 }
 
 std::string FetchUrlTextWithCurl(const std::string& url) {
+  if (!naim::ModelDownloadSourceAllowed(url))
+    throw std::runtime_error("Repository origin is not allowed.");
   const std::filesystem::path temp_path =
       std::filesystem::temp_directory_path() /
       ("naim-hf-tree-" + std::to_string(naim::platform::CurrentProcessId()) +
        "-" + std::to_string(std::time(nullptr)) + ".json");
   if (RunProcess({
-          "/usr/bin/curl",
+          "/usr/bin/curl", "--disable", "--globoff", "--proto", "=http,https,file",
+          "--proto-redir", "=http,https", "--max-redirs", naim::ModelDownloadRedirectLimit(),
           "-fsSL",
           "--connect-timeout",
           "10",
@@ -271,7 +274,7 @@ std::string FetchUrlTextWithCurl(const std::string& url) {
           "60",
           "--output",
           temp_path.string(),
-          url,
+          "--", url,
       }) != 0) {
     std::error_code cleanup_error;
     std::filesystem::remove(temp_path, cleanup_error);
@@ -1363,6 +1366,12 @@ ServiceResult ModelLibraryService::EnqueueDownload(
   } else {
     detected_source_format = DetectModelSourceFormat(source_urls);
   }
+  if (!std::all_of(source_urls.begin(), source_urls.end(), [](const auto& url) {
+        return naim::ModelDownloadSourceAllowed(url);
+      })) {
+    return ServiceResult{ServiceOutcome::InvalidRequest,
+                         json{{"status", "bad_request"}, {"message", "Invalid model source"}}};
+  }
   std::string requested_output_format = body.value("format", detected_source_format);
   {
     std::string normalized_request = requested_output_format;
@@ -1497,7 +1506,7 @@ ServiceResult ModelLibraryService::EnqueueDownload(
       }
     }
   }
-  if (target_root.empty() || !IsUsableAbsoluteHostPath(target_root)) {
+  if (!IsUsableAbsoluteHostPath(target_root) || !naim::ModelDownloadRootAllowed(target_root)) {
     return ServiceResult{
         ServiceOutcome::InvalidRequest,
         json{{"status", "bad_request"},
@@ -2383,6 +2392,7 @@ std::vector<std::string> ModelLibraryService::NormalizeQuantizationValues(
 
 std::optional<std::uintmax_t> ModelLibraryService::ProbeContentLength(
     const std::string& source_url) const {
+  if (!naim::ModelDownloadSourceAllowed(source_url)) return std::nullopt;
   const std::string temp_headers =
       (std::filesystem::temp_directory_path() /
        ("naim-model-head-" +
@@ -2390,7 +2400,8 @@ std::optional<std::uintmax_t> ModelLibraryService::ProbeContentLength(
         std::to_string(state_->job_counter.fetch_add(1)) + ".txt"))
           .string();
   std::vector<std::string> arguments{
-      "/usr/bin/curl", "--connect-timeout", "5", "--max-time", "15",
+      "/usr/bin/curl", "--disable", "--globoff", "--proto", "=http,https,file",
+      "--proto-redir", "=http,https", "--max-redirs", naim::ModelDownloadRedirectLimit(), "--connect-timeout", "5", "--max-time", "15",
       "-fsSLI", "--output", temp_headers,
   };
   const auto auth_header =
@@ -3592,7 +3603,8 @@ void ModelLibraryService::DownloadFile(
           ? naim::BuildHuggingFaceCliArguments(
                 hugging_face_, *hugging_face_cli, *hugging_face_plan)
           : std::vector<std::string>{
-                "/usr/bin/curl",
+                "/usr/bin/curl", "--disable", "--globoff", "--proto", "=http,https,file",
+                "--proto-redir", "=http,https", "--max-redirs", naim::ModelDownloadRedirectLimit(),
                 "-fL",
                 "--silent",
                 "--show-error",
@@ -3734,6 +3746,11 @@ void ModelLibraryService::StartDownloadJob(
           NormalizeModelOutputFormat(snapshot->detected_source_format) == "safetensors" &&
           NormalizeModelOutputFormat(snapshot->desired_output_format) == "gguf";
       const bool is_quantization_job = ModelLibraryJobKind::IsQuantization(*snapshot);
+      if (!is_quantization_job &&
+          (!naim::ModelDownloadRootAllowed(snapshot->target_root) ||
+           !std::all_of(snapshot->source_urls.begin(), snapshot->source_urls.end(),
+                        [](const auto& url) { return naim::ModelDownloadSourceAllowed(url); })))
+        throw std::runtime_error("Download outside configured model policy.");
       service.UpdateJob(
           db_path,
           job_id,

@@ -26,6 +26,7 @@
 #include "naim/api/delegation/controller_connector_service.h"
 #include "naim/api/delegation/gossip_http_route_handler.h"
 #include "naim/api/delegation/leader_route.h"
+#include "naim/api/delegation/planning_channel.h"
 #include "naim/control/delegation/leader_pairing.h"
 #include "naim/control/planning/controller_self_state.h"
 #include "naim/control/planning/gossip_network_snapshot_source.h"
@@ -142,12 +143,7 @@ int ServeControllerHttp(
   pre_auth_handlers.push_back(std::make_unique<CommunicationServiceHandler>(
     *communication_service));
 
-  // L2 membership source: background gossip over the whole controller network
-  // (replacing the host-local peer discovery as the membership source).
-  // Identity + endpoint are operator-configured; the bootstrap seed is the
-  // operator's list of controllers to reach first (NAIM_CONTROLLER_GOSIP_SEEDS).
-  // With no seed a node stays isolated (it knows only itself) until a peer
-  // contacts it, so this changes no current behavior.
+  // Only explicitly seeded and mutually approved controllers can exchange reports.
   const char* gossip_env_name = std::getenv("NAIM_CONTROLLER_NAME");
   const std::string gossip_controller_name =
       (gossip_env_name && *gossip_env_name) ? gossip_env_name : "naim-controller";
@@ -185,21 +181,19 @@ int ServeControllerHttp(
   naim::ReadPolicyOverrides(policy_overrides, &policy_config,
                             &pairing_policy_config, &gossip_cadence,
                             &plane_executors_policy);
+  const auto pairing_setting = policy_store.LoadControllerSetting(kLeaderPairingSettingKey);
+  const bool enable_planning = connector_service != nullptr && policy_config.l2_enabled &&
+      policy_config.delegation_enabled && pairing_setting.value_or("") != "false";
+  const auto channel = enable_planning
+      ? std::make_shared<PlanningChannel>(connector_service->delegation().tasks(),
+                                          gossip_seed, gossip_controller_name)
+      : nullptr;
   naim::ControllerStore gossip_store(db_path);
   gossip_store.Initialize();
   auto gossip_service = std::make_unique<GossipService>(
       gossip_controller_name, gossip_controller_url,
-      [](const std::string& url, const nlohmann::json& my_view)
-          -> nlohmann::json {
-        try {
-          const auto target = ParseControllerEndpointTarget(url);
-          const auto response = SendControllerHttpRequest(
-              target, "POST", "/api/v1/gossip/exchange", my_view.dump(),
-              {{"Content-Type", "application/json"}}, 2000);
-          return nlohmann::json::parse(response.body);
-        } catch (const std::exception&) {
-          return nlohmann::json::object();  // unreachable peer: skipped
-        }
+      [channel](const std::string& url, const json& view) {
+        return channel ? channel->Send(url, "/api/v1/gossip/exchange", view) : json::object();
       },
       [&gossip_store, controller_name = gossip_controller_name,
        policy_config]() -> naim::NodeState {
@@ -212,8 +206,8 @@ int ServeControllerHttp(
       },
       /*interval_ms=*/gossip_cadence.interval_ms,
       /*peers_per_round=*/gossip_cadence.peers_per_round,
-      gossip_seed);
-  gossip_service->Start();
+      channel ? gossip_seed : naim::GossipView{});
+  if (channel) gossip_service->Start();
   // Network snapshot source + leader persistence: a background worker re-elects
   // the least-loaded controller from the gossiped snapshot and PERSISTS the
   // winner (controller_settings), so leadership survives a restart instead of
@@ -244,7 +238,7 @@ int ServeControllerHttp(
         return leader_state->CurrentLeader();
       });
   std::jthread network_leader_worker;
-  network_leader_worker = std::jthread(
+  if (channel) network_leader_worker = std::jthread(
       [source = network_snapshot_source.get(),
        leader = network_leader_state.get(), &network_leader_store,
        controller_name = gossip_controller_name](std::stop_token stop) {
@@ -267,25 +261,13 @@ int ServeControllerHttp(
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
         }
       });
-  // L2 dynamic delegation (pre-auth, controller-to-controller): the leader's
-  // target-query/confirm routes and the target-side network-pair route, plus
-  // the follower-side leader pairing resolver wired into the task delegation
-  // service. This is the dynamic replacement for the administrator-assigned
-  // delegate list: a full controller asks the elected leader whom to delegate
-  // to, pairs with the proposed controller, and the existing delegation
-  // mechanism (capabilities -> reserve -> execute) then runs unchanged.
+  std::unique_ptr<DelegationLeaderRouteHandler> leader_routes;
   if (connector_service != nullptr) {
-    const auto send_peer_json =
-        [](const std::string& url, const std::string& path,
-           const nlohmann::json& body) -> nlohmann::json {
-      const auto target = ParseControllerEndpointTarget(url);
-      const auto response = SendControllerHttpRequest(
-          target, "POST", path, body.dump(),
-          {{"Content-Type", "application/json"}}, 3000);
-      return nlohmann::json::parse(response.body);
+    const auto send_peer_json = [channel](const std::string& url, const std::string& path,
+                                          const json& body) {
+      return channel ? channel->Send(url, path, body) : json::object();
     };
-    pre_auth_handlers.push_back(
-        std::make_unique<DelegationLeaderRouteHandler>(
+    leader_routes = std::make_unique<DelegationLeaderRouteHandler>(
             network_leader_state.get(), gossip_service.get(),
             network_snapshot_source.get(), gossip_controller_url,
             send_peer_json,
@@ -293,9 +275,15 @@ int ServeControllerHttp(
               return connector_service->delegation().tasks().Identity();
             },
             [connector_service](const nlohmann::json& approval) {
-              connector_service->delegation().tasks().Approve(approval);
+              const auto peer = connector_service->delegation().tasks().PlanningPeer(
+                  approval.at("endpoint"));
+              const auto& allowed = peer.at("policy").at("receive_operations");
+              const auto& operation = approval.at("policy").at("receive_operations").at(0);
+              if (peer.at("identity") != approval.at("identity") ||
+                  std::find(allowed.begin(), allowed.end(), operation) == allowed.end())
+                throw std::runtime_error("Planning operation is not approved");
             },
-            pairing_policy_config));
+            pairing_policy_config);
     auto pairing = std::make_shared<LeaderPairing>(
         send_peer_json,
         [connector_service]() {
@@ -317,8 +305,6 @@ int ServeControllerHttp(
     // Runtime kill switch: the controller settings table can disable the
     // pairing consumer without a code rollback (see the rollout plan).
     // Absent or any value other than "false" = enabled.
-    const auto pairing_setting =
-        network_leader_store.LoadControllerSetting(kLeaderPairingSettingKey);
     if (pairing_setting.has_value() && *pairing_setting == "false") {
       std::cerr << "delegation leader_pairing disabled by setting "
                 << kLeaderPairingSettingKey << "\n";
@@ -333,6 +319,8 @@ int ServeControllerHttp(
     } else {
       // shared_ptr: the resolver is stored in a std::function, whose target
       // must stay copy-constructible.
+      connector_service->delegation().tasks().SetPlanningNameResolver(
+          [channel](const std::string& endpoint) { return channel->Name(endpoint); });
       connector_service->delegation().tasks().SetLeaderPairingResolver(
           [pairing](const nlohmann::json& task) {
             return pairing->PairForTask(task);
@@ -363,8 +351,9 @@ int ServeControllerHttp(
       connector_service->delegation().SetPlaneExecutorsEnabled(true);
     }
   }
-  pre_auth_handlers.push_back(
-      std::make_unique<GossipHttpRouteHandler>(gossip_service.get()));
+  pre_auth_handlers.push_back(std::make_unique<PlanningRoutes>(
+      channel, std::make_unique<GossipHttpRouteHandler>(gossip_service.get()),
+      std::move(leader_routes)));
 
   std::vector<std::unique_ptr<IControllerHttpRouteHandler>> post_auth_handlers;
 

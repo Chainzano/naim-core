@@ -648,30 +648,41 @@ void TestScopedFileTransfers() {
 }
 
 
-// Docker for the image tests. Each host has its own state folder
-// (NAIM_FAKE_DOCKER_STATE). `save` writes a tar with a manifest.json that
-// names the image (and the name in extra-<image>, if that file is there);
-// `load` gives each name in it the content text ContentText(<name>).
+// Each fake Docker instance has its own image state. Save and load use a tar
+// with one config and one layer. The inspection format comes from that layer.
 constexpr const char* kFakeDocker = R"SH(#!/bin/bash
 state="${NAIM_FAKE_DOCKER_STATE:?}"
 key() { printf '%s' "$1" | tr '/:' '__'; }
 case "$1" in
   version) exit 0 ;;
-  save) dir=$(mktemp -d); printf 'layer of %s' "$2" >"$dir/layer.tar"
+  save) dir=$(mktemp -d)
+        trap 'rm -rf "$dir"' EXIT
+        mkdir "$dir/layer"
+        printf 'layer of %s' "$2" >"$dir/layer/layer.tar"
+        digest=$(sha256sum "$dir/layer/layer.tar" | cut -d' ' -f1)
+        config_file="$state/config-$(key "$2")"
+        if [ -f "$config_file" ]; then config=$(cat "$config_file"); else config='{}'; fi
+        printf '{"os":"linux","architecture":"amd64","rootfs":{"type":"layers","diff_ids":["sha256:%s"]},"config":%s}' \
+          "$digest" "$config" >"$dir/config.json"
         tags="\"$2\""; extra="$state/extra-$(key "$2")"
         [ -f "$extra" ] && tags="$tags,\"$(cat "$extra")\""
-        printf '[{"Config":"layer.tar","RepoTags":[%s],"Layers":["layer.tar"]}]' "$tags" \
-          >"$dir/manifest.json"
-        tar -C "$dir" -cf - layer.tar manifest.json; status=$?; rm -rf "$dir"; exit $status ;;
+        printf '[{"Config":"config.json","RepoTags":[%s],"Layers":["layer/layer.tar"]}]' \
+          "$tags" >"$dir/manifest.json"
+        if [ -f "$state/changed-layer" ]; then
+          printf 'changed layer bytes' >>"$dir/layer/layer.tar"
+        fi
+        tar -C "$dir" -cf - config.json layer/layer.tar manifest.json; exit $? ;;
   load) printf "load\n" >>"$state/load-attempts"
         dir=$(mktemp -d)
-        if ! tar -C "$dir" -xf - 2>/dev/null || [ ! -f "$dir/manifest.json" ]; then
-          rm -rf "$dir"; exit 1
-        fi
+        trap 'rm -rf "$dir"' EXIT
+        tar -C "$dir" -xf - 2>/dev/null || exit 1
+        digest=$(sha256sum "$dir/layer/layer.tar" | cut -d' ' -f1)
+        config=$(sed 's/^.*"config":\(.*\)}$/\1/' "$dir/config.json")
         for tag in $(grep -o '[^"]*/naim/[^"]*' "$dir/manifest.json"); do
-          printf 'linux/amd64 ["%s"]\n' "$tag" >"$state/id-$(key "$tag")"
+          printf 'linux/amd64 ["sha256:%s"]\n' "$digest" >"$state/id-$(key "$tag")"
+          printf '%s\n' "$config" >"$state/config-$(key "$tag")"
         done
-        rm -rf "$dir"; exit 0 ;;
+        exit 0 ;;
   pull) [ -f "$state/registry" ] || exit 1
         name=$(key "$2")
         if [ -f "$state/registry-config" ]; then
@@ -694,7 +705,7 @@ exit 1
 )SH";
 
 std::string ContentText(const std::string& image) {
-  return "linux/amd64 [\"" + image + "\"]";
+  return "linux/amd64 [\"sha256:" + naim::ComputeSha256Hex("layer of " + image) + "\"]";
 }
 
 std::string FakeDockerKey(std::string image) {
@@ -709,6 +720,7 @@ class ImageTicketBackend final : public naim::hostd::HostdBackend {
   explicit ImageTicketBackend(std::string endpoint) : endpoint_(std::move(endpoint)) {}
   FileDecisions* files = nullptr;
   std::map<std::string, std::string> tickets;  // image -> ticket id
+  std::string image_source_key;
   std::vector<std::string> requests;
   std::map<std::string, nlohmann::json> ticket_changes;
 
@@ -722,6 +734,7 @@ class ImageTicketBackend final : public naim::hostd::HostdBackend {
                           {"ticket_id", ticket->second},
                           {"requester_node_name", requester},
                           {"source_node_name", source},
+                          {"source_public_key_base64", image_source_key},
                           {"image", image},
                           {"source_endpoint", endpoint_}};
     if (const auto changes = ticket_changes.find(source); changes != ticket_changes.end()) {
@@ -851,11 +864,15 @@ void TestPeerImageTransfer() {
 
   const int source_port = ReservePort(SOCK_STREAM);
   const int target_port = ReservePort(SOCK_STREAM);
+  const auto signing_keys = naim::GenerateSigningKeypair();
+  const auto signing_key_path = temporary.path() / "image-signing-key";
+  std::ofstream(signing_key_path) << signing_keys.private_key_base64 << '\n';
   const auto make_options = [&](const std::string& name) {
     naim::hostd::NaimNodeConfig options;
     options.controller_url = "http://127.0.0.1:1";
     options.node_name = name;
     options.state_root = temporary.path() / (name + "-state");
+    if (name == "source") options.host_private_key = signing_key_path.string();
     options.storage_root = (temporary.path() / (name + "-storage")).string();
     std::filesystem::create_directories(options.storage_root);
     return options;
@@ -1029,6 +1046,7 @@ void TestPeerImageTransfer() {
   ScopedEnvironment path("PATH", bin.string() + ":" + std::string(std::getenv("PATH")));
   ScopedEnvironment target_state_env("NAIM_FAKE_DOCKER_STATE", target_docker.string());
   ImageTicketBackend backend(source_endpoint);
+  backend.image_source_key = signing_keys.public_key_base64;
   backend.tickets = {{image, "ticket-image"}, {forged, "ticket-forged"}, {retag, "ticket-retag"}};
   source->AuthorizeImageForTesting("ticket-retag", retag);
   const naim::hostd::HostdCommandSupport commands;
@@ -1045,6 +1063,9 @@ void TestPeerImageTransfer() {
                              nlohmann::json{{"requester_node_name", "other-requester"}},
                              nlohmann::json{{"source_node_name", nullptr}},
                              nlohmann::json{{"source_node_name", "other-source"}},
+                             nlohmann::json{{"source_public_key_base64", ""}},
+                             nlohmann::json{{"source_public_key_base64",
+                                             naim::GenerateSigningKeypair().public_key_base64}},
                              nlohmann::json{{"image", nullptr}},
                              nlohmann::json{{"image", other}},
                              nlohmann::json{{"source_endpoint", nullptr}},
@@ -1068,7 +1089,7 @@ void TestPeerImageTransfer() {
   write_peers(nlohmann::json::array({near_peer}));
   Expect(!support.LoadFromPeers(forged, peer_source, 0s) &&
              !std::filesystem::exists(target_docker / ("id-" + FakeDockerKey(forged))),
-         "an image with other content than the source reported was kept");
+         "Docker inspection did not reject a tag that differed from the signed content");
   auto retag_peer = near_peer;
   retag_peer["images"] = {retag};
   write_peers(nlohmann::json::array({retag_peer}));
@@ -1114,6 +1135,20 @@ void TestPeerImageTransfer() {
   }
 
   {
+    ScopedEnvironment pins("NAIM_HOSTD_IMAGE_LAYER_PINS", valid_pins);
+    const naim::hostd::HostdPeerImageSupport pinned(commands);
+    const auto changed_layer = source_docker / "changed-layer";
+    std::ofstream(changed_layer) << "change fixture";
+    std::filesystem::remove(image_file);
+    const auto loads_before = std::filesystem::file_size(load_attempts);
+    Expect(!download_again(pinned) && !std::filesystem::exists(image_file) &&
+               std::filesystem::file_size(load_attempts) == loads_before,
+           "a signed archive containing changed layer bytes reached Docker");
+    std::filesystem::remove(changed_layer);
+    Expect(download_again(pinned), "the genuine layer did not load");
+  }
+
+  {
     ScopedEnvironment pins("NAIM_HOSTD_IMAGE_LAYER_PINS", set_pins(image, other_content));
     const naim::hostd::HostdPeerImageSupport pinned(commands);
     const naim::hostd::HostdComposeRuntimeSupport compose(commands, pinned);
@@ -1136,7 +1171,7 @@ void TestPeerImageTransfer() {
     source->AuthorizeImageForTesting("ticket-image", image);
     const auto loads_before = std::filesystem::file_size(load_attempts);
     compose.EnsureImageAvailable(image, &peer_source);
-    Expect(std::filesystem::file_size(load_attempts) > loads_before &&
+    Expect(std::filesystem::file_size(load_attempts) == loads_before &&
                pinned.LocalImageAvailable(image),
            "Compose did not recover from a rejected peer through the registry");
     std::filesystem::remove(image_file);
@@ -1181,9 +1216,10 @@ void TestPeerImageTransfer() {
     const naim::hostd::HostdPeerImageSupport pinned(commands);
     const naim::hostd::HostdComposeRuntimeSupport compose(commands, pinned);
     const auto config_file = target_docker / ("config-" + FakeDockerKey(image));
+    const auto source_config_file = source_docker / ("config-" + FakeDockerKey(image));
 
     std::filesystem::remove(image_file);
-    std::ofstream(config_file) << config << "\n";
+    std::ofstream(source_config_file) << config << "\n";
     source->AuthorizeImageForTesting("ticket-image", image);
     const auto loads_before = std::filesystem::file_size(load_attempts);
     compose.EnsureImageAvailable(image, &peer_source);
@@ -1209,11 +1245,12 @@ void TestPeerImageTransfer() {
     Expect(std::filesystem::exists(image_file),
            "a runtime pin mismatch removed the cached image");
     std::filesystem::remove(image_file);
+    std::ofstream(source_config_file) << changed << "\n";
     Expect(!download_again(pinned) && !std::filesystem::exists(image_file) &&
-               std::filesystem::file_size(load_attempts) > loads_after,
+               std::filesystem::file_size(load_attempts) == loads_after,
            "matching layers hid a mismatch in the peer image runtime configuration");
 
-    std::filesystem::remove(config_file);
+    std::filesystem::remove(source_config_file);
     Expect(!download_again(pinned) && !std::filesystem::exists(image_file),
            "a peer image with no reported runtime configuration was accepted");
 

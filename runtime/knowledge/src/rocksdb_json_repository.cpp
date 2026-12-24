@@ -14,6 +14,7 @@
 #include <rocksdb/slice_transform.h>
 #include <rocksdb/table.h>
 #include <rocksdb/version.h>
+#include <rocksdb/utilities/write_batch_with_index.h>
 #include <rocksdb/write_batch.h>
 
 namespace naim::knowledge_runtime {
@@ -188,7 +189,7 @@ RocksDbJsonRepository::ReadView::ScanIndexJsonPage(const std::string &prefix,
   return result;
 }
 
-void RocksDbJsonRepository::PutIndex(rocksdb::WriteBatch &batch,
+void RocksDbJsonRepository::PutIndex(rocksdb::WriteBatchBase &batch,
                                      const std::string &key,
                                      const nlohmann::json &value) const {
   RequireWritable();
@@ -197,7 +198,7 @@ void RocksDbJsonRepository::PutIndex(rocksdb::WriteBatch &batch,
   batch.Put(index_column_family_, key, value.dump());
 }
 
-void RocksDbJsonRepository::DeleteIndex(rocksdb::WriteBatch &batch,
+void RocksDbJsonRepository::DeleteIndex(rocksdb::WriteBatchBase &batch,
                                         const std::string &key) const {
   RequireWritable();
   if (!index_column_family_)
@@ -373,9 +374,12 @@ nlohmann::json RocksDbJsonRepository::CompactStorage(bool force) {
   };
 }
 
-std::optional<std::string> RocksDbJsonRepository::GetRaw(const std::string& key) const {
+std::optional<std::string> RocksDbJsonRepository::GetRaw(const std::string& key,
+    rocksdb::WriteBatchWithIndex* pending) const {
   std::string value;
-  const auto status = db_->Get(rocksdb::ReadOptions{}, key, &value);
+  const auto status = pending
+      ? pending->GetFromBatchAndDB(db_.get(), rocksdb::ReadOptions{}, key, &value)
+      : db_->Get(rocksdb::ReadOptions{}, key, &value);
   if (status.IsNotFound()) {
     return std::nullopt;
   }
@@ -413,12 +417,28 @@ void RocksDbJsonRepository::PutRaw(const std::string& key, const std::string& va
   CheckStatus(db_->Put(rocksdb::WriteOptions{}, key, value), "rocksdb put " + key);
 }
 
-std::optional<nlohmann::json> RocksDbJsonRepository::GetJson(const std::string& key) const {
-  const auto value = GetRaw(key);
+std::optional<nlohmann::json> RocksDbJsonRepository::GetJson(const std::string& key,
+    rocksdb::WriteBatchWithIndex* pending) const {
+  const auto value = GetRaw(key, pending);
   if (!value.has_value()) {
     return std::nullopt;
   }
   return ParseJsonOr(*value, nlohmann::json::object());
+}
+
+std::optional<nlohmann::json> RocksDbJsonRepository::GetIndexJson(
+    const std::string& key, rocksdb::WriteBatchWithIndex& pending) const {
+  if (!index_column_family_) {
+    return std::nullopt;
+  }
+  std::string value;
+  const auto status = pending.GetFromBatchAndDB(
+      db_.get(), rocksdb::ReadOptions{}, index_column_family_, key, &value);
+  if (status.IsNotFound()) {
+    return std::nullopt;
+  }
+  CheckStatus(status, "rocksdb get index " + key);
+  return nlohmann::json::parse(value);
 }
 
 std::vector<std::optional<nlohmann::json>> RocksDbJsonRepository::MultiGetJson(
@@ -639,7 +659,7 @@ std::vector<std::string> RocksDbJsonRepository::ScanRetrievalKeys(
 }
 
 void RocksDbJsonRepository::PutRetrieval(
-    rocksdb::WriteBatch& batch,
+    rocksdb::WriteBatchBase& batch,
     const std::string& key,
     const std::string& value) const {
   if (retrieval_column_family_ == nullptr) {
@@ -649,7 +669,7 @@ void RocksDbJsonRepository::PutRetrieval(
 }
 
 void RocksDbJsonRepository::DeleteRetrieval(
-    rocksdb::WriteBatch& batch,
+    rocksdb::WriteBatchBase& batch,
     const std::string& key) const {
   if (retrieval_column_family_ == nullptr) {
     throw std::runtime_error("retrieval column family is unavailable");

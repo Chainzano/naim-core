@@ -786,6 +786,101 @@ void BlockCommitPersistenceTest() {
          "reopening must preserve the head event and its payload");
 }
 
+void OverlayCommitPersistenceTest() {
+  using Keys = naim::knowledge_runtime::KnowledgeStoreKeys;
+  using Repository = naim::knowledge_runtime::RocksDbJsonRepository;
+  using Sequence = naim::knowledge::KnowledgeSequence;
+  TemporaryDirectory directory;
+  const json merge{{"plane_id", "txn-plane"}, {"capsule_id", "txn-capsule"}};
+  const std::string progress_key = "replica_progress:txn-plane:txn-capsule";
+  auto first = Block("txn-first");
+  first["knowledge_id"] = "txn-knowledge";
+  first["payload"] = {{"links", json::array({{{"block_id", "txn-target"}}})}};
+  auto second = Block("txn-second");
+  second["knowledge_id"] = "txn-knowledge";
+  auto edge = Relation("txn-overlay-edge", "txn-second", "txn-first");
+  const auto overlay = [&](json blocks, json relations) {
+    auto proposal = merge;
+    proposal["proposed_blocks"] = std::move(blocks);
+    proposal["proposed_relations"] = std::move(relations);
+    return proposal;
+  };
+  {
+    Repository repository(directory.path());
+    repository.Open();
+    repository.PutJson("heads:txn-broken", {{"created_at_utc", "invalid stored timestamp"}});
+  }
+
+  Sequence accepted_progress = 0;
+  Sequence failed_progress = 0;
+  {
+    Store store(directory.path());
+    store.Open();
+    store.WriteBlock(Block("txn-target"));
+    accepted_progress = store.WriteOverlay(
+        overlay(json::array({first, second}), json::array({edge})))
+        .at("overlay_event_seq").get<Sequence>();
+    failed_progress = store.WriteOverlay(
+        overlay(json::array({Block("txn-rollback"), Block("txn-broken")}), json::array()))
+        .at("overlay_event_seq").get<Sequence>();
+    const auto before = store.Status("overlay-test").at("latest_event_sequence").get<Sequence>();
+    const auto merge_result = store.TriggerReplicaMerge(merge);
+    Expect(merge_result.at("status") == "failed" && merge_result.at("accepted") == 3 &&
+               merge_result.at("checkpoint").at("overlay_event_seq_to") == accepted_progress,
+           "a failed overlay must leave the preceding complete overlay committed");
+    Expect(!store.ReadBlock("txn-rollback").contains("block"),
+           "a failure after staging a block must roll it back");
+    Expect(store.ResolveHead("txn-knowledge").at("head").at("head_block_id") == "txn-second",
+           "the last block for a shared knowledge object must supply its head");
+
+    unsigned overlay_commits = 0;
+    VisitCommitBatches(directory.path(), [&](const CommitBatchKeys& keys) {
+      Expect(!keys.puts.contains("blocks:txn-rollback"),
+             "a rolled back block must never reach the WAL");
+      if (!keys.puts.contains("blocks:txn-first")) return;
+      ++overlay_commits;
+      Expect(keys.puts.contains("blocks:txn-second") &&
+                 keys.puts.contains("heads:txn-knowledge") &&
+                 keys.puts.contains("relations:txn-overlay-edge") &&
+                 keys.puts.contains("edges_out:txn-second:related:txn-first:txn-overlay-edge") &&
+                 keys.puts.contains(progress_key),
+             "both blocks, their head, the relation and progress must share a WAL batch");
+      for (Sequence sequence = before + 2; sequence <= before + 6; ++sequence) {
+        Expect(keys.puts.contains(Keys::EventKey(sequence)),
+               "each of the five overlay events must be in the same WAL batch");
+      }
+    });
+    Expect(overlay_commits == 1, "an overlay must have exactly one commit");
+  }
+  {
+    Repository repository(directory.path());
+    repository.Open();
+    Expect(repository.GetJson(progress_key) == json(accepted_progress),
+           "failed overlay progress must remain at the preceding commit");
+    const auto view = repository.CreateReadView();
+    const auto metadata = view->GetIndexJson("meta:index_links").value();
+    const auto source_key = metadata.at("active_generation").get<std::string>() +
+        ":source:" + naim::ComputeSha256Hex("txn-knowledge");
+    Expect(!view->GetIndexJson(source_key),
+           "a replacement must remove the index written by an earlier block in the same overlay");
+    rocksdb::WriteBatch repair;
+    repair.Delete("heads:txn-broken");
+    repository.Write(repair, "repair synthetic broken head");
+  }
+  {
+    Store reopened(directory.path());
+    reopened.Open();
+    const auto retry = reopened.TriggerReplicaMerge(merge);
+    Expect(retry.at("status") == "completed" && retry.at("accepted") == 2 &&
+               retry.at("checkpoint").at("overlay_event_seq_to") == failed_progress &&
+               reopened.ReadBlock("txn-rollback").contains("block"),
+           "retry must apply only the uncommitted overlay");
+    const auto repeated = reopened.TriggerReplicaMerge(merge);
+    Expect(repeated.at("status") == "completed" && repeated.at("accepted") == 0,
+           "a committed overlay must not be written again");
+  }
+}
+
 void CheckRelationCommitBatches(const std::filesystem::path& path, const Access& access) {
   const auto index = "client-sync-relations:" +
       naim::ComputeSha256Hex(access.plane_id + ":" + access.owner_scope) + ":txn-edge";
@@ -948,6 +1043,7 @@ int knowledge_client_sync_access_tests() {
   CursorAndConflictTest();
   DeletionPropagationTest();
   BlockCommitPersistenceTest();
+  OverlayCommitPersistenceTest();
   RelationCommitPersistenceTest();
   SkillDataStaysInPlaneTest();
   return 0;

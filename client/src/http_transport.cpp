@@ -32,7 +32,10 @@ HttpTransport::HttpTransport(ControllerAddress address, ClientOptions options)
 
 ClientResponse HttpTransport::Send(const HttpCall& call,
                                    const ClientCredentials& credentials) const {
-  return Perform(call, credentials, {.limit = options_.max_response_bytes, .stop = options_.stop});
+  return Perform(call, credentials,
+                 {.limit = options_.max_response_bytes,
+                  .idle_timeout = options_.idle_timeout,
+                  .stop = options_.stop});
 }
 
 ClientResponse HttpTransport::Stream(const HttpCall& call, const ClientCredentials& credentials,
@@ -63,6 +66,15 @@ ClientResponse HttpTransport::Perform(const HttpCall& call, const ClientCredenti
   }
   if (call.subject_id) {
     lines.push_back("X-Naim-Subject-Id: " + *call.subject_id);
+  }
+  for (const auto& [name, value] : call.headers) {
+    constexpr std::string_view kHeaderNameCharacters =
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'*+-.^_`|~";
+    if (name.empty() || name.find_first_not_of(kHeaderNameCharacters) != std::string::npos ||
+        value.find_first_of("\r\n") != std::string::npos || value.contains('\0')) {
+      throw ClientTransportError("The controller request has an invalid header.");
+    }
+    lines.push_back(name + ": " + value);
   }
   std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(nullptr,
                                                                       curl_slist_free_all);
@@ -216,7 +228,7 @@ std::size_t HttpTransport::ReceiveBody(char* bytes, std::size_t size, std::size_
 }
 
 int HttpTransport::CheckProgress(void* data, std::int64_t, std::int64_t, std::int64_t,
-                                 std::int64_t) {
+                                 std::int64_t uploaded) {
   auto& transfer = *static_cast<Transfer*>(data);
   // libcurl calls this function also after the end and after an error.
   if (transfer.ended || transfer.error) {
@@ -226,10 +238,17 @@ int HttpTransport::CheckProgress(void* data, std::int64_t, std::int64_t, std::in
     if (transfer.stop.stop_requested()) {
       throw ClientTransportError("The program stopped the request. Its result is not known.");
     }
+    const auto start = std::chrono::steady_clock::now();
     if (transfer.handler == nullptr) {
+      if (uploaded != transfer.uploaded) {
+        transfer.last_byte = start;
+        transfer.uploaded = uploaded;
+      }
+      if (transfer.idle_timeout.count() > 0 && start - transfer.last_byte >= transfer.idle_timeout) {
+        throw ClientTransportError("The controller transfer timed out.");
+      }
       return 0;
     }
-    const auto start = std::chrono::steady_clock::now();
     const auto idle = start - transfer.last_byte;
     transfer.ended = !transfer.handler->KeepWaiting();
     // As in ReceiveBody: without the time of the handler.

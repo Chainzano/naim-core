@@ -444,6 +444,7 @@ Json TrainingExecutorOperation(const Json &executors, const std::string &type) {
 Json TrainingExecutorMounts(const Json &operation, const Json &parameters,
                             const std::string &storage_root) {
   Json mounts = Json::array();
+  const auto root = std::filesystem::path(storage_root).lexically_normal();
   for (const auto &mount : operation.value("mounts", Json::array())) {
     bool matches = true;
     const auto conditions = mount.value("when", Json::object());
@@ -456,9 +457,9 @@ Json TrainingExecutorMounts(const Json &operation, const Json &parameters,
         std::filesystem::path(
             parameters.at(mount.at("parameter")).get<std::string>())
             .lexically_normal();
-    const auto relative = path.lexically_relative(
-        std::filesystem::path(storage_root).lexically_normal());
-    if (!path.is_absolute() || path == "/" || relative.empty() ||
+    const auto relative = path.lexically_relative(root);
+    if (!root.is_absolute() || root == root.root_path() ||
+        !path.is_absolute() || path == path.root_path() || relative.empty() ||
         std::any_of(relative.begin(), relative.end(),
                     [](const auto &part) { return part == ".."; }))
       throw std::invalid_argument(

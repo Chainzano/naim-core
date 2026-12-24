@@ -250,7 +250,7 @@ std::optional<HttpResponse> DelegationLeaderRouteHandler::TryHandle(
   }
 
   // network-pair: the target side. Confirm the leader's naming against the
-  // leader's journal before approving the requester.
+  // leader's journal before checking the existing approval.
   if (leader_ == nullptr || !approve_)
     return Reply(503, {{"error", "leader_state_unavailable"}});
   const auto requester =

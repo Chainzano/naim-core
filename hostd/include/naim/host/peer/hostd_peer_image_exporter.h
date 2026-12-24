@@ -23,7 +23,9 @@ class HostdPeerImageExporter final {
   // Writes the `docker save` stream of the image to the socket. Returns false
   // when Docker or the socket stops before the end of the stream, or when
   // `stop` becomes true (Hostd stops).
-  bool StreamImage(int socket_fd, const std::string& image, const std::atomic<bool>& stop) const;
+  bool StreamImage(int socket_fd, const std::string& image, const std::atomic<bool>& stop,
+                   const std::string& ticket_id = {}, const std::string& content_id = {},
+                   const std::string& signing_key = {}) const;
 
  private:
   std::string Capture(const std::string& arguments, bool* ok) const;

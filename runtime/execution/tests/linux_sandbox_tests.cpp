@@ -15,6 +15,8 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <optional>
+#include <string_view>
 #include <sched.h>
 #include <stdexcept>
 #include <sys/resource.h>
@@ -238,6 +240,36 @@ int main(int argc, char **argv) {
          {"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc/ld.so.cache"})
       if (std::filesystem::exists(path))
         scope.runtime.push_back({path, path});
+    const char *configured = std::getenv("NAIM_HANDS_CGROUP");
+    const auto configured_cgroup =
+        configured == nullptr ? std::nullopt : std::optional(std::string(configured));
+    expect(::setenv("NAIM_HANDS_CGROUP", scratch.root.c_str(), 1) == 0,
+           "Cannot configure an invalid cgroup fixture");
+    bool refused_cgroup = false;
+    try {
+      LinuxSandbox rejected(scope);
+    } catch (const std::invalid_argument &error) {
+      refused_cgroup = std::string_view(error.what()).find("requires a cgroup v2 directory") !=
+                       std::string_view::npos;
+    }
+    const auto restored = configured_cgroup
+        ? ::setenv("NAIM_HANDS_CGROUP", configured_cgroup->c_str(), 1)
+        : ::unsetenv("NAIM_HANDS_CGROUP");
+    expect(restored == 0 && refused_cgroup, "Hands admitted a regular folder as a cgroup");
+    if (configured_cgroup) {
+      ProcessLaunch probe;
+      probe.executable = "/usr/bin/cat";
+      probe.arguments = {"/proc/self/cgroup"};
+      probe.linux_cgroup = *configured_cgroup;
+      probe.working_directory = scratch.root;
+      probe.output_path = scratch.root / "cgroup-probe";
+      ProcessSession process(probe);
+      expect(process.Wait(3s).exit_code == 0, "The cgroup probe did not run");
+      const auto member = process.Read(0, 4096).bytes;
+      expect(member.find("/" + probe.linux_cgroup.filename().string() + "\n") !=
+                 std::string::npos,
+             "The sandbox child did not enter the operator cgroup before exec");
+    }
     std::filesystem::create_hard_link(scratch.root / "private",
                                       work / "hard-link");
     rejects([&] { LinuxSandbox rejected(scope); },

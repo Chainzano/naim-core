@@ -689,7 +689,9 @@ int hostd_bootstrap_transfer_support_tests() {
       std::ofstream output(fake_curl, std::ios::binary | std::ios::trunc);
       output << R"SH(#!/bin/sh
 set -eu
-if [ "$1" = -fsSLI ]; then printf 'HTTP/1.1 200 OK\r\ncontent-length: 12\r\n\r\n'; exit 0; fi
+for arg in "$@"; do
+  if [ "$arg" = -fsSLI ]; then printf 'HTTP/1.1 200 OK\r\ncontent-length: 12\r\n\r\n'; exit 0; fi
+done
 printf '%s\n' "$@" > "$NAIM_CURL_TEST_LOG"
 out=; header=
 while [ "$#" -gt 0 ]; do
@@ -758,6 +760,9 @@ printf '%s' "${NAIM_CURL_TEST_BODY:-fresh-model!}" > "$out"
            "the HTTP transport did not start a new file");
     Expect(rejected_truncated_file && ReadFile(target_file) == "fresh-model!",
            "a truncated transfer must leave the previous final file intact");
+    Expect(arguments.find("--disable\n--globoff\n--proto\n=http,https,file\n"
+                          "--proto-redir\n=http,https\n") == 0,
+           "curl must restrict the transfer and redirect protocols");
     Expect(arguments.find("\n-C\n-\n") == std::string::npos,
            "the HTTP transport should not ask curl to continue an old partial file");
     Expect(arguments.find(token) == std::string::npos,

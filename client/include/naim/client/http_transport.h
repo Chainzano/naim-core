@@ -47,6 +47,7 @@ class HttpTransport final {
     bool ended = false;
     // libcurl is C code, so an exception of a callback waits here.
     std::exception_ptr error = nullptr;
+    std::int64_t uploaded = 0;
   };
 
   static void Initialize();

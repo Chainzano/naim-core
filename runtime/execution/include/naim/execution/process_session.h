@@ -41,6 +41,8 @@ struct ProcessLaunch {
       transport_factory;
   // Trusted Linux admission only. This flag is not a request field.
   bool linux_sandbox = false;
+  // Optional operator-provided cgroup v2 for the complete sandbox process tree.
+  std::filesystem::path linux_cgroup = {};
 };
 
 struct ProcessState {

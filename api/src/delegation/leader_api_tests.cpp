@@ -1,15 +1,10 @@
-// End-to-end coverage of the leader-driven dynamic delegation APIs: a
-// three-controller in-process network (leader / full follower / target) where
-// every component is the REAL one — TaskDelegation, the pre-auth route
-// handler, the LeaderPairing client and the pure SelectDelegationTarget —
-// wired through a single dispatcher. Submit on the full follower must travel
-// the whole chain: local no_capacity -> leader target query -> target pair
-// handshake (leader-confirmed) -> Approve on both sides -> capabilities ->
-// reserve -> execute on the target.
+// Test the signed planning channel and the in-process delegation flow.
+// The leader can prefer a target among already approved peers.
 #include "naim/control/delegation/leader_pairing.h"
 
 #include "naim/api/delegation/controller_connector_service.h"
 #include "naim/api/delegation/leader_route.h"
+#include "naim/api/delegation/planning_channel.h"
 #include "naim/api/http/routed_request.h"
 #include "naim/control/delegation/task_delegation.h"
 
@@ -286,6 +281,11 @@ Json Requester(Controller::TaskDelegation& requester,
 // leader-pairing resolver (the production wiring shape).
 void WireFollowerPairing(std::map<std::string, NodeProcess*>& nodes,
                          const Send& send, NodeProcess* follower) {
+  auto* target = Find(nodes, "target");
+  follower->tasks->Approve({{"identity", target->tasks->Identity()}, {"endpoint", target->url},
+      {"policy", {{"send_operations", Json::array({"llm.generate"})},
+                  {"receive_operations", Json::array()}, {"max_concurrent", 2},
+                  {"max_duration_ms", 3600000}}}});
   auto pairing = std::make_shared<Controller::LeaderPairing>(
       send, [follower]() { return follower->tasks->Identity(); },
       follower->url);
@@ -303,9 +303,63 @@ void WireFollowerPairing(std::map<std::string, NodeProcess*>& nodes,
       [pairing](const Json& task) { return pairing->PairForTask(task); });
 }
 
-// The whole chain on one Submit: local no_capacity -> leader target query ->
-// leader-confirmed pair handshake -> Approve on both sides -> capabilities ->
-// reserve -> execute on the leader-proposed target.
+// Verify approval, origin, freshness and replay checks on the production channel.
+void TestPlanningChannel() {
+  std::map<std::string, NodeProcess*> nodes;
+  std::vector<std::unique_ptr<NodeProcess>> owned;
+  Send send;
+  BuildNetwork(nodes, owned, send);
+  auto* a = Find(nodes, "follower");
+  auto* b = Find(nodes, "target");
+  const auto approve = [](NodeProcess* local, NodeProcess* peer) {
+    local->tasks->Approve({{"identity", peer->tasks->Identity()}, {"endpoint", peer->url},
+        {"policy", {{"send_operations", Json::array({"llm.generate"})},
+                    {"receive_operations", Json::array({"llm.generate"})},
+                    {"max_concurrent", 2}, {"max_duration_ms", 60000}}}});
+  };
+  approve(a, b);
+  approve(b, a);
+  const auto peer = b->tasks->Identity().at("fingerprint").get<std::string>();
+  Controller::PlanningChannel channel(*b->tasks, MakeSeed(), b->name);
+  const std::string path = "/api/v1/leader/pair";
+  const Json body{{"requester", Requester(*a->tasks, a->url)}, {"operation", "llm.generate"}};
+  const auto request = [&] {
+    return a->tasks->Seal(peer, {{"planning_route", path}, {"body", body}});
+  };
+  const auto message = request();
+  Expect(channel.OpenRequest(message, path) == body, "a signed planning request must open");
+  const auto denied = [&](const Json& envelope, const std::string& route) {
+    try {
+      (void)channel.OpenRequest(envelope, route);
+      return false;
+    } catch (const std::exception&) {
+      return true;
+    }
+  };
+  Expect(denied(message, path), "a planning nonce can be used only once");
+  Expect(denied(request(), "/api/v1/leader/target"), "a planning request is route specific");
+  const std::string gossip = "/api/v1/gossip/exchange";
+  auto state = MakeSeed().at(a->name);
+  const auto report = [&] {
+    return a->tasks->Seal(peer, {{"planning_route", gossip},
+        {"body", naim::SerializeGossipView({{a->name, state}})}});
+  };
+  state.load.observed_at_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
+  Expect(!denied(report(), gossip), "allow the approved peer's own fresh report");
+  state.version = 9223372036854775807ULL;
+  Expect(denied(report(), gossip), "reject an excessive version");
+  state.version = 2;
+  state.load.observed_at_ms += 600000;
+  Expect(denied(report(), gossip), "reject reports from the future");
+  b->tasks->Revoke(a->tasks->Identity().at("fingerprint"));
+  Expect(denied(request(), path), "revoked controllers must not exchange planning messages");
+  Expect(Controller::PlanningChannel::ValidEndpoint("http://node-a:8080") &&
+         !Controller::PlanningChannel::ValidEndpoint("http://node-a:70000") &&
+         !Controller::PlanningChannel::ValidEndpoint("http://node-a/path"),
+         "planning accepts bounded HTTP origins only");
+}
+
 void TestFullDelegationChain() {
   std::map<std::string, NodeProcess*> nodes;
   std::vector<std::unique_ptr<NodeProcess>> owned;
@@ -523,6 +577,7 @@ void TestConnectorServiceApi() {
 }  // namespace
 
 int leader_api_tests() {
+  TestPlanningChannel();
   TestFullDelegationChain();
   TestDelegatedLifecycleOverPair();
   TestRoutePayloads();

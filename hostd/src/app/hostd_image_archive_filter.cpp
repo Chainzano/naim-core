@@ -23,16 +23,28 @@ HostdImageArchiveFilter::HostdImageArchiveFilter(std::string image) : image_(std
 
 bool HostdImageArchiveFilter::Feed(const std::string_view data, std::string* out) {
   if (!error_.empty()) return false;
-  pending_.append(data);
   std::size_t offset = 0;
-  while (pending_.size() - offset >= kRecordBytes) {
-    if (!Record(std::string_view(pending_).substr(offset, kRecordBytes), out)) {
-      pending_.clear();
-      return false;
+  if (!pending_.empty()) {
+    offset = std::min(kRecordBytes - pending_.size(), data.size());
+    pending_.append(data.substr(0, offset));
+    if (pending_.size() < kRecordBytes) return true;
+    if (!Record(pending_, out)) return false;
+    pending_.clear();
+  }
+  while (data.size() - offset >= kRecordBytes) {
+    if (out == nullptr && entry_ == Entry::kData && record_bytes_left_ != 0) {
+      const auto bytes = static_cast<std::size_t>(std::min<std::uintmax_t>(
+          record_bytes_left_, (data.size() - offset) / kRecordBytes * kRecordBytes));
+      record_bytes_left_ -= bytes;
+      if (record_bytes_left_ == 0) entry_ = Entry::kNone;
+      offset += bytes;
+      continue;
     }
+    if (!Record(data.substr(offset, kRecordBytes), out)) return false;
     offset += kRecordBytes;
   }
-  pending_.erase(0, offset);
+  pending_.assign(data.substr(offset));
+
   return true;
 }
 
@@ -46,13 +58,13 @@ bool HostdImageArchiveFilter::Record(const std::string_view record, std::string*
   // Name entries wait for their check; the other records pass at once.
   // Extension records also stay in held_ until ReadExtension.
   if (entry_ == Entry::kNames || entry_ == Entry::kExtension) held_.append(record);
-  if (entry_ != Entry::kNames) out->append(record);
+  if (out != nullptr && entry_ != Entry::kNames) out->append(record);
   if (record_bytes_left_ != 0) return true;
   if (entry_ == Entry::kExtension) {
     ReadExtension();
   } else if (entry_ == Entry::kNames) {
     if (!CheckNames(entry_name_, held_.substr(kRecordBytes, entry_size_))) return false;
-    out->append(held_);
+    if (out != nullptr) out->append(held_);
     held_.clear();
   }
   entry_ = Entry::kNone;
@@ -61,7 +73,7 @@ bool HostdImageArchiveFilter::Record(const std::string_view record, std::string*
 
 bool HostdImageArchiveFilter::Header(const std::string_view record, std::string* out) {
   if (std::all_of(record.begin(), record.end(), [](char ch) { return ch == '\0'; })) {
-    out->append(record);
+    if (out != nullptr) out->append(record);
     return true;
   }
   std::uintmax_t size = 0;
@@ -98,6 +110,7 @@ bool HostdImageArchiveFilter::Header(const std::string_view record, std::string*
     has_next_size_ = false;
   }
   while (name.starts_with("./")) name.erase(0, 2);
+  if (size > UINTMAX_MAX - (kRecordBytes - 1)) return Refuse("tar entry size is too large");
   entry_size_ = size;
   record_bytes_left_ = (size + kRecordBytes - 1) / kRecordBytes * kRecordBytes;
   if (extension) {
@@ -105,7 +118,7 @@ bool HostdImageArchiveFilter::Header(const std::string_view record, std::string*
     entry_ = Entry::kExtension;
     extension_type_ = type;
     held_.assign(record);
-    out->append(record);
+    if (out != nullptr) out->append(record);
   } else if (name == "manifest.json" || name == "index.json" || name == "repositories") {
     if (size > kMaxHeldBytes) return Refuse(name + " is too large");
     entry_ = Entry::kNames;
@@ -113,7 +126,7 @@ bool HostdImageArchiveFilter::Header(const std::string_view record, std::string*
     held_.assign(record);
   } else {
     entry_ = Entry::kData;
-    out->append(record);
+    if (out != nullptr) out->append(record);
   }
   if (record_bytes_left_ == 0) {
     // An empty entry ends with its header.
@@ -121,7 +134,7 @@ bool HostdImageArchiveFilter::Header(const std::string_view record, std::string*
       ReadExtension();
     } else if (entry_ == Entry::kNames) {
       if (!CheckNames(entry_name_, std::string{})) return false;
-      out->append(held_);
+      if (out != nullptr) out->append(held_);
       held_.clear();
     }
     entry_ = Entry::kNone;

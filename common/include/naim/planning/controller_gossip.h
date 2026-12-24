@@ -96,8 +96,8 @@ struct GossipMergeResult {
 
 // Pure, deterministic, commutative + associative + idempotent merge (a
 // semilattice join) of two views. For every node name in the union, the
-// state with the higher version wins; equal versions break by the higher
-// observed_at_ms (the newer self-report); identical versions AND timestamps
+// newer self-report wins. Equal timestamps use the higher version.
+// Identical versions and timestamps
 // break by a deterministic total order over the remaining fields, so the
 // result never depends on the arrival order. Commutativity (merge(a,b)==
 // merge(b,a)) is what makes gossip converge: every controller, exchanging

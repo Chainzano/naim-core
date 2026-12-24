@@ -379,6 +379,18 @@ void TestMachineCapacityRoundTrip() {
 }
 
 int controller_gossip_tests() {
+  {
+    auto before = MakeView({MakeEntry("a", 0.1, 0.1, 0.1, 50, 100)});
+    const auto restarted = MakeView({MakeEntry("a", 0.3, 0.3, 0.3, 1, 500)});
+    Expect(naim::MergeGossipView(before, restarted).view.at("a").version == 1,
+           "a recent observation must survive a version counter restart");
+    for (int i = 0; i < 1024; ++i) {
+      const auto name = std::to_string(i);
+      before.emplace(name, MakeEntry(name, 0.1, 0.2, 0.3, 1, 100));
+    }
+    Expect(naim::MergeGossipView(before, restarted).view.size() <= 1024,
+           "the combined view must stay bounded");
+  }
   TestMergeHigherVersionWins();
   TestMergeVersionTieBreakByObservedAt();
   TestMergeCommutativeUnion();

@@ -49,7 +49,7 @@ Json LeaderPairing::PairForTask(const Json& task) {
     return none;
 
   // 2. Pair with the proposed controller: it confirms the leader's naming and
-  //    returns the approval payload for the existing approval API.
+  //    returns the identity for comparison with the local approval.
   Json paired;
   try {
     paired = send_(target, "/api/v1/leader/pair",
@@ -58,7 +58,8 @@ Json LeaderPairing::PairForTask(const Json& task) {
   } catch (const std::exception&) {
     return none;
   }
-  if (!paired.is_object() || !paired.contains("identity") ||
+  if (!paired.is_object() || paired.value("endpoint", Json()) != target ||
+      !paired.contains("identity") ||
       !paired.contains("endpoint") || !paired.contains("policy"))
     return none;
   return {{"identity", paired.at("identity")},

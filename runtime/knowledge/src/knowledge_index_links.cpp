@@ -132,7 +132,7 @@ bool KnowledgeIndexLinks::BuildPage() {
   return complete;
 }
 
-void KnowledgeIndexLinks::EraseSource(rocksdb::WriteBatch &batch,
+void KnowledgeIndexLinks::EraseSource(rocksdb::WriteBatchBase &batch,
                                       const json &previous,
                                       const std::string &generation) {
   for (const auto &entry : previous.value("entries", json::array())) {
@@ -147,15 +147,18 @@ void KnowledgeIndexLinks::EraseSource(rocksdb::WriteBatch &batch,
                       SourceKey(generation, previous.at("knowledge_id")));
 }
 
-void KnowledgeIndexLinks::PutSource(rocksdb::WriteBatch &batch,
+void KnowledgeIndexLinks::PutSource(rocksdb::WriteBatchBase &batch,
                                     const json &block,
-                                    const std::string &generation) {
+                                    const std::string &generation,
+                                    rocksdb::WriteBatchWithIndex* pending) {
   const auto knowledge = String(block, "knowledge_id");
   const auto block_id = String(block, "block_id");
   if (knowledge.empty() || block_id.empty())
     return;
-  const auto previous =
-      index_->CreateReadView()->GetIndexJson(SourceKey(generation, knowledge));
+  const auto source_key = SourceKey(generation, knowledge);
+  const auto previous = pending
+      ? index_->GetIndexJson(source_key, *pending)
+      : index_->CreateReadView()->GetIndexJson(source_key);
   if (previous)
     EraseSource(batch, *previous, generation);
   if (Deleted(block))
@@ -174,7 +177,7 @@ void KnowledgeIndexLinks::PutSource(rocksdb::WriteBatch &batch,
     if (target_knowledge.empty() && target_block.empty())
       continue;
     if (!target_knowledge.empty() && !target_block.empty()) {
-      const auto hinted = primary_.GetJson("blocks:" + target_block);
+      const auto hinted = primary_.GetJson("blocks:" + target_block, pending);
       if (hinted && hinted->value("knowledge_id", "") != target_knowledge)
         continue;
     }
@@ -209,16 +212,17 @@ void KnowledgeIndexLinks::PutSource(rocksdb::WriteBatch &batch,
                     {"entries", values}});
 }
 
-void KnowledgeIndexLinks::UpdateSource(rocksdb::WriteBatch &batch,
-                                       const json &block) {
+void KnowledgeIndexLinks::UpdateSource(rocksdb::WriteBatchBase &batch,
+                                       const json &block,
+                                       rocksdb::WriteBatchWithIndex* pending) {
   if (read_only_ || !index_)
     return;
   const auto metadata = index_->CreateReadView()->GetIndexJson(kMetadata);
   if (metadata && metadata->is_object() && metadata->contains("generation") &&
       metadata->at("generation").is_string())
-    PutSource(batch, block, metadata->at("generation"));
+    PutSource(batch, block, metadata->at("generation"), pending);
 }
-void KnowledgeIndexLinks::RemoveSource(rocksdb::WriteBatch &batch,
+void KnowledgeIndexLinks::RemoveSource(rocksdb::WriteBatchBase &batch,
                                        const json &block) {
   if (read_only_ || !index_)
     return;

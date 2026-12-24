@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <string>
 #include <string_view>
 
@@ -21,6 +22,11 @@ class PeerImagePolicy final {
   // The entry of a transfer ticket that allows the transfer of one image. It
   // is not an absolute path, so it never matches a file path of a file ticket.
   static std::string TicketEntry(std::string_view image);
+
+  // The signed transfer appends a Base64 Ed25519 signature to the archive.
+  static constexpr std::size_t kTransferSignatureBytes = 88;
+  static std::string TransferProof(std::string_view ticket_id, std::string_view image,
+                                   std::string_view content_id, std::string_view archive_hash);
 
   // `docker image inspect --format` of the image content: platform and
   // layer digests from the image config. Image ids differ between the

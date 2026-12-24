@@ -257,6 +257,73 @@ void TestHandOffAndPackage() {
   std::cout << "ok: skill-exec-hand-off" << '\n';
 }
 
+void TestDeviceAdmissionRefresh() {
+  World world("device-admission-refresh");
+  auto context = DeviceContext(world, UserPayload("count"));
+  const auto pending = Run(context, "mixed");
+  const auto args = Arguments(pending.client_message.at("tool_calls").at(0));
+  const auto call = args.at("skillCallId").get<std::string>();
+  const auto sha256 = args.at("packageSha256").get<std::string>();
+  const auto& tools = *context.plane_tools;
+  const json operation{{"seq", 0}, {"op", "knowledge.search"}, {"args", {{"query", "x"}}}};
+  naim::ControllerStore store(world.db_path);
+  store.Initialize();
+
+  const auto plane = world.resolution.desired_state.plane_name;
+  auto binding = store.LoadPlaneSkillBinding(plane, "mixed")
+      .value_or(naim::PlaneSkillBindingRecord{});
+  binding.plane_name = plane;
+  binding.skill_id = "mixed";
+  binding.enabled = false;
+  store.UpsertPlaneSkillBinding(binding);
+  Expect(LoadSkillCallPackage(tools, call, sha256).status_code == 404 &&
+             ServeSkillCallCtx(tools, call, operation).body.at("error") == "skill_unavailable",
+         "disabling the binding must stop an open device call using a prepared catalog");
+  binding.enabled = true;
+  store.UpsertPlaneSkillBinding(binding);
+  auto version = *store.LoadSkillVersion("mixed", 1);
+  version.review_status = "revoked";
+  store.SaveSkillsFactorySkill(*store.LoadSkillsFactorySkill("mixed"), {version});
+  Expect(LoadSkillCallPackage(tools, call, sha256).status_code == 404 &&
+             ServeSkillCallCtx(tools, call, operation).body.at("error") == "version_not_approved" &&
+             world.ctx_calls.empty(),
+         "a revoked version must not get its package or execute another context operation");
+}
+
+void TestRegexSchemasUsePlaneRunner() {
+  World world("regex-schema-placement");
+  naim::ControllerStore store(world.db_path);
+  store.Initialize();
+  auto pdf = *store.LoadSkillsFactorySkill("pdf-words");
+  auto version = *store.LoadSkillVersion(pdf.id, pdf.current_version);
+  auto input = json::parse(version.input_schema_json);
+  input["properties"]["query"]["pattern"] = "^required$";
+  version.input_schema_json = input.dump();
+  version.version = ++pdf.current_version;
+  store.SaveSkillsFactorySkill(pdf, {version});
+
+  auto context = DeviceContext(world, UserPayload("count"));
+  const auto input_round = Run(context, pdf.id, "regex-input");
+  Expect(input_round.client_message.at("tool_calls").at(0).at("function").at("name") == "naim_ctx" &&
+             world.run_requests.back().at("inputSchema") == input,
+         "the plane runner must validate schema patterns even with a compatible device executor");
+
+  auto mixed = *store.LoadSkillsFactorySkill("mixed");
+  version = *store.LoadSkillVersion(mixed.id, mixed.current_version);
+  auto output = json::parse(version.output_schema_json);
+  output["properties"]["details"] = {
+      {"type", "object"}, {"patternProperties", {{"^[a-z]+$", {{"type", "string"}}}}}};
+  version.output_schema_json = output.dump();
+  version.version = ++mixed.current_version;
+  store.SaveSkillsFactorySkill(mixed, {version});
+  const auto runs_before = world.run_requests.size();
+  context = DeviceContext(world, UserPayload("count"));
+  Run(context, mixed.id, "regex-output");
+  Expect(world.run_requests.size() > runs_before &&
+             world.run_requests.back().at("outputSchema") == output,
+         "the plane runner must validate nested patternProperties in the output schema");
+}
+
 void TestAnswer() {
   World world("answer");
   auto start = [&](const std::string& skill = "pdf-words",
@@ -758,6 +825,8 @@ int plane_skill_call_http_service_tests() {
   TestExecutorParse();
   TestPlacement();
   TestHandOffAndPackage();
+  TestDeviceAdmissionRefresh();
+  TestRegexSchemasUsePlaneRunner();
   TestAnswer();
   TestCtxRoute();
   TestStoreColumns();

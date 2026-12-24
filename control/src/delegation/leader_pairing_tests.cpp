@@ -202,8 +202,8 @@ void TestSubmitDelegatesViaLeaderProposal() {
   const Json approval_b = {{"identity", fixture.b->Identity()},
                            {"endpoint", "b"},
                            {"policy", fixture.Policy()}};
-  // The target side: what the network-pair route does on the proposed
-  // controller once the leader's naming is confirmed.
+  // Both controllers require prior administrator approval.
+  fixture.a->Approve(approval_b);
   fixture.b->Approve({{"identity", fixture.a->Identity()},
                       {"endpoint", "a"},
                       {"policy", fixture.Policy()}});
@@ -233,6 +233,20 @@ void TestSubmitDelegatesViaLeaderProposal() {
 
 // Without a usable proposal (and without approved peers) the submit refuses
 // with no_capacity and nothing executes: the resolver never fabricates a pair.
+void TestProposalCannotGrantTrust() {
+  LoopFixture fixture;
+  const Json candidate = {{"identity", fixture.b->Identity()}, {"endpoint", "b"},
+                          {"policy", fixture.Policy()}};
+  fixture.a->SetLeaderPairingResolver([candidate](const Json&) { return candidate; });
+  Refuses("no_capacity", [&] { fixture.a->Submit("owner", 1, fixture.Task("unknown")); });
+  Expect(fixture.a->Peers().empty(), "a proposal must not register a new peer");
+  fixture.a->Approve(candidate);
+  const auto fingerprint = fixture.b->Identity().at("fingerprint").get<std::string>();
+  fixture.a->Revoke(fingerprint);
+  Refuses("no_capacity", [&] { fixture.a->Submit("owner", 1, fixture.Task("revoked")); });
+  Expect(fixture.a->Peers().front().at("active") == false, "revocation must survive a proposal");
+}
+
 void TestSubmitFallsBackWithoutPairing() {
   LoopFixture fixture;
   fixture.a->SetLeaderPairingResolver([](const Json&) { return Json::object(); });
@@ -244,6 +258,7 @@ void TestSubmitFallsBackWithoutPairing() {
 }
 
 int leader_pairing_tests() {
+  TestProposalCannotGrantTrust();
   TestPairingHappyPath();
   TestPairingFailuresDegrade();
   TestSubmitDelegatesViaLeaderProposal();

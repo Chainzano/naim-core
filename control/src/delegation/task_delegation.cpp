@@ -197,7 +197,9 @@ TaskDelegation::Json TaskDelegation::Approve(const Json &approval) {
       Identity().at("fingerprint") == fingerprint)
     Fail("invalid_identity", "Approve a distinct controller signing key.");
   const auto endpoint = approval.at("endpoint").get<std::string>();
-  if (endpoint.empty() || endpoint.size() > 2048)
+  if (endpoint.empty() || endpoint.size() > 2048 ||
+      std::any_of(endpoint.begin(), endpoint.end(),
+                  [](unsigned char ch) { return ch <= 32 || ch == 127; }))
     Fail("invalid_endpoint", "Use a bounded approved controller endpoint.");
   const auto policy = approval.at("policy");
   for (const auto *field : {"send_operations", "receive_operations"}) {
@@ -343,6 +345,31 @@ TaskDelegation::Json TaskDelegation::Open(const Json &envelope,
     Fail("replayed_envelope", "The task message was already used.");
   transaction.Commit();
   return {{"peer", peer}, {"payload", message.at("payload")}, {"nonce", nonce}};
+}
+
+TaskDelegation::Json TaskDelegation::PlanningPeer(const std::string &endpoint) {
+  Json match;
+  for (const auto &entry : Peers()) {
+    const auto &approval = entry.at("approval");
+    if (entry.at("active") != true || approval.at("endpoint") != endpoint)
+      continue;
+    if (!match.is_null())
+      Fail("ambiguous_peer", "Use a unique controller endpoint.");
+    match = approval;
+  }
+  if (match.is_null())
+    Fail("peer_not_approved", "Use an approved controller endpoint.");
+  return match;
+}
+
+TaskDelegation::Json TaskDelegation::OpenPlanningMessage(
+    const Json &envelope, const std::string &path, const std::string &request_nonce) {
+  auto opened = Open(envelope, request_nonce);
+  const auto &payload = opened.at("payload");
+  if (payload.at("planning_route") != path || !payload.at("body").is_object() ||
+      PlanningPeer(opened.at("peer").at("endpoint")) != opened.at("peer"))
+    Fail("invalid_envelope", "The planning route or peer does not match.");
+  return opened;
 }
 
 TaskDelegation::Json TaskDelegation::Receive(const Json &envelope) {
@@ -831,7 +858,21 @@ void TaskDelegation::RecordPeerNodeLoadReport(const std::string &peer,
                                   : rejection.node_name)
               << " reason=" << rejection.reason << "\n";
   }
+  std::string expected_name = peer;
+  if (planning_name_) {
+    try {
+      std::lock_guard lock(mutex_);
+      const auto endpoint = Peer(peer).at("endpoint").get<std::string>();
+      if (PlanningPeer(endpoint).at("identity").at("fingerprint") != peer)
+        return;
+      expected_name = planning_name_(endpoint);
+    } catch (const std::exception &) {
+      return;
+    }
+  }
   for (const auto &load : result.accepted) {
+    if (load.node_name != expected_name)
+      continue;
     naim::NodeLoadSnapshot snapshot;
     snapshot.node_name = load.node_name;
     snapshot.cpu = load.cpu;
@@ -945,31 +986,34 @@ TaskDelegation::Json TaskDelegation::Submit(const std::string &owner,
       throw;
     }
   }
-  // L2 dynamic delegation: the local controller is full, so ask the elected
-  // network leader whom to delegate to and pair with the proposed controller
-  // through the existing approval API. Any failure (unknown leader, no
-  // target, unreachable peer, refused pair) falls through to the
-  // administrator-approved peer loop below, unchanged.
+  // A leader can rank existing approvals. It cannot change local trust or policy.
+  Json preferred;
+  std::function<Json(const Json &)> resolver;
   {
-    std::function<Json(const Json &)> resolver;
-    {
-      std::lock_guard lock(mutex_);
-      resolver = leader_pairing_resolver_;
-    }
-    if (resolver) {
-      try {
-        const auto approval = resolver(remote_task);
-        if (approval.is_object() && approval.contains("identity") &&
-            approval.contains("endpoint") && approval.contains("policy"))
-          Approve(approval);
-      } catch (const std::exception &) {
-        // Leader pairing unavailable: the approved-peer loop still runs.
+    std::lock_guard lock(mutex_);
+    resolver = leader_pairing_resolver_;
+  }
+  if (resolver) {
+    try {
+      const auto proposal = resolver(remote_task);
+      if (proposal.is_object() && proposal.contains("endpoint")) {
+        const auto approved = PlanningPeer(proposal.at("endpoint"));
+        if (approved.at("identity") == proposal.at("identity"))
+          preferred = approved;
       }
+    } catch (const std::exception &) {
+      // Continue with the administrator's approved peers.
     }
+  }
+  auto peers = Peers();
+  if (!preferred.is_null()) {
+    std::stable_partition(peers.begin(), peers.end(), [&](const Json &entry) {
+      return entry.at("approval") == preferred;
+    });
   }
   const auto discovery_deadline =
       std::chrono::steady_clock::now() + std::chrono::seconds(5);
-  for (const auto &entry : Peers()) {
+  for (const auto &entry : peers) {
     if (std::chrono::steady_clock::now() >= discovery_deadline)
       break;
     if (cancelled())

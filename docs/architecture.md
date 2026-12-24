@@ -145,6 +145,9 @@ evolution. There are no SQL migration files (the former
   single SELECT when the database is already current. Otherwise it applies the
   pending version blocks (version 1 is the historical baseline, applied
   idempotently to pre-versioning databases) and stamps the new version.
+  Version 2 creates the network snapshot table and its index. It also
+  restores the SSH session key column if a version 1 database lacks it.
+  The version 2 changes and version stamp share one transaction.
 - Schema changes are added as `if (version < N) { ... }` blocks plus a bump of
   `kCurrentSchemaVersion`; the gate runs under the canonical store lock, so
   concurrent initializations cannot race.

@@ -10,7 +10,7 @@ namespace naim::sqlite_store_schema {
 // Highest schema version this build can apply. Schema evolution happens in
 // version-gated C++ blocks inside InitializeSchema (the source of truth);
 // bump this constant together with a new version block.
-inline constexpr int kCurrentSchemaVersion = 1;
+inline constexpr int kCurrentSchemaVersion = 2;
 
 void InitializeSchema(sqlite3* db, std::string_view bootstrap_sql);
 

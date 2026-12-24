@@ -717,6 +717,16 @@ void TestPeerNodeLoadExchange() {
          "the peer's self-reported load was stored");
   Expect(recorded->observed_at_ms == fixture.now.load(), "peer clock stamp kept");
   Expect(!recorded->stale, "a fresh report is not stale");
+  fixture.a->SetPlanningNameResolver([](const std::string &) { return "other"; });
+  fixture.peer_report = [&fixture, b_name] {
+    return MakePeerReport(b_name, 0.9, 0.5, 0.125, fixture.now.load() + 1);
+  };
+  fixture.a->Submit("user-1", 1, fixture.Task("wrong-node"));
+  Expect(fixture.Wait("user-1", "wrong-node").at("phase") == "completed",
+         "a rejected report does not stop delegation");
+  const auto preserved = fixture.loads_a->Snapshot(b_name, fixture.now.load());
+  Expect(preserved && preserved->cpu == 0.25,
+         "a report cannot replace another configured node's load");
 }
 
 void TestOldPeerControllerLevelFallback() {

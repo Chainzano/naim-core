@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <map>
 #include <optional>
 #include <string>
 
@@ -17,6 +18,8 @@ struct HttpCall {
   std::optional<std::string> subject_id = std::nullopt;
   // See operations::Operation::last_event.
   std::string last_event = {};
+  // Additional headers for internal callers such as Hostd.
+  std::map<std::string, std::string> headers = {};
 };
 
 }  // namespace naim::client

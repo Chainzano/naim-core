@@ -1,6 +1,9 @@
 #pragma once
 
+#include <algorithm>
 #include <atomic>
+#include <cstdlib>
+#include <string_view>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -19,6 +22,59 @@ inline bool ModelDownloadWithinRoot(const std::filesystem::path& target,
   const auto file = std::filesystem::weakly_canonical(std::filesystem::absolute(target));
   const auto relative = file.lexically_relative(base);
   return !relative.empty() && relative != "." && *relative.begin() != "..";
+}
+
+inline std::string_view ModelDownloadSetting(const char* key) {
+  const char* value = std::getenv(key);
+  return value ? value : "";
+}
+
+inline bool ModelDownloadRootAllowed(
+    const std::string& root,
+    std::string_view roots = ModelDownloadSetting("NAIM_MODEL_DOWNLOAD_ROOTS")) {
+  if (root.find('\0') != std::string::npos || !std::filesystem::path(root).is_absolute())
+    return false;
+  if (roots.empty()) return true;
+  const auto target = std::filesystem::weakly_canonical(root);
+  while (!roots.empty()) {
+    const auto end = roots.find(';');
+    const std::filesystem::path path(roots.substr(0, end));
+    if (path.is_absolute()) {
+      const auto base = std::filesystem::weakly_canonical(path);
+      if (base != base.root_path() && (base == target || ModelDownloadWithinRoot(target, base)))
+        return true;
+    }
+    if (end == roots.npos) break;
+    roots.remove_prefix(end + 1);
+  }
+  return false;
+}
+
+inline bool ModelDownloadSourceAllowed(
+    std::string_view url,
+    std::string_view origins = ModelDownloadSetting("NAIM_MODEL_DOWNLOAD_ORIGINS")) {
+  if (std::any_of(url.begin(), url.end(), [](unsigned char ch) {
+        return ch < 32 || ch == 127 || ch == '\\';
+      })) return false;
+  if (url.substr(0, 8) == "file:///") return origins.empty() && url.size() > 8;
+  const auto start = url.substr(0, 8) == "https://" ? 8u :
+                     url.substr(0, 7) == "http://" ? 7u : 0u;
+  if (!start) return false;
+  const auto origin = url.substr(0, url.find_first_of("/?#", start));
+  if (origin.size() == start || origin.substr(start).find_first_of(" @%;") != url.npos)
+    return false;
+  if (origins.empty()) return true;
+  while (!origins.empty()) {
+    const auto end = origins.find(';');
+    if (origins.substr(0, end) == origin) return true;
+    if (end == origins.npos) break;
+    origins.remove_prefix(end + 1);
+  }
+  return false;
+}
+
+inline const char* ModelDownloadRedirectLimit() {
+  return ModelDownloadSetting("NAIM_MODEL_DOWNLOAD_ORIGINS").empty() ? "50" : "0";
 }
 
 // A file from an earlier attempt has no verified source identity. The next

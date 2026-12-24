@@ -75,18 +75,14 @@ bool StateLess(const GossipControllerState& a,
   return a.idle_machine_count < b.idle_machine_count;
 }
 
-// The winner of two gossiped states for the SAME node name: the higher
-// version, breaking ties by the newer self-report (observed_at_ms), and
-// finally by the deterministic field order above. Returns true when
-// `candidate` beats `current`. Because this is a total order independent of
-// argument position, MergeGossipView is commutative.
+// Prefer the most recent measurement even after the sender restarts its clock.
 bool Beats(const GossipControllerState& candidate,
            const GossipControllerState& current) {
-  if (candidate.version != current.version) {
-    return candidate.version > current.version;
-  }
   if (candidate.load.observed_at_ms != current.load.observed_at_ms) {
     return candidate.load.observed_at_ms > current.load.observed_at_ms;
+  }
+  if (candidate.version != current.version) {
+    return candidate.version > current.version;
   }
   return StateLess(current, candidate);
 }
@@ -108,6 +104,10 @@ GossipMergeResult MergeGossipView(const GossipView& mine,
     } else if (Beats(entry, it->second)) {
       it->second = entry;
     }
+  }
+  // Bound the union, including repeated merges of disjoint inputs.
+  while (result.view.size() > kMaxGossipedControllers) {
+    result.view.erase(std::prev(result.view.end()));
   }
   return result;
 }
@@ -389,7 +389,8 @@ GossipView ParseGossipSeed(const std::string& raw) {
       if (eq != std::string::npos && eq > 0) {
         const std::string name = Trim(token.substr(0, eq));
         const std::string url = Trim(token.substr(eq + 1));
-        if (!name.empty() && name.size() <= kMaxNodeNameLength &&
+        if (view.size() < kMaxGossipedControllers - 1 &&
+            !name.empty() && name.size() <= kMaxNodeNameLength &&
             !url.empty() && url.size() <= kMaxControllerUrlLength) {
           GossipControllerState entry;
           entry.node_name = name;

@@ -15,28 +15,10 @@
 
 namespace naim::controller {
 
-// Pre-auth cross-controller routes for the leader-driven (L2) dynamic
-// delegation. Controllers do not hold operator credentials for peer-to-peer
-// exchange, so these are pre-auth routes (the same class as the gossip
-// exchange). They live under their own /api/v1/leader prefix so the
-// authenticated /api/v1/delegation surface (tasks, peers, approvals and the
-// training controller exchange) never overlaps with them:
-//   POST /api/v1/leader/target  (elected leader only)
-//     A full controller asks whom to delegate an overloaded task to. The
-//     leader picks the most free hardware-compatible controller from its
-//     gossiped snapshot, records the proposal in its journal and returns the
-//     target's name + endpoint.
-//   POST /api/v1/leader/confirm (elected leader only)
-//     A target asks whether the leader really named a requester for it. The
-//     answer is a lookup in the leader's proposal journal — the trust anchor
-//     of the pairing (no token, no signature).
-//   POST /api/v1/leader/pair   (any controller, the target side)
-//     A requester asks to be paired. The target confirms the leader's naming
-//     against the leader's journal and, when confirmed, approves the requester
-//     through the existing approval API and returns its own
-//     identity/endpoint/policy so the requester can mark it as its pair.
-//   GET  /api/v1/leader/state  (any controller)
-//     Operator diagnostics: leader identity and journal aggregates only.
+// PlanningRoutes authenticates peer messages before dispatch. The leader
+// proposes a target and confirms that proposal to the target. Both peers
+// must already have an active approval for the operation. Only loopback
+// clients may read the local leader state.
 class DelegationLeaderRouteHandler final : public IControllerHttpRouteHandler {
  public:
   using Json = nlohmann::json;

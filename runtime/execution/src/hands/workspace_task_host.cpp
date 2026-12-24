@@ -18,6 +18,10 @@
 #include "naim/execution/windows_sandbox.h"
 #elif defined(__linux__)
 #include "naim/execution/detail/task_file_descriptor.h"
+#if !defined(__ANDROID__)
+#include "../linux/hands_cgroup.h"
+#include <cstdlib>
+#endif
 #include "naim/execution/linux_sandbox.h"
 #include <fcntl.h>
 #include <sys/file.h>
@@ -377,6 +381,10 @@ struct WorkspaceTaskHost::Impl {
       launch.output_capacity = 65536;
       launch.runtime_limit = 3s;
       launch.environment = {{"PATH", "/usr/bin:/bin"}, {"LC_ALL", "C.UTF-8"}};
+#if defined(__linux__) && !defined(__ANDROID__)
+      if (const char *cgroup = std::getenv(detail::kHandsCgroupEnvironment))
+        launch.environment[detail::kHandsCgroupEnvironment] = cgroup;
+#endif
       owner_attempted = true;
       ProcessSession bootstrap(launch);
       if (bootstrap.Wait(4s).exit_code != 0)

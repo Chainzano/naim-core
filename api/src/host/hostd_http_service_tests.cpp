@@ -1065,7 +1065,9 @@ void TestImageTransferTicket() {
   host.onboarding_state = "completed";
   host.public_key_base64 = keys.public_key_base64;
   store.UpsertRegisteredHost(host);
+  const auto source_keys = naim::GenerateSigningKeypair();
   auto source = host;
+  source.public_key_base64 = source_keys.public_key_base64;
   source.node_name = "gpu01";
   source.session_state = "connected";
   store.UpsertRegisteredHost(source);
@@ -1074,7 +1076,7 @@ void TestImageTransferTicket() {
       HostdHttpSupport(TestEventSink(), naim::test::kDefaultSettings.control, telemetry)};
   const auto token =
       OpenSession(service, db, host.node_name, keys.private_key_base64, "image requester");
-  OpenSession(service, db, source.node_name, keys.private_key_base64, "image source");
+  OpenSession(service, db, source.node_name, source_keys.private_key_base64, "image source");
   std::uint64_t sequence = 0;
   const auto request = [&](const std::string &source_node, const std::string &image) {
     return Send(service, db,
@@ -1112,6 +1114,7 @@ void TestImageTransferTicket() {
              !issued.at("ticket_id").get<std::string>().empty() &&
              issued.at("requester_node_name") == host.node_name &&
              issued.at("source_node_name") == source.node_name &&
+             issued.at("source_public_key_base64") == source_keys.public_key_base64 &&
              issued.at("image") == image &&
              issued.at("source_endpoint") == "http://127.0.0.1:29999",
          "the image ticket response did not bind the requester, source, image and endpoint");

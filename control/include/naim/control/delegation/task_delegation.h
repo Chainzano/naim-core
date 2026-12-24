@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace naim {
@@ -69,6 +70,11 @@ public:
   Json Seal(const std::string &fingerprint, const Json &payload,
             const std::string &request_nonce = {});
   Json Receive(const Json &envelope);
+  // Open a sealed planning message only for its intended route and reply.
+  Json OpenPlanningMessage(const Json &envelope, const std::string &path,
+                           const std::string &request_nonce = {});
+  Json PlanningPeer(const std::string &endpoint);
+
 
   // The local authenticated caller supplies the owner and user ID.
   Json Submit(const std::string &owner, int user_id, const Json &request);
@@ -86,12 +92,12 @@ public:
   Json ConfirmStopped(const std::string &peer, const std::string &id,
                       const std::string &actor);
 
-  // L2 dynamic delegation (the elected network leader replaces the
-  // administrator-assigned delegate list): when the local controller is full,
-  // Submit consults this resolver for a leader-proposed approval
-  // ({identity, endpoint, policy}) and marks it as a peer through the
-  // existing Approve API before the approved-peer loop runs. Unset, throwing
-  // or returning nothing usable -> the loop runs unchanged.
+  // Resolve a report name from the locally configured endpoint before use.
+  void SetPlanningNameResolver(std::function<std::string(const std::string &)> resolver) {
+    planning_name_ = std::move(resolver);
+  }
+
+  // The leader may only change the order of the already approved peers.
   void SetLeaderPairingResolver(std::function<Json(const Json &)> resolver);
 
   static Json ValidateTask(const Json &request, std::int64_t now);
@@ -130,6 +136,7 @@ private:
   // Optional registry the ACCEPTED peer load reports are recorded into
   // null -> the additive field is ignored (old consumer).
   naim::NodeLoadRegistry *peer_loads_{nullptr};
+  std::function<std::string(const std::string &)> planning_name_;
   // Optional leader-proposed pairing resolver (see SetLeaderPairingResolver).
   std::function<Json(const Json &)> leader_pairing_resolver_;
   std::recursive_mutex mutex_;

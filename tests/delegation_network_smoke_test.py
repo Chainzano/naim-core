@@ -12,8 +12,8 @@ really generates, and the delegated task really executes on the target node —
 the test decodes the model's actual OpenAI response out of the target's
 deleagation journal and asserts on it.
 
-The network is wired with a RANDOM gossip topology (every node seeds 2-4
-random peers), artificial telemetry load (memory-pressure CPU load written
+The network is wired with a full mesh (every node explicitly approves and seeds
+all other nodes in random order), artificial telemetry load (memory-pressure CPU load written
 into each node's host observations and kept fresh by a heartbeat refresher),
 and the L2 policy (controller_policy.v1: selection.l2_enabled +
 delegation_enabled) enabled on every node. Each node's "plane" = its running
@@ -501,12 +501,11 @@ def wait_health(node, timeout):
 
 
 def build_topology(names, rng):
-    """Random connections: every node seeds 2-4 random other nodes."""
+    """Each report must come directly from the approved controller."""
     topology = {}
     for name in names:
         others = [other for other in names if other != name]
-        topology[name] = rng.sample(
-            others, k=min(len(others), rng.randint(2, 4)))
+        topology[name] = rng.sample(others, k=len(others))
     return topology
 
 
@@ -756,6 +755,15 @@ def main():
         refresher = HeartbeatRefresher(nodes)
         refresher.start()
         cleanup.callback(refresher.stop)
+        identities = {n.name: expect(request(n.endpoint, ROOT + "/identity",
+                                              token=ADMIN_TOKEN), 200) for n in nodes}
+        policy = {"send_operations": [OPERATION], "receive_operations": [OPERATION],
+                  "max_concurrent": 2, "max_duration_ms": 60000}
+        for node in nodes:
+            for peer, url in node.seed_urls:
+                expect(request(node.endpoint, ROOT + "/peers", "POST",
+                               {"identity": identities[peer], "endpoint": url,
+                                "policy": policy}, ADMIN_TOKEN), 201)
         delegator = nodes[0]
         started = time.monotonic()
         phase_gossip_convergence(nodes, options.timeout_gossip)

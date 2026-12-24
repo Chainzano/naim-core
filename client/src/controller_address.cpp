@@ -11,7 +11,7 @@
 
 namespace naim::client {
 
-ControllerAddress::ControllerAddress(const std::string& address) {
+ControllerAddress::ControllerAddress(const std::string& address, int default_http_port) {
   const auto text = address.contains("://") ? address : "http://" + address;
   const std::unique_ptr<CURLU, decltype(&curl_url_cleanup)> url(curl_url(), curl_url_cleanup);
   const bool valid =
@@ -33,6 +33,19 @@ ControllerAddress::ControllerAddress(const std::string& address) {
   if (std::regex_match(base_, kSchemeAsHost)) {
     throw ClientRequestError(
         "The controller address has a wrong scheme. Use http://host:port or https://host.");
+  }
+  if (default_http_port != 0 && !UsesTls()) {
+    char* port = nullptr;
+    const auto port_result = curl_url_get(url.get(), CURLUPART_PORT, &port, 0);
+    const std::unique_ptr<char, decltype(&curl_free)> existing_port(port, curl_free);
+    if (port_result == CURLUE_NO_PORT) {
+      if (curl_url_set(url.get(), CURLUPART_PORT, std::to_string(default_http_port).c_str(), 0) !=
+              CURLUE_OK ||
+          curl_url_get(url.get(), CURLUPART_URL, &normal, 0) != CURLUE_OK) {
+        throw ClientRequestError("Cannot set the HTTP port of the controller.");
+      }
+      base_ = std::unique_ptr<char, decltype(&curl_free)>(normal, curl_free).get();
+    }
   }
   base_.erase(base_.find_last_not_of('/') + 1);
   char* host = nullptr;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <string>
 
@@ -27,6 +28,7 @@ class PlaneLinkRelay final {
     std::string key;
     std::size_t max_connections = 64;
     std::string ready_file = "/tmp/naim-ready";
+    std::size_t max_pending_handshakes = 16;
   };
 
   explicit PlaneLinkRelay(Options options);
@@ -51,11 +53,15 @@ class PlaneLinkRelay final {
   static Options ParseArguments(int argc, const char* const* argv);
 
  private:
-  void Serve(int client) const;
+  void Serve(int client);
   bool HandshakeIn(int client) const;
   bool HandshakeOut(int upstream) const;
 
   Options options_;
+  std::atomic<std::size_t> active_connections_{0};
+  std::atomic<std::size_t> pending_handshakes_{0};
+  std::atomic<std::size_t> relayed_connections_{0};
+  std::atomic<std::size_t> refused_connections_{0};
 };
 
 }  // namespace naim::infer

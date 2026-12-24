@@ -6,19 +6,15 @@
 
 namespace naim::hostd {
 
-// Checks a `docker save` archive while it streams into `docker load`.
-// `docker load` gives the image every name that the archive lists, so an
-// archive from a peer could otherwise replace other local tags. The filter
-// passes the tar records through and holds back the name entries
-// (manifest.json, index.json, repositories) until it has checked them: each
-// name in them must be the requested image. After a refusal the caller stops
-// the stream, `docker load` gets a cut archive and applies no name.
+// Checks names while reading a Docker save archive. Manifest and index records
+// stay buffered until their names have been checked. The filter allows only
+// the requested image name.
 class HostdImageArchiveFilter final {
  public:
   explicit HostdImageArchiveFilter(std::string image);
 
-  // Appends the bytes that can go to `docker load` to `out`. False after a
-  // refusal; error() then tells why.
+  // Checks the input and optionally appends the checked records to out.
+  // False after a refusal. error() gives the reason.
   bool Feed(std::string_view data, std::string* out);
   // True when the archive ended on a record boundary and nothing is held back.
   bool Complete() const;

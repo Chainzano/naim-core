@@ -16,8 +16,8 @@ namespace naim::hostd {
 // Loads a NAIM release image from a peer host over the LAN. A host that gets
 // a new image announces it to its peers (HostdPeerService); the peer
 // discovery state of this host lists the announced images. The controller
-// issues a ticket for one image of one source, and the source streams
-// `docker save` into `docker load` here.
+// identifies the registered source in a ticket. Hostd checks the source proof
+// and configured pins before passing the staged archive to Docker.
 class HostdPeerImageSupport final {
  public:
   // The controller session and the peer discovery state of this host.
@@ -69,9 +69,6 @@ class HostdPeerImageSupport final {
       const Source& source,
       const Candidate& peer,
       const ImagePins& pins) const;
-  // Streams the download into `docker load` through HostdImageArchiveFilter.
-  // Empty on success, else the reason of the failure.
-  std::string StreamIntoDockerLoad(const std::string& curl_command, const std::string& image) const;
   nlohmann::json ReadPeerState(const std::filesystem::path& state_root) const;
 
   const HostdCommandSupport& command_support_;

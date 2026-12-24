@@ -16,7 +16,9 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
+#include <system_error>
 #include <thread>
 #include <utility>
 
@@ -31,10 +33,6 @@ constexpr const char* kHello = "NAIM-PLANE-LINK-1 ";
 constexpr std::size_t kMaxLine = 256;
 constexpr auto kHandshakeTimeout = std::chrono::seconds(10);
 constexpr int kConnectSeconds = 5;
-
-std::atomic<std::size_t> active_connections{0};
-std::atomic<std::size_t> relayed_connections{0};
-std::atomic<std::size_t> refused_connections{0};
 
 void Log(const std::string& message) {
   std::cerr << "[naim-plane-link] " << message << "\n" << std::flush;
@@ -95,17 +93,32 @@ int Connect(const std::string& host, int port) {
   return fd;
 }
 
-class ConnectionSlot final {
+struct ReleaseConnectionSlot {
+  void operator()(std::atomic<std::size_t>* counter) const { counter->fetch_sub(1); }
+};
+
+using ConnectionSlot = std::unique_ptr<std::atomic<std::size_t>, ReleaseConnectionSlot>;
+
+ConnectionSlot TryConnectionSlot(std::atomic<std::size_t>& counter, std::size_t limit) {
+  auto occupied = counter.load();
+  while (occupied < limit) {
+    if (counter.compare_exchange_weak(occupied, occupied + 1)) {
+      return ConnectionSlot(&counter);
+    }
+  }
+  return {};
+}
+
+class Socket final {
  public:
-  explicit ConnectionSlot(std::size_t limit)
-      : taken_(active_connections.fetch_add(1) < limit) {}
-  ~ConnectionSlot() { active_connections.fetch_sub(1); }
-  ConnectionSlot(const ConnectionSlot&) = delete;
-  ConnectionSlot& operator=(const ConnectionSlot&) = delete;
-  bool taken() const { return taken_; }
+  explicit Socket(int fd) : fd_(fd) {}
+  ~Socket() { if (fd_ >= 0) close(fd_); }
+  Socket(const Socket&) = delete;
+  Socket& operator=(const Socket&) = delete;
+  int Get() const { return fd_; }
 
  private:
-  bool taken_;
+  int fd_;
 };
 
 }  // namespace
@@ -259,37 +272,20 @@ bool PlaneLinkRelay::HandshakeOut(int upstream) const {
          plane_link::SendLine(upstream, Proof(options_.key, challenge) + "\n", deadline);
 }
 
-void PlaneLinkRelay::Serve(int client) const {
-  const ConnectionSlot slot(options_.max_connections);
-  if (!slot.taken()) {
-    refused_connections.fetch_add(1);
-    close(client);
-    return;
-  }
-  if (options_.mode == Mode::In && !HandshakeIn(client)) {
-    refused_connections.fetch_add(1);
-    Log("refused a connection: plane link handshake failed");
-    close(client);
-    return;
-  }
-  const int upstream = Connect(options_.target_host, options_.target_port);
-  if (upstream < 0) {
+void PlaneLinkRelay::Serve(int client) {
+  const Socket upstream(Connect(options_.target_host, options_.target_port));
+  if (upstream.Get() < 0) {
     Log("cannot connect to " + options_.target_host + ":" +
         std::to_string(options_.target_port));
-    close(client);
     return;
   }
-  if (options_.mode == Mode::Out && !HandshakeOut(upstream)) {
-    refused_connections.fetch_add(1);
+  if (options_.mode == Mode::Out && !HandshakeOut(upstream.Get())) {
+    refused_connections_.fetch_add(1);
     Log("the link-in service of " + options_.target_host + " refused the handshake");
-    close(upstream);
-    close(client);
     return;
   }
-  relayed_connections.fetch_add(1);
-  Pipe(client, upstream);
-  close(upstream);
-  close(client);
+  relayed_connections_.fetch_add(1);
+  Pipe(client, upstream.Get());
 }
 
 int PlaneLinkRelay::Run() {
@@ -325,17 +321,52 @@ int PlaneLinkRelay::Run() {
     if (ready > 0) {
       const int client = accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
       if (client >= 0) {
-        std::thread([this, client] { Serve(client); }).detach();
+        const bool incoming = options_.mode == Mode::In;
+        // Refuse excess work before creating a thread. Incoming peers hold
+        // only a handshake slot until they prove they have the link key.
+        auto slot = incoming
+            ? TryConnectionSlot(pending_handshakes_, options_.max_pending_handshakes)
+            : TryConnectionSlot(active_connections_, options_.max_connections);
+        if (!slot) {
+          close(client);
+          refused_connections_.fetch_add(1);
+        } else {
+          try {
+            std::thread([this, client, incoming, slot = std::move(slot)]() mutable {
+              const Socket peer(client);
+              try {
+                if (incoming) {
+                  if (!HandshakeIn(peer.Get())) {
+                    refused_connections_.fetch_add(1);
+                    return;
+                  }
+                  slot = TryConnectionSlot(active_connections_, options_.max_connections);
+                  if (!slot) {
+                    refused_connections_.fetch_add(1);
+                    return;
+                  }
+                }
+                Serve(peer.Get());
+              } catch (const std::exception&) {
+                refused_connections_.fetch_add(1);
+              }
+            }).detach();
+          } catch (const std::system_error&) {
+            close(client);
+            refused_connections_.fetch_add(1);
+          }
+        }
       }
     }
     const auto now = std::chrono::steady_clock::now();
     if (now - last_report >= std::chrono::seconds(60)) {
-      const std::size_t relayed = relayed_connections.load();
-      const std::size_t refused = refused_connections.load();
+      const std::size_t relayed = relayed_connections_.load();
+      const std::size_t refused = refused_connections_.load();
       if (relayed != reported_relayed || refused != reported_refused) {
         Log("connections relayed=" + std::to_string(relayed - reported_relayed) +
             " refused=" + std::to_string(refused - reported_refused) +
-            " active=" + std::to_string(active_connections.load()) + " in the last minute");
+            " active=" + std::to_string(active_connections_.load()) +
+            " pending=" + std::to_string(pending_handshakes_.load()) + " in the last minute");
         reported_relayed = relayed;
         reported_refused = refused;
       }

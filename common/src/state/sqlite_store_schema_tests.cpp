@@ -102,7 +102,7 @@ void RemoveDatabaseArtifacts(const std::filesystem::path& db_path) {
   std::filesystem::remove(skills_store + ".lock", error);
 }
 
-void TestFreshDatabaseGetsVersionOne() {
+void TestFreshDatabaseGetsCurrentVersion() {
   const auto db_path = UniqueDbPath("fresh");
   {
     naim::ControllerStore store(db_path.string());
@@ -165,6 +165,35 @@ void TestRepeatedInitializeIsNoOp() {
     }
   }
   RemoveDatabaseArtifacts(db_path);
+}
+
+void TestVersionOneUpgrade() {
+  const auto path = UniqueDbPath("upgrade");
+  {
+    naim::ControllerStore store(path.string());
+    store.Initialize();
+    const auto db = OpenInspection(path);
+    naim::sqlite_store_support::Exec(db.get(),
+        "INSERT INTO nodes(name, platform, state) VALUES('saved-node', 'linux', 'idle');"
+        "DROP TABLE network_snapshots;"
+        "ALTER TABLE auth_sessions DROP COLUMN ssh_key_id;"
+        "UPDATE schema_migrations SET version=1;");
+    store.Initialize();
+    Expect(QuerySchemaVersion(db.get()) == 2 &&
+               TableExists(db.get(), "network_snapshots") &&
+               IndexExists(db.get(), "idx_network_snapshots_latest") &&
+               naim::sqlite_store_support::TableHasColumn(db.get(), "auth_sessions", "ssh_key_id"),
+           "version 2 must add network snapshots and restore the SSH session column");
+    naim::sqlite_store_support::Exec(db.get(),
+        "INSERT INTO network_snapshots(captured_at_ms, controller_name, payload_json) "
+        "VALUES(1, 'saved-controller', '{}');");
+    store.Initialize();
+    naim::SqliteStatement saved(db.get(),
+        "SELECT id FROM network_snapshots WHERE controller_name='saved-controller';");
+    Expect(NodeExists(db.get(), "saved-node") && saved.StepRow(),
+           "opening the upgraded schema twice must preserve existing and new data");
+  }
+  RemoveDatabaseArtifacts(path);
 }
 
 void TestLegacyDatabaseWithoutRegistryGetsStamped() {
@@ -239,7 +268,8 @@ void TestRecreatedFileGetsFullSchema() {
 }  // namespace
 
 int sqlite_store_schema_tests() {
-  TestFreshDatabaseGetsVersionOne();
+  TestFreshDatabaseGetsCurrentVersion();
+  TestVersionOneUpgrade();
   TestRepeatedInitializeIsNoOp();
   TestLegacyDatabaseWithoutRegistryGetsStamped();
   TestRecreatedFileGetsFullSchema();

@@ -148,16 +148,18 @@ def check(binary, launcher):
             assert bootstrap.returncode == 0, bootstrap.stderr[-4000:]
             try:
                 until = time.monotonic() + 6
+                startup_file = configuration.with_name(configuration.name + ".startup.json")
                 while True:
+                    startup = json.loads(startup_file.read_text())
                     try:
+                        assert startup["state"] == "ready", startup
+                        assert startup["bindingId"] == config["bindingId"]
                         assert call("scope_state", {}, 1000)["sourceId"] == grant["sourceId"]
                         break
                     except AssertionError:
-                        if time.monotonic() >= until:
+                        if startup["state"] == "failed" or time.monotonic() >= until:
                             raise
                         time.sleep(0.03)
-                startup = json.loads(configuration.with_name(configuration.name + ".startup.json").read_text())
-                assert startup["state"] == "ready" and startup["bindingId"] == config["bindingId"]
                 assert call("file_read", {"path": "initial.txt"})["file"]["exists"]
                 background_command = dict(terminal_command, taskId=grant["taskId"],
                     operationId="cli-background-terminal-0001",

@@ -4,6 +4,7 @@
 
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store_support.h"
+#include "naim/state/store_transaction.h"
 
 namespace naim::sqlite_store_schema {
 
@@ -319,19 +320,6 @@ void ApplyBaselineSchema(sqlite3* db, std::string_view bootstrap_sql) {
       "ON host_peer_links(peer_node_name, observer_node_name);");
   Exec(
       db,
-      "CREATE TABLE IF NOT EXISTS network_snapshots("
-      "id INTEGER PRIMARY KEY AUTOINCREMENT,"
-      "captured_at_ms INTEGER NOT NULL,"
-      "controller_name TEXT NOT NULL,"
-      "payload_json TEXT NOT NULL,"
-      "created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP"
-      ");");
-  Exec(
-      db,
-      "CREATE INDEX IF NOT EXISTS idx_network_snapshots_latest "
-      "ON network_snapshots(captured_at_ms DESC, id DESC);");
-  Exec(
-      db,
       "CREATE TABLE IF NOT EXISTS file_transfer_tickets("
       "ticket_id TEXT PRIMARY KEY,"
       "source_node_name TEXT NOT NULL,"
@@ -645,6 +633,25 @@ void ApplyBaselineSchema(sqlite3* db, std::string_view bootstrap_sql) {
   EnsurePasskeyOnlyUserSchema(db);
 }
 
+// A version 1 database can predate network snapshots or the SSH session column.
+void ApplyVersionTwo(sqlite3* db) {
+  EnsureColumn(db, "auth_sessions", "ssh_key_id",
+               "ssh_key_id INTEGER NOT NULL DEFAULT 0");
+  Exec(
+      db,
+      "CREATE TABLE IF NOT EXISTS network_snapshots("
+      "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+      "captured_at_ms INTEGER NOT NULL,"
+      "controller_name TEXT NOT NULL,"
+      "payload_json TEXT NOT NULL,"
+      "created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP"
+      ");");
+  Exec(
+      db,
+      "CREATE INDEX IF NOT EXISTS idx_network_snapshots_latest "
+      "ON network_snapshots(captured_at_ms DESC, id DESC);");
+}
+
 // The migration registry. Every database records the highest schema version
 // applied to it; databases older than versioning have no registry and read as
 // version 0.
@@ -692,12 +699,12 @@ void InitializeSchema(sqlite3* db, std::string_view bootstrap_sql) {
   if (version < 1) {
     ApplyBaselineSchema(db, bootstrap_sql);
   }
-  // Future schema changes are version-gated C++ blocks plus a bump of
-  // kCurrentSchemaVersion, for example:
-  //   if (version < 2) {
-  //     ...
-  //   }
+  StoreTransaction transaction(db);
+  if (version < 2) {
+    ApplyVersionTwo(db);
+  }
   StampSchemaVersion(db, kCurrentSchemaVersion);
+  transaction.Commit();
 }
 
 }  // namespace naim::sqlite_store_schema

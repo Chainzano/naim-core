@@ -1,5 +1,7 @@
 #include "naim/host/app/hostd_desired_state_apply_support.h"
 
+#include "naim/host/app/hostd_mount_roots.h"
+
 #include <netdb.h>
 #include <sodium.h>
 
@@ -988,6 +990,26 @@ bool TryMaterializeAppModelMountDirectly(
   return true;
 }
 
+void ValidatePlaneMountRoots(const naim::DesiredState& state,
+                             const std::string& node_name,
+                             const std::string& storage_root,
+                             const std::optional<std::string>& runtime_root) {
+  const HostdMountRoots roots("NAIM_NODE_PLANE_MOUNT_ROOTS",
+                             {storage_root, runtime_root.value_or("")});
+  if (!roots.Enabled()) return;
+  for (const auto& disk : state.disks) roots.Validate(disk.host_path);
+  for (const auto& instance : state.instances) {
+    for (const auto& model : instance.app_model_mounts) {
+      if (!model.host_path.empty()) roots.Validate(model.host_path);
+    }
+  }
+  if (const auto& model = state.bootstrap_model; model && model->local_path && !model->local_path->empty() &&
+      model->materialization_mode == "reference" &&
+      (model->source_node_name.value_or("").empty() || *model->source_node_name == node_name)) {
+    roots.Validate(*model->local_path);
+  }
+}
+
 void WriteDesiredStateSnapshot(
     const HostdDesiredStatePathSupport& path_support,
     const naim::DesiredState& desired_node_state,
@@ -1438,6 +1460,7 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
     const ProgressPublisher& publish_progress) const {
   const std::string node_name =
       local_state_repository_.RequireSingleNodeName(desired_node_state);
+  ValidatePlaneMountRoots(desired_node_state, node_name, storage_root, runtime_root);
   const std::string& plane_name = desired_node_state.plane_name;
   auto [current_local_state, applied_generation] =
       local_state_repository_.LoadPlaneSnapshot(state_root, node_name, plane_name);

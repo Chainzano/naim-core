@@ -456,6 +456,24 @@ int hostd_desired_state_apply_support_tests() {
   }
   Expect(fs::is_directory(app_model_target), "invalid sources must not change the target");
 
+  setenv("NAIM_NODE_PLANE_MOUNT_ROOTS", "", 1);
+  const auto excluded_mount = temp_root / "excluded-mount";
+  {
+    auto invalid = voice_model_state;
+    invalid.disks.front().host_path = excluded_mount.string();
+    expect_denied(invalid, "NAIM_NODE_PLANE_MOUNT_ROOTS");
+    Expect(!fs::exists(excluded_mount), "a rejected plane created an external disk directory");
+  }
+  {
+    auto invalid = voice_model_state;
+    invalid.instances.front().app_model_mounts.front().host_path = excluded_mount.string();
+    expect_denied(invalid, "NAIM_NODE_PLANE_MOUNT_ROOTS");
+    const auto target_link = fs::path(runtime_root.value()) / "mount-target-link";
+    fs::create_symlink(outside, target_link);
+    invalid.instances.front().app_model_mounts.front().host_path = target_link.string();
+    expect_denied(invalid, "NAIM_NODE_PLANE_MOUNT_ROOTS");
+  }
+
   support.ApplyDesiredNodeState(
     voice_model_state,
     artifacts_root,
@@ -479,6 +497,8 @@ int hostd_desired_state_apply_support_tests() {
       contents == "voice-model",
       "app model materialization should copy source bytes for non-app instances");
   }
+
+  unsetenv("NAIM_NODE_PLANE_MOUNT_ROOTS");
 
   const auto additional_root = temp_root / "additional-models";
   const auto configured_roots = library.string() + ":" + additional_root.string();
