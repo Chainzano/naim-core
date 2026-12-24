@@ -39,6 +39,8 @@ struct ProcessLaunch {
   std::function<std::unique_ptr<ProcessTransport>(const ProcessLaunch &,
                                                   ProcessOutputObserver)>
       transport_factory;
+  // Trusted Linux admission only. This flag is not a request field.
+  bool linux_sandbox = false;
 };
 
 struct ProcessState {
