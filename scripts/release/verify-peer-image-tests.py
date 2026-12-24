@@ -1,0 +1,271 @@
+from __future__ import annotations
+
+import gzip
+import hashlib
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+
+
+SCRIPT = Path(__file__).resolve().with_name("verify-peer-image.py")
+IMAGE = "training-runtime"
+PLATFORM = "linux/amd64"
+REPOSITORY = f"chainzano.com/naim/{IMAGE}"
+INDEX = "application/vnd.oci.image.index.v1+json"
+MANIFEST = "application/vnd.oci.image.manifest.v1+json"
+CONFIG = "application/vnd.oci.image.config.v1+json"
+LAYER = "application/vnd.oci.image.layer.v1.tar"
+
+
+def digest(data):
+    return f"sha256:{hashlib.sha256(data).hexdigest()}"
+
+
+def layer_tar(name, data):
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        info = tarfile.TarInfo(name)
+        info.size = len(data)
+        archive.addfile(info, io.BytesIO(data))
+    return buffer.getvalue()
+
+
+class VerifyPeerImageTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        self.release = root / "release.json"
+        self.layout = root / "layout"
+        self.blobs = self.layout / "blobs" / "sha256"
+        self.blobs.mkdir(parents=True)
+        self.layers = []
+        self.diff_ids = []
+        for number, compression in enumerate(("", "+gzip")):
+            contents = layer_tar(f"input-{number}", b"local fixture")
+            data = gzip.compress(contents, mtime=0) if compression else contents
+            self.layers.append(self.write_blob(data, LAYER + compression))
+            self.diff_ids.append(digest(contents))
+
+    def blob(self, descriptor):
+        return self.blobs / descriptor["digest"].removeprefix("sha256:")
+
+    def write_blob(self, data, media_type):
+        descriptor = {"mediaType": media_type, "digest": digest(data), "size": len(data)}
+        self.blob(descriptor).write_bytes(data)
+        return descriptor
+
+    def write_json(self, document, media_type):
+        return self.write_blob(json.dumps(document, sort_keys=True).encode(), media_type)
+
+    def config(self, architecture):
+        return self.write_json(
+            {
+                "architecture": architecture,
+                "os": "linux",
+                "config": {"Cmd": ["/usr/bin/fixture"]},
+                "rootfs": {"type": "layers", "diff_ids": self.diff_ids},
+            },
+            CONFIG,
+        )
+
+    def manifest(self, config, layers=None):
+        return self.write_json(
+            {
+                "schemaVersion": 2,
+                "mediaType": MANIFEST,
+                "config": config,
+                "layers": self.layers if layers is None else layers,
+            },
+            MANIFEST,
+        )
+
+    def index(self, descriptors):
+        return self.write_json(
+            {"schemaVersion": 2, "mediaType": INDEX, "manifests": descriptors}, INDEX
+        )
+
+    def write_release(self, pinned, include_platforms=True):
+        document = {
+            "registry": "chainzano.com",
+            "project": "naim",
+            "tag": "abcdef0123",
+            "images": {IMAGE: f"{REPOSITORY}@{pinned['digest']}"},
+        }
+        if include_platforms:
+            document["platforms"] = {IMAGE: [PLATFORM, "linux/arm64"]}
+        self.release.write_text(json.dumps(document), encoding="utf-8")
+
+    def verify(self, platform=PLATFORM):
+        return subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--release",
+                str(self.release),
+                "--layout",
+                str(self.layout),
+                "--image",
+                IMAGE,
+                "--platform",
+                platform,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+
+    def expect_verified(self, pinned, manifest, config, platform=PLATFORM):
+        result = self.verify(platform)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        receipt = json.loads(result.stdout)
+        self.assertEqual(receipt["image"], f"{REPOSITORY}@{pinned['digest']}")
+        self.assertEqual(receipt["platform"], platform)
+        self.assertEqual(receipt["manifest_digest"], manifest["digest"])
+        self.assertEqual(receipt["config_digest"], config["digest"])
+        self.assertEqual(receipt["layers"], [layer["digest"] for layer in self.layers])
+
+    def expect_refused(self):
+        result = self.verify()
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(result.stdout, "")
+
+    def test_direct_manifest(self):
+        config = self.config("amd64")
+        manifest = self.manifest(config)
+        self.write_release(manifest, include_platforms=False)
+        self.expect_verified(manifest, manifest, config)
+
+    def test_docker_schema_two(self):
+        self.layers = [self.layers[1]]
+        self.diff_ids = [self.diff_ids[1]]
+        self.layers[0]["mediaType"] = "application/vnd.docker.image.rootfs.diff.tar.gzip"
+        config = self.config("amd64")
+        config["mediaType"] = "application/vnd.docker.container.image.v1+json"
+        media = "application/vnd.docker.distribution.manifest.v2+json"
+        manifest = self.write_json(
+            {"schemaVersion": 2, "mediaType": media, "config": config, "layers": self.layers},
+            media,
+        )
+        self.write_release(manifest)
+        self.expect_verified(manifest, manifest, config)
+
+    def test_multiarch_index_with_attestation(self):
+        config = self.config("amd64")
+        amd64 = self.manifest(config)
+        arm64 = self.manifest(self.config("arm64"))
+        attestation = self.manifest(self.config("unknown"), layers=[])
+        pinned = self.index(
+            [
+                {
+                    **attestation,
+                    "platform": {"os": "unknown", "architecture": "unknown"},
+                    "annotations": {"vnd.docker.reference.type": "attestation-manifest"},
+                },
+                {**arm64, "platform": {"os": "linux", "architecture": "arm64"}},
+                {**amd64, "platform": {"os": "linux", "architecture": "amd64"}},
+            ]
+        )
+        self.write_release(pinned)
+        self.expect_verified(pinned, amd64, config)
+
+    def test_attestation_is_not_an_image(self):
+        manifest = self.manifest(self.config("amd64"))
+        manifest["platform"] = {"os": "linux", "architecture": "amd64"}
+        manifest["annotations"] = {"vnd.docker.reference.type": "attestation-manifest"}
+        self.write_release(self.index([manifest]))
+        self.expect_refused()
+
+    def test_duplicate_release_field(self):
+        self.write_release(self.manifest(self.config("amd64")))
+        original = self.release.read_text()
+        self.release.write_text('{"tag":"other",' + original[1:])
+        self.expect_refused()
+
+    def test_arm64_variant(self):
+        config = self.config("arm64")
+        manifest = self.manifest(config)
+        platform = {"os": "linux", "architecture": "arm64", "variant": "v8"}
+        pinned = self.index([{**manifest, "platform": platform}])
+        self.write_release(pinned)
+        self.expect_verified(pinned, manifest, config, "linux/arm64")
+        self.expect_refused()
+
+    def test_release_excludes_platform(self):
+        self.write_release(self.manifest(self.config("amd64")))
+        release = json.loads(self.release.read_text())
+        release["platforms"][IMAGE] = ["linux/arm64"]
+        self.release.write_text(json.dumps(release))
+        self.expect_refused()
+
+    def test_wrong_repository(self):
+        self.write_release(self.manifest(self.config("amd64")))
+        release = json.loads(self.release.read_text())
+        release["project"] = "other"
+        self.release.write_text(json.dumps(release))
+        self.expect_refused()
+
+    def test_corrupt_manifest(self):
+        manifest = self.manifest(self.config("amd64"))
+        self.write_release(manifest)
+        with self.blob(manifest).open("ab") as stream:
+            stream.write(b" ")
+        self.expect_refused()
+
+    def test_corrupt_layer(self):
+        self.write_release(self.manifest(self.config("amd64")))
+        blob = self.blob(self.layers[0])
+        data = bytearray(blob.read_bytes())
+        data[-1] ^= 1
+        blob.write_bytes(data)
+        self.expect_refused()
+
+    def test_corrupt_config(self):
+        config = self.config("amd64")
+        self.write_release(self.manifest(config))
+        blob = self.blob(config)
+        blob.write_bytes(blob.read_bytes().replace(b"amd64", b"arm64"))
+        self.expect_refused()
+
+    def test_platform_mismatch(self):
+        manifest = self.manifest(self.config("arm64"))
+        pinned = self.index(
+            [{**manifest, "platform": {"os": "linux", "architecture": "amd64"}}]
+        )
+        self.write_release(pinned)
+        self.expect_refused()
+
+    def test_size_mismatch(self):
+        wrong_size = {**self.layers[0], "size": self.layers[0]["size"] + 1}
+        self.write_release(self.manifest(self.config("amd64"), [wrong_size, self.layers[1]]))
+        self.expect_refused()
+
+    def test_duplicate_matching_descriptors(self):
+        first = self.manifest(self.config("amd64"))
+        second = self.manifest(self.config("amd64"), layers=list(reversed(self.layers)))
+        platform = {"os": "linux", "architecture": "amd64"}
+        descriptors = [{**first, "platform": platform}, {**second, "platform": platform}]
+        self.write_release(self.index(descriptors))
+        self.expect_refused()
+
+    def test_invalid_release(self):
+        for document in ("invalid JSON", json.dumps({"images": {IMAGE: f"{REPOSITORY}:latest"}})):
+            with self.subTest(document=document):
+                self.release.write_text(document, encoding="utf-8")
+                self.expect_refused()
+
+    def test_missing_blob(self):
+        manifest = self.manifest(self.config("amd64"))
+        self.write_release(manifest)
+        self.blob(self.layers[1]).unlink()
+        self.expect_refused()
+
+
+if __name__ == "__main__":
+    unittest.main()

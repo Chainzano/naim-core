@@ -322,6 +322,11 @@ if(NAIM_ENABLE_TESTS)
   endif()
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)
+    if(Python3_VERSION VERSION_GREATER_EQUAL "3.9")
+      add_test(NAME offline-peer-image COMMAND "${Python3_EXECUTABLE}" -I
+        "${CMAKE_SOURCE_DIR}/scripts/release/verify-peer-image-tests.py")
+      set_tests_properties(offline-peer-image PROPERTIES TIMEOUT 60)
+    endif()
     add_test(NAME interaction-dispatch-http COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/interaction_dispatch_http_contract.py"
       "$<TARGET_FILE:naim-http-transport-probe>")
