@@ -339,11 +339,14 @@ class DockerBackendPackagesTests(unittest.TestCase):
         # flashlight-text is published only as an sdist and its C++ extensions
         # are compiled through CMake at image build time. The ubuntu base
         # images carry no compiler, so the training image must provide a
-        # build toolchain itself (and drop it again afterwards).
+        # build toolchain itself. GPU images must retain Triton dependencies.
         dockerfile = read("runtime/training/Dockerfile")
         for package in ("build-essential", "cmake", "python3-dev"):
             self.assertIn(f"      {package} \\\n", dockerfile)
-        self.assertIn("apt-get purge -y --autoremove --no-install-recommends build-essential cmake python3-dev", dockerfile)
+        self.assertIn("cuda|rocm) apt-get install -y --no-install-recommends gcc libc6-dev python3-dev", dockerfile)
+        self.assertIn("apt-get purge -y --autoremove build-essential cmake ;;", dockerfile)
+        self.assertIn("cpu|vulkan) apt-get purge -y --autoremove build-essential cmake python3-dev", dockerfile)
+        self.assertLess(dockerfile.rindex("apt-get purge"), dockerfile.index("check_compiler()"))
         self.assertIn("USE_KENLM=0", dockerfile)
         # The pybind11 CMake config must come from pip: the version fetched
         # from source by the flashlight build is rejected by CMake 4.

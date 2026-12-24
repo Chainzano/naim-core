@@ -717,8 +717,8 @@ class CommitBatchKeys final : public rocksdb::WriteBatch::Handler {
 
 template <typename Visitor>
 void VisitCommitBatches(const std::filesystem::path& path, Visitor visit) {
-  // Inspect the real write-ahead log with the maintained RocksDB API. This
-  // detects separate batches without a test-only storage hook.
+  // Close the writer before opening this second RocksDB handle. The reader
+  // needs a stable set of tables while it inspects the actual WAL.
   std::unique_ptr<rocksdb::DB> database;
   Expect(rocksdb::DB::OpenForReadOnly(rocksdb::Options{}, path.string(), &database).ok(),
          "the persistence test must open its own WAL read-only");
@@ -740,15 +740,18 @@ void BlockCommitPersistenceTest() {
   TemporaryDirectory directory;
   auto block = Block("txn-block");
   block["knowledge_id"] = "txn-object";
+  Sequence block_sequence = 0;
   Sequence head_sequence = 0;
   {
     Store store(directory.path());
     store.Open();
     const auto result = store.WriteBlock(block);
-    const auto block_sequence = result.at("block_event_sequence").get<Sequence>();
+    block_sequence = result.at("block_event_sequence").get<Sequence>();
     head_sequence = result.at("head_event_sequence").get<Sequence>();
     Expect(head_sequence == block_sequence + 1 && result.at("event_sequence") == head_sequence,
            "the head event must immediately follow the block event");
+  }
+  {
     unsigned commits = 0;
     VisitCommitBatches(directory.path(), [&](const CommitBatchKeys& keys) {
       if (!keys.puts.contains("blocks:txn-block")) return;
@@ -811,6 +814,7 @@ void OverlayCommitPersistenceTest() {
     repository.PutJson("heads:txn-broken", {{"created_at_utc", "invalid stored timestamp"}});
   }
 
+  Sequence before = 0;
   Sequence accepted_progress = 0;
   Sequence failed_progress = 0;
   {
@@ -823,7 +827,7 @@ void OverlayCommitPersistenceTest() {
     failed_progress = store.WriteOverlay(
         overlay(json::array({Block("txn-rollback"), Block("txn-broken")}), json::array()))
         .at("overlay_event_seq").get<Sequence>();
-    const auto before = store.Status("overlay-test").at("latest_event_sequence").get<Sequence>();
+    before = store.Status("overlay-test").at("latest_event_sequence").get<Sequence>();
     const auto merge_result = store.TriggerReplicaMerge(merge);
     Expect(merge_result.at("status") == "failed" && merge_result.at("accepted") == 3 &&
                merge_result.at("checkpoint").at("overlay_event_seq_to") == accepted_progress,
@@ -832,7 +836,8 @@ void OverlayCommitPersistenceTest() {
            "a failure after staging a block must roll it back");
     Expect(store.ResolveHead("txn-knowledge").at("head").at("head_block_id") == "txn-second",
            "the last block for a shared knowledge object must supply its head");
-
+  }
+  {
     unsigned overlay_commits = 0;
     VisitCommitBatches(directory.path(), [&](const CommitBatchKeys& keys) {
       Expect(!keys.puts.contains("blocks:txn-rollback"),
@@ -919,8 +924,8 @@ void RelationCommitPersistenceTest() {
         "relations", "relation_id", "txn-edge");
     Push(store, alice, json::array({Write("kv_relation", "txn-edge", Relation("txn-edge", "txn-a", "txn-c"),
         "upsert", edge.at("_sync_hash").get<std::string>())}));
-    CheckRelationCommitBatches(directory.path(), alice);
   }
+  CheckRelationCommitBatches(directory.path(), alice);
   {
     Store reopened(directory.path());
     reopened.Open();
