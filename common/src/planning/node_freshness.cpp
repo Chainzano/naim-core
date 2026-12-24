@@ -18,10 +18,15 @@ bool NodeLoadRegistry::Update(const std::string& node_name,
     return false;
   std::lock_guard<std::mutex> lock(mutex_);
   const auto it = snapshots_.find(node_name);
-  if (it != snapshots_.end() &&
-      snapshot.observed_at_ms < it->second.observed_at_ms) {
-    // Out-of-order (older) frame: rejected.
-    return false;
+  if (it != snapshots_.end()) {
+    if (snapshot.observed_at_ms < it->second.observed_at_ms) {
+      // Out-of-order (older) frame: rejected.
+      return false;
+    }
+    // The documented contract: the stored snapshot is REPLACED by the one
+    // that is at least as fresh (emplace alone would keep the old value).
+    it->second = std::move(snapshot);
+    return true;
   }
   snapshots_.emplace(node_name, std::move(snapshot));
   return true;

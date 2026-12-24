@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "naim/control/telemetry/node_workload.h"
 #include "naim/control/telemetry/telemetry_live_store_services.h"
 #include "naim/control/telemetry/telemetry_live_store_state.h"
 #include "naim/control/telemetry/telemetry_state_types.h"
@@ -151,84 +152,13 @@ nlohmann::json TelemetryLiveStore::BuildSnapshot(
       services_->clock.CurrentUnixMillis());
 }
 
-namespace {
-
-struct WorkloadAccumulator {
-  float cpu_sum = 0;
-  int cpu_count = 0;
-  float gpu_sum = 0;
-  int gpu_count = 0;
-  float disk_sum = 0;
-  int disk_count = 0;
-};
-
-// Accumulates one node's dimension utilization into `acc`. A dimension whose
-// denominator is zero (no usable telemetry) is skipped entirely, so no
-// NaN/inf can be produced and missing data never counts as zero load in the
-// average.
-void AccumulateNodeWorkload(const naim::HostTelemetryFrame& frame,
-                            WorkloadAccumulator* acc) {
-  if (frame.cpu.total_memory_bytes > 0) {
-    acc->cpu_sum +=
-        1 - frame.cpu.available_memory_bytes /
-                static_cast<float>(frame.cpu.total_memory_bytes);
-    acc->cpu_count++;
-  }
-
-  for (const auto& gpu: frame.gpu.devices) {
-    if (gpu.total_vram_mb == 0)
-      continue;
-    acc->gpu_sum += gpu.used_vram_mb / static_cast<float>(gpu.total_vram_mb);
-    acc->gpu_count++;
-  }
-
-  for (const auto& disk: frame.disk.items) {
-    if (disk.total_bytes == 0)
-      continue;
-    acc->disk_sum +=
-        disk.used_bytes / static_cast<float>(disk.total_bytes);
-    acc->disk_count++;
-  }
-}
-
-naim::HostTotalTelemetryFrame FrameFromAccumulator(
-    const WorkloadAccumulator& acc) {
-  naim::HostTotalTelemetryFrame total;
-  if (acc.cpu_count > 0)
-    total.cpu = acc.cpu_sum / acc.cpu_count;
-  if (acc.gpu_count > 0)
-    total.gpu = acc.gpu_sum / acc.gpu_count;
-  if (acc.disk_count > 0)
-    total.disk = acc.disk_sum / acc.disk_count;
-
-  total.max = std::max({total.cpu, total.gpu, total.disk});
-  total.min = std::min({total.cpu, total.gpu, total.disk});
-  return total;
-}
-
-}  // namespace
-
-// Semantics (all values are 0..1; see the declaration in the header):
-//   cpu   = memory pressure (1 - available/total), averaged over nodes
-//           that report memory totals
-//   gpu   = VRAM utilization (used/total), averaged over GPU devices
-//           that report VRAM totals
-//   disk  = disk utilization (used/total), averaged over disks that report
-//           byte totals
-//   min/max = min/max over {cpu, gpu, disk}
-// Dimensions with no usable telemetry are skipped (never NaN/inf). A zero
-// result therefore means "no data", not "no load"; consumers that must
-// distinguish the two should consult the node's telemetry health/freshness.
 naim::HostTotalTelemetryFrame TelemetryLiveStore::BuildTotalWorkload() const {
-  WorkloadAccumulator acc;
-
+  std::vector<naim::HostTelemetryFrame> frames;
   std::lock_guard<std::mutex> lock(mutex_);
-
   for (const auto& node: state_->nodes) {
-    AccumulateNodeWorkload(node.latest, &acc);
+    frames.push_back(node.latest);
   }
-
-  return FrameFromAccumulator(acc);
+  return AggregateFleetWorkload(frames);
 }
 
 std::optional<naim::HostTotalTelemetryFrame>
@@ -238,9 +168,9 @@ TelemetryLiveStore::BuildNodeWorkload(const std::string& node_name) const {
   for (const auto& node: state_->nodes) {
     if (node.latest.node_name != node_name)
       continue;
-    WorkloadAccumulator acc;
+    NodeWorkloadAccumulator acc;
     AccumulateNodeWorkload(node.latest, &acc);
-    return FrameFromAccumulator(acc);
+    return BuildWorkloadFrame(acc);
   }
 
   return std::nullopt;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -19,6 +20,13 @@ namespace naim::controller {
 class ReadModelHttpService {
  public:
   explicit ReadModelHttpService(ReadModelHttpSupport support);
+
+  // Forwards the leader-election provider to the campus read model so the
+  // /api/v1/campus payload can report the elected network leader.
+  void SetCampusNetworkLeaderProvider(
+      std::function<std::optional<std::string>()> provider) {
+    campus_service_->SetNetworkLeaderProvider(std::move(provider));
+  }
 
   std::optional<HttpResponse> HandleRequest(
       const std::string& db_path,

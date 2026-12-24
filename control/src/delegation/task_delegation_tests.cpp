@@ -1,7 +1,10 @@
 #include "naim/connector/connector_relay.h"
 #include "naim/control/delegation/task_delegation.h"
+#include "naim/planning/node_freshness.h"
+#include "naim/planning/node_snapshot_exchange.h"
 #include "naim/security/crypto_utils.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -51,6 +54,11 @@ struct Fixture {
   std::map<std::string, TaskDelegation *> network;
   std::unique_ptr<TaskDelegation> a;
   std::unique_ptr<TaskDelegation> b;
+  // The per-node load report the adapter attaches to the
+  // capabilities response; unset -> the peer behaves as an old peer.
+  std::function<Json()> peer_report;
+  // The registry a (the delegating side) records accepted peer reports
+  std::unique_ptr<naim::NodeLoadRegistry> loads_a;
   Json approval_a;
   Json approval_b;
 
@@ -91,6 +99,7 @@ struct Fixture {
               return Json{{"operation", task.at("operation")},
                           {"value", task.at("input")}};
             },
+            [this] { return peer_report ? peer_report() : Json(); },
             [](int, const Json &) { return true; }};
   }
 
@@ -100,10 +109,11 @@ struct Fixture {
       return network.at(endpoint)->Receive(message);
     };
     const auto clock = [this] { return now.load(); };
+    loads_a = std::make_unique<naim::NodeLoadRegistry>();
     a = std::make_unique<TaskDelegation>(":memory:", Adapter(true), exchange,
-                                         clock);
+                                         clock, loads_a.get());
     b = std::make_unique<TaskDelegation>(":memory:", Adapter(false), exchange,
-                                         clock);
+                                         clock, nullptr);
     network["a"] = a.get();
     network["b"] = b.get();
     const Json policy = {{"send_operations", Operations},
@@ -670,7 +680,159 @@ void TestLegacyOutboundMigration() {
   }
 }
 
+// Build a serialized self-report for the given controller identity.
+Json MakePeerReport(const std::string &controller, double cpu, double gpu,
+                    double disk, std::int64_t observed, int version = 1) {
+  naim::PeerNodeLoadReport report;
+  report.protocol_version = version;
+  report.controller_name = controller;
+  naim::PeerNodeLoad load;
+  load.node_name = controller;
+  load.cpu = cpu;
+  load.gpu = gpu;
+  load.disk = disk;
+  load.min = std::min({cpu, gpu, disk});
+  load.max = std::max({cpu, gpu, disk});
+  load.observed_at_ms = observed;
+  report.nodes.push_back(load);
+  return naim::SerializePeerNodeLoadReport(report);
+}
+
+void TestPeerNodeLoadExchange() {
+  // new peer <-> new controller: b's self-report is recorded in a's
+  // registry and the task still completes (the additive field never
+  // changes the legacy flow).
+  Fixture fixture;
+  const auto b_name = fixture.b->Identity().at("fingerprint").get<std::string>();
+  fixture.peer_report = [&fixture, b_name] {
+    return MakePeerReport(b_name, 0.25, 0.5, 0.125, fixture.now.load());
+  };
+  fixture.a->Submit("user-1", 1, fixture.Task("exchange"));
+  const auto result = fixture.Wait("user-1", "exchange");
+  Expect(result.at("phase") == "completed", "delegation with report completes");
+  const auto recorded = fixture.loads_a->Snapshot(b_name, fixture.now.load());
+  Expect(recorded.has_value(), "the accepted report was recorded");
+  Expect(recorded->cpu == 0.25 && recorded->gpu == 0.5 &&
+             recorded->disk == 0.125,
+         "the peer's self-reported load was stored");
+  Expect(recorded->observed_at_ms == fixture.now.load(), "peer clock stamp kept");
+  Expect(!recorded->stale, "a fresh report is not stale");
+}
+
+void TestOldPeerControllerLevelFallback() {
+  // old peer: no node_load_report field at all -> the consumer keeps its
+  // controller-level fallback (available_slots) and records nothing.
+  Fixture fixture;
+  fixture.a->Submit("user-1", 1, fixture.Task("legacy"));
+  const auto result = fixture.Wait("user-1", "legacy");
+  Expect(result.at("phase") == "completed", "legacy peer still delegates");
+  const auto b_name = fixture.b->Identity().at("fingerprint").get<std::string>();
+  Expect(!fixture.loads_a->Snapshot(b_name, fixture.now.load()).has_value(),
+         "no report field -> nothing recorded");
+}
+
+void TestMalformedPeerReportDropped() {
+  Fixture fixture;
+  fixture.peer_report = [] { return Json("not an object"); };
+  fixture.a->Submit("user-1", 1, fixture.Task("malformed"));
+  const auto result = fixture.Wait("user-1", "malformed");
+  Expect(result.at("phase") == "completed",
+         "a malformed report never blocks delegation");
+  const auto b_name = fixture.b->Identity().at("fingerprint").get<std::string>();
+  Expect(!fixture.loads_a->Snapshot(b_name, fixture.now.load()).has_value(),
+         "a malformed report is never trusted");
+}
+
+void TestInvalidPeerLoadRejected() {
+  Fixture fixture;
+  const auto b_name = fixture.b->Identity().at("fingerprint").get<std::string>();
+  fixture.peer_report = [&fixture, b_name] {
+    return MakePeerReport(b_name, 2.0, 0.0, 0.0, fixture.now.load());
+  };
+  fixture.a->Submit("user-1", 1, fixture.Task("badload"));
+  const auto result = fixture.Wait("user-1", "badload");
+  Expect(result.at("phase") == "completed",
+         "an out-of-range claim never blocks delegation");
+  Expect(!fixture.loads_a->Snapshot(b_name, fixture.now.load()).has_value(),
+         "an out-of-range claim is rejected, never trusted");
+}
+
+void TestUnsupportedPeerReportVersionRejected() {
+  Fixture fixture;
+  const auto b_name = fixture.b->Identity().at("fingerprint").get<std::string>();
+  fixture.peer_report = [&fixture, b_name] {
+    return MakePeerReport(b_name, 0.1, 0.1, 0.1, fixture.now.load(),
+                          /*version=*/2);
+  };
+  fixture.a->Submit("user-1", 1, fixture.Task("version"));
+  const auto result = fixture.Wait("user-1", "version");
+  Expect(result.at("phase") == "completed",
+         "a version mismatch never blocks delegation");
+  Expect(!fixture.loads_a->Snapshot(b_name, fixture.now.load()).has_value(),
+         "an unsupported version rejects the whole report");
+}
+
+void TestOldConsumerIgnoresReport() {
+  // A consumer without a registry (old behavior) tolerates the additive
+  // field: it ignores it and the legacy flow works unchanged.
+  Fixture fixture;
+  const auto b_name = fixture.b->Identity().at("fingerprint").get<std::string>();
+  fixture.peer_report = [&fixture, b_name] {
+    return MakePeerReport(b_name, 0.2, 0.3, 0.1, fixture.now.load());
+  };
+  const auto exchange = [&fixture](const std::string &endpoint,
+                                   const Json &message) {
+    return fixture.network.at(endpoint)->Receive(message);
+  };
+  const auto clock = [&fixture] { return fixture.now.load(); };
+  TaskDelegation delegator(":memory:", fixture.Adapter(false), exchange, clock,
+                           /*peer_loads=*/nullptr);
+  const Json policy = {{"send_operations", Operations},
+                       {"receive_operations", Operations},
+                       {"max_concurrent", 2},
+                       {"max_duration_ms", 60000}};
+  fixture.b->Approve({{"identity", delegator.Identity()},
+                      {"endpoint", "delegator"},
+                      {"policy", policy}});
+  delegator.Approve({{"identity", fixture.b->Identity()},
+                     {"endpoint", "b"},
+                     {"policy", policy}});
+  delegator.Submit("user-1", 1, fixture.Task("old-consumer"));
+  const auto deadline = std::chrono::steady_clock::now() + 2s;
+  Json result;
+  while (std::chrono::steady_clock::now() < deadline) {
+    result = delegator.Read("user-1", "old-consumer");
+    if (result.at("phase") != "running" && result.at("phase") != "reserved")
+      break;
+    std::this_thread::sleep_for(1ms);
+  }
+  Expect(result.at("phase") == "completed",
+         "an old consumer ignores the additive field and delegates");
+}
+
 } // namespace
+
+void TestPeerReportForeignIdentityDropped() {
+  // A report that names another controller than the calling peer is dropped:
+  // an approved controller cannot claim another controller's load.
+  Fixture fixture;
+  const auto b_name =
+      fixture.b->Identity().at("fingerprint").get<std::string>();
+  const std::string foreign(64, 'f');
+  Expect(foreign != b_name, "the test identity differs from b's fingerprint");
+  fixture.peer_report = [&] {
+    return MakePeerReport(foreign, 0.25, 0.5, 0.125, fixture.now.load());
+  };
+  fixture.a->Submit("user-1", 1, fixture.Task("foreign"));
+  const auto result = fixture.Wait("user-1", "foreign");
+  Expect(result.at("phase") == "completed",
+         "a foreign-identity report never blocks delegation");
+  Expect(!fixture.loads_a->Snapshot(foreign, fixture.now.load()).has_value(),
+         "the foreign report is dropped");
+  Expect(!fixture.loads_a->Snapshot(b_name, fixture.now.load()).has_value(),
+         "nothing is recorded under b either");
+  std::cout << "ok: peer-report-foreign-identity-dropped\n";
+}
 
 int task_delegation_tests() {
   TestMessageEnvelopeBinding();
@@ -688,6 +850,13 @@ int task_delegation_tests() {
   TestDeadlineAndPersistence();
   TestLocalReservationRechecksPermissionOnRecovery();
   TestLegacyOutboundMigration();
-  std::cout << "Task delegation: 15 suites passed\n";
+  TestPeerNodeLoadExchange();
+  TestOldPeerControllerLevelFallback();
+  TestMalformedPeerReportDropped();
+  TestInvalidPeerLoadRejected();
+  TestUnsupportedPeerReportVersionRejected();
+  TestOldConsumerIgnoresReport();
+  TestPeerReportForeignIdentityDropped();
+  std::cout << "Task delegation: 22 suites passed\n";
   return 0;
 }

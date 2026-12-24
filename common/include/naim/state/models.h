@@ -121,6 +121,24 @@ enum class HostExecutionMode {
   Mixed,
 };
 
+// Whether a host in the given execution mode may run instances of the given
+// role. Mixed hosts accept every role. THE single source of this rule: the
+// desired-state policy service and the node-selection capability filter both
+// read it.
+inline bool NodeAllowsInstanceRole(HostExecutionMode execution_mode, InstanceRole role) {
+  switch (execution_mode) {
+    case HostExecutionMode::InferOnly:
+      return role == InstanceRole::Infer || role == InstanceRole::App ||
+             role == InstanceRole::Skills || role == InstanceRole::SkillRunner ||
+             role == InstanceRole::Interaction || role == InstanceRole::Office;
+    case HostExecutionMode::WorkerOnly:
+      return role == InstanceRole::Worker;
+    case HostExecutionMode::Mixed:
+      return true;
+  }
+  return true;
+}
+
 struct DiskSpec {
   std::string name;
   DiskKind kind = DiskKind::PlaneShared;

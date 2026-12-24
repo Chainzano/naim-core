@@ -13,6 +13,7 @@
 #include "naim/state/interaction_repository.h"
 #include "naim/state/model_library_repository.h"
 #include "naim/state/model_training_repository.h"
+#include "naim/state/network_snapshot_repository.h"
 #include "naim/state/node_availability_repository.h"
 #include "naim/state/observation_repository.h"
 #include "naim/state/plane_repository.h"
@@ -2237,6 +2238,20 @@ std::vector<HostObservation> ControllerStore::LoadHostObservations(
     const std::optional<std::string> &plane_name) const {
   return ObservationRepository(AsSqlite(db_))
       .LoadHostObservations(node_name, plane_name);
+}
+
+void ControllerStore::SaveNetworkSnapshot(const NetworkSnapshot &snapshot) {
+  NetworkSnapshotRepository(AsSqlite(db_)).SaveNetworkSnapshot(snapshot);
+}
+
+void ControllerStore::SaveLatestNetworkSnapshot(
+    const NetworkSnapshot &snapshot) {
+  NetworkSnapshotRepository(AsSqlite(db_)).SaveLatestNetworkSnapshot(snapshot);
+}
+
+std::optional<NetworkSnapshot>
+ControllerStore::LoadLatestNetworkSnapshot() const {
+  return NetworkSnapshotRepository(AsSqlite(db_)).LoadLatestNetworkSnapshot();
 }
 
 void ControllerStore::AppendEvent(const EventRecord &event) {
