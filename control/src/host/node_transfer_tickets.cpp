@@ -76,8 +76,10 @@ bool AllowsUpload(const naim::HostAssignment& assignment,
 
 // Keep the random secret and bind the stored ticket to one claim attempt.
 std::string UploadScope(naim::ControllerStore& store,
-                        const naim::FileUploadTicketRecord& ticket, int assignment_id) {
-  const auto assignment = store.LoadActiveTransferAssignment(ticket.uploader_node_name, assignment_id);
+                        const naim::FileUploadTicketRecord& ticket, int assignment_id,
+                        int* cache_seconds = nullptr) {
+  const auto assignment = store.LoadActiveTransferAssignment(
+      ticket.uploader_node_name, assignment_id, cache_seconds);
   if (!assignment || !AllowsUpload(*assignment, ticket)) return {};
   return "u" + std::to_string(assignment->id) + "-" +
          std::to_string(assignment->attempt_count) + "-";
@@ -93,11 +95,12 @@ int TicketAssignment(const std::string& id, char kind) {
   return assignment_id;
 }
 
-bool CurrentUpload(naim::ControllerStore& store, const naim::FileUploadTicketRecord& ticket) {
+bool CurrentUpload(naim::ControllerStore& store, const naim::FileUploadTicketRecord& ticket,
+                   int* cache_seconds) {
   const auto& id = ticket.ticket_id;
   const int assignment_id = TicketAssignment(id, 'u');
   if (!assignment_id) return false;
-  const auto scope = UploadScope(store, ticket, assignment_id);
+  const auto scope = UploadScope(store, ticket, assignment_id, cache_seconds);
   return !scope.empty() && id.starts_with(scope);
 }
 
@@ -203,10 +206,11 @@ ServiceResult NodeTransferTickets::CheckDownload(const std::string& node_name,
   const auto& fingerprint = ticket->requester_controller_fingerprint;
   const bool image = source_paths.size() == 1 &&
                      source_paths.front().get<std::string>().starts_with("naim-image:");
+  int cache_seconds = 0;
   if (fingerprint.empty() && !image) {
     const auto scope = NodeStorageFiles(store_).ReadScope(
         ticket->requester_node_name, TicketAssignment(ticket->ticket_id, 'r'),
-        node_name, source_paths.get<std::vector<std::string>>());
+        node_name, source_paths.get<std::vector<std::string>>(), &cache_seconds);
     if (scope.empty() || !ticket->ticket_id.starts_with(scope))
       return Answer("denied", "The read assignment is no longer active.");
   }
@@ -215,6 +219,7 @@ ServiceResult NodeTransferTickets::CheckDownload(const std::string& node_name,
   return ServiceResult{ServiceOutcome::Ok,
                        json{{"service", "naim-controller"},
                             {"status", "valid"},
+                            {"cache_seconds", cache_seconds},
                             {"ticket_id", ticket->ticket_id},
                             {"source_node_name", ticket->source_node_name},
                             {"requester_node_name", ticket->requester_node_name},
@@ -280,7 +285,8 @@ ServiceResult NodeTransferTickets::CheckUpload(const std::string& node_name,
   if (!IsValid(ticket->expires_at)) {
     return Answer("expired", "ticket expired");
   }
-  if (!CurrentUpload(store_, *ticket))
+  int cache_seconds = 0;
+  if (!CurrentUpload(store_, *ticket, &cache_seconds))
     return Answer("denied", "The upload assignment is no longer active.");
   store_.MarkFileUploadTicketValidated(ticket->ticket_id,
                                        ControllerTimeSupport::UtcNowSqlTimestamp());
@@ -288,6 +294,7 @@ ServiceResult NodeTransferTickets::CheckUpload(const std::string& node_name,
       ServiceOutcome::Ok,
       json{{"service", "naim-controller"},
            {"status", "valid"},
+           {"cache_seconds", cache_seconds},
            {"reuse_manifests", ticket->purpose == "batch-v1"
                                    ? TrainingStorageReuseHints(store_, db_path_, node_name)
                                    : json::array()},

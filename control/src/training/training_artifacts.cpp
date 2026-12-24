@@ -1296,6 +1296,39 @@ Json TrainingArtifacts::ResolveTree(const std::string &sha,
   return value;
 }
 
+Json TrainingArtifacts::ReadyReplicas(const std::string &sha256) {
+  Json replicas = Json::array();
+  Statement query(db_.get(),
+      "SELECT replica_json FROM training_artifact_replicas "
+      "WHERE sha256=?1 AND state='ready' AND NOT EXISTS "
+      "(SELECT 1 FROM training_artifact_tombstones WHERE sha256=?1)");
+  query.BindText(1, sha256);
+  while (query.StepRow())
+    replicas.push_back(Json::parse(ToColumnText(query.raw(), 0)));
+  return replicas;
+}
+
+std::vector<int> TrainingArtifacts::DatasetReceiptAssignments(
+    const std::string &storage_node, const Json &references) {
+  Statement query(db_.get(), R"(
+    SELECT DISTINCT a.id
+      FROM host_assignments AS a, json_each(?2) AS ref
+     WHERE a.node_name=?1 AND a.status='applied' AND a.assignment_type='model-training-run'
+       AND CASE WHEN json_valid(a.progress_json) THEN (
+         json_extract(a.progress_json, '$.report.dataset_artifact.archive_path') =
+             json_extract(ref.value, '$.archive_path')
+         AND json_extract(a.progress_json, '$.report.dataset_artifact.archive_sha256') =
+             json_extract(ref.value, '$.archive_sha256')
+       ) END
+  )");
+  query.BindText(1, storage_node);
+  query.BindText(2, references.dump());
+  std::vector<int> assignments;
+  while (query.StepRow())
+    assignments.push_back(sqlite3_column_int(query.raw(), 0));
+  return assignments;
+}
+
 Json TrainingArtifacts::List() {
   Json items = Json::array();
   Statement versions(

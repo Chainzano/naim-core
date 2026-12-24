@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include <nlohmann/json.hpp>
 #include <sqlite3.h>
 
 #include "naim/control/infra/controller_event_service.h"
@@ -178,8 +179,16 @@ void LeaseRenewalPreservesProgressAndClaim() {
   Expect(!store.LoadActiveTransferAssignment("training-node", claimed->id),
          "an expired claim must not authorize uploads");
   Expect(store.RenewHostAssignmentLease(claimed->id), "claimed lease should be renewed");
-  Expect(store.LoadActiveTransferAssignment("training-node", claimed->id).has_value(),
-         "the renewed publication lease was not found");
+  int cache_seconds = 0;
+  Expect(store.LoadActiveTransferAssignment("training-node", claimed->id, &cache_seconds) &&
+             cache_seconds == 2,
+         "a fresh publication lease must allow bounded reuse");
+  ExecSql(db_path, "UPDATE host_assignments SET updated_at=datetime('now','-58 seconds') WHERE id=" +
+                       std::to_string(claimed->id));
+  Expect(store.LoadActiveTransferAssignment("training-node", claimed->id, &cache_seconds) &&
+             cache_seconds == 0,
+         "a cache interval must not extend past lease expiry");
+  Expect(store.RenewHostAssignmentLease(claimed->id), "renew before checking the queue");
   Expect(store.LoadHostAssignment(claimed->id)->progress_json == progress,
          "lease heartbeat must not overwrite a result or progress batch");
   Expect(!store.ClaimNextHostAssignment("training-node").has_value(),
@@ -188,6 +197,32 @@ void LeaseRenewalPreservesProgressAndClaim() {
   Expect(!store.RenewHostAssignmentLease(claimed->id), "a heartbeat must not revive a terminal assignment");
   std::filesystem::remove(db_path);
   std::cout << "ok: assignment-lease-renewal-preserves-progress\n";
+}
+
+void ExplicitFinalizationReplacesPublicationRetry() {
+  const auto path = TempDbPath("training-retry");
+  naim::ControllerStore store(path.string());
+  store.Initialize();
+  auto work = MakeAssignment("worker", "training:job", "model-training-run");
+  work.desired_state_json = R"({"job_id":"job"})";
+  store.EnqueueHostAssignments({work});
+  const auto first = store.ClaimNextHostAssignment("worker");
+  Expect(first.has_value(), "initial training claim");
+  const auto progress = nlohmann::json{{"report", {{"job_id", "job"},
+      {"assignment_id", first->id}, {"storage_publication", {{"status", "failed"}}}}}}.dump();
+  store.UpdateHostAssignmentProgress(first->id, progress);
+  store.UpdateHostAssignmentStatus(first->id, naim::HostAssignmentStatus::Failed);
+  Expect(store.RetryFailedHostAssignment(first->id), "retry publication");
+  const auto publication = store.ClaimNextHostAssignment("worker");
+  Expect(publication && publication->progress_json == progress, "retain publication receipt");
+  store.UpdateHostAssignmentStatus(first->id, naim::HostAssignmentStatus::Failed);
+  Expect(store.RetryFailedHostAssignment(first->id, "verify",
+      R"({"job_id":"job","result_finalization_image":"approved"})"), "request CPU verification");
+  const auto verify = store.ClaimNextHostAssignment("worker");
+  Expect(verify && !nlohmann::json::parse(verify->progress_json).contains("report") &&
+             nlohmann::json::parse(verify->desired_state_json).contains("result_finalization_image"),
+         "CPU verification must not be skipped as a publication retry");
+  std::filesystem::remove(path);
 }
 
 void EmptyAssignmentClaimDoesNotStartWriteTransaction() {
@@ -876,6 +911,7 @@ int assignment_repository_tests() {
   HeldTrainingAssignmentsDoNotExecuteOrBlockOtherWork();
   PlaneAssignmentHistoryUsesAnOrderedLookup();
   LeaseRenewalPreservesProgressAndClaim();
+  ExplicitFinalizationReplacesPublicationRetry();
   EmptyAssignmentClaimDoesNotStartWriteTransaction();
   RuntimeProxyInteractionClaimsAheadOfWebGatewayStatus();
   RuntimeProxyInteractionClaimsAheadOfFreshRollout();

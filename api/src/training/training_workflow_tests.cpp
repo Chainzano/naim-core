@@ -534,7 +534,11 @@ void CheckSkippedBranchInputs(const std::filesystem::path &root, json executor) 
     if (allow_skipped) {
       Check(jobs.size() == 1, "join did not run after an explicitly skipped branch");
       const auto config = json::parse(jobs[0].training_config_json);
-      Check(config.value("controller_workflow_inputs", false), "workflow input authority missing");
+      const auto assignments = store.LoadHostAssignments(
+          jobs[0].node_name, std::nullopt, "training:" + jobs[0].id);
+      Check(assignments.size() == 1 &&
+                json::parse(assignments[0].desired_state_json).value("controller_workflow_inputs", false),
+            "workflow input authority missing");
       const auto& inputs = config.at("executor_inputs");
       Check(inputs.at("reports").size() == 1 && inputs.at("reports")[0].at("kind") == "model",
             "join received the skipped branch or lost its completed reference");

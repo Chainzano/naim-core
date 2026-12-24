@@ -33,7 +33,8 @@ using Descriptor = platform::PosixFileDescriptor;
 void Descend(Descriptor &parent, const fs::path &name, bool create) {
   if (name.empty() || name == "." || name == ".." || name.has_parent_path() ||
       name.native().find('\0') != std::string::npos)
-    throw DatasetPathError("Invalid dataset path component.");
+    throw DatasetPathPolicyError(
+        "Use a dataset path without '.' or '..' components or null characters.");
   if (create && mkdirat(parent.Get(), name.c_str(), 0700) != 0 &&
       errno != EEXIST)
     throw std::runtime_error("Cannot create dataset directory.");
@@ -41,10 +42,13 @@ void Descend(Descriptor &parent, const fs::path &name, bool create) {
       openat(parent.Get(), name.c_str(),
              O_PATH | O_NOFOLLOW | O_CLOEXEC | (create ? O_DIRECTORY : 0)));
   struct stat info{};
-  if (next.Get() < 0 || fstat(next.Get(), &info) != 0 ||
-      !(S_ISDIR(info.st_mode) || (S_ISREG(info.st_mode) && info.st_nlink == 1)))
+  if (next.Get() < 0 || fstat(next.Get(), &info) != 0)
     throw DatasetPathError(
-        "Expected a dataset directory or a regular file without links.");
+        "Check that the dataset path exists and the controller can read it.");
+  if (!(S_ISDIR(info.st_mode) || (S_ISREG(info.st_mode) && info.st_nlink == 1)))
+    throw DatasetPathPolicyError(
+        "Use directories and regular dataset files. Replace symbolic links and "
+        "files with multiple hard links with ordinary copies.");
   parent.Swap(next);
 }
 
@@ -58,11 +62,10 @@ fs::path DescriptorPath(const Descriptor &fd) {
 LocalDataset OpenDataset(const fs::path &root, const fs::path &source,
                          DatasetUse use) {
 #if defined(__linux__)
-  if (root.empty() || !source.is_absolute())
-    throw DatasetPathError(
-        "Use an absolute dataset path under the configured artifacts root.");
-  auto relative =
-      source.lexically_relative(fs::absolute(root).lexically_normal());
+  if (root.empty()) throw DatasetPathError("Configure the controller artifacts root.");
+  auto relative = source.is_absolute()
+                      ? source.lexically_relative(fs::absolute(root).lexically_normal())
+                      : fs::path{};
   if (!relative.empty() && relative.filename().empty())
     relative = relative.parent_path();
   const std::vector<fs::path> parts(relative.begin(), relative.end());
@@ -72,7 +75,13 @@ LocalDataset OpenDataset(const fs::path &root, const fs::path &source,
                         parts.back() == "train.jsonl";
   if (parts.empty() ||
       (parts.front() != "training-dataset-sources" && !prepared))
-    throw DatasetPathError("Use an approved controller dataset path.");
+    throw DatasetPathPolicyError(
+        use == DatasetUse::Prepare
+            ? "Copy the approved source into <artifacts_root>/training-dataset-sources/ "
+              "on the controller. Use its absolute path."
+            : "For controller inspection, use an absolute path under "
+              "<artifacts_root>/training-dataset-sources/ or the absolute path "
+              "to <artifacts_root>/training-datasets/<name>/train.jsonl.");
 
   Descriptor current(open(root.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC));
   for (const auto &part : parts) Descend(current, part, false);
@@ -82,7 +91,9 @@ LocalDataset OpenDataset(const fs::path &root, const fs::path &source,
   LocalDataset result;
   result.directory = S_ISDIR(info.st_mode);
   if (result.directory) {
-    if (prepared) throw DatasetPathError("Expected a prepared dataset file.");
+    if (prepared)
+      throw DatasetPathPolicyError(
+          "Use the train.jsonl file produced by dataset preparation.");
     if (use == DatasetUse::Prepare) {
       for (const auto &entry : fs::directory_iterator(DescriptorPath(current)))
         result.children.push_back(source / entry.path().filename());

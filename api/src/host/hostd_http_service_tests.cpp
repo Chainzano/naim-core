@@ -1007,8 +1007,8 @@ void TestStorageRelativeTransferTicket() {
                    {"manifest_source_path", "/srv/source/training/a.bin"},
                    {"payload_source_path", "/srv/source/training/b.bin"},
                    {"payload_kind", "file"}};
-  job.desired_state_json = json{{"training_config", {{"executor_files", {input}},
-                                                    {"controller_workflow_inputs", true}}}}.dump();
+  job.desired_state_json = json{{"controller_workflow_inputs", true},
+                               {"training_config", {{"executor_files", {input}}}}}.dump();
   store.EnqueueHostAssignments({job});
   const auto claim = store.ClaimNextHostAssignment(job.node_name);
   Expect(claim.has_value(), "claim training inputs");

@@ -25,7 +25,8 @@ class NodeStorageFiles final {
 
   // Empty if the active assignment does not cover every requested path.
   std::string ReadScope(const std::string& requester, int assignment_id,
-                        const std::string& source, const std::vector<std::string>& paths) const;
+                        const std::string& source, const std::vector<std::string>& paths,
+                        int* cache_seconds = nullptr) const;
 
   // A connected node with the role storage or compute.
   static bool CanSend(const naim::RegisteredHostRecord& host);

@@ -1272,7 +1272,7 @@ public:
                               const std::string &supersede_reason = "");
   std::optional<HostAssignment> LoadHostAssignment(int assignment_id) const;
   std::optional<HostAssignment> LoadActiveTransferAssignment(
-      const std::string& node_name, int assignment_id) const;
+      const std::string& node_name, int assignment_id, int* cache_seconds = nullptr) const;
   std::vector<HostAssignment> LoadHostAssignments(
       const std::optional<std::string> &node_name = std::nullopt,
       const std::optional<HostAssignmentStatus> &status = std::nullopt,

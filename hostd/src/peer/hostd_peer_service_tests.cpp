@@ -6,6 +6,7 @@
 #include "naim/runtime/peer_image_policy.h"
 #include "naim/security/crypto_utils.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -349,6 +350,16 @@ void TestShutdownAfterStateWriteFailure() {
   }
 }
 
+struct FileDecisions {
+  std::atomic<int> reads{0}, writes{0};
+  std::atomic<bool> revoked{false};
+  std::string benchmark_digest;
+  std::atomic<int> read_seconds{0};
+  std::string root;
+};
+
+std::unique_ptr<naim::hostd::HostdBackend> FileBackend(FileDecisions& decisions);
+
 void TestScopedFileTransfers() {
   TemporaryDirectory temporary;
   const int port = ReservePort(SOCK_STREAM);
@@ -365,7 +376,13 @@ void TestScopedFileTransfers() {
   options.state_root = temporary.path() / "state";
   options.storage_root = (temporary.path() / "storage").string();
   std::filesystem::create_directories(options.storage_root);
+  FileDecisions decisions;
+  decisions.root = options.storage_root;
+  constexpr int chunk_size = 4 * 1024 * 1024;
+  if (std::getenv("NAIM_TEST_TRANSFER_BENCHMARK"))
+    decisions.benchmark_digest = naim::ComputeSha256Hex(std::string(16 * chunk_size, 'a'));
   naim::hostd::HostdPeerService service(options);
+  service.SetBackendForTesting(FileBackend(decisions));
   service.Start();
   WaitForListener(port);
   const auto exchange = [&](const std::string &path, const std::string &body,
@@ -520,6 +537,71 @@ void TestScopedFileTransfers() {
                    .dump())
               .find(" 403 ") != std::string::npos,
       "A download batch escaped its selected artifact grant.");
+  // Zero cache time forces the batch handler to reuse just this request's decision.
+  const auto many = storage / "many";
+  std::filesystem::create_directories(many);
+  auto files = nlohmann::json::array();
+  for (int i = 0; i < 256; ++i) {
+    const auto path = many / std::to_string(i);
+    std::ofstream(path) << "data";
+    files.push_back({{"source_path", path.string()}, {"sha256", digest}, {"size_bytes", 4}});
+  }
+  const auto download = [&] {
+    return exchange("batch-download",
+                    nlohmann::json{{"ticket_id", "many"}, {"files", files}}.dump());
+  };
+  Expect(download().find(" 200 ") != std::string::npos && decisions.reads == 1,
+         "256 files must use one controller decision");
+  files.back()["source_path"] = manifest_path.string();
+  Expect(download().find(" 403 ") != std::string::npos && decisions.reads == 2,
+         "the last file must stay inside the approved batch");
+  Expect(exchange("manifest", nlohmann::json{
+             {"ticket_id", "many"}, {"source_paths", {(many / "0").string(),
+                                                       (many / "1").string()}}}.dump())
+             .find(" 200 ") != std::string::npos && decisions.reads == 3,
+         "a multi-root manifest must use one controller decision");
+
+  if (!decisions.benchmark_digest.empty()) {
+    // Use the same HTTP receiver and bytes with and without bounded reuse.
+    const std::string chunk(chunk_size, 'a');
+    for (const auto* mode : {"fresh", "reuse", "reuse", "fresh", "fresh", "reuse"}) {
+      const auto ticket = std::string("bench-") + mode;
+      const auto before = decisions.writes.load();
+      const auto started = std::chrono::steady_clock::now();
+      Expect(control("upload-start", ticket).find(" 200 ") != std::string::npos,
+             "benchmark start failed");
+      for (int i = 0; i < 16; ++i)
+        Expect(exchange("upload-chunk", chunk, "X-Naim-Ticket-Id: " + ticket +
+                        "\r\nX-Naim-Offset: " + std::to_string(i * chunk_size) + "\r\n")
+                   .find(" 200 ") != std::string::npos, "benchmark write failed");
+      Expect(control("upload-complete", ticket).find("completed") != std::string::npos,
+             "benchmark commit failed");
+      const auto elapsed = std::chrono::steady_clock::now() - started;
+      std::cout << "transfer " << mode << " MiB=64 validations=" << decisions.writes - before
+                << " ms=" << std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count()
+                << std::endl;
+      std::filesystem::remove(storage / "training" / ticket);
+    }
+    decisions.writes = 0;
+  }
+  Expect(control("upload-start", "live").find(" 200 ") != std::string::npos,
+         "start live publication");
+  for (int offset = 0; offset < 16; ++offset)
+    Expect(exchange("upload-chunk", "a", "X-Naim-Ticket-Id: live\r\nX-Naim-Offset: " +
+                    std::to_string(offset) + "\r\n").find(" 200 ") != std::string::npos,
+           "write authorized chunk");
+  Expect(decisions.writes == 1, "consecutive chunks must share the short approval");
+  decisions.read_seconds = 1;
+  files.erase(files.end() - 1);
+  Expect(download().find(" 200 ") != std::string::npos && decisions.reads == 4,
+         "start bounded read");
+  decisions.revoked = true;
+  Expect(control("upload-complete", "live").find(" 403 ") != std::string::npos &&
+             decisions.writes == 2 && !std::filesystem::exists(storage / "training/checked.bin"),
+         "publication must recheck the claim even within the cache interval");
+  std::this_thread::sleep_for(1050ms);
+  Expect(download().find(" 403 ") != std::string::npos && decisions.reads == 5,
+         "a revoked read cannot outlive the controller cache interval");
   service.Stop();
 }
 
@@ -571,6 +653,7 @@ std::string FakeDockerKey(std::string image) {
 class ImageTicketBackend final : public naim::hostd::HostdBackend {
  public:
   explicit ImageTicketBackend(std::string endpoint) : endpoint_(std::move(endpoint)) {}
+  FileDecisions* files = nullptr;
   std::map<std::string, std::string> tickets;  // image -> ticket id
   std::vector<std::string> requests;
 
@@ -602,13 +685,29 @@ class ImageTicketBackend final : public naim::hostd::HostdBackend {
     return {};
   }
   nlohmann::json ValidateFileTransferTicket(const std::string&, const std::string&) override {
-    return {};
+    if (!files) return {};
+    ++files->reads;
+    if (files->revoked) return {{"status", "denied"}};
+    return {{"status", "valid"}, {"expires_at", "2099-01-01 00:00:00"},
+            {"source_paths", {files->root + "/many"}}, {"cache_seconds", files->read_seconds.load()}};
   }
   nlohmann::json RequestFileUploadTicket(const std::string&, const std::string&,
                                          const std::string&, const std::string&,
                                          std::uintmax_t, bool, int) override { return {}; }
-  nlohmann::json ValidateFileUploadTicket(const std::string&, const std::string&) override {
-    return {};
+  nlohmann::json ValidateFileUploadTicket(const std::string&, const std::string& id) override {
+    if (!files) return {};
+    ++files->writes;
+    if (files->revoked) return {{"status", "denied"}};
+    if (id.starts_with("bench-")) {
+      std::this_thread::sleep_for(10ms);
+      return {{"status", "valid"}, {"expires_at", "2099-01-01 00:00:00"},
+              {"size_bytes", 64 * 1024 * 1024}, {"sha256", files->benchmark_digest},
+              {"target_relative_path", "training/" + id},
+              {"cache_seconds", id == "bench-reuse" ? 2 : 0}};
+    }
+    return {{"status", "valid"}, {"expires_at", "2099-01-01 00:00:00"},
+            {"size_bytes", 16}, {"sha256", naim::ComputeSha256Hex(std::string(16, 'a'))},
+            {"target_relative_path", "training/checked.bin"}, {"cache_seconds", 2}};
   }
   void UpsertHostObservation(const naim::HostObservation&) override {}
   void UpsertHostTelemetry(const naim::HostTelemetryFrame&) override {}
@@ -622,6 +721,12 @@ class ImageTicketBackend final : public naim::hostd::HostdBackend {
  private:
   std::string endpoint_;
 };
+
+std::unique_ptr<naim::hostd::HostdBackend> FileBackend(FileDecisions& decisions) {
+  auto backend = std::make_unique<ImageTicketBackend>("");
+  backend->files = &decisions;
+  return backend;
+}
 
 void TestPeerImageCatalog() {
   using Catalog = naim::hostd::HostdPeerImageCatalog;
