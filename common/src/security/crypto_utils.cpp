@@ -265,16 +265,19 @@ std::string ComputeFileSha256Hex(
   }
   crypto_hash_sha256_state context;
   crypto_hash_sha256_init(&context);
-  std::vector<char> buffer(1024 * 1024);
+  // Only the bytes returned by gcount() enter the digest. Avoid clearing
+  // a full MiB for each small file in a batch.
+  constexpr std::size_t buffer_size = 1024 * 1024;
+  auto buffer = std::make_unique_for_overwrite<char[]>(buffer_size);
   std::uintmax_t bytes = 0;
   if (progress) progress(bytes);
   while (input.good()) {
-    input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+    input.read(buffer.get(), static_cast<std::streamsize>(buffer_size));
     const auto count = input.gcount();
     if (count > 0) {
       crypto_hash_sha256_update(
           &context,
-          reinterpret_cast<const unsigned char*>(buffer.data()),
+          reinterpret_cast<const unsigned char*>(buffer.get()),
           static_cast<unsigned long long>(count));
       bytes += static_cast<std::uintmax_t>(count);
       if (progress) progress(bytes);

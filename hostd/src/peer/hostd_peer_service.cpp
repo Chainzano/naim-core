@@ -1853,7 +1853,7 @@ HostdPeerService::HandlePeerBatchDownload(const std::string &body,
   *content_type = "application/json";
   const auto request = json::parse(body);
   const auto &files = request.at("files");
-  if (!files.is_array() || files.empty() || files.size() > 256) {
+  if (!files.is_array() || files.empty() || files.size() > naim::storage::kDownloadFileLimit) {
     *status_code = 400;
     return json{{"status", "invalid_batch"}}.dump();
   }
@@ -1873,7 +1873,7 @@ HostdPeerService::HandlePeerBatchDownload(const std::string &body,
       return json{{"status", "forbidden"}}.dump();
     }
     const auto size = file.at("size_bytes").get<std::uintmax_t>();
-    if (size > 32ULL * 1024 * 1024 - bytes) {
+    if (size > naim::storage::kDownloadPayloadLimit - bytes) {
       *status_code = 400;
       return json{{"status", "batch_too_large"}}.dump();
     }

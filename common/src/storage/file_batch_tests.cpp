@@ -82,6 +82,37 @@ int file_batch_tests() {
                 << std::endl;
     }
   }
+  {
+    const std::string large(2 * 1024 * 1024, 'b');
+    const auto source = root / "source/large";
+    std::ofstream(source, std::ios::binary).write(large.data(), large.size());
+    const std::vector<BatchFile> send{
+        files.front(), {source, "training/second", naim::ComputeSha256Hex(large), large.size()}};
+    const auto body = PackDownloadBatch(send);
+    auto receive = send;
+    const auto folder = root / "retry";
+    receive.front().source = folder / "first";
+    receive.back().source = folder / "second";
+    bool interrupted = false;
+    Reject([&] {
+      UnpackDownloadBatch(body, receive, [&] {
+        if (!fs::exists(receive.front().source)) return;
+        for (const auto &entry : fs::directory_iterator(folder)) {
+          if (entry.path() != receive.front().source && entry.file_size() > 0) {
+            interrupted = true;
+            throw std::runtime_error("cancel the second file");
+          }
+        }
+      });
+    }, "The partial download was not interrupted.");
+    Expect(interrupted && naim::ComputeFileSha256Hex(receive.front().source.string()) ==
+                              send.front().sha256 &&
+               std::distance(fs::directory_iterator(folder), fs::directory_iterator{}) == 1,
+           "A cancellation lost a checked member or left a partial member.");
+    UnpackDownloadBatch(body, receive);
+    Expect(naim::ComputeFileSha256Hex(receive.back().source.string()) == send.back().sha256,
+           "Retry on the same cache paths failed.");
+  }
   const auto manifest = BatchManifest(files);
   const auto id = naim::ComputeSha256Hex(manifest.dump());
   const auto archive = root / "batch.tar";
@@ -109,6 +140,8 @@ int file_batch_tests() {
            "The memory reader skipped a checksum.");
     Reject([&] { UnpackDownloadBatch(body, output, [] { throw std::runtime_error("stop"); }); },
            "A cancelled batch was unpacked.");
+    Expect(naim::ComputeFileSha256Hex(output.front().source.string()) == files.front().sha256,
+           "A rejected archive changed a previously checked file.");
     auto oversized = files;
     oversized[0].size_bytes = 32ULL * 1024 * 1024 + 1;
     Reject([&] { PackDownloadBatch(oversized); }, "Oversized download payload accepted.");

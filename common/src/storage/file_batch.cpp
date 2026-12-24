@@ -12,6 +12,7 @@
 #include <set>
 #include <sqlite3.h>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace naim::storage {
@@ -320,14 +321,13 @@ void ValidateBatchManifest(const Json &manifest) {
 }
 
 namespace {
-constexpr std::uintmax_t download_bytes = 32ULL * 1024 * 1024;
-constexpr std::uintmax_t download_archive = 34ULL * 1024 * 1024;
 
 std::size_t DownloadCapacity(const std::vector<BatchFile> &files) {
-  Require(!files.empty() && files.size() <= 256, "Invalid download batch size.");
+  Require(!files.empty() && files.size() <= kDownloadFileLimit,
+          "Invalid download batch size.");
   std::size_t total = 0;
   for (const auto &file : files) {
-    Require(file.size_bytes <= download_bytes - total, "Download batch too large.");
+    Require(file.size_bytes <= kDownloadPayloadLimit - total, "Download batch too large.");
     total += static_cast<std::size_t>(file.size_bytes);
   }
   // USTAR header and padding per entry plus end markers and final block.
@@ -384,6 +384,42 @@ void WriteArchive(const std::vector<BatchFile> &files,
           "The batch archive could not be closed.");
 }
 
+// Publish one checked member at a time. A cancelled extraction must not
+// truncate a previous result or leave an incomplete file at its cache key.
+class StagedMember {
+public:
+  explicit StagedMember(fs::path temporary)
+      : temporary_(std::move(temporary)),
+        output_(temporary_, std::ios::binary | std::ios::noreplace) {
+    Require(output_.is_open(), "Cannot create a temporary batch member.");
+  }
+
+  ~StagedMember() {
+    if (!temporary_.empty()) {
+      if (output_.is_open()) output_.close();
+      std::error_code ignored;
+      fs::remove(temporary_, ignored);
+    }
+  }
+
+  void Write(const char *data, std::streamsize size) {
+    Require(bool(output_.write(data, size)), "Cannot save a batch member.");
+  }
+
+  void Commit(const BatchFile &file, std::uintmax_t written) {
+    output_.close();
+    Require(bool(output_) && written == file.size_bytes &&
+                naim::ComputeFileSha256Hex(temporary_.string()) == file.sha256,
+            "The received batch file failed its size or checksum check.");
+    fs::rename(temporary_, file.source);
+    temporary_.clear();
+  }
+
+private:
+  fs::path temporary_;
+  std::ofstream output_;
+};
+
 template <class Open>
 void ReadArchive(const std::vector<BatchFile> &files,
                  const std::function<void()> &check, Open open) {
@@ -398,6 +434,9 @@ void ReadArchive(const std::vector<BatchFile> &files,
   archive_entry *entry = nullptr;
   std::size_t i = 0;
   std::vector<char> buffer(1024 * 1024);
+  // Each member is committed before the next one opens.
+  const auto temporary_name =
+      ".extract-" + naim::ComputeSha256Hex(naim::RandomTokenBase64(16));
   int status;
   while ((status = archive_read_next_header(reader.get(), &entry)) ==
          ARCHIVE_OK) {
@@ -416,7 +455,7 @@ void ReadArchive(const std::vector<BatchFile> &files,
     Require(!fs::is_symlink(file.source),
             "The batch extraction target is a symbolic link.");
     fs::create_directories(file.source.parent_path());
-    std::ofstream output(file.source, std::ios::binary | std::ios::trunc);
+    StagedMember output(file.source.parent_path() / temporary_name);
     std::uintmax_t written = 0;
     for (;;) {
       if (check)
@@ -429,12 +468,9 @@ void ReadArchive(const std::vector<BatchFile> &files,
       written += count;
       Require(written <= file.size_bytes,
               "The batch entry exceeded its declared size.");
-      output.write(buffer.data(), count);
+      output.Write(buffer.data(), count);
     }
-    output.close();
-    Require(bool(output) && written == file.size_bytes &&
-                naim::ComputeFileSha256Hex(file.source.string()) == file.sha256,
-            "The received batch file failed its size or checksum check.");
+    output.Commit(file, written);
   }
   Require(status == ARCHIVE_EOF && i == files.size(),
           "The received batch is incomplete.");
@@ -473,7 +509,7 @@ std::string PackDownloadBatch(const std::vector<BatchFile> &files) {
 void UnpackDownloadBatch(std::string_view body, const std::vector<BatchFile> &files,
                          const std::function<void()> &check) {
   (void)DownloadCapacity(files);
-  Require(!body.empty() && body.size() <= download_archive,
+  Require(!body.empty() && body.size() <= kDownloadArchiveLimit,
           "Invalid download archive size.");
   ReadArchive(files, check, [&](archive *reader) {
     return archive_read_open_memory(reader, body.data(), body.size());
