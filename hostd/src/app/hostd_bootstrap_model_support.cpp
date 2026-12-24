@@ -910,12 +910,12 @@ void HostdBootstrapModelSupport::AcquireStorageArtifact(
       !std::all_of(sha256.begin(), sha256.end(), [](unsigned char ch) { return std::isxdigit(ch); })) {
     throw std::runtime_error("remote training artifact requires another storage node and SHA-256");
   }
-  const auto verify_archive = [&] {
+  const auto verify_archive = [&](const std::string& path) {
     if (grant && grant->may_continue && !grant->may_continue())
       throw std::runtime_error("The controller input copy was stopped.");
-    const auto total = fs::file_size(target_path);
+    const auto total = fs::file_size(path);
     auto last = std::chrono::steady_clock::now();
-    return naim::ComputeFileSha256Hex(target_path, [&](std::uintmax_t done) {
+    return naim::ComputeFileSha256Hex(path, [&](std::uintmax_t done) {
       if (grant && grant->may_continue && !grant->may_continue())
         throw std::runtime_error("The controller input copy was stopped.");
       const auto now = std::chrono::steady_clock::now();
@@ -930,7 +930,7 @@ void HostdBootstrapModelSupport::AcquireStorageArtifact(
     });
   };
   if (fs::is_regular_file(target_path) &&
-      NormalizeLowercase(verify_archive()) == NormalizeLowercase(sha256)) return;
+      NormalizeLowercase(verify_archive(target_path)) == NormalizeLowercase(sha256)) return;
   if (!grant && fs::exists(source_path)) {
     throw std::runtime_error("remote artifact source path also exists locally; refusing ambiguous source");
   }
@@ -939,9 +939,10 @@ void HostdBootstrapModelSupport::AcquireStorageArtifact(
   naim::BootstrapModelSpec source;
   source.source_node_name = source_node;
   source.local_path = source_path;
+  source.sha256 = sha256;
   if (!TryAcquireControllerRelayedBootstrapModel(state, node_name, source, target_path,
-                                                false, backend, assignment_id, grant) ||
-      NormalizeLowercase(verify_archive()) != NormalizeLowercase(sha256)) {
+                                                false, backend, assignment_id, grant,
+                                                verify_archive)) {
     throw std::runtime_error("training artifact checksum mismatch");
   }
 }
@@ -954,7 +955,8 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
     const bool write_active_model,
     HostdBackend* backend,
     const std::optional<int>& assignment_id,
-    const StorageDownloadGrant *grant) const {
+    const StorageDownloadGrant *grant,
+    const std::function<std::string(const std::string&)>& input_digest) const {
   if (!bootstrap_model.local_path.has_value() ||
       bootstrap_model.local_path->empty() ||
       !bootstrap_model.source_node_name.has_value() ||
@@ -1153,7 +1155,16 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
           directory_transfer || root.value("kind", std::string{}) == "directory";
     }
   }
-  if (bootstrap_model.sha256.has_value()) {
+  if (input_digest) {
+    if (directory_transfer || files.size() != 1 || !bootstrap_model.sha256) {
+      throw std::runtime_error("Training input requires a single file and an expected checksum.");
+    }
+    const auto advertised = files.front().value("sha256", std::string{});
+    if (!advertised.empty() &&
+        NormalizeLowercase(advertised) != NormalizeLowercase(*bootstrap_model.sha256)) {
+      throw std::runtime_error("training artifact checksum mismatch in manifest");
+    }
+  } else if (bootstrap_model.sha256.has_value()) {
     const std::string expected_artifact_sha256 =
         (!directory_transfer && files.size() == 1)
             ? files.front().value("sha256", std::string{})
@@ -1194,12 +1205,13 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
     target_paths.push_back(resolved_target.string());
   }
 
-  bool already_present = true;
-  for (std::size_t index = 0; index < files.size(); ++index) {
+  // AcquireStorageArtifact has already checked the target against the input
+  // digest. A deferred manifest must not turn a same-size mismatch into a hit.
+  bool already_present = !input_digest;
+  for (std::size_t index = 0; already_present && index < files.size(); ++index) {
     const auto expected_size = JsonUintmax(files[index], "size_bytes");
     const auto current_size = transfer_support_.FileSizeIfExists(target_paths[index]);
-    already_present = already_present && expected_size.has_value() &&
-                      current_size.has_value() && *expected_size == *current_size;
+    already_present = expected_size && current_size && *expected_size == *current_size;
     const std::string expected_sha256 = files[index].value("sha256", std::string{});
     if (already_present && !expected_sha256.empty()) {
       already_present =
@@ -1240,8 +1252,9 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
         JsonUintmax(files[file_index], "size_bytes").value_or(0);
     const std::string expected_file_sha256 =
         files[file_index].value("sha256", std::string{});
-    const auto completed_size = transfer_support_.FileSizeIfExists(file_target_path);
-    if (completed_size.has_value() && *completed_size == expected_size &&
+    const auto completed_size =
+        input_digest ? std::nullopt : transfer_support_.FileSizeIfExists(file_target_path);
+    if (completed_size && *completed_size == expected_size &&
         (expected_file_sha256.empty() ||
          NormalizeLowercase(naim::ComputeFileSha256Hex(file_target_path)) ==
              NormalizeLowercase(expected_file_sha256))) {
@@ -1250,9 +1263,14 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
     }
     file_support_.EnsureParentDirectory(file_target_path);
     const std::string temp_path = file_target_path + ".part";
-    std::uintmax_t offset = transfer_support_.FileSizeIfExists(temp_path).value_or(0);
+    const auto partial = fs::symlink_status(temp_path);
+    if (fs::exists(partial) &&
+        (!fs::is_regular_file(partial) || fs::hard_link_count(temp_path) != 1)) {
+      throw std::runtime_error("The relay download requires a private regular file.");
+    }
+    std::uintmax_t offset = fs::exists(partial) ? fs::file_size(temp_path) : 0;
     if (offset > expected_size) {
-      fs::remove(temp_path, error);
+      fs::remove(temp_path);
       offset = 0;
     }
     const std::uintmax_t file_prefix_done = aggregate_done;
@@ -1318,8 +1336,13 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
               aggregate_total_progress);
           continue;
         } catch (const std::exception& direct_error) {
-          if (grant) throw;
           output.close();
+          if (grant) {
+            // The stream writes before it checks the chunk. A retry must
+            // start at the last accepted offset, even after a short read.
+            if (fs::file_size(temp_path) > offset) fs::resize_file(temp_path, offset);
+            throw;
+          }
           std::error_code cleanup_error;
           fs::remove(temp_path, cleanup_error);
           output.open(temp_path, std::ios::binary | std::ios::trunc);
@@ -1436,13 +1459,23 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
     if (!output.good()) {
       throw std::runtime_error("failed to close bootstrap model relay target: " + temp_path);
     }
-    fs::remove(file_target_path, error);
-    fs::rename(temp_path, file_target_path);
-    if (!expected_file_sha256.empty() &&
-        NormalizeLowercase(naim::ComputeFileSha256Hex(file_target_path)) !=
-            NormalizeLowercase(expected_file_sha256)) {
-      throw std::runtime_error("model artifact chunk relay file checksum mismatch: " + file_target_path);
+    const auto received = fs::file_size(temp_path);
+    if (received != expected_size) {
+      // A short transfer can resume from its actual length.
+      if (received > expected_size) fs::remove(temp_path);
+      throw std::runtime_error("model artifact chunk relay file size mismatch: " + file_target_path);
     }
+    const auto& expected = input_digest ? *bootstrap_model.sha256 : expected_file_sha256;
+    if (!expected.empty()) {
+      const auto actual = input_digest ? input_digest(temp_path)
+                                       : naim::ComputeFileSha256Hex(temp_path);
+      if (NormalizeLowercase(actual) != NormalizeLowercase(expected)) {
+        fs::remove(temp_path);
+        throw std::runtime_error("model artifact chunk relay file checksum mismatch: " +
+                                 file_target_path);
+      }
+    }
+    fs::rename(temp_path, file_target_path);
   }
 
   std::string active_target_path = target_paths.front();

@@ -4,11 +4,14 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "naim/host/app/hostd_bootstrap_model_support.h"
@@ -147,135 +150,238 @@ std::string ReadFile(const std::filesystem::path& path) {
 }
 
 #if defined(__linux__)
+struct PeerReply {
+  std::string headers;
+  std::string_view body;
+  std::size_t fill_bytes = 0;
+  bool expect_close = false;
+  std::string_view request_path = "/peer/v1/files/batch-download";
+  std::optional<std::uintmax_t> expected_offset = std::nullopt;
+};
+
+void RunPeerReplies(const std::vector<PeerReply>& replies,
+                   const std::function<void(const std::string&)>& transfer) {
+  using namespace std::chrono_literals;
+  using naim::platform::PosixFileDescriptor;
+  const PosixFileDescriptor listener(socket(AF_INET, SOCK_STREAM, 0));
+  Expect(listener.Get() >= 0, "could not create the transfer test listener");
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  Expect(bind(listener.Get(), reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0 &&
+             listen(listener.Get(), 2) == 0,
+         "could not bind the transfer test listener");
+  socklen_t address_size = sizeof(address);
+  Expect(getsockname(listener.Get(), reinterpret_cast<sockaddr*>(&address), &address_size) == 0,
+         "could not read the transfer test port");
+  const auto endpoint = "http://127.0.0.1:" + std::to_string(ntohs(address.sin_port));
+  std::size_t served = 0;
+  std::exception_ptr peer_error;
+  std::jthread peer([&](std::stop_token stop) {
+    try {
+      const std::string padding(64 * 1024, 'x');
+      for (const auto& reply : replies) {
+        pollfd ready{listener.Get(), POLLIN, 0};
+        while (!stop.stop_requested() && (ready.revents & POLLIN) == 0) {
+          Expect(poll(&ready, 1, 50) >= 0, "could not poll the transfer test listener");
+        }
+        if (stop.stop_requested()) {
+          return;
+        }
+        const PosixFileDescriptor connection(accept(listener.Get(), nullptr, nullptr));
+        Expect(connection.Get() >= 0, "could not accept a transfer test connection");
+        const timeval deadline{2, 0};
+        setsockopt(connection.Get(), SOL_SOCKET, SO_RCVTIMEO, &deadline, sizeof(deadline));
+        setsockopt(connection.Get(), SOL_SOCKET, SO_SNDTIMEO, &deadline, sizeof(deadline));
+        const auto request = naim::core::ReadBoundedHttpRequest(
+            connection.Get(),
+            {.max_header_bytes = 4096, .max_request_bytes = 8192,
+             .idle_timeout = 2s, .total_timeout = 2s},
+            [](const std::string& received) {
+              const auto end = received.find("\r\n\r\n");
+              constexpr std::string_view length_header = "\r\nContent-Length: ";
+              const auto length = received.find(length_header);
+              return end == std::string::npos || length == std::string::npos
+                         ? std::size_t{0}
+                         : end + 4 + std::stoul(received.substr(length + length_header.size()));
+            });
+        Expect(request.status == naim::core::BoundedHttpReadStatus::complete &&
+                   request.request_data.starts_with(
+                       "POST " + std::string(reply.request_path) + " "),
+               "the test peer did not receive the expected request");
+        if (reply.expected_offset) {
+          const auto body_start = request.request_data.find("\r\n\r\n") + 4;
+          const auto payload = nlohmann::json::parse(request.request_data.substr(body_start));
+          Expect(payload.at("offset").get<std::uintmax_t>() == *reply.expected_offset,
+                 "the transfer did not resume at the expected offset");
+        }
+        const auto send_all = [&](std::string_view bytes) {
+          while (!bytes.empty()) {
+            const auto sent = send(connection.Get(), bytes.data(), bytes.size(), MSG_NOSIGNAL);
+            if (sent <= 0) {
+              return false;
+            }
+            bytes.remove_prefix(static_cast<std::size_t>(sent));
+          }
+          return true;
+        };
+        Expect(send_all(reply.headers) && send_all(reply.body),
+               "could not send the transfer test response");
+        std::size_t fill_bytes = reply.fill_bytes;
+        while (fill_bytes > 0) {
+          const auto size = std::min(padding.size(), fill_bytes);
+          if (!send_all(std::string_view(padding).substr(0, size))) {
+            break;
+          }
+          fill_bytes -= size;
+        }
+        if (reply.expect_close) {
+          char byte = 0;
+          Expect(recv(connection.Get(), &byte, 1, 0) == 0,
+                 "the client waited for EOF despite a decisive Content-Length");
+        }
+        ++served;
+      }
+      shutdown(listener.Get(), SHUT_RDWR);
+    } catch (...) {
+      peer_error = std::current_exception();
+      shutdown(listener.Get(), SHUT_RDWR);
+    }
+  });
+  transfer(endpoint);
+  peer.request_stop();
+  peer.join();
+  if (peer_error) {
+    std::rethrow_exception(peer_error);
+  }
+  Expect(served == replies.size(), "the test peer did not send all expected replies");
+}
+
+std::string PeerResponseHeaders(std::size_t length) {
+  return "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(length) + "\r\n\r\n";
+}
+
 void TestPeerBatchResponseLimits(
     const naim::hostd::HostdBootstrapModelSupport& support,
     const std::filesystem::path& root) {
-  using namespace std::chrono_literals;
-  using naim::platform::PosixFileDescriptor;
-  namespace fs = std::filesystem;
-
   const auto source = root / "batch-source";
   const std::string payload = "Checked training input.";
   std::ofstream(source) << payload;
   const auto digest = naim::ComputeSha256Hex(payload);
   const auto archive =
       naim::storage::PackDownloadBatch({{source, "input", digest, payload.size()}});
-  const auto headers = [](std::size_t length) {
-    return "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(length) + "\r\n\r\n";
-  };
-  struct Reply {
-    std::string headers;
-    std::string_view body;
-    std::size_t fill_bytes = 0;
-    bool expect_close = false;
-  };
-  const auto run = [&](const std::string& name, const std::vector<Reply>& replies) {
-    const PosixFileDescriptor listener(socket(AF_INET, SOCK_STREAM, 0));
-    Expect(listener.Get() >= 0, "could not create the batch test listener");
-    sockaddr_in address{};
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    Expect(bind(listener.Get(), reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0 &&
-               listen(listener.Get(), 2) == 0,
-           "could not bind the batch test listener");
-    socklen_t address_size = sizeof(address);
-    Expect(getsockname(listener.Get(), reinterpret_cast<sockaddr*>(&address), &address_size) == 0,
-           "could not read the batch test port");
-    const auto endpoint = "http://127.0.0.1:" + std::to_string(ntohs(address.sin_port));
-    std::size_t served = 0;
-    std::exception_ptr peer_error;
-    std::jthread peer([&](std::stop_token stop) {
-      try {
-        const std::string padding(64 * 1024, 'x');
-        for (const auto& reply : replies) {
-          pollfd ready{listener.Get(), POLLIN, 0};
-          while (!stop.stop_requested() && (ready.revents & POLLIN) == 0) {
-            Expect(poll(&ready, 1, 50) >= 0, "could not poll the batch test listener");
-          }
-          if (stop.stop_requested()) {
-            return;
-          }
-          const PosixFileDescriptor connection(accept(listener.Get(), nullptr, nullptr));
-          Expect(connection.Get() >= 0, "could not accept a batch test connection");
-          const timeval deadline{2, 0};
-          setsockopt(connection.Get(), SOL_SOCKET, SO_RCVTIMEO, &deadline, sizeof(deadline));
-          setsockopt(connection.Get(), SOL_SOCKET, SO_SNDTIMEO, &deadline, sizeof(deadline));
-          const auto request = naim::core::ReadBoundedHttpRequest(
-              connection.Get(),
-              {.max_header_bytes = 4096, .max_request_bytes = 8192,
-               .idle_timeout = 2s, .total_timeout = 2s},
-              [](const std::string& received) {
-                const auto end = received.find("\r\n\r\n");
-                constexpr std::string_view length_header = "\r\nContent-Length: ";
-                const auto length = received.find(length_header);
-                return end == std::string::npos || length == std::string::npos
-                           ? std::size_t{0}
-                           : end + 4 + std::stoul(received.substr(length + length_header.size()));
-              });
-          Expect(request.status == naim::core::BoundedHttpReadStatus::complete &&
-                     request.request_data.starts_with("POST /peer/v1/files/batch-download "),
-                 "the batch test peer did not receive a complete request");
-          const auto send_all = [&](std::string_view bytes) {
-            while (!bytes.empty()) {
-              const auto sent = send(connection.Get(), bytes.data(), bytes.size(), MSG_NOSIGNAL);
-              if (sent <= 0) {
-                return false;
-              }
-              bytes.remove_prefix(static_cast<std::size_t>(sent));
-            }
-            return true;
-          };
-          Expect(send_all(reply.headers) && send_all(reply.body),
-                 "could not send the batch test response");
-          std::size_t fill_bytes = reply.fill_bytes;
-          while (fill_bytes > 0) {
-            const auto size = std::min(padding.size(), fill_bytes);
-            if (!send_all(std::string_view(padding).substr(0, size))) {
-              break;
-            }
-            fill_bytes -= size;
-          }
-          if (reply.expect_close) {
-            char byte = 0;
-            Expect(recv(connection.Get(), &byte, 1, 0) == 0,
-                   "the batch client waited for EOF despite a decisive Content-Length");
-          }
-          ++served;
-        }
-      } catch (...) {
-        peer_error = std::current_exception();
-        shutdown(listener.Get(), SHUT_RDWR);
-      }
-    });
+  const auto run = [&](const std::string& name, const std::vector<PeerReply>& replies) {
     const auto target = root / name;
-    RecordingHostdBackend backend;
-    const auto allowed = [] { return true; };
-    const naim::hostd::StorageDownloadGrant grant{
-        [&] { return nlohmann::json{{"status", "issued"},
-                                     {"ticket_id", "fixture"},
-                                     {"source_endpoint", endpoint}}; },
-        allowed};
-    support.AcquireStorageArtifactFiles({{target, "/storage/input", digest, payload.size()}},
-                                        "source", "target", &backend, std::nullopt, allowed, &grant);
-    peer.request_stop();
-    peer.join();
-    if (peer_error) {
-      std::rethrow_exception(peer_error);
-    }
-    Expect(served == replies.size() && ReadFile(target) == payload,
+    RunPeerReplies(replies, [&](const std::string& endpoint) {
+      RecordingHostdBackend backend;
+      const auto allowed = [] { return true; };
+      const naim::hostd::StorageDownloadGrant grant{
+          [&] { return nlohmann::json{{"status", "issued"},
+                                       {"ticket_id", "fixture"},
+                                       {"source_endpoint", endpoint}}; },
+          allowed};
+      support.AcquireStorageArtifactFiles({{target, "/storage/input", digest, payload.size()}},
+                                          "source", "target", &backend, std::nullopt, allowed, &grant);
+    });
+    Expect(ReadFile(target) == payload,
            "the batch client did not recover and verify the input after retry");
   };
 
   const std::string without_length = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n";
   run("batch-limit", {
-      {headers(naim::storage::kDownloadArchiveLimit + 1), {}, 0, true},
+      {PeerResponseHeaders(naim::storage::kDownloadArchiveLimit + 1), {}, 0, true},
       {without_length, {}, naim::storage::kDownloadArchiveLimit + 1},
-      {headers(archive.size()), archive, 0, true},
+      {PeerResponseHeaders(archive.size()), archive, 0, true},
   });
   run("batch-truncated", {
-      {headers(archive.size() + 1), archive},
+      {PeerResponseHeaders(archive.size() + 1), archive},
       {without_length, archive},
   });
+}
+
+void TestPeerSingleFileResume(
+    const naim::hostd::HostdBootstrapModelSupport& support,
+    const std::filesystem::path& root) {
+  namespace fs = std::filesystem;
+  constexpr std::string_view payload = "Checked input";
+  constexpr std::string_view previous = "Old data";
+  constexpr std::uintmax_t chunk_size = 8;
+  const auto digest = naim::ComputeSha256Hex(std::string(payload));
+  const auto target = root / "single-input";
+  const auto partial = fs::path(target.string() + ".part");
+  const auto canonical = "naim-model-manifest-v1\nfile 0 input " +
+                         std::to_string(payload.size()) + " \n";
+  const auto manifest = nlohmann::json{
+      {"phase", "manifest-ready"},
+      {"sha256_deferred", true},
+      {"manifest_sha256", naim::ComputeSha256Hex(canonical)},
+      {"bytes_total", payload.size()},
+      {"files", nlohmann::json::array({{{"root_index", 0},
+                                        {"source_path", "/storage/input"},
+                                        {"relative_path", "input"},
+                                        {"size_bytes", payload.size()},
+                                        {"sha256", ""}}})}}.dump();
+  const PeerReply manifest_reply{
+      PeerResponseHeaders(manifest.size()), manifest, 0, false, "/peer/v1/files/manifest"};
+  const auto chunk = [&](std::uintmax_t offset) {
+    const auto content = payload.substr(offset, chunk_size);
+    auto headers = PeerResponseHeaders(content.size());
+    headers.insert(headers.size() - 2,
+                   "X-Naim-Chunk-Sha256: " +
+                       naim::ComputeSha256Hex(std::string(content)) + "\r\n");
+    return PeerReply{std::move(headers), content, 0, false, "/peer/v1/files/chunk", offset};
+  };
+  const auto run = [&](const std::vector<PeerReply>& replies,
+                       bool stop_after_first_chunk) {
+    std::string error;
+    RunPeerReplies(replies, [&](const std::string& endpoint) {
+      RecordingHostdBackend backend;
+      const auto allowed = [&] {
+        return !stop_after_first_chunk ||
+               backend.updated_progress.value("phase", std::string{}) != "acquiring-model" ||
+               backend.updated_progress.value("bytes_done", std::uintmax_t{0}) < chunk_size;
+      };
+      const naim::hostd::StorageDownloadGrant grant{
+          [&] { return nlohmann::json{{"status", "issued"},
+                                       {"requester_kind", "controller"},
+                                       {"max_chunk_bytes", chunk_size},
+                                       {"ticket_id", "fixture"},
+                                       {"source_endpoint", endpoint}}; },
+          allowed};
+      try {
+        support.AcquireStorageArtifact("source", "/storage/input", target.string(),
+                                       digest, "target", &backend, 1, &grant);
+      } catch (const std::runtime_error& failure) {
+        error = failure.what();
+      }
+    });
+    return error;
+  };
+
+  std::ofstream(target, std::ios::binary) << previous;
+  std::ofstream(partial, std::ios::binary) << std::string(payload.size(), 'x');
+  const auto rejected = run({manifest_reply}, false);
+  Expect(rejected.find("checksum") != std::string::npos && ReadFile(target) == previous &&
+             !fs::exists(partial),
+         "a completed file with the wrong checksum replaced the previous input or blocked retry");
+
+  const auto stopped = run({manifest_reply, chunk(0)}, true);
+  Expect(stopped.find("stopped") != std::string::npos && ReadFile(target) == previous &&
+             ReadFile(partial) == payload.substr(0, chunk_size),
+         "stopping the transfer discarded the resume data or replaced the previous input");
+
+  auto interrupted = chunk(chunk_size);
+  interrupted.body = interrupted.body.substr(0, 2);
+  const auto truncated = run({manifest_reply, interrupted}, false);
+  Expect(truncated.find("content-length") != std::string::npos &&
+             ReadFile(target) == previous && ReadFile(partial) == payload.substr(0, chunk_size),
+         "a truncated chunk changed the previous input or the verified resume offset");
+
+  // A previous revision with the same byte count also needs a checksum check.
+  std::ofstream(target, std::ios::binary) << std::string(payload.size(), 'y');
+  const auto resumed = run({manifest_reply, chunk(chunk_size)}, false);
+  Expect(resumed.empty() && ReadFile(target) == payload && !fs::exists(partial),
+         "a resumed transfer did not replace the previous input with the checked file");
 }
 #endif
 
@@ -309,6 +415,7 @@ int hostd_bootstrap_transfer_support_tests() {
   const naim::hostd::HostdBootstrapModelSupport model_support(
       artifact_support, active_support, support, command_support, file_support, reporting_support);
   TestPeerBatchResponseLimits(model_support, temp_root);
+  TestPeerSingleFileResume(model_support, temp_root);
 #endif
 
   {
