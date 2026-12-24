@@ -1,5 +1,6 @@
 #include "naim/control/delegation/task_delegation.h"
 
+#include "task_message_binding.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store_support.h"
@@ -267,17 +268,17 @@ TaskDelegation::Json TaskDelegation::Seal(const std::string &fingerprint,
   if (!payload.is_object() || payload.dump().size() > Maximum)
     Fail("message_too_large", "Use a bounded task message.");
   const auto peer = Peer(fingerprint);
-  Json message = {{"issued_at_ms", clock_()},
-                  {"request_nonce", request_nonce},
-                  {"payload", payload}};
-  Json envelope = {
-      {"protocol", Protocol},
-      {"from", Identity().at("fingerprint")},
-      {"to", fingerprint},
-      {"nonce", naim::RandomTokenBase64(24)},
-      {"ciphertext",
-       naim::SealForSigningPublicKeyBase64(
-           message.dump(), peer.at("identity").at("public_key_base64"))}};
+  Json envelope = {{"protocol", Protocol},
+                   {"from", Identity().at("fingerprint")},
+                   {"to", fingerprint},
+                   {"nonce", naim::RandomTokenBase64(24)}};
+  // Seal the same routing fields that the connector forwards unchanged.
+  Json message = envelope;
+  message["issued_at_ms"] = clock_();
+  message["request_nonce"] = request_nonce;
+  message["payload"] = payload;
+  envelope["ciphertext"] = naim::SealForSigningPublicKeyBase64(
+      message.dump(), peer.at("identity").at("public_key_base64"));
   envelope["signature"] =
       naim::SignDetachedBase64(envelope.dump(), PrivateKey());
   return envelope;
@@ -303,6 +304,8 @@ TaskDelegation::Json TaskDelegation::Open(const Json &envelope,
     Fail("invalid_signature", "The task message signature is invalid.");
   const auto message = Json::parse(naim::OpenSealedWithSigningPrivateKeyBase64(
       envelope.at("ciphertext"), PrivateKey()));
+  if (!MatchesTaskEnvelope(message, envelope))
+    Fail("invalid_envelope", "The task message does not match its envelope.");
   const auto now = clock_();
   if (!message.at("issued_at_ms").is_number_integer() ||
       message.at("issued_at_ms") < now - Window ||
