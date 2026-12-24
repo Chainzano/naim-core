@@ -108,7 +108,8 @@ private:
       bool write_active_model,
       HostdBackend* backend,
       const std::optional<int>& assignment_id,
-      const StorageDownloadGrant *grant = nullptr) const;
+      const StorageDownloadGrant *grant = nullptr,
+      const std::function<std::string(const std::string&)>& input_digest = {}) const;
   bool TryPrepareWorkerBootstrapModel(
       const naim::DesiredState& state,
       const std::string& node_name,
