@@ -1,8 +1,10 @@
 // Explicit opt-in LAN transport benchmark. Fixture grants authorize only
 // generated payloads under a dedicated benchmark storage root. No user keys.
+#include "naim/host/peer/batch_encoding.h"
 #include "naim/host/peer/hostd_peer_service.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/storage/file_batch.h"
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <curl/curl.h>
@@ -163,6 +165,8 @@ int main(int argc, char **argv) {
           throw std::runtime_error("A fixture file was not completed.");
       }
     });
+    std::atomic<std::uintmax_t> archive_bytes{0}, wire_bytes{0};
+    const bool allow_compression = config.value("compression", true);
     const auto batch = [&](bool repeated) {
       std::vector<std::future<void>> tasks;
       for (std::size_t begin = 0; begin < count; begin += 4096) {
@@ -198,10 +202,19 @@ int main(int argc, char **argv) {
               const auto n = data.gcount();
               if (!n)
                 break;
-              const auto next =
-                  Post(endpoint, "batch-chunk", std::string(buffer.data(), n),
-                       {"X-Naim-Ticket-Id: " + ticket,
-                        "X-Naim-Offset: " + std::to_string(offset)});
+              const bool compress = allow_compression &&
+                                    start.value("chunk_encoding", "") == "zstd";
+              const auto size = static_cast<std::size_t>(n);
+              auto encoded = compress ? naim::hostd::CompressBatchChunk({buffer.data(), size})
+                                      : std::nullopt;
+              std::vector<std::string> headers{"X-Naim-Ticket-Id: " + ticket,
+                                                "X-Naim-Offset: " + std::to_string(offset)};
+              if (encoded)
+                headers.emplace_back("X-Naim-Chunk-Encoding: zstd");
+              const auto body = encoded ? std::move(*encoded) : std::string(buffer.data(), size);
+              archive_bytes += size;
+              wire_bytes += body.size();
+              const auto next = Post(endpoint, "batch-chunk", body, headers);
               offset += n;
               if (next.at("next_offset") != offset)
                 throw std::runtime_error("A benchmark offset changed.");
@@ -230,6 +243,8 @@ int main(int argc, char **argv) {
     Json result{{"files", count},
                 {"payload_bytes", count * 4096ULL},
                 {"channels", 2},
+                {"archive_bytes", archive_bytes.load()},
+                {"chunk_body_bytes", wire_bytes.load()},
                 {"batch_seconds", batch_seconds},
                 {"repeat_seconds", repeat_seconds},
                 {"scope", "Peer transport with pre-authorized fixture grants. "

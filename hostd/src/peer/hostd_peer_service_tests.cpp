@@ -1,3 +1,4 @@
+#include "naim/host/peer/batch_encoding.h"
 #include "naim/host/app/hostd_command_support.h"
 #include "naim/host/app/hostd_compose_runtime_support.h"
 #include "naim/host/app/hostd_peer_image_support.h"
@@ -535,6 +536,30 @@ void TestScopedFileTransfers() {
   Expect(start.find(" 200 ") != std::string::npos &&
              start.find("ready") != std::string::npos,
          "The peer did not accept an exact authorized batch manifest.");
+  Expect(start.find("chunk_encoding") != std::string::npos &&
+             start.find("zstd") != std::string::npos,
+         "The peer did not advertise chunk compression.");
+  const std::string plain(128 * 1024, 'x');
+  const auto encoded = naim::hostd::CompressBatchChunk(plain);
+  Expect(encoded && naim::hostd::ExpandBatchChunk(*encoded) == plain &&
+             !naim::hostd::CompressBatchChunk("tiny"),
+         "The chunk codec changed bytes or expanded a small fragment.");
+  const std::string metadata =
+      "X-Naim-Ticket-Id: batch\r\nX-Naim-Offset: 0\r\nX-Naim-Chunk-Encoding: ";
+  Expect(exchange("batch-chunk", *encoded, metadata + "unknown\r\n")
+                 .find(" 409 ") != std::string::npos &&
+             exchange("batch-chunk", *encoded + *encoded, metadata + "zstd\r\n")
+                 .find(" 409 ") != std::string::npos &&
+             exchange("batch-chunk", encoded->substr(1), metadata + "zstd\r\n")
+                 .find(" 409 ") != std::string::npos,
+         "Invalid batch encoding changed the receiver offset.");
+  const auto accepted = exchange("batch-chunk", *encoded, metadata + "zstd\r\n");
+  Expect(accepted.find(" 200 ") != std::string::npos &&
+             accepted.find("131072") != std::string::npos &&
+             exchange("batch-chunk", plain,
+                      "X-Naim-Ticket-Id: batch\r\nX-Naim-Offset: 0\r\n")
+                 .find(" 200 ") != std::string::npos,
+         "A raw retry did not reuse the decompressed byte offset.");
   Expect(
       exchange("batch-download",
                nlohmann::json{

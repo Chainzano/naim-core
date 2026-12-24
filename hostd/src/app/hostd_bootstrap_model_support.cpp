@@ -1,3 +1,4 @@
+#include "naim/host/peer/batch_encoding.h"
 #include "naim/host/app/hostd_bootstrap_model_support.h"
 
 #include <algorithm>
@@ -1976,6 +1977,7 @@ void HostdBootstrapModelSupport::UploadStorageArtifactFiles(
           std::ifstream input(archive, std::ios::binary);
           input.seekg(offset);
           std::vector<char> buffer(4 * 1024 * 1024);
+          const bool compress = start.value("chunk_encoding", "") == "zstd";
           while (offset < length) {
             check();
             input.read(buffer.data(), std::min<std::uintmax_t>(
@@ -1983,14 +1985,18 @@ void HostdBootstrapModelSupport::UploadStorageArtifactFiles(
             const auto count = input.gcount();
             if (count <= 0)
               throw std::runtime_error("The batch archive could not be read.");
-            const std::string body(buffer.data(), count);
+            auto encoded = compress ? CompressBatchChunk({buffer.data(), static_cast<std::size_t>(count)})
+                                    : std::nullopt;
+            std::map<std::string, std::string> headers{
+                {"X-Naim-Ticket-Id", ticket_id}, {"X-Naim-Offset", std::to_string(offset)}};
+            if (encoded)
+              headers.emplace("X-Naim-Chunk-Encoding", "zstd");
+            const auto body = encoded ? std::move(*encoded) : std::string(buffer.data(), count);
             const auto response = nlohmann::json::parse(
                 RetryPeerRequest("batch chunk", [&] {
                   return SendPeerHttpRawRequest(
                       endpoint, "/peer/v1/files/batch-chunk", body,
-                      "application/octet-stream",
-                      {{"X-Naim-Ticket-Id", ticket_id},
-                       {"X-Naim-Offset", std::to_string(offset)}});
+                      "application/octet-stream", headers);
                 }).body);
             const auto next = response.at("next_offset").get<std::uintmax_t>();
             if (response.at("status") != "chunk_written" ||

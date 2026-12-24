@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <charconv>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <string>
 #include <system_error>
@@ -84,6 +85,16 @@ std::uint64_t FramebufferMemoryBytes(const std::filesystem::path& node_dir) {
   return total;
 }
 
+KfdGpuNode DescribeGpu(int ordinal, const std::filesystem::path& node_dir,
+                       const std::map<std::string, std::uint64_t>& properties) {
+  KfdGpuNode node{ordinal, FramebufferMemoryBytes(node_dir), std::nullopt};
+  const auto minor = PropertyOrZero(properties, "drm_render_minor");
+  if (minor >= 128 && minor <= std::numeric_limits<unsigned int>::max()) {
+    node.render_minor = static_cast<unsigned int>(minor);
+  }
+  return node;
+}
+
 }  // namespace
 
 HostdKfdTopology::HostdKfdTopology(std::filesystem::path nodes_root)
@@ -101,9 +112,38 @@ std::optional<KfdGpuNode> HostdKfdTopology::FindGpu(
     }
     if (PropertyOrZero(properties, "domain") == domain &&
         PropertyOrZero(properties, "location_id") == location_id) {
-      return KfdGpuNode{gpu_index, FramebufferMemoryBytes(node_dir)};
+      return DescribeGpu(gpu_index, node_dir, properties);
     }
     ++gpu_index;
+  }
+  return std::nullopt;
+}
+
+std::optional<KfdGpuNode> HostdKfdTopology::FindGpuByIndex(int rocr_index) const {
+  int gpu_index = 0;
+  for (const auto id : SortedNodeIds(nodes_root_)) {
+    const auto node_dir = nodes_root_ / std::to_string(id);
+    const auto properties = ReadProperties(node_dir / "properties");
+    if (PropertyOrZero(properties, "simd_count") == 0) {
+      continue;
+    }
+    if (gpu_index++ == rocr_index) {
+      return DescribeGpu(rocr_index, node_dir, properties);
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<KfdGpuNode> HostdKfdTopology::FindGpuByRenderMinor(unsigned int minor) const {
+  if (minor < 128) return std::nullopt;
+  int index = 0;
+  for (const auto id : SortedNodeIds(nodes_root_)) {
+    const auto node_dir = nodes_root_ / std::to_string(id);
+    const auto properties = ReadProperties(node_dir / "properties");
+    if (PropertyOrZero(properties, "simd_count") == 0) continue;
+    if (PropertyOrZero(properties, "drm_render_minor") == minor)
+      return DescribeGpu(index, node_dir, properties);
+    ++index;
   }
   return std::nullopt;
 }

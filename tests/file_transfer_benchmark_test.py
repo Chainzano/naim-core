@@ -31,6 +31,8 @@ def main(binary):
                     raise RuntimeError("The benchmark peer did not start")
                 subprocess.run([binary, "client", config], check=True, timeout=100)
                 result = json.loads((root / "result.json").read_text())
+                if not 0 < result["chunk_body_bytes"] < result["archive_bytes"]:
+                    raise RuntimeError("The repeated fixture did not use compression")
                 if "speedup" in result or "single_seconds" in result:
                     raise RuntimeError("Batch-only runs cannot report single-file timings")
                 folders = list((root / "storage/training/artifacts/v2").glob("*/payload/batch"))

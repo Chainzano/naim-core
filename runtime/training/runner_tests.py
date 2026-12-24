@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import sys
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -45,6 +46,30 @@ def test_dry_run_contract(runner) -> None:
         report = json.loads((output_root / "training-report.json").read_text(encoding="utf-8"))
         assert report["status"] == "completed"
         assert report["dry_run"] is True
+
+
+def test_rocm_assignment(runner) -> None:
+    config = {"gpu_ids": ["3"]}
+    job = {"training_gpu_backend": "rocm", "training_config": config}
+    for hip_version, available, count, error in [
+        ("7.1", True, 1, None),
+        (None, True, 1, "require the ROCm training runtime"),
+        ("7.1", False, 0, "require the ROCm training runtime"),
+        ("7.1", True, 2, "differs from the training assignment"),
+    ]:
+        torch = SimpleNamespace(
+            version=SimpleNamespace(hip=hip_version),
+            cuda=SimpleNamespace(is_available=lambda: available, device_count=lambda: count),
+        )
+        with patch.dict(sys.modules, {"torch": torch}):
+            try:
+                runner.verify_rocm_assignment(job)
+            except ValueError as exception:
+                assert error and error in str(exception)
+            else:
+                assert not error
+    with patch.dict(sys.modules, {"torch": None}):
+        runner.verify_rocm_assignment({"training_config": config})
 
 
 def test_download_progress_contract() -> None:
@@ -571,6 +596,7 @@ def main() -> int:
     test_step_progress_without_loss_log()
     runner = load_runner()
     test_dry_run_contract(runner)
+    test_rocm_assignment(runner)
     test_validation_contract(runner)
     test_preparation_cancellation_contract(runner)
     test_budget_stops_before_model_load(runner)

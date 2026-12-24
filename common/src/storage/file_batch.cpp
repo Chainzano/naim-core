@@ -5,15 +5,23 @@
 #include <archive.h>
 #include <archive_entry.h>
 #include <array>
+#include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <memory>
 #include <mutex>
 #include <set>
+#include <sodium.h>
 #include <sqlite3.h>
 #include <stdexcept>
+#include <system_error>
 #include <utility>
 #include <vector>
+
+#if defined(__linux__)
+#include <fcntl.h>
+#endif
 
 namespace naim::storage {
 namespace {
@@ -43,12 +51,18 @@ fs::path Relative(const std::string &text) {
     Require(part != "." && part != "..", "The batch file path leaves storage.");
   return p;
 }
-fs::path Under(const fs::path &root, const std::string &relative) {
+fs::path Under(const fs::path &root, const std::string &relative,
+               fs::file_status *target_status = nullptr) {
   auto p = root;
+  fs::file_status status;
   for (const auto &part : Relative(relative)) {
     p /= part;
-    Require(!fs::is_symlink(p), "A batch file path contains a symbolic link.");
+    status = fs::symlink_status(p);
+    Require(!fs::is_symlink(status),
+            "A batch file path contains a symbolic link.");
   }
+  if (target_status)
+    *target_status = status;
   return p;
 }
 void CheckStateFile(const fs::path &path) {
@@ -70,11 +84,30 @@ void Save(const fs::path &path, const Json &value) {
   Require(bool(output), "The batch session could not be saved.");
   fs::rename(path.string() + ".tmp", path);
 }
+bool Matches(const fs::path &path, fs::file_status status,
+             std::uintmax_t size, const std::string &sha) {
+  return fs::is_regular_file(status) && fs::file_size(path) == size &&
+         naim::ComputeFileSha256Hex(path.string()) == sha;
+}
 bool Matches(const fs::path &path, const Json &file) {
-  return fs::is_regular_file(fs::symlink_status(path)) &&
-         fs::file_size(path) == file.at("size_bytes").get<std::uintmax_t>() &&
-         naim::ComputeFileSha256Hex(path.string()) ==
-             file.at("sha256").get<std::string>();
+  return Matches(path, fs::symlink_status(path),
+                 file.at("size_bytes").get<std::uintmax_t>(),
+                 file.at("sha256").get_ref<const std::string &>());
+}
+std::error_code PublishMember(const fs::path &source, const fs::path &target) {
+#if defined(__linux__) && defined(RENAME_NOREPLACE)
+  // Move the checked private inode in one operation. An existing destination
+  // is checked by the caller. A retry can extract the retained archive again.
+  if (::renameat2(AT_FDCWD, source.c_str(), AT_FDCWD, target.c_str(),
+                  RENAME_NOREPLACE) == 0)
+    return {};
+  const int error = errno;
+  if (error != ENOSYS && error != EINVAL && error != EOPNOTSUPP)
+    return {error, std::generic_category()};
+#endif
+  std::error_code link_error;
+  fs::create_hard_link(source, target, link_error);
+  return link_error;
 }
 class Index {
 public:
@@ -159,9 +192,11 @@ public:
   void Import(const fs::path &root, const Json &sources) {
     // Controller records supply only pinned manifests. They are hints: every
     // content hit is hashed again immediately before linking the source file.
-    std::lock_guard lock(import_lock);
     Require(sources.is_array() && sources.size() <= 512,
             "Too many source manifests.");
+    if (sources.empty())
+      return;
+    std::lock_guard lock(import_lock);
     for (const auto &source : sources) {
       const auto identity = naim::ComputeSha256Hex(source.dump());
       sqlite3_stmt *raw = nullptr;
@@ -367,7 +402,7 @@ void WriteArchive(const std::vector<BatchFile> &files,
     if (check)
       check();
     const auto &file = files[i];
-    Require(!fs::is_symlink(file.source) && fs::is_regular_file(file.source) &&
+    Require(fs::is_regular_file(fs::symlink_status(file.source)) &&
                 fs::file_size(file.source) == file.size_bytes,
             "A batch source file changed.");
     std::unique_ptr<archive_entry, decltype(&archive_entry_free)> entry(
@@ -408,6 +443,7 @@ public:
       : temporary_(std::move(temporary)),
         output_(temporary_, std::ios::binary | std::ios::noreplace) {
     Require(output_.is_open(), "Cannot create a temporary batch member.");
+    crypto_hash_sha256_init(&sha_);
   }
 
   ~StagedMember() {
@@ -420,12 +456,19 @@ public:
 
   void Write(const char *data, std::streamsize size) {
     Require(bool(output_.write(data, size)), "Cannot save a batch member.");
+    crypto_hash_sha256_update(&sha_,
+                              reinterpret_cast<const unsigned char *>(data),
+                              static_cast<unsigned long long>(size));
   }
 
   void Commit(const BatchFile &file, std::uintmax_t written) {
     output_.close();
+    std::array<unsigned char, crypto_hash_sha256_BYTES> digest;
+    crypto_hash_sha256_final(&sha_, digest.data());
+    std::array<char, crypto_hash_sha256_BYTES * 2 + 1> hex;
+    sodium_bin2hex(hex.data(), hex.size(), digest.data(), digest.size());
     Require(bool(output_) && written == file.size_bytes &&
-                naim::ComputeFileSha256Hex(temporary_.string()) == file.sha256,
+                file.sha256 == hex.data(),
             "The received batch file failed its size or checksum check.");
     if (temporary_ != file.source)
       fs::rename(temporary_, file.source);
@@ -435,6 +478,7 @@ public:
 private:
   fs::path temporary_;
   std::ofstream output_;
+  crypto_hash_sha256_state sha_;
 };
 
 template <class Open>
@@ -570,48 +614,57 @@ Json FileBatchStore::Prepare(const Json &manifest, const Json &sources) {
   std::size_t reused = 0;
   for (std::size_t i = 0; i < manifest["files"].size(); ++i) {
     const auto &file = manifest["files"][i];
-    const auto relative = file.at("relative_path").get<std::string>();
-    const auto target = Under(root_, relative);
-    bool checked = false;
-    if (fs::exists(target)) {
-      Require(Matches(target, file),
+    const auto &relative =
+        file.at("relative_path").get_ref<const std::string &>();
+    const auto size = file.at("size_bytes").get<std::uintmax_t>();
+    const auto &sha = file.at("sha256").get_ref<const std::string &>();
+    fs::file_status status;
+    const auto target = Under(root_, relative, &status);
+    if (fs::exists(status)) {
+      Require(Matches(target, status, size, sha),
               "The stored file conflicts with this content version.");
-      checked = true;
     } else {
       const auto hint = index.Find(file);
-      if (!hint.empty()) {
-        fs::path candidate;
-        bool reusable = false;
-        try {
-          candidate = Under(root_, hint);
-          reusable = Matches(candidate, file);
-        } catch (const std::runtime_error &) {
-          reusable = false;
+      if (hint.empty()) {
+        missing.push_back(i);
+        continue;
+      }
+      bool checked = false;
+      fs::path candidate;
+      bool reusable = false;
+      try {
+        candidate = Under(root_, hint);
+        reusable = Matches(candidate, file);
+      } catch (const std::runtime_error &) {
+        reusable = false;
+      }
+      if (reusable) {
+        fs::create_directories(target.parent_path());
+        std::error_code error;
+        fs::create_hard_link(candidate, target, error);
+        if (error && error != std::errc::file_exists &&
+            error != std::errc::cross_device_link)
+          throw fs::filesystem_error("Cannot reuse a checked storage file",
+                                     candidate, target, error);
+        if (error == std::errc::cross_device_link)
+          fs::copy_file(candidate, target, fs::copy_options::skip_existing);
+        checked =
+            !error; // The new hard link is the freshly checked source inode.
+      } else
+        index.Remove(file, hint);
+      if (!checked) {
+        status = fs::symlink_status(target);
+        if (!fs::exists(status)) {
+          missing.push_back(i);
+          continue;
         }
-        if (reusable) {
-          fs::create_directories(target.parent_path());
-          std::error_code error;
-          fs::create_hard_link(candidate, target, error);
-          if (error && error != std::errc::file_exists &&
-              error != std::errc::cross_device_link)
-            throw fs::filesystem_error("Cannot reuse a checked storage file",
-                                       candidate, target, error);
-          if (error == std::errc::cross_device_link)
-            fs::copy_file(candidate, target, fs::copy_options::skip_existing);
-          checked =
-              !error; // The new hard link is the freshly checked source inode.
-        } else
-          index.Remove(file, hint);
+        Require(Matches(target, status, size, sha),
+                "A reused storage file changed.");
       }
     }
-    if (fs::exists(target)) {
-      if (!checked)
-        Require(Matches(target, file), "A reused storage file changed.");
-      index.Add(file, relative);
-      ++reused;
-      reused_bytes += file.at("size_bytes").get<std::uintmax_t>();
-    } else
-      missing.push_back(i);
+    index.Add(sha, size, relative);
+    ++reused;
+    reused_bytes += size;
   }
   const Json state{{"manifest", manifest},
                    {"missing", missing},
@@ -673,10 +726,12 @@ Json FileBatchStore::Complete(const std::string &id) {
               "A completed batch file changed.");
     return Load(session / "receipt.json");
   }
+  const auto unpacked = Under(session, "unpacked");
   std::vector<BatchFile> files;
+  files.reserve(state.at("missing").size());
   for (const auto &index : state.at("missing")) {
     const auto &file = manifest["files"].at(index.get<std::size_t>());
-    files.push_back({session / "unpacked" / std::to_string(files.size()),
+    files.push_back({unpacked / std::to_string(files.size()),
                      file.at("relative_path"), file.at("sha256"),
                      file.at("size_bytes")});
   }
@@ -693,13 +748,12 @@ Json FileBatchStore::Complete(const std::string &id) {
       fs::create_directories(parent);
       previous_parent = parent;
     }
-    std::error_code error;
-    fs::create_hard_link(file.source, target, error);
+    const auto error = PublishMember(file.source, target);
     Require(!error || error == std::errc::file_exists,
             "The checked batch file could not be committed.");
     if (error)
-      Require(Matches(target, {{"sha256", file.sha256},
-                               {"size_bytes", file.size_bytes}}),
+      Require(Matches(target, fs::symlink_status(target), file.size_bytes,
+                      file.sha256),
               "The checked batch destination changed.");
   }
   index.Exec("BEGIN IMMEDIATE");

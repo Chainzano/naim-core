@@ -618,8 +618,18 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
     throw std::runtime_error("insufficient host RAM: " + std::to_string(*available_host_mib) +
                              " MiB available, " + std::to_string(minimum_host) + " MiB required");
   nlohmann::json canonical_devices = nlohmann::json::array();
-  for (const auto& id : config.value("gpu_ids", nlohmann::json::array())) {
-    if (!config.value("dry_run", false)) {
+  std::vector<unsigned int> rocm_render_minors;
+  const bool dry_run = config.value("dry_run", false);
+  const bool rocm = job.value("training_gpu_backend", "") == "rocm";
+  const auto selected_devices = config.value("gpu_ids", nlohmann::json::array());
+  if (!dry_run && rocm && !selected_devices.empty()) {
+    rocm_render_minors = HostdTrainingRuntimeCommandSupport::AdmitRocmDevices(
+        config, available_host_mib);
+    // Reserve by physical render node for both numeric and Vulkan selectors.
+    for (const auto minor : rocm_render_minors)
+      canonical_devices.push_back("/dev/dri/renderD" + std::to_string(minor));
+  } else if (!dry_run) {
+    for (const auto& id : selected_devices) {
       const auto free_text = command_support_.Trim(command_support_.RunCommandCapture(
           "nvidia-smi -i " + command_support_.ShellQuote(id.get<std::string>()) +
               " --query-gpu=uuid,memory.free,name "
@@ -640,9 +650,13 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
       canonical_devices.push_back(command_support_.Trim(free_text.substr(0, separator)));
     }
   }
+  int list_status = 0;
   const auto used_devices = command_support_.RunCommandCapture(docker + " ps --filter " +
       command_support_.ShellQuote("label=naim.training.node=" + node_name) +
-      " --format " + command_support_.ShellQuote("{{.Label \"naim.training.gpu_ids\"}}"));
+      " --format " + command_support_.ShellQuote("{{.Label \"naim.training.gpu_ids\"}}"),
+      &list_status);
+  if (!rocm_render_minors.empty() && list_status != 0)
+    throw std::runtime_error("Cannot check AMD training GPU reservations.");
   for (const auto& id : canonical_devices) {
     std::istringstream rows(used_devices);
     std::string row;
@@ -692,7 +706,8 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
   }
   const auto command =
       HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
-          command_support_, job, job_file, image);
+          command_support_, job, job_file, image, false, false,
+          rocm_render_minors);
   if (config.contains("gpu_lease_id"))
     MarkTrainingGpuLaunchRequested(job, node_name, *assignment_id);
   if (!command_support_.RunCommandOk(command)) {

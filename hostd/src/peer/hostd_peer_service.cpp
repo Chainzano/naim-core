@@ -1,3 +1,4 @@
+#include "naim/host/peer/batch_encoding.h"
 #include "naim/host/peer/hostd_peer_service.h"
 
 #include <algorithm>
@@ -1853,7 +1854,9 @@ HostdPeerService::HandlePeerBatchRequest(const HttpPeerRequest &request,
         source["relative_root"] = relative.generic_string();
         hints.push_back(std::move(source));
       }
-      return store.Prepare(manifest, hints).dump();
+      auto result = store.Prepare(manifest, hints);
+      result["chunk_encoding"] = "zstd";
+      return result.dump();
     }
     if (chunk) {
       const auto offset_header = request.headers.find("x-naim-offset");
@@ -1863,6 +1866,12 @@ HostdPeerService::HandlePeerBatchRequest(const HttpPeerRequest &request,
       const auto offset = std::stoull(offset_header->second, &end);
       if (end != offset_header->second.size())
         throw std::runtime_error("The batch offset is invalid.");
+      const auto encoding = request.headers.find("x-naim-chunk-encoding");
+      if (encoding != request.headers.end()) {
+        if (encoding->second != "zstd")
+          throw std::runtime_error("Unsupported batch chunk encoding.");
+        return store.Write(digest, offset, ExpandBatchChunk(request.body)).dump();
+      }
       return store.Write(digest, offset, request.body).dump();
     }
     if (request.path == "/peer/v1/files/batch-complete")

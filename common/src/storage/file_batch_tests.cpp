@@ -210,6 +210,28 @@ int file_batch_tests() {
     Reject([&] { restarted.Prepare(manifest); },
            "A changed stored file passed content verification.");
   }
+  {
+    const auto storage = root / "publication-retry";
+    fs::create_directories(storage);
+    FileBatchStore store(storage);
+    store.Prepare(manifest);
+    store.Write(id, 0, bytes);
+    const auto checked = storage / files[0].relative_path;
+    const auto conflict = storage / files[1].relative_path;
+    fs::create_directories(conflict.parent_path());
+    std::ofstream(conflict) << "unrelated file";
+    Reject([&] { store.Complete(id); },
+           "Batch publication overwrote a conflicting file.");
+    Expect(naim::ComputeFileSha256Hex(checked.string()) == files[0].sha256 &&
+               fs::file_size(conflict) == 14,
+           "A failed publication changed an existing destination.");
+    Expect(fs::exists(storage / ".naim-transfers/sessions" / id / "payload.tar"),
+           "A failed publication discarded the retained archive.");
+    fs::remove(conflict);
+    Expect(store.Complete(id)["files_done"] == 2 &&
+               fs::file_size(conflict) == 0,
+           "Retry did not complete a partially published batch.");
+  }
   auto invalid = manifest;
   invalid["files"][0]["relative_path"] = "../escape";
   Reject([&] { ValidateBatchManifest(invalid); },
