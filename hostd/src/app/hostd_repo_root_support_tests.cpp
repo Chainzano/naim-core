@@ -87,6 +87,19 @@ int hostd_repo_root_support_tests() {
         (plane_root / "deploy" / "scripts" / "post-deploy.sh").lexically_normal(),
       "sibling plane hook path should match");
 
+    const auto plane = BuildDesiredState("lt-cypher-ai");
+    Touch(build_root / "local.sh");
+    fs::create_symlink(build_root / "local.sh", plane_root / "external.sh");
+    for (const auto& path : {std::string("local.sh"), std::string("../local.sh"),
+                             std::string("external.sh"), (build_root / "local.sh").string(),
+                             std::string("deploy/scripts")}) {
+      Expect(!support.ResolvePlaneOwnedPath(plane, path, artifacts_root.string()),
+             "only regular scripts within the plane directory should resolve");
+    }
+    Expect(!support.ResolvePlaneOwnedPath(BuildDesiredState(".."), "local.sh",
+                                          artifacts_root.string()),
+           "a plane must identify one directory");
+
     const auto artifact_script = support.ResolvePlaneOwnedPath(
       BuildDesiredState("lt-cypher-ai"),
       "bundle://deploy/scripts/artifact-hook.sh",

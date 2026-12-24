@@ -1,6 +1,7 @@
 #include "naim/state/desired_state_v2_validator.h"
 
 #include "naim/state/desired_state_v2_model_members.h"
+#include "naim/state/plane_field_checks.h"
 #include "naim/state/plane_service_name.h"
 
 #include <algorithm>
@@ -16,6 +17,15 @@
 namespace naim {
 
 namespace {
+
+void ValidateEnvironmentNames(const nlohmann::json& service_json) {
+  if (service_json.contains("env") && service_json.at("env").is_object()) {
+    for (const auto& entry : service_json.at("env").items()) {
+      if (!IsValidEnvName(entry.key()))
+        throw std::runtime_error("desired-state v2 has an invalid environment variable name");
+    }
+  }
+}
 
 bool FieldEnabledByDefault(const nlohmann::json& service_json, bool default_value) {
   return service_json.value("enabled", default_value);
@@ -137,25 +147,6 @@ bool IsAbsolutePath(const std::string& value) {
   return !value.empty() && value.front() == '/';
 }
 
-bool IsValidEnvName(const std::string& value) {
-  if (value.empty()) {
-    return false;
-  }
-  const auto is_alpha = [](char ch) {
-    return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
-  };
-  const auto is_digit = [](char ch) { return ch >= '0' && ch <= '9'; };
-  if (!is_alpha(value.front()) && value.front() != '_') {
-    return false;
-  }
-  for (const char ch : value) {
-    if (!is_alpha(ch) && !is_digit(ch) && ch != '_') {
-      return false;
-    }
-  }
-  return true;
-}
-
 void ValidateGpuResourceBlock(
     const nlohmann::json& resources,
     const std::string& field_name,
@@ -247,7 +238,8 @@ void ValidateVoiceListenerModel(const nlohmann::json& model) {
   if (source.contains("node") && !source.at("node").is_string()) {
     throw std::runtime_error("desired-state v2 features.voice_listener.model.source.node must be a string");
   }
-  if (!IsAbsolutePath(model.value("mount_path", std::string{}))) {
+  if (!IsAbsolutePath(model.value("mount_path", std::string{})) ||
+      HasPlaneControl(model.at("mount_path").get<std::string>())) {
     throw std::runtime_error("desired-state v2 features.voice_listener.model.mount_path must be an absolute path");
   }
   if (model.contains("env") && !model.at("env").is_string()) {
@@ -289,7 +281,8 @@ void ValidateVoiceMakerModel(const nlohmann::json& model) {
   if (source.contains("node") && !source.at("node").is_string()) {
     throw std::runtime_error("desired-state v2 features.voice_maker.model.source.node must be a string");
   }
-  if (!IsAbsolutePath(model.value("mount_path", std::string{}))) {
+  if (!IsAbsolutePath(model.value("mount_path", std::string{})) ||
+      HasPlaneControl(model.at("mount_path").get<std::string>())) {
     throw std::runtime_error("desired-state v2 features.voice_maker.model.mount_path must be an absolute path");
   }
   if (model.contains("env") && !model.at("env").is_string()) {
@@ -1894,7 +1887,7 @@ void DesiredStateV2Validator::ValidateSingleAppSpec(
         throw std::runtime_error(std::string("desired-state v2 ") + field_name + ".models[].source.node must be a string");
       }
       const std::string mount_path = model.value("mount_path", std::string{});
-      if (!IsAbsolutePath(mount_path)) {
+      if (!IsAbsolutePath(mount_path) || HasPlaneControl(mount_path)) {
         throw std::runtime_error(std::string("desired-state v2 ") + field_name + ".models[].mount_path must be an absolute path");
       }
       if (!seen_mount_paths.insert(mount_path).second) {
@@ -2158,6 +2151,7 @@ void DesiredStateV2Validator::ValidateInteraction() const {
   if (!value_.contains("interaction")) return;
   RequireObject("interaction");
   const auto& interaction = value_.at("interaction");
+  ValidateEnvironmentNames(interaction);
   if (interaction.contains("knowledge_context_token_budget")) {
     const auto &budget = interaction.at("knowledge_context_token_budget");
     if (!budget.is_number_integer() || budget < 256 || budget > 1048576)
@@ -2546,6 +2540,16 @@ void DesiredStateV2Validator::ValidateHooks() const {
     return;
   }
   RequireObject("hooks");
+  const auto& hooks = value_.at("hooks");
+  if (!hooks.contains("post_deploy_script") || hooks.at("post_deploy_script").is_null()) return;
+  if (!hooks.at("post_deploy_script").is_string())
+    throw std::runtime_error("post_deploy_script must be a string");
+  auto path = hooks.at("post_deploy_script").get<std::string>();
+  constexpr std::string_view prefix = "bundle://";
+  if (path.starts_with(prefix)) path.erase(0, prefix.size());
+  if (!IsRelativePlanePath(path)) {
+    throw std::runtime_error("post_deploy_script must be a relative path in the plane bundle");
+  }
 }
 
 void DesiredStateV2Validator::RequireObject(const char* field_name) const {
@@ -2557,6 +2561,15 @@ void DesiredStateV2Validator::RequireObject(const char* field_name) const {
 void DesiredStateV2Validator::ValidateStartBlock(
     const nlohmann::json& service_json,
     const char* service_name) const {
+  ValidateEnvironmentNames(service_json);
+  if (service_json.contains("publish") && service_json.at("publish").is_array()) {
+    for (const auto& port : service_json.at("publish")) {
+      if (port.is_object() && port.contains("host_ip") &&
+          (!port.at("host_ip").is_string() ||
+           !IsPublishAddress(port.at("host_ip").get<std::string>())))
+        throw std::runtime_error("desired-state v2 publish.host_ip must be an IP address");
+    }
+  }
   if (!service_json.contains("start")) {
     return;
   }

@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "naim/core/platform_compat.h"
+#include "naim/state/plane_field_checks.h"
 
 namespace naim::hostd {
 
@@ -90,39 +91,31 @@ std::optional<std::filesystem::path> HostdRepoRootSupport::ResolvePlaneOwnedPath
     const std::string& relative_path,
     const std::string& artifacts_root) const {
   const std::string normalized_path = StripBundlePrefixIfPresent(relative_path);
-  if (normalized_path.empty()) {
+  namespace fs = std::filesystem;
+  const fs::path plane(state.plane_name);
+  if (!IsRelativePlanePath(normalized_path) || !IsRelativePlanePath(state.plane_name) ||
+      plane.has_parent_path()) {
     return std::nullopt;
   }
 
-  const std::filesystem::path input(normalized_path);
-  if (input.is_absolute()) {
+  std::vector<fs::path> roots;
+  if (!artifacts_root.empty()) roots.emplace_back(artifacts_root);
+  // Sibling checkouts are available only with an operator-configured repository.
+  const char* configured = std::getenv("NAIM_REPO_ROOT");
+  if (configured && fs::path(configured).is_absolute() && LooksLikeNaimRepoRoot(configured)) {
+    const auto repo = fs::canonical(configured);
+    if (plane != repo.filename()) roots.push_back(repo.parent_path());
+  }
+  for (const auto& root : roots) {
     std::error_code error;
-    if (std::filesystem::exists(input, error) && !error) {
-      return input.lexically_normal();
-    }
-    return std::nullopt;
-  }
-
-  std::vector<std::filesystem::path> candidates;
-  try {
-    candidates.push_back(std::filesystem::current_path() / input);
-  } catch (...) {
-  }
-
-  if (!artifacts_root.empty()) {
-    candidates.push_back(std::filesystem::path(artifacts_root) / state.plane_name / input);
-  }
-
-  if (const auto naim_repo_root = DetectNaimRepoRoot(); naim_repo_root.has_value()) {
-    candidates.push_back(*naim_repo_root / input);
-    candidates.push_back(naim_repo_root->parent_path() / state.plane_name / input);
-  }
-
-  for (const auto& candidate : candidates) {
-    std::error_code error;
-    if (std::filesystem::exists(candidate, error) && !error) {
-      return candidate.lexically_normal();
-    }
+    const auto base = fs::canonical(root, error);
+    if (error || base == base.root_path()) continue;
+    const auto folder = base / plane;
+    if (fs::is_symlink(folder, error) || error) continue;
+    const auto script = fs::canonical(folder / normalized_path, error);
+    if (error || !fs::is_regular_file(script, error)) continue;
+    const auto relative = script.lexically_relative(folder);
+    if (IsRelativePlanePath(relative.string())) return script;
   }
   return std::nullopt;
 }
