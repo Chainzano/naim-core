@@ -189,6 +189,22 @@ std::optional<HostAssignment> AssignmentRepository::LoadHostAssignment(
   return ReadHostAssignment(statement.raw());
 }
 
+std::optional<HostAssignment> AssignmentRepository::LoadActiveUploadAssignment(
+    const std::string& node_name, int assignment_id) const {
+  // A stale claim can still be marked claimed until the next queue poll.
+  Statement statement(
+      db_, "SELECT id, node_name, plane_name, desired_generation, attempt_count, max_attempts, "
+           "assignment_type, desired_state_json, artifacts_root, status, status_message, progress_json "
+           "FROM host_assignments WHERE id = ?2 AND node_name = ?1 AND status = 'claimed' "
+           "AND updated_at > datetime('now', '-60 seconds') "
+           "AND assignment_type IN ('apply-node-state', 'model-training-run', "
+           "'model-training-workspace-release')");
+  statement.BindText(1, node_name);
+  statement.BindInt(2, assignment_id);
+  if (!statement.StepRow()) return std::nullopt;
+  return ReadHostAssignment(statement.raw());
+}
+
 std::vector<HostAssignment> AssignmentRepository::LoadHostAssignments(
     const std::optional<std::string>& node_name,
     const std::optional<HostAssignmentStatus>& status,

@@ -124,7 +124,7 @@ nlohmann::json LocalDbHostdBackend::RequestFileUploadTicket(
     const std::string&,
     const std::string&,
     std::uintmax_t,
-    bool) {
+    bool, int) {
   return nlohmann::json{{"status", "not_available"}};
 }
 

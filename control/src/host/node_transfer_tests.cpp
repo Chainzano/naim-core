@@ -93,14 +93,111 @@ void TestTickets(const std::string& db_path, naim::ControllerStore& store) {
   ExpectStatus(tickets.IssueFiles("compute", request), ServiceOutcome::Ok, "not_available");
 
   json upload{{"target_node_name", "storage"},
-              {"target_relative_path", "models/b.gguf"},
+              {"target_relative_path", "prepared/example/base/b.gguf"},
               {"sha256", std::string(64, 'a')},
               {"size_bytes", 7}};
+  const auto denied = [&](const json& body) {
+    ExpectStatus(tickets.IssueUpload("worker", body), ServiceOutcome::Ok, "denied");
+  };
+  ExpectStatus(tickets.IssueUpload("worker", upload), ServiceOutcome::InvalidRequest,
+               "bad_request");
+  naim::HostAssignment assignment;
+  assignment.node_name = "worker";
+  assignment.plane_name = "example";
+  assignment.desired_generation = 1;
+  assignment.assignment_type = "apply-node-state";
+  json model{{"model_id", "example"}, {"target_filename", "b.gguf"},
+             {"source_node_name", "storage"}, {"writeback", {{"enabled", true}}}};
+  assignment.desired_state_json = json{{"bootstrap_model", model}}.dump();
+  upload["assignment_id"] = store.EnsureHostAssignment(assignment);
+  denied(upload);
+  const auto claim = store.ClaimNextHostAssignment("worker");
+  Expect(claim.has_value(), "expected a claimed model assignment");
+  upload["assignment_id"] = claim->id;
+  auto wrong = upload;
+  wrong["assignment_id"] = claim->id + 1;
+  denied(wrong);
+  wrong = upload;
+  wrong["target_node_name"] = "compute";
+  denied(wrong);
+  wrong = upload;
+  wrong["target_relative_path"] = "prepared/example/base/c.gguf";
+  denied(wrong);
+  wrong = upload;
+  wrong["if_missing"] = false;
+  denied(wrong);
+  ExpectStatus(tickets.IssueUpload("compute", upload), ServiceOutcome::Ok, "denied");
   const auto target = tickets.IssueUpload("worker", upload);
   ExpectStatus(target, ServiceOutcome::Ok, "issued");
   const json upload_ticket{{"ticket_id", target.payload.at("ticket_id")}};
   ExpectStatus(tickets.CheckUpload("storage", upload_ticket), ServiceOutcome::Ok, "valid");
   ExpectStatus(tickets.CheckUpload("worker", upload_ticket), ServiceOutcome::Ok, "denied");
+  store.UpdateHostAssignmentStatus(claim->id, naim::HostAssignmentStatus::Failed);
+  ExpectStatus(tickets.CheckUpload("storage", upload_ticket), ServiceOutcome::Ok, "denied");
+  Expect(store.RetryFailedHostAssignment(claim->id), "retry model assignment");
+  Expect(store.ClaimNextHostAssignment("worker").has_value(), "claim retry");
+  ExpectStatus(tickets.CheckUpload("storage", upload_ticket), ServiceOutcome::Ok, "denied");
+  ExpectStatus(tickets.IssueUpload("worker", upload), ServiceOutcome::Ok, "issued");
+  store.UpdateHostAssignmentStatus(claim->id, naim::HostAssignmentStatus::Applied);
+
+  assignment.desired_generation++;
+  model["writeback"]["if_missing"] = false;
+  assignment.desired_state_json = json{{"bootstrap_model", model}}.dump();
+  store.EnqueueHostAssignments({assignment});
+  const auto writeback = store.ClaimNextHostAssignment("worker");
+  Expect(writeback.has_value(), "claim explicit model replacement");
+  wrong["assignment_id"] = writeback->id;
+  ExpectStatus(tickets.IssueUpload("worker", wrong), ServiceOutcome::Ok, "issued");
+  store.UpdateHostAssignmentStatus(writeback->id, naim::HostAssignmentStatus::Applied);
+
+  assignment.assignment_type = "model-training-run";
+  assignment.plane_name = "training:example";
+  const json publication{{"node_name", "storage"}, {"format", "files-v2"},
+                         {"relative_root", "training/jobs"}};
+  assignment.desired_state_json = json{{"job_id", "example"},
+      {"training_config", {{"storage_publication", publication}}}}.dump();
+  store.EnqueueHostAssignments({assignment});
+  const auto run = store.ClaimNextHostAssignment("worker");
+  Expect(run.has_value(), "claim training publication");
+  upload["assignment_id"] = run->id;
+  denied(upload);
+  assignment.plane_name = "training:parallel";
+  auto other = json::parse(assignment.desired_state_json);
+  other["job_id"] = "parallel";
+  assignment.desired_state_json = other.dump();
+  store.EnqueueHostAssignments({assignment});
+  const auto parallel = store.ClaimNextHostAssignment("worker");
+  Expect(parallel.has_value(), "claim concurrent training publication");
+  auto batch = upload;
+  batch["target_relative_path"] = "training/artifacts";
+  batch["purpose"] = "batch-v1";
+  const auto first_batch = tickets.IssueUpload("worker", batch);
+  ExpectStatus(first_batch, ServiceOutcome::Ok, "issued");
+  store.UpdateHostAssignmentStatus(parallel->id, naim::HostAssignmentStatus::Applied);
+  ExpectStatus(tickets.CheckUpload("storage", {{"ticket_id", first_batch.payload.at("ticket_id")}}),
+               ServiceOutcome::Ok, "valid");
+  batch["if_missing"] = false;
+  denied(batch);
+  upload["target_relative_path"] = "training/artifacts/manifests/" +
+                                   std::string(64, 'a') + ".json";
+  ExpectStatus(tickets.IssueUpload("worker", upload), ServiceOutcome::Ok, "issued");
+  upload["sha256"] = std::string(64, 'b');
+  denied(upload);
+  store.UpdateHostAssignmentStatus(run->id, naim::HostAssignmentStatus::Applied);
+  assignment.assignment_type = "model-training-workspace-release";
+  assignment.plane_name = "release:example";
+  const std::string records = "training/workspace-records/run/example";
+  assignment.desired_state_json =
+      json{{"plan", {{"storage_node_name", "storage"}, {"records_relative_root", records}}}}.dump();
+  store.EnqueueHostAssignments({assignment});
+  const auto release = store.ClaimNextHostAssignment("worker");
+  Expect(release.has_value(), "claim workspace release");
+  upload["assignment_id"] = release->id;
+  upload["target_relative_path"] = records + "/files/job.log";
+  ExpectStatus(tickets.IssueUpload("worker", upload), ServiceOutcome::Ok, "issued");
+  upload["target_relative_path"] = records + "-other/files/job.log";
+  denied(upload);
+  store.UpdateHostAssignmentStatus(release->id, naim::HostAssignmentStatus::Applied);
   upload["target_relative_path"] = "../b.gguf";
   ExpectStatus(tickets.IssueUpload("worker", upload), ServiceOutcome::InvalidRequest,
                "bad_request");

@@ -82,7 +82,7 @@ public:
   }
   Json RequestFileUploadTicket(const std::string &, const std::string &,
                                const std::string &, const std::string &,
-                               std::uintmax_t, bool) override {
+                               std::uintmax_t, bool, int) override {
     throw std::runtime_error("Unexpected upload request.");
   }
   Json ValidateFileUploadTicket(const std::string &,

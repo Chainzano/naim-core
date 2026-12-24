@@ -39,6 +39,7 @@
 #include "naim/runtime/peer_image_policy.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/storage/file_batch.h"
+#include "naim/storage/upload_paths.h"
 
 namespace naim::hostd {
 
@@ -1779,9 +1780,8 @@ HostdPeerService::HandlePeerBatchRequest(const HttpPeerRequest &request,
       }
       naim::storage::ValidateBatchManifest(manifest);
       for (const auto &file : manifest.at("files"))
-        if (!file.at("relative_path")
-                 .get<std::string>()
-                 .starts_with(prefix + "/")) {
+        if (!naim::storage::IsArtifactUpload(file.at("relative_path").get<std::string>(),
+                                              file.at("sha256").get<std::string>())) {
           *status_code = 403;
           return json{{"status", "path_not_authorized"}}.dump();
         }
@@ -2143,15 +2143,8 @@ bool HostdPeerService::ValidateUploadTicket(
   ticket.expires_at_epoch = ParseSqlTimestampUtc(response.value("expires_at", std::string{}));
   if (ticket.expires_at_epoch <= now || ticket.sha256.empty())
     return false;
-  if (upload_ticket_cache_.size() >= max_transfer_tickets_) {
-    const auto earliest = std::min_element(upload_ticket_cache_.begin(), upload_ticket_cache_.end(),
-        [](const auto& left, const auto& right) {
-          return left.second.expires_at_epoch < right.second.expires_at_epoch;
-        });
-    upload_ticket_cache_.erase(earliest);
-  }
-  upload_ticket_cache_[ticket_id] = std::move(ticket);
-  return assign(upload_ticket_cache_.at(ticket_id));
+  // A claim can finish or retry before the ticket expires.
+  return assign(ticket);
 }
 
 std::filesystem::path HostdPeerService::ResolveUploadTargetPath(

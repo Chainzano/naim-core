@@ -26,6 +26,7 @@
 
 #include "naim/core/platform_compat.h"
 #include "naim/security/crypto_utils.h"
+#include "naim/storage/upload_paths.h"
 
 namespace naim::hostd {
 
@@ -622,23 +623,6 @@ std::string NormalizeLowercase(std::string value) {
 std::string EnvString(const char* name) {
   const char* value = std::getenv(name);
   return value == nullptr ? std::string{} : std::string(value);
-}
-
-std::string SanitizePathPart(std::string value) {
-  for (char& ch : value) {
-    const bool ok = std::isalnum(static_cast<unsigned char>(ch)) || ch == '-' || ch == '_' ||
-                    ch == '.';
-    if (!ok) {
-      ch = '-';
-    }
-  }
-  while (value.find("--") != std::string::npos) {
-    value.replace(value.find("--"), 2, "-");
-  }
-  if (value.empty() || value == "." || value == "..") {
-    return "model";
-  }
-  return value;
 }
 
 bool EndsWithIgnoreCase(const std::string& value, const std::string& suffix) {
@@ -1502,17 +1486,10 @@ bool HostdBootstrapModelSupport::TryPrepareWorkerBootstrapModel(
           NormalizeLowercase(quantization);
   const bool should_quantize =
       !preserve_model_directory && quantization != "base" && !source_quantization_matches;
-  const std::string base_stem =
-      SanitizePathPart(target_base.stem().string().empty()
-                           ? bootstrap_model.model_id
-                           : target_base.stem().string());
   const fs::path prepared_path = preserve_model_directory
                                      ? target_base
-                                     : output_dir /
-                                           (quantization == "base"
-                                                ? base_stem + ".gguf"
-                                                : base_stem + "-" +
-                                                      SanitizePathPart(quantization) + ".gguf");
+                                     : output_dir / storage::PreparedFilename(
+                                           bootstrap_model, target_base);
   const fs::path signature_path = prepared_path.string() + ".naim-prep.json";
   const nlohmann::json signature_request = {
       {"version", 1},
@@ -1570,6 +1547,7 @@ bool HostdBootstrapModelSupport::TryPrepareWorkerBootstrapModel(
   }
 
   fs::create_directories(output_dir, error);
+  const auto base_stem = storage::PreparedStem(bootstrap_model, target_base);
   const fs::path staging_root = output_dir / (base_stem + ".prepare");
   std::string source_cache_name = "source";
   if (!bootstrap_model.source_paths.empty()) {
@@ -1861,7 +1839,7 @@ void HostdBootstrapModelSupport::UploadStorageArtifactFiles(
         const auto manifest = naim::storage::BatchManifest(selected);
         const auto id = naim::ComputeSha256Hex(manifest.dump());
         const auto ticket =
-            backend->RequestFileBatchTicket(node, target, manifest);
+            backend->RequestFileBatchTicket(node, target, manifest, assignment.value_or(0));
         if (ticket.value("status", std::string{}) != "issued" ||
             ticket.value("purpose", std::string{}) != "batch-v1" ||
             ticket.at("sha256") != id)
@@ -2327,7 +2305,7 @@ bool HostdBootstrapModelSupport::UploadStorageArtifact(
       throw std::runtime_error("Storage publication needs a SHA-256 checksum.");
     const nlohmann::json ticket =
         backend->RequestFileUploadTicket(node_name, target_node, relative_path,
-                                         sha256, *size, options.if_missing);
+                                         sha256, *size, options.if_missing, assignment_id.value_or(0));
     if (ticket.value("status", std::string{}) != "issued") {
       if (failure_reason) *failure_reason = ticket.value("message", std::string("upload ticket unavailable"));
       PublishAssignmentProgress(
@@ -2473,11 +2451,8 @@ bool HostdBootstrapModelSupport::TryWriteBackPreparedModel(
           node_name);
       return false;
     }
-    const std::string quantization = bootstrap_model.quantization.value_or("base");
-    const std::string relative_path =
-        "prepared/" + SanitizePathPart(bootstrap_model.model_id) + "/" +
-        SanitizePathPart(quantization) + "/" +
-        SanitizePathPart(fs::path(prepared_path).filename().string());
+    const auto relative_path = storage::PreparedUploadPath(
+        bootstrap_model, fs::path(prepared_path).filename().string());
     return UploadStorageArtifact(
         prepared_path, target_node, relative_path, node_name, backend,
         assignment_id,

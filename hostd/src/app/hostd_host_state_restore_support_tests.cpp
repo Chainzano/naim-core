@@ -59,7 +59,7 @@ class StartingControllerBackend final : public naim::hostd::HostdBackend {
   }
   nlohmann::json RequestFileUploadTicket(
       const std::string&, const std::string&, const std::string&, const std::string&,
-      std::uintmax_t, bool) override {
+      std::uintmax_t, bool, int) override {
     return {};
   }
   nlohmann::json ValidateFileUploadTicket(const std::string&, const std::string&) override {

@@ -335,12 +335,13 @@ nlohmann::json HttpHostdBackend::ValidateFileTransferTicket(
 nlohmann::json HttpHostdBackend::RequestFileUploadTicket(
     const std::string &uploader_node_name, const std::string &target_node_name,
     const std::string &target_relative_path, const std::string &sha256,
-    std::uintmax_t size_bytes, bool if_missing) {
+    std::uintmax_t size_bytes, bool if_missing, int assignment_id) {
   EnsureSession(uploader_node_name, "requesting LAN file upload ticket");
   return SendEncryptedControllerJsonRequest(
       "/api/v1/hostd/file-upload-tickets",
       nlohmann::json{
           {"uploader_node_name", uploader_node_name},
+          {"assignment_id", assignment_id},
           {"target_node_name", target_node_name},
           {"target_relative_path", target_relative_path},
           {"sha256", sha256},
@@ -375,12 +376,13 @@ nlohmann::json HttpHostdBackend::RequestFileBatchDownloadTicket(
 nlohmann::json
 HttpHostdBackend::RequestFileBatchTicket(const std::string &uploader,
                                          const std::string &target,
-                                         const nlohmann::json &manifest) {
+                                         const nlohmann::json &manifest, int assignment_id) {
   EnsureSession(uploader, "requesting LAN batch upload ticket");
   const auto bytes = manifest.dump();
   return SendEncryptedControllerJsonRequest(
       "/api/v1/hostd/file-upload-tickets",
       {{"uploader_node_name", uploader},
+       {"assignment_id", assignment_id},
        {"target_node_name", target},
        {"target_relative_path", "training/artifacts"},
        {"purpose", "batch-v1"},

@@ -1185,8 +1185,26 @@ void TestEmptyFileUploadTicket() {
   const auto token = OpenSession(service, db, "uploader",
                                  keys.private_key_base64, "empty file fixture");
   const std::string path = "/api/v1/hostd/file-upload-tickets";
-  json input = {{"target_node_name", "store01"},
-                {"target_relative_path", "dataset/empty.jsonl"},
+  naim::ModelTrainingJobRecord job;
+  job.id = "publication-control";
+  job.node_name = "uploader";
+  job.status = "running";
+  job.training_config_json = "{}";
+  store.UpsertModelTrainingJob(job);
+  naim::HostAssignment assignment;
+  assignment.node_name = job.node_name;
+  assignment.assignment_type = "model-training-run";
+  assignment.plane_name = "training:" + job.id;
+  const json publication{{"node_name", "store01"}, {"format", "files-v2"},
+                         {"relative_root", "training/jobs"}};
+  assignment.desired_state_json =
+      json{{"job_id", job.id},
+           {"training_config", {{"storage_publication", publication}}}}.dump();
+  store.EnqueueHostAssignments({assignment});
+  const auto claimed = store.ClaimNextHostAssignment(job.node_name);
+  Expect(claimed.has_value(), "publication fixture was not claimed");
+  json input = {{"assignment_id", claimed->id}, {"target_node_name", "store01"},
+                {"target_relative_path", "training/artifacts/v2/" + std::string(64, 'a') + "/payload/empty.jsonl"},
                 {"sha256", naim::ComputeSha256Hex("")},
                 {"size_bytes", 0}};
   std::uint64_t sequence = 0;
@@ -1210,20 +1228,6 @@ void TestEmptyFileUploadTicket() {
   input.erase("size_bytes");
   Expect(exchange(input).status_code == 400,
          "a missing file size became an implicit empty upload");
-  naim::ModelTrainingJobRecord job;
-  job.id = "publication-control";
-  job.node_name = "uploader";
-  job.status = "running";
-  job.training_config_json = "{}";
-  store.UpsertModelTrainingJob(job);
-  naim::HostAssignment assignment;
-  assignment.node_name = job.node_name;
-  assignment.assignment_type = "model-training-run";
-  assignment.plane_name = "training:" + job.id;
-  assignment.desired_state_json = json{{"job_id", job.id}}.dump();
-  store.EnqueueHostAssignments({assignment});
-  const auto claimed = store.ClaimNextHostAssignment(job.node_name);
-  Expect(claimed.has_value(), "publication fixture was not claimed");
   const auto before = store.LoadHostAssignment(claimed->id)->progress_json;
   const auto poll_response = [&](bool saving_completed_work = false) {
     const auto message = "assignments/" + std::to_string(claimed->id) + "/progress";
