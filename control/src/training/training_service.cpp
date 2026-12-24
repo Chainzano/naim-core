@@ -29,6 +29,7 @@
 
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/infra/controller_time_support.h"
+#include "naim/runtime/runtime_status.h"
 #include "naim/state/sqlite_store.h"
 
 using nlohmann::json;
@@ -116,8 +117,9 @@ bool IsRunnerMethodPair(const std::string &profile, const std::string &method) {
          (profile == "hf-audio-punct" && method == "punctuation_head");
 }
 
-json TrainingAssignmentPayload(const ModelTrainingJobRecord &job) {
-  return json{{"job_id", job.id},
+json TrainingAssignmentPayload(ControllerStore &store,
+                               const ModelTrainingJobRecord &job) {
+  json payload{{"job_id", job.id},
               {"method", job.method},
               {"runner_profile", job.runner_profile},
               {"base_model_path", job.base_model_path},
@@ -126,6 +128,43 @@ json TrainingAssignmentPayload(const ModelTrainingJobRecord &job) {
               {"output_root", job.output_root},
               {"adapter_artifact_path", job.adapter_artifact_path},
               {"training_config", json::parse(job.training_config_json)}};
+  auto &config = payload.at("training_config");
+  config.erase("training_gpu_backend");
+  if (job.method == "dataset_prepare" || config.value("dry_run", false) ||
+      config.value("gpu_ids", json::array()).empty())
+    return payload;
+  if (const auto observation = store.LoadHostObservation(job.node_name);
+      observation && !observation->gpu_telemetry_json.empty()) {
+    // Backend selection comes from the node report. Hostd checks its local
+    // device mapping again before giving any GPU to the container.
+    try {
+      const auto gpu = naim::DeserializeGpuTelemetryJson(observation->gpu_telemetry_json);
+      if (gpu.ReportedBackend() == "rocm") {
+        payload["training_gpu_backend"] = "rocm";
+      } else if (gpu.ReportedBackend() == "vulkan") {
+        // Vulkan reports render paths, whose order need not match ROCr.
+        // Hostd must match each advertised path to an AMD KFD device.
+        auto selected = config.at("gpu_ids");
+        for (auto &id : selected) {
+          if (id == "0" && gpu.devices.size() == 1 &&
+              gpu.devices.front().gpu_device.starts_with("/dev/dri/renderD"))
+            id = gpu.devices.front().gpu_device;
+          if (!id.is_string())
+            return payload;
+          const auto &path = id.get_ref<const std::string &>();
+          if (!path.starts_with("/dev/dri/renderD") ||
+              std::none_of(gpu.devices.begin(), gpu.devices.end(),
+                           [&](const auto &device) { return device.gpu_device == path; }))
+            return payload;
+        }
+        config["gpu_ids"] = std::move(selected);
+        payload["training_gpu_backend"] = "rocm";
+      }
+    } catch (const json::exception &) {
+      // Unreadable telemetry supplies no backend selection.
+    }
+  }
+  return payload;
 }
 
 int NextTrainingGeneration(ControllerStore &store,
@@ -168,7 +207,7 @@ void QueueTrainingRun(ControllerStore &store, const ModelTrainingJobRecord &job,
   assignment.desired_generation = NextTrainingGeneration(store, job);
   assignment.assignment_type = "model-training-run";
   assignment.status = initial_status;
-  auto desired = TrainingAssignmentPayload(job);
+  auto desired = TrainingAssignmentPayload(store, job);
   if (workflow_inputs)
     desired["controller_workflow_inputs"] = true;
   assignment.desired_state_json = desired.dump();
@@ -1883,6 +1922,7 @@ ServiceResult TrainingService::CreateJob(const TrainingCaller& caller,
     auto configuration = json::parse(job.training_config_json);
     // Only the workflow resolves remote inputs. Never accept this flag from a request.
     configuration.erase("controller_workflow_inputs");
+    configuration.erase("training_gpu_backend");
     if (initial_status != HostAssignmentStatus::Held) {
       configuration.erase("controller_budget_source");
       configuration.erase("controller_source_request");

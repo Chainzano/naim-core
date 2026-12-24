@@ -191,6 +191,32 @@ int hostd_training_runtime_command_support_tests() {
     }
     Expect(rejected, reason);
   };
+  auto rocm = payload;
+  rocm["training_gpu_backend"] = "rocm";
+  rocm["training_config"] = {{"gpu_ids", json::array({"2"})}};
+  rocm["_rocm_render_device"] = "/dev/dri/renderD128";
+  reject_command(rocm, "ROCm needs a render minor from local device admission");
+  const auto rocm_launch = HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+      command_support, rocm, output_root / "job.json", image, false, false, {137});
+  Expect(Contains(rocm_launch, " --runtime=runc ") &&
+             Contains(rocm_launch, " --device /dev/kfd:/dev/kfd:rw") &&
+             Contains(rocm_launch, "/dev/dri/renderD137:/dev/dri/renderD137:rw") &&
+             Contains(rocm_launch, "naim.training.gpu_ids=2") &&
+             !Contains(rocm_launch, " --gpus ") &&
+             !Contains(rocm_launch, " --privileged") &&
+             !Contains(rocm_launch, "/dev/dri/renderD128") &&
+             !Contains(rocm_launch, "/dev/dri:/dev/dri"),
+         "ROCm must expose only the admitted render node and keep the assigned label");
+  rocm["training_config"]["gpu_ids"] = json::array({"02"});
+  reject_command(rocm, "ROCm rejects GPU indices with noncanonical spellings");
+  rocm["training_config"]["gpu_ids"] = json::array({"GPU-fake"});
+  reject_command(rocm, "ROCm rejects CUDA UUIDs");
+  rocm["training_config"] = {{"dry_run", true}, {"gpu_ids", json::array({"0"})}};
+  const auto rocm_dry_run = HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+      command_support, rocm, output_root / "job.json", image);
+  Expect(!Contains(rocm_dry_run, " --device ") &&
+             Contains(rocm_dry_run, "CUDA_VISIBLE_DEVICES="),
+         "A dry run must not receive GPU devices");
   const auto external_root = root / "models" / "external";
   fs::create_directories(external_root);
   const auto alternate_storage = output_root.parent_path();

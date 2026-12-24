@@ -52,6 +52,18 @@ def trust_remote_code_enabled(config: dict) -> bool:
     return value
 
 
+def verify_rocm_assignment(job: dict) -> None:
+    if job.get("training_gpu_backend") != "rocm":
+        return
+    import torch
+
+    devices = job["training_config"]["gpu_ids"]
+    if not torch.version.hip or not torch.cuda.is_available():
+        raise ValueError("the assigned AMD GPUs require the ROCm training runtime")
+    if torch.cuda.device_count() != len(devices):
+        raise ValueError("visible ROCm device count differs from the training assignment")
+
+
 def build_model_load_kwargs(job: dict, config: dict, quantization_config_factory=None) -> dict:
     device_map = {"": int(os.environ["LOCAL_RANK"])} if "LOCAL_RANK" in os.environ else config.get("device_map", {"": 0})
     if not isinstance(device_map, dict) or not device_map or any(not ((isinstance(value, int) and value >= 0) or (isinstance(value, str) and value.startswith("cuda"))) for value in device_map.values()):
@@ -287,6 +299,7 @@ def main() -> int:
         if not is_dry_run(job) and job.get("method") != "dataset_prepare" and progress.should_stop():
             progress.report("stopped")
             return 0
+        verify_rocm_assignment(job)
         if job.get("training_config", {}).get("dataset_artifact") and not job.get("training_config", {}).get("input_preparation"):
             from speech_dataset import materialize
             materialize(job, progress)

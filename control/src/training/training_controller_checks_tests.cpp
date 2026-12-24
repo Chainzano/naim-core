@@ -4,6 +4,7 @@
 #include "naim/control/training/training_controller_link.h"
 #include "naim/control/training/training_executor_contract.h"
 #include "naim/control/training/training_service.h"
+#include "naim/runtime/runtime_status.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store.h"
@@ -58,6 +59,71 @@ int training_controller_checks_tests() {
         {"training_artifact_files",
          1}}}}.dump();
   target.UpsertRegisteredHost(host);
+  {
+    const auto assignment_db = (temporary.root / "assignments.sqlite").string();
+    naim::ControllerStore assignments(assignment_db);
+    assignments.Initialize();
+    assignments.UpsertRegisteredHost(host);
+    naim::HostObservation observation;
+    observation.node_name = host.node_name;
+    const ControllerRequestSupport support;
+    const TrainingService service(support, {});
+    Json job = {{"node_name", host.node_name},
+                {"base_model_path", "/models/base"},
+                {"dataset_source", "/data/sample.jsonl"},
+                {"output_root", "/runs/fixture"},
+                {"training_config",
+                 {{"gpu_ids", Json::array({"2"})},
+                  {"training_gpu_backend", "cuda"}}}};
+    const auto queue = [&](const std::string &id) {
+      job["id"] = id;
+      const auto created = service.CreateJob(
+          TrainingCaller::Component("training.workflow"), assignment_db,
+          temporary.root.string(), job);
+      check(created.outcome == ServiceOutcome::Accepted,
+            "The GPU assignment fixture could not create a job.");
+      const auto queued = assignments.LoadHostAssignments(
+          host.node_name, std::nullopt, "training:" + id);
+      check(queued.size() == 1, "The training job lost its worker assignment.");
+      return Json::parse(queued.front().desired_state_json);
+    };
+    naim::GpuTelemetrySnapshot gpu;
+    gpu.source = "ROCm AMD SMI";
+    observation.gpu_telemetry_json = naim::SerializeGpuTelemetryJson(gpu);
+    assignments.UpsertHostObservation(observation);
+    const auto amd = queue("amd-job");
+    check(amd.at("training_gpu_backend") == "rocm" &&
+              amd.at("training_config").at("gpu_ids") == Json::array({"2"}) &&
+              !amd.at("training_config").contains("training_gpu_backend"),
+          "The AMD assignment lost the selected device or trusted a job setting.");
+    gpu.source = "vulkan-memory-budget";
+    gpu.devices.emplace_back().gpu_device = "/dev/dri/renderD128";
+    observation.gpu_telemetry_json = naim::SerializeGpuTelemetryJson(gpu);
+    assignments.UpsertHostObservation(observation);
+    job["training_config"]["gpu_ids"] = Json::array({"0"});
+    const auto vulkan = queue("vulkan-job");
+    check(vulkan.at("training_gpu_backend") == "rocm" &&
+              vulkan.at("training_config").at("gpu_ids") == Json::array({"/dev/dri/renderD128"}),
+          "The Vulkan assignment must bind the advertised render device.");
+    job["training_config"]["gpu_ids"] = Json::array({"/dev/dri/renderD129"});
+    check(!queue("other-job").contains("training_gpu_backend"),
+          "An unreported render device was selected.");
+    job["training_config"]["gpu_ids"] = Json::array({"2"});
+    gpu.devices.clear();
+    gpu.source = "nvml";
+    observation.gpu_telemetry_json = naim::SerializeGpuTelemetryJson(gpu);
+    assignments.UpsertHostObservation(observation);
+    check(!queue("cuda-job").contains("training_gpu_backend"),
+          "The NVIDIA assignment changed its default backend.");
+    gpu.backend = "rocm";
+    observation.gpu_telemetry_json = naim::SerializeGpuTelemetryJson(gpu);
+    assignments.UpsertHostObservation(observation);
+    job["method"] = "dataset_prepare";
+    job["runner_profile"] = "speech-data";
+    job["training_config"] = {{"gpu_ids", Json::array()}};
+    check(!queue("cpu-job").contains("training_gpu_backend"),
+          "CPU preparation inherited a GPU backend.");
+  }
   const auto image = "example.invalid/check@sha256:" + std::string(64, 'a');
   const Json operation = {
       {"id", "evaluate"},

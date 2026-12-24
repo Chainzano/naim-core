@@ -75,6 +75,13 @@ int hostd_kfd_topology_tests() {
     Expect(gpu->rocr_index == 0, "the CPU node must not count as a ROCm device");
     Expect(gpu->local_memory_bytes == 115964116992ULL,
            "APU local memory must be the KFD framebuffer bank (GTT pool)");
+    const auto render = topology.FindGpuByRenderMinor(128);
+    Expect(render && render->rocr_index == 0 && !topology.FindGpuByRenderMinor(129),
+           "Only the reported KFD render node may be assigned");
+    const auto selected = topology.FindGpuByIndex(0);
+    Expect(selected && selected->render_minor == 128,
+           "the assigned ROCm index must map to the KFD render node");
+    Expect(!topology.FindGpuByIndex(1), "the CPU node must not shift GPU indices");
     Expect(!topology.FindGpu(0, 1).has_value(), "unknown location id must not match");
     Expect(!topology.FindGpu(0, 0).has_value(), "a CPU node must not match as a GPU");
   }
@@ -89,7 +96,7 @@ int hostd_kfd_topology_tests() {
     WriteBank(root.path(), 2, 0, 1, 8ULL << 30);
     WriteBank(root.path(), 2, 1, 2, 16ULL << 30);
     WriteBank(root.path(), 2, 2, 0, 64ULL << 30);
-    WriteNode(root.path(), 10, "simd_count 96\nlocation_id 1024\ndomain 0\n");
+    WriteNode(root.path(), 10, "simd_count 96\nlocation_id 1024\ndomain 0\ndrm_render_minor 132\n");
     WriteBank(root.path(), 10, 0, 1, 24ULL << 30);
 
     const naim::hostd::HostdKfdTopology topology(root.path());
@@ -99,6 +106,12 @@ int hostd_kfd_topology_tests() {
     Expect(first->local_memory_bytes == (24ULL << 30),
            "public and private framebuffer banks must add; system banks must not");
     Expect(second.has_value() && second->rocr_index == 1, "second GPU must have index 1");
+    const auto selected = topology.FindGpuByIndex(1);
+    Expect(selected && selected->render_minor == 132,
+           "the second GPU must map to its own render node");
+    const auto no_render_node = topology.FindGpuByIndex(0);
+    Expect(no_render_node && !no_render_node->render_minor,
+           "missing render identity must not select a default device");
     Expect(!topology.FindGpu(1, 768).has_value(), "the PCI domain must match");
   }
   std::cout << "ok: kfd-topology-discrete-gpu-order\n";

@@ -9,6 +9,11 @@ list(FILTER NAIM_HOSTD_CORE_SOURCES EXCLUDE REGEX "_tests\\.cpp$")
 add_library(naim-hostd-core ${NAIM_HOSTD_CORE_SOURCES})
 target_include_directories(naim-hostd-core PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>")
 target_link_libraries(naim-hostd-core PUBLIC naim-common PRIVATE naim-client)
+if(TARGET zstd::libzstd_shared)
+  target_link_libraries(naim-hostd-core PRIVATE zstd::libzstd_shared)
+else()
+  target_link_libraries(naim-hostd-core PRIVATE zstd::libzstd_static)
+endif()
 if(NAIM_ENABLE_TESTS)
   # Test-only hooks exposed via hostd_runtime_http_proxy.h and
   # hostd_peer_service.h.

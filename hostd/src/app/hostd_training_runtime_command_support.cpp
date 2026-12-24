@@ -1,15 +1,23 @@
 #include "naim/host/app/hostd_training_runtime_command_support.h"
 
+#include "naim/host/app/hostd_kfd_topology.h"
 #include "naim/host/app/hostd_mount_roots.h"
 #include "naim/host/state_apply/hostd_training_paths.h"
 #include "naim/security/crypto_utils.h"
 #include <algorithm>
+#include <charconv>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <fstream>
 #include <functional>
 #include <set>
 #include <stdexcept>
+
+#ifdef __linux__
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#endif
 
 namespace naim::hostd {
 
@@ -35,6 +43,41 @@ std::string RequiredString(const nlohmann::json &payload,
   }
   return value;
 }
+
+constexpr std::string_view kRenderPrefix = "/dev/dri/renderD";
+int RocmIndex(const std::string &text) {
+  int value = -1;
+  const auto *end = text.data() + text.size();
+  const auto [stop, error] = std::from_chars(text.data(), end, value);
+  if (error != std::errc{} || stop != end || value < 0 ||
+      std::to_string(value) != text) {
+    throw std::runtime_error("ROCm training requires canonical numeric GPU indices.");
+  }
+  return value;
+}
+
+#ifdef __linux__
+struct stat ReadGpuCharacterDevice(const std::filesystem::path &path) {
+  struct stat result{};
+  if (::lstat(path.c_str(), &result) != 0 || !S_ISCHR(result.st_mode) ||
+      result.st_uid != 0)
+    throw std::runtime_error("Training GPU device is unavailable: " + path.string());
+  return result;
+}
+
+std::uint64_t ReadMemoryBytes(const std::filesystem::path &path) {
+  std::ifstream input(path);
+  std::string text;
+  if (!(input >> text))
+    throw std::runtime_error("Cannot read AMD GPU memory: " + path.string());
+  std::uint64_t value = 0;
+  const auto *end = text.data() + text.size();
+  const auto [stop, error] = std::from_chars(text.data(), end, value);
+  if (error != std::errc{} || stop != end)
+    throw std::runtime_error("Cannot read AMD GPU memory: " + path.string());
+  return value;
+}
+#endif
 
 void CheckVolumePath(const std::string& path) {
   const auto root_name = std::filesystem::path(path).root_name().string();
@@ -107,11 +150,19 @@ void HostdTrainingRuntimeCommandSupport::ValidatePayload(const nlohmann::json& p
     throw std::runtime_error(
         "real training requires explicit training_config.gpu_ids");
   }
+  const auto backend = payload.value("training_gpu_backend", std::string("cuda"));
+  if (backend != "cuda" && backend != "rocm")
+    throw std::runtime_error("Training GPU backend must be cuda or rocm.");
   std::set<std::string> selected;
   for (const auto &item : devices) {
     if (!item.is_string())
       throw std::runtime_error("GPU ids must be strings");
     const auto id = item.get<std::string>();
+    if (backend == "rocm" && id.starts_with(kRenderPrefix)) {
+      if (RocmIndex(id.substr(kRenderPrefix.size())) < 128 || !selected.insert(id).second)
+        throw std::runtime_error("Invalid or repeated AMD render device.");
+      continue;
+    }
     if (id.empty() ||
         !std::all_of(
             id.begin(), id.end(),
@@ -120,7 +171,72 @@ void HostdTrainingRuntimeCommandSupport::ValidatePayload(const nlohmann::json& p
       throw std::runtime_error(
           "GPU ids must be unique device indices or UUIDs");
     }
+    if (backend == "rocm")
+      (void)RocmIndex(id);
   }
+}
+
+std::vector<unsigned int> HostdTrainingRuntimeCommandSupport::AdmitRocmDevices(
+    const nlohmann::json &config,
+    std::optional<std::uint64_t> available_host_mib) {
+#ifdef __linux__
+  const auto &ids = config.at("gpu_ids");
+  if (ids.empty())
+    return {};
+  (void)ReadGpuCharacterDevice("/dev/kfd");
+  const HostdKfdTopology topology;
+  constexpr std::uint64_t mib = 1024ULL * 1024ULL;
+  const auto minimum_gpu = config.value("min_free_gpu_mib", std::uint64_t{4096});
+  const auto minimum_host = config.value("min_free_host_mib", std::uint64_t{0});
+  std::vector<unsigned int> render_minors;
+  std::set<unsigned int> unique_minors;
+  std::uint64_t shared_count = 0;
+  for (const auto &id : ids) {
+    const auto &selector = id.get_ref<const std::string &>();
+    const auto node = selector.starts_with(kRenderPrefix)
+                          ? topology.FindGpuByRenderMinor(RocmIndex(selector.substr(kRenderPrefix.size())))
+                          : topology.FindGpuByIndex(RocmIndex(selector));
+    if (!node || !node->render_minor || !unique_minors.insert(*node->render_minor).second)
+      throw std::runtime_error("No distinct AMD render device for selected training GPU.");
+    const auto render_name = "renderD" + std::to_string(*node->render_minor);
+    const auto device = ReadGpuCharacterDevice(std::filesystem::path("/dev/dri") /
+                                               render_name);
+    if (major(device.st_rdev) != 226 || minor(device.st_rdev) != *node->render_minor)
+      throw std::runtime_error("The AMD render device does not match KFD topology.");
+    const auto sys_device = std::filesystem::path("/sys/class/drm") /
+                            render_name / "device";
+    std::ifstream vendor_file(sys_device / "vendor");
+    std::string vendor;
+    if (!(vendor_file >> vendor) || vendor != "0x1002")
+      throw std::runtime_error("The selected render device is not an AMD GPU.");
+    const auto vram_total = ReadMemoryBytes(sys_device / "mem_info_vram_total");
+    const auto vram_used = ReadMemoryBytes(sys_device / "mem_info_vram_used");
+    // Match telemetry's distinction between the dedicated VRAM carve-out
+    // and the larger shared GTT pool on an APU.
+    const bool shared = node->local_memory_bytes - node->local_memory_bytes / 2 >
+                        vram_total;
+    auto total = vram_total;
+    auto used = vram_used;
+    if (shared) {
+      ++shared_count;
+      total = node->local_memory_bytes;
+      const auto gtt_used = ReadMemoryBytes(sys_device / "mem_info_gtt_used");
+      used += std::min(gtt_used, UINT64_MAX - used);
+    }
+    const auto free_mib = (total - std::min(used, total)) / mib;
+    if (free_mib < minimum_gpu)
+      throw std::runtime_error("Selected AMD training GPU has insufficient free memory.");
+    render_minors.push_back(*node->render_minor);
+  }
+  if (shared_count && (!available_host_mib || *available_host_mib < minimum_host ||
+                       (*available_host_mib - minimum_host) / shared_count < minimum_gpu))
+    throw std::runtime_error("Selected AMD shared-memory GPUs have insufficient system RAM.");
+  return render_minors;
+#else
+  (void)config;
+  (void)available_host_mib;
+  throw std::runtime_error("ROCm training requires the Linux host runtime.");
+#endif
 }
 
 std::string HostdTrainingRuntimeCommandSupport::ResolveTrainingImage(
@@ -136,6 +252,9 @@ std::string HostdTrainingRuntimeCommandSupport::ResolveTrainingImage(
     }
   }
   if (image.empty()) {
+    if (payload.value("training_gpu_backend", "") == "rocm")
+      throw std::runtime_error(
+          "Set a ROCm Training image on the assignment or in NAIM_TRAINING_IMAGE.");
     image = "naim/training-runtime:dev";
   }
   return image;
@@ -144,7 +263,8 @@ std::string HostdTrainingRuntimeCommandSupport::ResolveTrainingImage(
 std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
     const HostdCommandSupport &command_support, const nlohmann::json &payload,
     const std::filesystem::path &job_file, const std::string &image,
-    bool checkpoint_harvest, bool result_finalization) {
+    bool checkpoint_harvest, bool result_finalization,
+    const std::vector<unsigned int> &rocm_render_minors) {
   const bool cpu_only = checkpoint_harvest || result_finalization;
   ValidatePayload(payload);
   const std::string job_id = payload.value("job_id", std::string{});
@@ -228,14 +348,30 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
       command += " --label " + command_support.ShellQuote(label);
     }
   if (!devices.empty() && !config.value("dry_run", false)) {
-    std::string list;
-    for (const auto &device : devices) {
-      if (!list.empty())
-        list += ",";
-      list += device.get<std::string>();
+    if (payload.value("training_gpu_backend", "") == "rocm") {
+      const std::set<unsigned int> unique(rocm_render_minors.begin(),
+                                          rocm_render_minors.end());
+      if (unique.size() != devices.size() ||
+          unique.size() != rocm_render_minors.size() || *unique.begin() < 128)
+        throw std::runtime_error("Admit each AMD training GPU before container launch.");
+      command += " --runtime=runc -e NVIDIA_VISIBLE_DEVICES=void"
+                 " --device /dev/kfd:/dev/kfd:rw";
+      // Linux restricts the runtime to these render nodes. ROCm uses its
+      // own ordinals for the devices accessible inside this container.
+      for (const auto minor : rocm_render_minors) {
+        const auto device = "/dev/dri/renderD" + std::to_string(minor);
+        command += " --device " + command_support.ShellQuote(device + ":" + device + ":rw");
+      }
+    } else {
+      std::string list;
+      for (const auto &device : devices) {
+        if (!list.empty())
+          list += ",";
+        list += device.get<std::string>();
+      }
+      command +=
+          " --gpus " + command_support.ShellQuote("\"device=" + list + "\"");
     }
-    command +=
-        " --gpus " + command_support.ShellQuote("\"device=" + list + "\"");
   }
   const auto credentials =
       cpu_only ? std::string{}
