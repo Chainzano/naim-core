@@ -1,4 +1,5 @@
 #include "naim/host/app/hostd_command_support.h"
+#include "naim/host/app/hostd_compose_runtime_support.h"
 #include "naim/host/app/hostd_peer_image_support.h"
 #include "naim/host/backend/hostd_backend.h"
 #include "naim/host/peer/hostd_peer_image_catalog.h"
@@ -671,7 +672,8 @@ case "$1" in
           printf 'linux/amd64 ["%s"]\n' "$tag" >"$state/id-$(key "$tag")"
         done
         rm -rf "$dir"; exit 0 ;;
-  pull) exit 1 ;;
+  pull) [ -f "$state/registry" ] || exit 1
+        cat "$state/registry" >"$state/id-$(key "$2")"; exit $? ;;
 esac
 if [ "$1 $2" = "image ls" ]; then cat "$state/images" 2>/dev/null; exit 0; fi
 if [ "$1 $2" = "image rm" ]; then rm -f "$state/id-$(key "${@: -1}")"; exit 0; fi
@@ -809,6 +811,7 @@ void TestPeerImageCatalog() {
 }
 
 void TestPeerImageTransfer() {
+  ScopedEnvironment no_pins("NAIM_HOSTD_IMAGE_LAYER_PINS", "{}");
   TemporaryDirectory temporary;
   const auto bin = temporary.path() / "bin";
   const auto source_docker = temporary.path() / "source-docker";
@@ -1069,6 +1072,95 @@ void TestPeerImageTransfer() {
   }
   Expect(!support.LoadFromPeers("localhost:5000/naim/hostd:latest", peer_source, 0s),
          "a mutable tag was loaded from a peer");
+  write_peers(nlohmann::json::array({near_peer}));
+  const auto pinned_content = naim::PeerImagePolicy::ContentId(ContentText(image));
+  const auto other_content = naim::PeerImagePolicy::ContentId(ContentText(other));
+  const auto set_pins = [](const std::string& tag, const std::string& digest) {
+    return nlohmann::json{{tag, digest}}.dump();
+  };
+  const auto expect_pin_error = [](const auto& operation, const std::string& message) {
+    bool rejected = false;
+    try {
+      operation();
+    } catch (const std::runtime_error&) {
+      rejected = true;
+    }
+    Expect(rejected, message);
+  };
+  const auto download_again = [&](const naim::hostd::HostdPeerImageSupport& reader) {
+    source->AuthorizeImageForTesting("ticket-image", image);
+    return reader.LoadFromPeers(image, peer_source, 0s);
+  };
+  const auto valid_pins = set_pins(image, pinned_content);
+  {
+    ScopedEnvironment pins("NAIM_HOSTD_IMAGE_LAYER_PINS", valid_pins);
+    const naim::hostd::HostdPeerImageSupport pinned(commands);
+    const naim::hostd::HostdComposeRuntimeSupport compose(commands, pinned);
+    compose.EnsureImageAvailable(image, nullptr);
+    std::filesystem::remove(image_file);
+    Expect(download_again(pinned) && std::filesystem::exists(image_file),
+           "a peer with matching pinned layer content did not load");
+  }
+
+  {
+    ScopedEnvironment pins("NAIM_HOSTD_IMAGE_LAYER_PINS", set_pins(image, other_content));
+    const naim::hostd::HostdPeerImageSupport pinned(commands);
+    const naim::hostd::HostdComposeRuntimeSupport compose(commands, pinned);
+    expect_pin_error([&] { compose.EnsureImageAvailable(image, nullptr); },
+                     "Compose accepted a cached image whose layers did not match its pin");
+    {
+      std::ifstream cached(image_file);
+      std::string cached_content;
+      std::getline(cached, cached_content);
+      Expect(cached_content == ContentText(image),
+             "a pin mismatch removed or changed the existing image");
+    }
+    std::filesystem::remove(image_file);
+    Expect(!download_again(pinned) && !std::filesystem::exists(image_file),
+           "peer agreement overrode the local layer pin");
+
+    // A cold Compose request can recover through a matching registry image.
+    const auto registry = target_docker / "registry";
+    std::ofstream(registry) << ContentText(other) << "\n";
+    source->AuthorizeImageForTesting("ticket-image", image);
+    const auto loads_before = std::filesystem::file_size(load_attempts);
+    compose.EnsureImageAvailable(image, &peer_source);
+    Expect(std::filesystem::file_size(load_attempts) > loads_before &&
+               pinned.LocalImageAvailable(image),
+           "Compose did not recover from a rejected peer through the registry");
+    std::filesystem::remove(image_file);
+    std::ofstream(registry) << ContentText(image) << "\n";
+    expect_pin_error([&] { compose.EnsureImageAvailable(image, nullptr); },
+                     "Compose accepted a registry image that did not match the pin");
+    Expect(std::filesystem::exists(image_file), "the registry fixture did not supply the tag");
+    std::filesystem::remove(image_file);
+    std::filesystem::remove(registry);
+  }
+
+  const auto duplicate = valid_pins.substr(0, valid_pins.size() - 1) + "," + valid_pins.substr(1);
+  for (const auto& invalid : {std::string("not-json"),
+                              set_pins(image, "sha256:short"),
+                              set_pins("localhost:5000/naim/hostd:latest", pinned_content),
+                              duplicate}) {
+    ScopedEnvironment pins("NAIM_HOSTD_IMAGE_LAYER_PINS", invalid);
+    const auto requests_before = backend.requests.size();
+    const auto loads_before = std::filesystem::file_size(load_attempts);
+    expect_pin_error([&] {
+      const naim::hostd::HostdPeerImageSupport misconfigured(commands);
+      download_again(misconfigured);
+    }, "Hostd accepted an invalid layer pin configuration");
+    Expect(backend.requests.size() == requests_before &&
+               std::filesystem::file_size(load_attempts) == loads_before &&
+               !std::filesystem::exists(image_file),
+           "Hostd started an image transfer with an invalid layer pin configuration");
+  }
+
+  {
+    ScopedEnvironment pins("NAIM_HOSTD_IMAGE_LAYER_PINS", set_pins(other, other_content));
+    const naim::hostd::HostdPeerImageSupport unpinned(commands);
+    Expect(download_again(unpinned) && std::filesystem::exists(image_file),
+           "an unrelated layer pin stopped the ordinary image transfer");
+  }
   source->Stop();
   target->Stop();
 }

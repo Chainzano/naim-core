@@ -62,6 +62,12 @@ int peer_image_policy_tests() {
              naim::PeerImagePolicy::ContentId("linux/amd64 [\"sha256:a\"]").starts_with("sha256:") &&
              naim::PeerImagePolicy::ContentId("\n").empty(),
          "content ids must ignore the line end and refuse empty output");
+  // Same ordered diff IDs as the offline release verifier test.
+  const std::string layers = "linux/amd64 [\"sha256:" + std::string(64, '1') +
+                             "\",\"sha256:" + std::string(64, '2') + "\"]";
+  Expect(naim::PeerImagePolicy::ContentId(layers) ==
+             "sha256:105ae906d0b3aabf4bff4f2bacbc6b27b1435585189ae85ad52fe619820d38e5",
+         "Hostd layer pin differs from the offline release verifier");
   std::cout << "ok: peer-image-reference-policy\n";
   return 0;
 }
