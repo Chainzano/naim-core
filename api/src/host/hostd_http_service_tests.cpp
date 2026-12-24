@@ -1376,6 +1376,84 @@ void TestEmptyFileUploadTicket() {
          "a lost lease without a final receipt closed an assignment");
 }
 
+void TestTrainingPublicationRetryKeepsHttpProgress() {
+  const auto db = MakeTempDbPath("training-publication-retry");
+  const auto keys = naim::GenerateSigningKeypair();
+  naim::ControllerStore store(db);
+  store.Initialize();
+  naim::RegisteredHostRecord host;
+  host.node_name = "compute";
+  host.registration_state = "registered";
+  host.onboarding_state = "completed";
+  host.public_key_base64 = keys.public_key_base64;
+  store.UpsertRegisteredHost(host);
+  naim::ModelTrainingJobRecord job;
+  job.id = "publication-retry";
+  job.node_name = host.node_name;
+  job.status = "running";
+  store.UpsertModelTrainingJob(job);
+  naim::HostAssignment assignment;
+  assignment.node_name = host.node_name;
+  assignment.plane_name = "training:" + job.id;
+  assignment.assignment_type = "model-training-run";
+  assignment.desired_state_json = json{{"job_id", job.id}}.dump();
+  store.EnqueueHostAssignments({assignment});
+
+  naim::controller::TelemetryLiveStore telemetry;
+  HostdHttpService service{
+      HostdHttpSupport(TestEventSink(), naim::test::kDefaultSettings.control, telemetry)};
+  const auto token = OpenSession(service, db, host.node_name, keys.private_key_base64,
+                                 "training publication retry");
+  std::uint64_t sequence = 0;
+  const auto request = [&](const std::string &message, const json &body) {
+    return DecryptResponse(
+        Send(service, db,
+             EncryptedHostRequest("/api/v1/hostd/" + message, host.node_name,
+                                  token, message, ++sequence, body)),
+        host.node_name, token, message);
+  };
+  const auto claim = [&] {
+    return request("assignments/next",
+                   {{"node_name", host.node_name},
+                    {"preferred_control_transport", "http-long-poll"},
+                    {"wait_ms", 1000}})
+        .at("assignment");
+  };
+  const auto first = claim();
+  Expect(first.at("attempt_count") == 1 && !first.at("progress").contains("report"),
+         "first training claim should start without a publication report");
+  const auto id = first.at("id").get<int>();
+  const auto action = "assignments/" + std::to_string(id) + "/";
+  const json report = {{"job_id", job.id},
+                       {"assignment_id", id},
+                       {"status", "publishing"},
+                       {"compute_status", "completed"},
+                       {"elapsed_seconds", 10},
+                       {"storage_publication",
+                        {{"status", "failed"}, {"retry_pending", true}}}};
+  const auto progress = request(action + "progress",
+                                {{"phase", "publishing"}, {"report", report}});
+  Expect(progress.at("updated") == true,
+         "worker could not report a publication failure");
+  const auto failed = request(action + "failed",
+                              {{"status_message", "Storage is unavailable."},
+                               {"retry", true}});
+  Expect(failed.at("updated") == true && failed.at("retry") == true,
+         "HTTP did not queue the publication retry");
+  const auto retry = claim();
+  Expect(retry.at("id") == id && retry.at("status") == "claimed" &&
+             retry.at("attempt_count") == 2 &&
+             retry.at("progress").at("report") == report,
+         "HTTP claim lost the retained publication report");
+  naim::HostAssignment received;
+  received.id = retry.at("id").get<int>();
+  received.assignment_type = retry.at("assignment_type").get<std::string>();
+  received.desired_state_json = retry.at("desired_state_json").get<std::string>();
+  received.progress_json = retry.at("progress").dump();
+  Expect(naim::HasTrainingPublicationProgress(received),
+         "the HTTP claim did not carry the fields for a publication-only retry");
+}
+
 // Progress reports from hostd must not replace an operator stop. The stopped
 // assignment gives a stopped job that can be resumed, not a failed job.
 void TestModelDownloadStopIsKept() {
@@ -1608,6 +1686,7 @@ int hostd_http_service_tests() {
   TestObservationPersistsTrainingProtocols();
   TestTrainingUploadRequiresBoundEncryptedSession();
   TestEmptyFileUploadTicket();
+  TestTrainingPublicationRetryKeepsHttpProgress();
   TestModelDownloadStopIsKept();
   TestModelDeletionJob();
   TestVaultApplyResult();

@@ -6,11 +6,13 @@
 #include "naim/runtime/peer_image_policy.h"
 #include "naim/security/crypto_utils.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <optional>
 #include <map>
@@ -350,10 +352,14 @@ void TestShutdownAfterStateWriteFailure() {
   }
 }
 
+constexpr int kBenchmarkChunkBytes = 4 * 1024 * 1024;
+constexpr int kBenchmarkChunkCount = 16;
+constexpr int kBenchmarkFileBytes = kBenchmarkChunkCount * kBenchmarkChunkBytes;
+
 struct FileDecisions {
   std::atomic<int> reads{0}, writes{0};
   std::atomic<bool> revoked{false};
-  std::string benchmark_digest;
+  std::array<std::string, 2> benchmark_digests;
   std::atomic<int> read_seconds{0};
   std::string root;
 };
@@ -378,9 +384,12 @@ void TestScopedFileTransfers() {
   std::filesystem::create_directories(options.storage_root);
   FileDecisions decisions;
   decisions.root = options.storage_root;
-  constexpr int chunk_size = 4 * 1024 * 1024;
-  if (std::getenv("NAIM_TEST_TRANSFER_BENCHMARK"))
-    decisions.benchmark_digest = naim::ComputeSha256Hex(std::string(16 * chunk_size, 'a'));
+  if (std::getenv("NAIM_TEST_TRANSFER_BENCHMARK")) {
+    decisions.benchmark_digests[0] =
+        naim::ComputeSha256Hex(std::string(kBenchmarkFileBytes, 'a'));
+    decisions.benchmark_digests[1] =
+        naim::ComputeSha256Hex(std::string(kBenchmarkFileBytes, 'b'));
+  }
   naim::hostd::HostdPeerService service(options);
   service.SetBackendForTesting(FileBackend(decisions));
   service.Start();
@@ -561,26 +570,58 @@ void TestScopedFileTransfers() {
              .find(" 200 ") != std::string::npos && decisions.reads == 3,
          "a multi-root manifest must use one controller decision");
 
-  if (!decisions.benchmark_digest.empty()) {
-    // Use the same HTTP receiver and bytes with and without bounded reuse.
-    const std::string chunk(chunk_size, 'a');
-    for (const auto* mode : {"fresh", "reuse", "reuse", "fresh", "fresh", "reuse"}) {
-      const auto ticket = std::string("bench-") + mode;
-      const auto before = decisions.writes.load();
-      const auto started = std::chrono::steady_clock::now();
+  if (!decisions.benchmark_digests[0].empty()) {
+    const std::array chunks{std::string(kBenchmarkChunkBytes, 'a'),
+                            std::string(kBenchmarkChunkBytes, 'b')};
+    const auto upload = [&](const std::string& ticket, int stream) {
       Expect(control("upload-start", ticket).find(" 200 ") != std::string::npos,
-             "benchmark start failed");
-      for (int i = 0; i < 16; ++i)
-        Expect(exchange("upload-chunk", chunk, "X-Naim-Ticket-Id: " + ticket +
-                        "\r\nX-Naim-Offset: " + std::to_string(i * chunk_size) + "\r\n")
-                   .find(" 200 ") != std::string::npos, "benchmark write failed");
+             "benchmark start failed for " + ticket);
+      for (int i = 0; i < kBenchmarkChunkCount; ++i) {
+        Expect(exchange("upload-chunk", chunks[stream],
+                        "X-Naim-Ticket-Id: " + ticket + "\r\nX-Naim-Offset: " +
+                            std::to_string(i * kBenchmarkChunkBytes) + "\r\n")
+                   .find(" 200 ") != std::string::npos,
+               "benchmark write failed for " + ticket);
+      }
       Expect(control("upload-complete", ticket).find("completed") != std::string::npos,
-             "benchmark commit failed");
-      const auto elapsed = std::chrono::steady_clock::now() - started;
-      std::cout << "transfer " << mode << " MiB=64 validations=" << decisions.writes - before
-                << " ms=" << std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count()
-                << std::endl;
-      std::filesystem::remove(storage / "training" / ticket);
+             "benchmark commit failed for " + ticket);
+    };
+    const auto verify = [&](const std::string& ticket, int stream) {
+      const auto path = storage / "training" / ticket;
+      Expect(std::filesystem::file_size(path) == kBenchmarkFileBytes &&
+                 naim::ComputeFileSha256Hex(path.string()) ==
+                     decisions.benchmark_digests[stream],
+             "benchmark published incorrect bytes for " + ticket);
+      std::filesystem::remove(path);
+    };
+
+    // Measure both modes with identical payloads through one HTTP listener.
+    int round = 0;
+    for (const int streams : {1, 2}) {
+      for (const auto* mode : {"fresh", "reuse", "reuse", "fresh", "fresh", "reuse"}) {
+        const auto prefix = std::string("bench-") + mode + "-" +
+                            std::to_string(round++);
+        const auto first = prefix + "-0";
+        const auto second = prefix + "-1";
+        const auto before = decisions.writes.load();
+        const auto started = std::chrono::steady_clock::now();
+        if (streams == 2) {
+          auto other_upload = std::async(std::launch::async, upload, second, 1);
+          upload(first, 0);
+          other_upload.get();
+        } else {
+          upload(first, 0);
+        }
+        const auto elapsed = std::chrono::steady_clock::now() - started;
+        const auto validations = decisions.writes.load() - before;
+        verify(first, 0);
+        if (streams == 2) verify(second, 1);
+        std::cout << (streams == 2 ? "parallel transfer " : "transfer ")
+                  << mode << " MiB=" << streams * 64 << " validations=" << validations
+                  << " ms="
+                  << std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count()
+                  << std::endl;
+      }
     }
     decisions.writes = 0;
   }
@@ -700,10 +741,11 @@ class ImageTicketBackend final : public naim::hostd::HostdBackend {
     if (files->revoked) return {{"status", "denied"}};
     if (id.starts_with("bench-")) {
       std::this_thread::sleep_for(10ms);
+      const auto& digest = files->benchmark_digests[id.ends_with("-1") ? 1 : 0];
       return {{"status", "valid"}, {"expires_at", "2099-01-01 00:00:00"},
-              {"size_bytes", 64 * 1024 * 1024}, {"sha256", files->benchmark_digest},
+              {"size_bytes", kBenchmarkFileBytes}, {"sha256", digest},
               {"target_relative_path", "training/" + id},
-              {"cache_seconds", id == "bench-reuse" ? 2 : 0}};
+              {"cache_seconds", id.starts_with("bench-reuse-") ? 2 : 0}};
     }
     return {{"status", "valid"}, {"expires_at", "2099-01-01 00:00:00"},
             {"size_bytes", 16}, {"sha256", naim::ComputeSha256Hex(std::string(16, 'a'))},

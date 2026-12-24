@@ -142,10 +142,27 @@ void TrainingInputs(ControllerStore& store, const json& config,
   std::optional<TrainingArtifacts> artifacts;
   const auto archive = [&](const json& item) {
     if (item.value("storage_node_name", "") != source) return;
-    if (workflow_inputs)
-      roots.files.push_back(item.at("archive_path").get<std::string>());
-    else
+    const auto raw = item.at("archive_path").get<std::string>();
+    const std::filesystem::path path(raw);
+    if (!path.is_absolute() || raw.find('\0') != std::string::npos ||
+        raw.find('\\') != std::string::npos ||
+        std::any_of(path.begin(), path.end(), [](const auto& part) {
+          return part == "." || part == "..";
+        }))
+      return;
+    // A configured storage root can end with a slash. Match the same path
+    // that the worker sends after normalizing the repeated separator.
+    const auto normalized = path.lexically_normal();
+    const auto relative = normalized.lexically_relative(storage);
+    if (relative.empty() || relative == "." || relative.is_absolute() ||
+        *relative.begin() == "..")
+      return;
+    if (workflow_inputs) {
+      roots.files.push_back(normalized.generic_string());
+    } else {
       archives.push_back(item);
+      archives.back()["archive_path"] = normalized.generic_string();
+    }
   };
   for (const auto& item : config.value("executor_archives", json::array())) archive(item);
   for (const auto* key : {"model_artifact", "dataset_artifact"})

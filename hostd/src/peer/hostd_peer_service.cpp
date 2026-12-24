@@ -1881,25 +1881,9 @@ HostdPeerService::HandlePeerBatchDownload(const std::string &body,
     selected.push_back(
         {path, std::to_string(selected.size()), file.at("sha256"), size});
   }
-  // A unique request file is removed before returning the response. This
-  // bounded operation does not build a second copy of a dataset.
-  const auto directory = std::filesystem::path(options_.storage_root) /
-                         ".naim-transfers/downloads";
-  std::filesystem::create_directories(directory);
-  const auto archive =
-      directory /
-      (naim::ComputeSha256Hex(naim::RandomTokenBase64(24)) + ".tar");
-  struct Remove {
-    std::filesystem::path path;
-    ~Remove() {
-      std::error_code ignored;
-      std::filesystem::remove(path, ignored);
-    }
-  } cleanup{archive};
-  naim::storage::WriteBatchArchive(selected, archive);
-  std::ifstream input(archive, std::ios::binary);
+  auto body_bytes = naim::storage::PackDownloadBatch(selected);
   *content_type = "application/x-tar";
-  return std::string((std::istreambuf_iterator<char>(input)), {});
+  return body_bytes;
 }
 
 std::string HostdPeerService::ReadPrivateKey() const {
