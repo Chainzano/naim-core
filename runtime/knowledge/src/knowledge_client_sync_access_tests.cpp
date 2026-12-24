@@ -1,6 +1,8 @@
 #include "naim/knowledge/client_sync_access.h"
 #include "naim/knowledge/client_sync_access_codec.h"
 #include "naim/runtime/knowledge/knowledge_store.h"
+#include "naim/runtime/knowledge/knowledge_store_keys.h"
+#include "naim/runtime/knowledge/rocksdb_json_repository.h"
 
 #include <algorithm>
 #include <chrono>
@@ -698,7 +700,7 @@ void DeletionPropagationTest() {
   Expect(!Ids(store.ClientSyncExport(json::object(), bob), "relations", "relation_id").contains("foreign-old-edge"),
          "a legacy relation without trusted plane ownership must not be auto-indexed");
 }
-class RelationBatchKeys final : public rocksdb::WriteBatch::Handler {
+class CommitBatchKeys final : public rocksdb::WriteBatch::Handler {
  public:
   rocksdb::Status PutCF(uint32_t column, const rocksdb::Slice& key,
                        const rocksdb::Slice&) override {
@@ -713,25 +715,85 @@ class RelationBatchKeys final : public rocksdb::WriteBatch::Handler {
   std::set<std::string> deletes;
 };
 
-void CheckRelationCommitBatches(const std::filesystem::path& path, const Access& access) {
+template <typename Visitor>
+void VisitCommitBatches(const std::filesystem::path& path, Visitor visit) {
   // Inspect the real write-ahead log with the maintained RocksDB API. This
-  // detects separate durable writes without a test-only storage hook.
+  // detects separate batches without a test-only storage hook.
   std::unique_ptr<rocksdb::DB> database;
   Expect(rocksdb::DB::OpenForReadOnly(rocksdb::Options{}, path.string(), &database).ok(),
-         "the relation persistence test must open its own WAL read-only");
+         "the persistence test must open its own WAL read-only");
   std::unique_ptr<rocksdb::TransactionLogIterator> iterator;
   Expect(database->GetUpdatesSince(0, &iterator).ok(),
-         "the relation persistence test must read its retained WAL");
+         "the persistence test must read its retained WAL");
+  for (; iterator->Valid(); iterator->Next()) {
+    auto batch = iterator->GetBatch();
+    CommitBatchKeys keys;
+    Expect(batch.writeBatchPtr->Iterate(&keys).ok(), "the WAL batch must be readable");
+    visit(keys);
+  }
+  Expect(iterator->status().ok(), "the WAL scan must finish without an error");
+}
+
+void BlockCommitPersistenceTest() {
+  using Keys = naim::knowledge_runtime::KnowledgeStoreKeys;
+  using Sequence = naim::knowledge::KnowledgeSequence;
+  TemporaryDirectory directory;
+  auto block = Block("txn-block");
+  block["knowledge_id"] = "txn-object";
+  Sequence head_sequence = 0;
+  {
+    Store store(directory.path());
+    store.Open();
+    const auto result = store.WriteBlock(block);
+    const auto block_sequence = result.at("block_event_sequence").get<Sequence>();
+    head_sequence = result.at("head_event_sequence").get<Sequence>();
+    Expect(head_sequence == block_sequence + 1 && result.at("event_sequence") == head_sequence,
+           "the head event must immediately follow the block event");
+    unsigned commits = 0;
+    VisitCommitBatches(directory.path(), [&](const CommitBatchKeys& keys) {
+      if (!keys.puts.contains("blocks:txn-block")) return;
+      ++commits;
+      Expect(keys.puts.contains("heads:txn-object") &&
+             keys.puts.contains(Keys::EventKey(block_sequence)) &&
+             keys.puts.contains(Keys::EventKey(head_sequence)) &&
+             keys.puts.contains("meta:event_chain_hash:" + std::to_string(block_sequence)) &&
+             keys.puts.contains("meta:event_chain_hash:" + std::to_string(head_sequence)) &&
+             keys.puts.contains("meta:latest_event_sequence") &&
+             keys.puts.contains("meta:lineage_verified_sequence"),
+             "the block, head and both events must share one WAL batch");
+    });
+    Expect(commits == 1, "the block must have exactly one commit");
+  }
+  {
+    Store reopened(directory.path());
+    reopened.Open();
+    const auto retry = reopened.WriteBlock(block);
+    Expect(retry.value("idempotent", false) && retry.at("event_sequence") == head_sequence,
+           "retry after reopening must preserve both events without duplicates");
+  }
+  naim::knowledge_runtime::RocksDbJsonRepository records(directory.path(), true);
+  records.Open();
+  const auto created = records.GetJson(Keys::EventKey(head_sequence - 1));
+  const auto updated = records.GetJson(Keys::EventKey(head_sequence));
+  Expect(created && created->at("type") == "block.created" &&
+         created->at("sequence") == head_sequence - 1 &&
+         created->at("payload") == json{{"block_id", "txn-block"}, {"knowledge_id", "txn-object"}},
+         "reopening must preserve the block event and its payload");
+  Expect(updated && updated->at("type") == "head.updated" &&
+         updated->at("sequence") == head_sequence &&
+         updated->at("payload") ==
+             json{{"knowledge_id", "txn-object"}, {"head_block_id", "txn-block"}},
+         "reopening must preserve the head event and its payload");
+}
+
+void CheckRelationCommitBatches(const std::filesystem::path& path, const Access& access) {
   const auto index = "client-sync-relations:" +
       naim::ComputeSha256Hex(access.plane_id + ":" + access.owner_scope) + ":txn-edge";
   unsigned commits = 0;
-  for (; iterator->Valid(); iterator->Next()) {
-    auto batch = iterator->GetBatch();
-    RelationBatchKeys keys;
-    Expect(batch.writeBatchPtr->Iterate(&keys).ok(), "the relation WAL batch must be readable");
+  VisitCommitBatches(path, [&](const CommitBatchKeys& keys) {
     Expect(!keys.puts.contains("tombstones:relations:txn-edge"),
            "a typed relation replacement must not commit an intermediate deletion");
-    if (!keys.puts.contains("relations:txn-edge")) continue;
+    if (!keys.puts.contains("relations:txn-edge")) return;
     ++commits;
     Expect(keys.puts.contains(index) &&
         keys.puts.contains("client-sync-relation-ownership:txn-edge") &&
@@ -744,8 +806,8 @@ void CheckRelationCommitBatches(const std::filesystem::path& path, const Access&
           keys.puts.contains("edges_in:txn-c:related:txn-a:txn-edge"),
           "relation replacement must remove old endpoints and store new endpoints in the same batch");
     }
-  }
-  Expect(iterator->status().ok() && commits == 2,
+  });
+  Expect(commits == 2,
          "the real WAL must contain exactly the created and replaced relation commits");
 }
 
@@ -885,6 +947,7 @@ int knowledge_client_sync_access_tests() {
   TwoTenantIsolationTest();
   CursorAndConflictTest();
   DeletionPropagationTest();
+  BlockCommitPersistenceTest();
   RelationCommitPersistenceTest();
   SkillDataStaysInPlaneTest();
   return 0;

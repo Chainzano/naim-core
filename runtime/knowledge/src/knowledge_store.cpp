@@ -406,25 +406,33 @@ nlohmann::json KnowledgeStore::WriteBlockRecord(const nlohmann::json& payload) {
   for (const auto& scope_id : block.scope_ids) {
     batch.Put("acl:" + scope_id + ":" + block.block_id, block_reference);
   }
-  repository_->Write(batch, "write knowledge block");
-
-  const auto block_sequence = AppendEvent(
+  auto sequence = LatestEventSequence();
+  auto previous_hash = EventChainHash(sequence);
+  const auto block_sequence = AppendEventToBatch(
+    batch,
+    ++sequence,
+    previous_hash,
     "block.created",
     {block.knowledge_id},
     {block.block_id},
-    nlohmann::json{{"block_id", block.block_id}, {"knowledge_id", block.knowledge_id}});
-  const auto head_sequence = AppendEvent(
+    nlohmann::json{{"block_id", block.block_id}, {"knowledge_id", block.knowledge_id}},
+    false);
+  const auto head_sequence = AppendEventToBatch(
+    batch,
+    ++sequence,
+    previous_hash,
     "head.updated",
     {block.knowledge_id},
     {block.block_id},
     nlohmann::json{{"knowledge_id", block.knowledge_id}, {"head_block_id", block.block_id}});
+  repository_->Write(batch, "write knowledge block");
   return nlohmann::json{
-                        {"block", block_json},
-                        {"head", head_json},
-                        {"event_sequence", head_sequence},
-                        {"block_event_sequence", block_sequence},
-                        {"head_event_sequence", head_sequence},
-                        };
+    {"block", block_json},
+    {"head", head_json},
+    {"event_sequence", head_sequence},
+    {"block_event_sequence", block_sequence},
+    {"head_event_sequence", head_sequence},
+  };
 }
 
 nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
