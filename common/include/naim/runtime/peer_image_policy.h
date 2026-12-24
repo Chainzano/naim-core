@@ -15,6 +15,8 @@ namespace naim {
 class PeerImagePolicy final {
  public:
   static bool IsTransferable(std::string_view image);
+  // Accepts the IPv4 HTTP origin that Hostd advertises for image transfers.
+  static bool IsDirectEndpoint(std::string_view endpoint);
 
   // The entry of a transfer ticket that allows the transfer of one image. It
   // is not an absolute path, so it never matches a file path of a file ticket.

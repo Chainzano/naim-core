@@ -169,7 +169,7 @@ ServiceResult NodeTransferTickets::IssueImage(const std::string& node_name,
     return BadRequest("Select a NAIM release image on another connected host.");
   }
   const auto endpoint = NodePeerLinks(store_).DirectEndpoint(node_name, source_name);
-  if (!endpoint.has_value()) {
+  if (!endpoint || !naim::PeerImagePolicy::IsDirectEndpoint(*endpoint)) {
     return Answer("not_available", "source node is not directly reachable over LAN");
   }
   naim::FileTransferTicketRecord ticket;

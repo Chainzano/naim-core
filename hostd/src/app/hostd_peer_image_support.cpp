@@ -9,6 +9,7 @@
 #include <limits>
 #include <sstream>
 #include <thread>
+#include <tuple>
 #include <utility>
 
 #if !defined(_WIN32)
@@ -39,14 +40,15 @@ bool HostdPeerImageSupport::LoadFromPeers(
     const std::string& image,
     const Source& source,
     const std::chrono::seconds wait) const {
-  if (source.backend == nullptr || !naim::PeerImagePolicy::IsTransferable(image)) {
+  if (source.backend == nullptr || source.node_name.empty() ||
+      !naim::PeerImagePolicy::IsTransferable(image)) {
     return false;
   }
   const auto deadline = std::chrono::steady_clock::now() + wait;
   bool waiting_reported = false;
   while (true) {
     for (const auto& peer : PeersWithImage(ReadPeerState(source.state_root), image)) {
-      if (LoadFromPeer(image, source, peer)) {
+      if (peer.name != source.node_name && LoadFromPeer(image, source, peer)) {
         return true;
       }
     }
@@ -61,38 +63,43 @@ bool HostdPeerImageSupport::LoadFromPeers(
   }
 }
 
-std::vector<std::string> HostdPeerImageSupport::PeersWithImage(
+std::vector<HostdPeerImageSupport::Candidate> HostdPeerImageSupport::PeersWithImage(
     const nlohmann::json& peer_state, const std::string& image) {
-  std::vector<std::pair<int, std::string>> peers;
+  std::vector<std::tuple<int, std::string, std::string>> peers;
   if (!peer_state.is_object() || !peer_state.contains("peers") ||
       !peer_state.at("peers").is_array()) {
     return {};
   }
   for (const auto& peer : peer_state.at("peers")) {
-    if (!peer.is_object() || !peer.value("tcp_reachable", false) ||
+    if (!peer.is_object() || !peer.contains("tcp_reachable") || peer.at("tcp_reachable") != true ||
+        !peer.contains("peer_node_name") || !peer.at("peer_node_name").is_string() ||
+        !peer.contains("peer_endpoint") || !peer.at("peer_endpoint").is_string() ||
         !peer.contains("images") || !peer.at("images").is_array()) {
       continue;
     }
     const auto& images = peer.at("images");
     const bool has_image = std::any_of(images.begin(), images.end(), [&](const auto& value) {
-      return value.is_string() && value.template get<std::string>() == image;
+      return value == image;
     });
-    const std::string name = peer.value("peer_node_name", std::string{});
-    if (has_image && !name.empty()) {
+    const auto& name = peer.at("peer_node_name").get_ref<const std::string&>();
+    const auto& endpoint = peer.at("peer_endpoint").get_ref<const std::string&>();
+    if (has_image && !name.empty() && naim::PeerImagePolicy::IsDirectEndpoint(endpoint)) {
       // A peer without a measured round trip goes last.
       const auto rtt = peer.find("rtt_ms");
       peers.emplace_back(
           rtt != peer.end() && rtt->is_number_integer() && rtt->get<int>() > 0
               ? rtt->get<int>()
               : std::numeric_limits<int>::max(),
-          name);
+          name, endpoint);
     }
   }
   std::sort(peers.begin(), peers.end());
-  std::vector<std::string> names;
-  names.reserve(peers.size());
-  for (auto& [_, name] : peers) names.push_back(std::move(name));
-  return names;
+  std::vector<Candidate> candidates;
+  candidates.reserve(peers.size());
+  for (auto& [_, name, endpoint] : peers) {
+    candidates.push_back({std::move(name), std::move(endpoint)});
+  }
+  return candidates;
 }
 
 nlohmann::json HostdPeerImageSupport::ReadPeerState(
@@ -119,7 +126,8 @@ std::string HostdPeerImageSupport::LocalContentId(const std::string& image) cons
 bool HostdPeerImageSupport::LoadFromPeer(
     const std::string& image,
     const Source& source,
-    const std::string& peer_node_name) const {
+    const Candidate& peer) const {
+  const auto& peer_node_name = peer.name;
 #if defined(_WIN32)
   (void)image;
   (void)source;
@@ -142,7 +150,11 @@ bool HostdPeerImageSupport::LoadFromPeer(
   };
   const std::string endpoint = text("source_endpoint");
   const std::string ticket_id = text("ticket_id");
-  if (text("status") != "issued" || endpoint.empty() || ticket_id.empty()) {
+  // The discovery snapshot and the controller must select the same route.
+  // A stale ticket can be skipped without stopping the other candidates.
+  if (text("status") != "issued" || ticket_id.empty() || endpoint != peer.endpoint ||
+      text("requester_node_name") != source.node_name || text("source_node_name") != peer.name ||
+      text("image") != image) {
     std::cerr << "peer_image_ticket_refused image=" << image << " source=" << peer_node_name
               << " status=" << text("status") << "\n";
     return false;
@@ -172,7 +184,7 @@ bool HostdPeerImageSupport::LoadFromPeer(
     const std::string curl_command =
         command_support_.ShellQuote(curl) +
         // A source that sends less than 64 KiB/s for 2 minutes has stopped.
-        " -fsS --connect-timeout 10 --speed-limit 65536 --speed-time 120 -D " +
+        " -q --noproxy '*' -fsS --connect-timeout 10 --speed-limit 65536 --speed-time 120 -D " +
         command_support_.ShellQuote(headers_path.string()) +
         " -H 'Content-Type: application/json' --data-binary @" +
         command_support_.ShellQuote(request_path.string()) + " " +
