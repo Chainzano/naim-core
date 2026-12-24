@@ -3,6 +3,8 @@
 #include <archive.h>
 #include <archive_entry.h>
 #include <chrono>
+#include <future>
+#include <latch>
 #include <cstdlib>
 #include <iostream>
 #include <filesystem>
@@ -42,6 +44,21 @@ int file_batch_tests() {
       fs::remove_all(path, ignored);
     }
   } cleanup{root};
+  // Race the first WAL transition on a new index, without sharing a session.
+  for (int attempt = 0; attempt < 8; ++attempt) {
+    const auto dir = root / ("parallel-" + std::to_string(attempt));
+    fs::create_directories(dir);
+    FileBatchStore store(dir);
+    std::latch start(1);
+    auto open = [&] {
+      start.wait();
+      store.RememberSources({});
+    };
+    auto first = std::async(std::launch::async, open);
+    start.count_down();
+    open();
+    first.get();
+  }
   std::ofstream(root / "source/a") << "audio";
   std::ofstream(root / "source/empty");
   std::vector<BatchFile> files{

@@ -51,10 +51,13 @@ fs::path Under(const fs::path &root, const std::string &relative) {
   }
   return p;
 }
-Json Load(const fs::path &path) {
-  Require(fs::is_regular_file(path) && !fs::is_symlink(path) &&
+void CheckStateFile(const fs::path &path) {
+  Require(fs::is_regular_file(fs::symlink_status(path)) &&
               fs::file_size(path) <= 8 * 1024 * 1024,
           "The batch session metadata is missing or too large.");
+}
+Json Load(const fs::path &path) {
+  CheckStateFile(path);
   std::ifstream input(path);
   Json value;
   input >> value;
@@ -68,20 +71,26 @@ void Save(const fs::path &path, const Json &value) {
   fs::rename(path.string() + ".tmp", path);
 }
 bool Matches(const fs::path &path, const Json &file) {
-  return !fs::is_symlink(path) && fs::is_regular_file(path) &&
+  return fs::is_regular_file(fs::symlink_status(path)) &&
          fs::file_size(path) == file.at("size_bytes").get<std::uintmax_t>() &&
          naim::ComputeFileSha256Hex(path.string()) ==
              file.at("sha256").get<std::string>();
 }
 class Index {
 public:
-  explicit Index(const fs::path &root) {
+  explicit Index(const fs::path &root) : Index() {
     Require(
         sqlite3_open((root / ".naim-transfers/index.sqlite").string().c_str(),
                      &db_) == SQLITE_OK,
         "The storage content index could not be opened.");
     sqlite3_busy_timeout(db_, 30000);
-    Exec("PRAGMA journal_mode=WAL");
+    // Concurrent first opens can both hold a read lock during the switch
+    // to WAL. SQLite cannot resolve this lock upgrade with busy_timeout.
+    {
+      static std::array<std::mutex, 64> wal_locks;
+      std::lock_guard lock(wal_locks[fs::hash_value(root) % wal_locks.size()]);
+      Exec("PRAGMA journal_mode=WAL");
+    }
     Exec("CREATE TABLE IF NOT EXISTS files(sha TEXT NOT NULL,size INTEGER NOT "
          "NULL,path TEXT NOT NULL,PRIMARY KEY(sha,size))");
     Exec("CREATE TABLE IF NOT EXISTS imports(identity TEXT PRIMARY KEY)");
@@ -119,12 +128,15 @@ public:
   }
 
   void Add(const Json &file, const std::string &path) {
+    Add(file.at("sha256").get_ref<const std::string &>(),
+        file.at("size_bytes").get<sqlite3_int64>(), path);
+  }
+  void Add(const std::string &sha, sqlite3_int64 size, const std::string &path) {
     auto *raw = add_;
     sqlite3_reset(raw);
     sqlite3_clear_bindings(raw);
-    const auto sha = file.at("sha256").get<std::string>();
     sqlite3_bind_text(raw, 1, sha.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int64(raw, 2, file.at("size_bytes").get<sqlite3_int64>());
+    sqlite3_bind_int64(raw, 2, size);
     sqlite3_bind_text(raw, 3, path.c_str(), -1, SQLITE_TRANSIENT);
     Require(sqlite3_step(raw) == SQLITE_DONE,
             "The content index insert failed.");
@@ -250,6 +262,10 @@ public:
   }
 
 private:
+  // Delegation ensures cleanup also runs if setup throws.
+  Index() = default;
+  Index(const Index &) = delete;
+  Index &operator=(const Index &) = delete;
   sqlite3 *db_ = nullptr;
   sqlite3_stmt *find_ = nullptr;
   sqlite3_stmt *add_ = nullptr;
@@ -411,7 +427,8 @@ public:
     Require(bool(output_) && written == file.size_bytes &&
                 naim::ComputeFileSha256Hex(temporary_.string()) == file.sha256,
             "The received batch file failed its size or checksum check.");
-    fs::rename(temporary_, file.source);
+    if (temporary_ != file.source)
+      fs::rename(temporary_, file.source);
     temporary_.clear();
   }
 
@@ -422,7 +439,8 @@ private:
 
 template <class Open>
 void ReadArchive(const std::vector<BatchFile> &files,
-                 const std::function<void()> &check, Open open) {
+                 const std::function<void()> &check, Open open,
+                 bool private_staging = false) {
   (void)BatchManifest(files);
   std::unique_ptr<archive, decltype(&archive_read_free)> reader(
       archive_read_new(), archive_read_free);
@@ -437,6 +455,7 @@ void ReadArchive(const std::vector<BatchFile> &files,
   // Each member is committed before the next one opens.
   const auto temporary_name =
       ".extract-" + naim::ComputeSha256Hex(naim::RandomTokenBase64(16));
+  fs::path previous_parent;
   int status;
   while ((status = archive_read_next_header(reader.get(), &entry)) ==
          ARCHIVE_OK) {
@@ -452,10 +471,19 @@ void ReadArchive(const std::vector<BatchFile> &files,
                 files[i].size_bytes,
         "The received batch contains an unexpected entry.");
     const auto &file = files[i++];
-    Require(!fs::is_symlink(file.source),
+    const auto target_status = fs::symlink_status(file.source);
+    Require(!fs::is_symlink(target_status),
             "The batch extraction target is a symbolic link.");
-    fs::create_directories(file.source.parent_path());
-    StagedMember output(file.source.parent_path() / temporary_name);
+    const auto parent = file.source.parent_path();
+    if (parent != previous_parent) {
+      fs::create_directories(parent);
+      previous_parent = parent;
+    }
+    // A private upload already has a staging path. Use exclusive creation
+    // there on the first attempt. Retries and downloads replace only after
+    // verification, so a failed extraction preserves earlier results.
+    const bool direct = private_staging && !fs::exists(target_status);
+    StagedMember output(direct ? file.source : parent / temporary_name);
     std::uintmax_t written = 0;
     for (;;) {
       if (check)
@@ -487,13 +515,18 @@ void WriteBatchArchive(const std::vector<BatchFile> &files,
           "The batch archive exceeded its size limit.");
 }
 
-void ReadBatchArchive(const fs::path &path, const std::vector<BatchFile> &files,
-                      const std::function<void()> &check) {
+static void ExtractArchive(const fs::path &path, const std::vector<BatchFile> &files,
+                           const std::function<void()> &check, bool private_staging) {
   Require(!fs::is_symlink(path) && fs::file_size(path) <= max_archive,
           "The received batch is too large.");
   ReadArchive(files, check, [&](archive *reader) {
     return archive_read_open_filename(reader, path.string().c_str(), 1024 * 1024);
-  });
+  }, private_staging);
+}
+
+void ReadBatchArchive(const fs::path &path, const std::vector<BatchFile> &files,
+                      const std::function<void()> &check) {
+  ExtractArchive(path, files, check, false);
 }
 
 std::string PackDownloadBatch(const std::vector<BatchFile> &files) {
@@ -605,7 +638,8 @@ Json FileBatchStore::Write(const std::string &id, std::uintmax_t offset,
                            const std::string &bytes) {
   std::lock_guard lock(SessionLock(id));
   const auto session = Session(id);
-  (void)Load(session / "state.json");
+  // Prepare publishes the state atomically. Complete reads the full manifest.
+  CheckStateFile(session / "state.json");
   const auto path = session / "payload.tar";
   const auto size = fs::exists(path) ? fs::file_size(path) : 0;
   Require(offset <= size && offset <= max_archive &&
@@ -647,26 +681,31 @@ Json FileBatchStore::Complete(const std::string &id) {
                      file.at("size_bytes")});
   }
   if (!files.empty())
-    ReadBatchArchive(session / "payload.tar", files);
+    ExtractArchive(session / "payload.tar", files, {}, true);
   Index index(root_);
+  // Publish checked inodes before taking the SQLite writer lock. As on
+  // rollback, retries verify any existing target before indexing it.
+  fs::path previous_parent;
+  for (const auto &file : files) {
+    const auto target = Under(root_, file.relative_path);
+    const auto parent = target.parent_path();
+    if (parent != previous_parent) {
+      fs::create_directories(parent);
+      previous_parent = parent;
+    }
+    std::error_code error;
+    fs::create_hard_link(file.source, target, error);
+    Require(!error || error == std::errc::file_exists,
+            "The checked batch file could not be committed.");
+    if (error)
+      Require(Matches(target, {{"sha256", file.sha256},
+                               {"size_bytes", file.size_bytes}}),
+              "The checked batch destination changed.");
+  }
   index.Exec("BEGIN IMMEDIATE");
   try {
-    for (const auto &file : files) {
-      const Json metadata{{"sha256", file.sha256},
-                          {"size_bytes", file.size_bytes}};
-      const auto target = Under(root_, file.relative_path);
-      fs::create_directories(target.parent_path());
-      std::error_code error;
-      fs::create_hard_link(file.source, target, error);
-      Require(!error || error == std::errc::file_exists,
-              "The checked batch file could not be committed.");
-      // A new hard link has the same checked inode as the extracted file.
-      // An existing destination from another transfer needs its own check.
-      if (error)
-        Require(Matches(target, metadata),
-                "The checked batch destination changed.");
-      index.Add(metadata, file.relative_path);
-    }
+    for (const auto &file : files)
+      index.Add(file.sha256, file.size_bytes, file.relative_path);
     index.Exec("COMMIT");
   } catch (...) {
     index.Exec("ROLLBACK");
@@ -699,8 +738,7 @@ void FileBatchStore::RememberSources(const std::vector<BatchFile> &files) {
                   fs::is_regular_file(path) &&
                   fs::file_size(path) == file.size_bytes,
               "The measured local source changed before indexing.");
-      index.Add({{"sha256", file.sha256}, {"size_bytes", file.size_bytes}},
-                relative.generic_string());
+      index.Add(file.sha256, file.size_bytes, relative.generic_string());
     }
     index.Exec("COMMIT");
   } catch (...) {

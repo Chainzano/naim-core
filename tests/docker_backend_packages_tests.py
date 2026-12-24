@@ -8,9 +8,12 @@ The apt/pip package lists live in runtime/*/Dockerfile.in and are checked here:
 * Vulkan resolves to CPU PyTorch dependencies (no Vulkan PyTorch exists);
 * the image hierarchy does not reinstall packages provided by the base.
 """
+import os
 import re
+import shutil
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 
 REPO = Path(__file__).resolve().parents[1]
@@ -335,6 +338,47 @@ class DockerBackendPackagesTests(unittest.TestCase):
         self.assertIn("ARG BASE_IMAGE=naim/gpu-base-runtime:dev", voice_dockerfile)
         self.assertNotIn("naim/base-runtime:dev", voice_dockerfile)
 
+    @unittest.skipUnless(shutil.which("bash") and shutil.which("awk"), "requires Bash and awk")
+    def test_training_entrypoint_preloads_hsa_only_on_tested_stack(self):
+        dockerfile = read("runtime/training/Dockerfile")
+        self.assertIn('if [ "$NAIM_RUNTIME_BACKEND" = rocm ]; then', dockerfile)
+        self.assertIn('version("torch") != "2.10.0+rocm7.1"', dockerfile)
+        self.assertIn('"/bin/bash", "/runtime/training/entrypoint.sh"', dockerfile)
+        launcher = read("runtime/training/entrypoint.sh")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "entrypoint.sh"
+            path.write_text(launcher
+                            .replace("/runtime/training/.gfx1151-hsa-compat", '"$FIXTURE/compat"')
+                            .replace("-c /dev/kfd", '-f "$FIXTURE/kfd"')
+                            .replace("/sys/class/kfd/kfd/topology/nodes/*/properties", '"$FIXTURE"/nodes/*/properties'),
+                            encoding="utf-8")
+            env = dict(os.environ, FIXTURE=str(root))
+            env.pop("LD_PRELOAD", None)
+            node = root / "nodes" / "0"
+            node.mkdir(parents=True)
+            print_preload = ["-c", 'import os; print(os.environ.get("LD_PRELOAD", ""))']
+
+            def preload(*args):
+                result = subprocess.run(["bash", str(path), *args],
+                                        env=env, capture_output=True, text=True, check=True, timeout=10)
+                return result.stdout.strip()
+
+            (node / "properties").write_text("gfx_target_version 110501\n", encoding="utf-8")
+            self.assertEqual(preload("python3", *print_preload), "")
+            (root / "compat").touch()
+            self.assertEqual(preload("python3", *print_preload), "")
+            (root / "kfd").touch()
+            expected = "/opt/rocm-7.2.4/lib/libhsa-runtime64.so.1"
+            self.assertEqual(preload("python3", *print_preload), expected)
+            self.assertEqual(preload("timeout", "--signal=TERM", "--kill-after=5s", "1s",
+                                     "python3", *print_preload), expected)
+            self.assertEqual(preload("bash", "-c", 'printf "%s" "$LD_PRELOAD"'), "")
+            other = root / "nodes" / "1"
+            other.mkdir()
+            (other / "properties").write_text("gfx_target_version 120001\n", encoding="utf-8")
+            self.assertEqual(preload("python3", *print_preload), "")
+
     def test_training_image_builds_flashlight_with_a_local_toolchain(self):
         # flashlight-text is published only as an sdist and its C++ extensions
         # are compiled through CMake at image build time. The ubuntu base
@@ -343,7 +387,8 @@ class DockerBackendPackagesTests(unittest.TestCase):
         dockerfile = read("runtime/training/Dockerfile")
         for package in ("build-essential", "cmake", "python3-dev"):
             self.assertIn(f"      {package} \\\n", dockerfile)
-        self.assertIn("cuda|rocm) apt-get install -y --no-install-recommends gcc libc6-dev python3-dev", dockerfile)
+        for backend in ("cuda", "rocm"):
+            self.assertIn(f"{backend}) apt-get install -y --no-install-recommends gcc libc6-dev python3-dev", dockerfile)
         self.assertIn("apt-get purge -y --autoremove build-essential cmake ;;", dockerfile)
         self.assertIn("cpu|vulkan) apt-get purge -y --autoremove build-essential cmake python3-dev", dockerfile)
         self.assertLess(dockerfile.rindex("apt-get purge"), dockerfile.index("check_compiler()"))

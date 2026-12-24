@@ -961,6 +961,13 @@ ControllerStore::ControllerStore(std::string db_path)
     throw std::runtime_error("failed to open sqlite db '" + db_path_ +
                              "': " + message);
   }
+  // Some store operations use a fresh connection without Initialize().
+  if (sqlite3_db_config(db, SQLITE_DBCONFIG_ENABLE_FKEY, 1, nullptr) != SQLITE_OK) {
+    const std::string message = sqlite3_errmsg(db);
+    sqlite3_close(db);
+    throw std::runtime_error("failed to enable sqlite foreign keys for '" +
+                             db_path_ + "': " + message);
+  }
   if (sqlite3_busy_timeout(db, 10000) != SQLITE_OK) {
     const std::string message = sqlite3_errmsg(db);
     sqlite3_close(db);
