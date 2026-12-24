@@ -44,14 +44,16 @@ class AppModelRelayBackend final : public naim::hostd::HostdBackend {
   nlohmann::json RequestFileTransferTicket(
       const std::string&,
       const std::string&,
-      const std::vector<std::string>&) override {
+      const std::vector<std::string>&, int read_id) override {
+    Expect(read_id == 46, "expected the active app model assignment");
     return nlohmann::json{{"status", "not_available"}};
   }
 
   nlohmann::json RequestModelArtifactManifest(
       const std::string&,
       const std::string&,
-      const std::vector<std::string>& source_paths) override {
+      const std::vector<std::string>& source_paths, int read_id) override {
+    Expect(read_id == 46, "expected the active app model assignment");
     ++manifest_request_count;
     requested_source_paths = source_paths;
     return nlohmann::json{{"status", "queued"}, {"assignment_id", 101}};
@@ -79,7 +81,8 @@ class AppModelRelayBackend final : public naim::hostd::HostdBackend {
       const std::string&,
       const std::string& source_path,
       std::uintmax_t offset,
-      std::uintmax_t max_bytes) override {
+      std::uintmax_t max_bytes, int read_id) override {
+    Expect(read_id == 46, "expected the active app model assignment");
     last_chunk_source_path = source_path;
     last_chunk_offset = offset;
     last_chunk_max_bytes = max_bytes;

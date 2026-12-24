@@ -1952,6 +1952,12 @@ std::optional<std::vector<std::string>> HostdPeerService::ValidTicketEntries(
   if (expires_at_epoch <= now) {
     expires_at_epoch = now + 60;
   }
+  // Worker file tickets must follow the active assignment on every request.
+  if (response.value("requester_kind", "") != "controller" &&
+      !(paths.size() == 1 && paths.front().starts_with("naim-image:"))) {
+    if (max_chunk_bytes != nullptr) *max_chunk_bytes = resolved_max_chunk_bytes;
+    return paths;
+  }
   if (transfer_ticket_cache_.size() >= max_transfer_tickets_) {
     const auto earliest = std::min_element(
         transfer_ticket_cache_.begin(),

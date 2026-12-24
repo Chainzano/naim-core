@@ -395,7 +395,8 @@ int training_service_tests() {
               {"dataset_format", "json"},
               {"node_name", "train-node-a"},
                       {"output_root", (root / "node-output").string()},
-              {"training_config", json{{"dry_run", true}, {"max_seq_length", 256}}},
+              {"training_config", json{{"dry_run", true}, {"max_seq_length", 256},
+                                       {"controller_workflow_inputs", true}}},
           }));
   Expect(create_response.has_value(), "create training response should be handled");
   Expect(create_response->status_code == 202, "training job create should be accepted");
@@ -403,6 +404,8 @@ int training_service_tests() {
   const std::string job_id = create_body.at("job").at("id").get<std::string>();
   const auto stored_job = store.LoadModelTrainingJob(job_id);
   Expect(stored_job.has_value(), "training job should be persisted");
+  Expect(!json::parse(stored_job->training_config_json).contains("controller_workflow_inputs"),
+         "a direct request cannot authorize remote workflow inputs");
   Expect(stored_job->status == "queued", "training job should start queued");
   Expect(fs::exists(stored_job->progress_store_path), "training progress RocksDB should exist");
 

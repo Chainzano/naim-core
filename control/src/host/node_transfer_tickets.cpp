@@ -77,20 +77,26 @@ bool AllowsUpload(const naim::HostAssignment& assignment,
 // Keep the random secret and bind the stored ticket to one claim attempt.
 std::string UploadScope(naim::ControllerStore& store,
                         const naim::FileUploadTicketRecord& ticket, int assignment_id) {
-  const auto assignment = store.LoadActiveUploadAssignment(ticket.uploader_node_name, assignment_id);
+  const auto assignment = store.LoadActiveTransferAssignment(ticket.uploader_node_name, assignment_id);
   if (!assignment || !AllowsUpload(*assignment, ticket)) return {};
   return "u" + std::to_string(assignment->id) + "-" +
          std::to_string(assignment->attempt_count) + "-";
 }
 
-bool CurrentUpload(naim::ControllerStore& store, const naim::FileUploadTicketRecord& ticket) {
-  const auto& id = ticket.ticket_id;
-  if (!id.starts_with('u')) return false;
+int TicketAssignment(const std::string& id, char kind) {
+  if (!id.starts_with(kind)) return 0;
   int assignment_id = 0;
   const auto end = id.data() + id.size();
   const auto parsed = std::from_chars(id.data() + 1, end, assignment_id);
   if (parsed.ec != std::errc{} || parsed.ptr == end || *parsed.ptr != '-' || assignment_id <= 0)
-    return false;
+    return 0;
+  return assignment_id;
+}
+
+bool CurrentUpload(naim::ControllerStore& store, const naim::FileUploadTicketRecord& ticket) {
+  const auto& id = ticket.ticket_id;
+  const int assignment_id = TicketAssignment(id, 'u');
+  if (!assignment_id) return false;
   const auto scope = UploadScope(store, ticket, assignment_id);
   return !scope.empty() && id.starts_with(scope);
 }
@@ -117,12 +123,15 @@ ServiceResult NodeTransferTickets::IssueFiles(const std::string& node_name,
   if (!source_paths.refusal.empty()) {
     return BadRequest(source_paths.refusal);
   }
+  const auto scope = NodeStorageFiles(store_).ReadScope(
+      requester, NodeStorageFiles::RequesterAssignment(body), source_name, source_paths.paths);
+  if (scope.empty()) return Answer("denied", "No active assignment permits this read.");
   const auto endpoint = NodePeerLinks(store_).DirectEndpoint(requester, source_name);
   if (!endpoint.has_value()) {
     return Answer("not_available", "source node is not directly reachable over LAN");
   }
   naim::FileTransferTicketRecord ticket;
-  ticket.ticket_id = naim::RandomTokenBase64(32);
+  ticket.ticket_id = scope + naim::RandomTokenBase64(32);
   ticket.source_node_name = source_name;
   ticket.requester_node_name = requester;
   ticket.source_paths_json = json(source_paths.paths).dump();
@@ -187,13 +196,22 @@ ServiceResult NodeTransferTickets::CheckDownload(const std::string& node_name,
   if (!IsValid(ticket->expires_at)) {
     return Answer("expired", "ticket expired");
   }
+  const auto source_paths = json::parse(ticket->source_paths_json, nullptr, false);
+  if (!source_paths.is_array() || source_paths.empty() ||
+      !std::all_of(source_paths.begin(), source_paths.end(), [](const auto& p) { return p.is_string(); }))
+    return Answer("denied", "Invalid ticket paths.");
+  const auto& fingerprint = ticket->requester_controller_fingerprint;
+  const bool image = source_paths.size() == 1 &&
+                     source_paths.front().get<std::string>().starts_with("naim-image:");
+  if (fingerprint.empty() && !image) {
+    const auto scope = NodeStorageFiles(store_).ReadScope(
+        ticket->requester_node_name, TicketAssignment(ticket->ticket_id, 'r'),
+        node_name, source_paths.get<std::vector<std::string>>());
+    if (scope.empty() || !ticket->ticket_id.starts_with(scope))
+      return Answer("denied", "The read assignment is no longer active.");
+  }
   store_.MarkFileTransferTicketValidated(ticket->ticket_id,
                                          ControllerTimeSupport::UtcNowSqlTimestamp());
-  json source_paths = json::parse(ticket->source_paths_json, nullptr, false);
-  if (!source_paths.is_array()) {
-    source_paths = json::array();
-  }
-  const auto& fingerprint = ticket->requester_controller_fingerprint;
   return ServiceResult{ServiceOutcome::Ok,
                        json{{"service", "naim-controller"},
                             {"status", "valid"},

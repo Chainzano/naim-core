@@ -36,21 +36,21 @@ class LocalDbHostdBackend final : public HostdBackend {
       const std::string& source_node_name,
       const std::string& source_path,
       std::uintmax_t offset,
-      std::uintmax_t max_bytes) override;
+      std::uintmax_t max_bytes, int assignment_id) override;
   nlohmann::json LoadModelArtifactChunk(
       const std::string& requester_node_name,
       int assignment_id) override;
   nlohmann::json RequestModelArtifactManifest(
       const std::string& requester_node_name,
       const std::string& source_node_name,
-      const std::vector<std::string>& source_paths) override;
+      const std::vector<std::string>& source_paths, int assignment_id) override;
   nlohmann::json LoadModelArtifactManifest(
       const std::string& requester_node_name,
       int assignment_id) override;
   nlohmann::json RequestFileTransferTicket(
       const std::string& requester_node_name,
       const std::string& source_node_name,
-      const std::vector<std::string>& source_paths) override;
+      const std::vector<std::string>& source_paths, int assignment_id) override;
   nlohmann::json ValidateFileTransferTicket(
       const std::string& source_node_name,
       const std::string& ticket_id) override;

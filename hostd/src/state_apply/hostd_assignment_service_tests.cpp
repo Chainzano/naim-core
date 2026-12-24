@@ -59,21 +59,21 @@ public:
   }
   Json RequestModelArtifactChunk(const std::string &, const std::string &,
                                  const std::string &, std::uintmax_t,
-                                 std::uintmax_t) override {
+                                 std::uintmax_t, int) override {
     throw std::runtime_error("Unexpected artifact chunk request.");
   }
   Json LoadModelArtifactChunk(const std::string &, int) override {
     throw std::runtime_error("Unexpected artifact chunk read.");
   }
   Json RequestModelArtifactManifest(const std::string &, const std::string &,
-                                    const std::vector<std::string> &) override {
+                                    const std::vector<std::string> &, int) override {
     throw std::runtime_error("Unexpected artifact manifest request.");
   }
   Json LoadModelArtifactManifest(const std::string &, int) override {
     throw std::runtime_error("Unexpected artifact manifest read.");
   }
   Json RequestFileTransferTicket(const std::string &, const std::string &,
-                                 const std::vector<std::string> &) override {
+                                 const std::vector<std::string> &, int) override {
     throw std::runtime_error("Unexpected transfer request.");
   }
   Json ValidateFileTransferTicket(const std::string &,

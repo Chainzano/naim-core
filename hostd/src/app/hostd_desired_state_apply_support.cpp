@@ -840,6 +840,7 @@ void CopyLocalAppModelDirectory(const std::string& source_path, const std::strin
 }
 
 bool TryMaterializeAppModelMountDirectly(
+    int read_assignment_id,
     const std::string& node_name,
     const naim::AppModelMountSpec& mount,
     const std::vector<std::string>& source_paths,
@@ -850,7 +851,7 @@ bool TryMaterializeAppModelMountDirectly(
   }
 
   const nlohmann::json ticket =
-      backend->RequestFileTransferTicket(node_name, mount.source_node_name, source_paths);
+      backend->RequestFileTransferTicket(node_name, mount.source_node_name, source_paths, read_assignment_id);
   if (ticket.value("status", std::string{}) != "issued") {
     return false;
   }
@@ -1010,6 +1011,7 @@ void WriteDesiredStateSnapshot(
 }
 
 void MaterializeAppModelMount(
+    int read_assignment_id,
     const naim::DesiredState& desired_node_state,
     const std::string& node_name,
     const naim::InstanceSpec& instance,
@@ -1098,6 +1100,7 @@ void MaterializeAppModelMount(
 
   try {
     if (TryMaterializeAppModelMountDirectly(
+            read_assignment_id,
             node_name,
             mount,
             source_paths,
@@ -1117,7 +1120,7 @@ void MaterializeAppModelMount(
   const nlohmann::json manifest_request = backend->RequestModelArtifactManifest(
       node_name,
       mount.source_node_name,
-      source_paths);
+      source_paths, read_assignment_id);
   if (manifest_request.value("status", std::string{}) != "queued") {
     throw std::runtime_error(
         "controller did not queue app model manifest relay: " +
@@ -1133,7 +1136,7 @@ void MaterializeAppModelMount(
   for (int attempt = 0; attempt < kAppModelPollAttempts; ++attempt) {
     const nlohmann::json poll = backend->LoadModelArtifactManifest(node_name, manifest_assignment_id);
     const std::string status = poll.value("status", std::string{});
-    if (status == "failed" || status == "superseded") {
+    if (status == "failed" || status == "superseded" || status == "denied") {
       throw std::runtime_error(
           "app model manifest relay failed: " +
           poll.value("status_message", std::string("unknown error")));
@@ -1208,10 +1211,10 @@ void MaterializeAppModelMount(
     while (!eof) {
       const nlohmann::json request = backend->RequestModelArtifactChunk(
           node_name,
-          mount.source_node_name,
+          manifest_request.value("source_node_name", mount.source_node_name),
           file.value("source_path", first_source_path),
           offset,
-          kAppModelChunkBytes);
+          kAppModelChunkBytes, read_assignment_id);
       if (request.value("status", std::string{}) != "queued") {
         throw std::runtime_error(
             "controller did not queue app model chunk relay: " +
@@ -1226,7 +1229,7 @@ void MaterializeAppModelMount(
       for (int attempt = 0; attempt < kAppModelPollAttempts; ++attempt) {
         const nlohmann::json poll = backend->LoadModelArtifactChunk(node_name, chunk_assignment_id);
         const std::string status = poll.value("status", std::string{});
-        if (status == "failed" || status == "superseded") {
+        if (status == "failed" || status == "superseded" || status == "denied") {
           throw std::runtime_error(
               "app model chunk relay failed: " +
               poll.value("status_message", std::string("unknown error")));
@@ -1313,6 +1316,7 @@ void MaterializeAppModelMount(
 }
 
 void MaterializeAppModelMounts(
+    int read_assignment_id,
     const naim::DesiredState& desired_node_state,
     const std::string& node_name,
     const std::string& storage_root,
@@ -1324,6 +1328,7 @@ void MaterializeAppModelMounts(
     }
     for (const auto& mount : instance.app_model_mounts) {
       MaterializeAppModelMount(
+          read_assignment_id,
           desired_node_state,
           node_name,
           instance,
@@ -1642,6 +1647,7 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
               ? HostdModelDeviceAdmission{}.Admit(compose_plan) : compose_plan));
     }
     MaterializeAppModelMounts(
+        assignment_id.value_or(0),
         desired_node_state,
         node_name,
         storage_root,
@@ -1703,6 +1709,7 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
   bind_prepared_model();
   require_infer_model_ready();
   MaterializeAppModelMounts(
+      assignment_id.value_or(0),
       desired_node_state,
       node_name,
       storage_root,

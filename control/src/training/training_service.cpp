@@ -1861,12 +1861,16 @@ ServiceResult TrainingService::CreateJob(const TrainingCaller& caller,
     }
 
     auto configuration = json::parse(job.training_config_json);
+    // Only the workflow resolves remote inputs. Never accept this flag from a request.
+    configuration.erase("controller_workflow_inputs");
+    if (caller.component() == "training.workflow")
+      configuration["controller_workflow_inputs"] = true;
     if (initial_status != HostAssignmentStatus::Held) {
       configuration.erase("controller_budget_source");
       configuration.erase("controller_source_request");
       configuration.erase("controller_check_spec_sha256");
-      job.training_config_json = configuration.dump();
     }
+    job.training_config_json = configuration.dump();
 
     if (job.runner_profile != "naim-executor" &&
         (configuration.contains("native_source") ||

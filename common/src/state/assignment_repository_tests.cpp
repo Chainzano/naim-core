@@ -175,10 +175,10 @@ void LeaseRenewalPreservesProgressAndClaim() {
   const std::string progress = "{\"phase\":\"completed\",\"report\":{\"artifact_path\":\"/model\"}}";
   store.UpdateHostAssignmentProgress(claimed->id, progress);
   ExecSql(db_path, "UPDATE host_assignments SET updated_at=datetime('now','-65 seconds') WHERE id=" + std::to_string(claimed->id));
-  Expect(!store.LoadActiveUploadAssignment("training-node", claimed->id),
+  Expect(!store.LoadActiveTransferAssignment("training-node", claimed->id),
          "an expired claim must not authorize uploads");
   Expect(store.RenewHostAssignmentLease(claimed->id), "claimed lease should be renewed");
-  Expect(store.LoadActiveUploadAssignment("training-node", claimed->id).has_value(),
+  Expect(store.LoadActiveTransferAssignment("training-node", claimed->id).has_value(),
          "the renewed publication lease was not found");
   Expect(store.LoadHostAssignment(claimed->id)->progress_json == progress,
          "lease heartbeat must not overwrite a result or progress batch");

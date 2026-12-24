@@ -590,15 +590,15 @@ class ImageTicketBackend final : public naim::hostd::HostdBackend {
   bool UpdateHostAssignmentProgress(int, const nlohmann::json&) override { return true; }
   nlohmann::json RequestModelArtifactChunk(const std::string&, const std::string&,
                                            const std::string&, std::uintmax_t,
-                                           std::uintmax_t) override { return {}; }
+                                           std::uintmax_t, int) override { return {}; }
   nlohmann::json LoadModelArtifactChunk(const std::string&, int) override { return {}; }
   nlohmann::json RequestModelArtifactManifest(const std::string&, const std::string&,
-                                              const std::vector<std::string>&) override {
+                                              const std::vector<std::string>&, int) override {
     return {};
   }
   nlohmann::json LoadModelArtifactManifest(const std::string&, int) override { return {}; }
   nlohmann::json RequestFileTransferTicket(const std::string&, const std::string&,
-                                           const std::vector<std::string>&) override {
+                                           const std::vector<std::string>&, int) override {
     return {};
   }
   nlohmann::json ValidateFileTransferTicket(const std::string&, const std::string&) override {

@@ -189,7 +189,7 @@ std::optional<HostAssignment> AssignmentRepository::LoadHostAssignment(
   return ReadHostAssignment(statement.raw());
 }
 
-std::optional<HostAssignment> AssignmentRepository::LoadActiveUploadAssignment(
+std::optional<HostAssignment> AssignmentRepository::LoadActiveTransferAssignment(
     const std::string& node_name, int assignment_id) const {
   // A stale claim can still be marked claimed until the next queue poll.
   Statement statement(
