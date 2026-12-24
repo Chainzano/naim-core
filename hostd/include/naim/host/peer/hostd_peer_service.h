@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <ctime>
 #include <filesystem>
 #include <map>
@@ -40,7 +41,9 @@ class HostdPeerService final {
   // A peer with an endpoint counts as reachable over TCP.
   void RecordPeerForTesting(const std::string& peer_node_name,
                             const std::string& remote_address = {},
-                            const std::string& peer_endpoint = {});
+                            const std::string& peer_endpoint = {},
+                            const std::string& instance_id = {});
+  const std::string& InstanceIdForTesting() const { return instance_id_; }
   void AuthorizeImageForTesting(const std::string& ticket_id, const std::string& image);
   void ScanLocalImagesForTesting();
   void SetBackendForTesting(std::unique_ptr<HostdBackend> backend);
@@ -64,6 +67,8 @@ class HostdPeerService final {
     std::string remote_address;
     // Random per peer service start: a new value means the peer restarted.
     std::string instance_id;
+    // Local to this discovery record. Never reuse it after eviction.
+    std::uint64_t generation = 0;
     bool seen_udp = false;
     bool tcp_reachable = false;
     int rtt_ms = 0;
@@ -215,6 +220,7 @@ class HostdPeerService final {
   mutable std::condition_variable active_connections_cv_;
   mutable std::mutex peers_mutex_;
   std::map<std::string, PeerRecord> peers_;
+  std::uint64_t next_peer_generation_ = 0;
   bool peer_state_dirty_ = false;
   std::chrono::steady_clock::time_point last_peer_state_write_{};
   mutable std::mutex backend_mutex_;

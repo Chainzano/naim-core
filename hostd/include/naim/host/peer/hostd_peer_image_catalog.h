@@ -37,7 +37,7 @@ class HostdPeerImageCatalog final {
       const std::string& peer_node_name,
       std::chrono::steady_clock::time_point now);
   // Replaces the images that the peer announced (transferable images only).
-  void SetPeerImages(const std::string& peer_node_name, std::vector<std::string> images);
+  std::size_t SetPeerImages(const std::string& peer_node_name, std::vector<std::string> images);
   std::vector<std::string> PeerImages(const std::string& peer_node_name) const;
   // Forgets the peer: it is gone, or it restarted and lost its catalog.
   void ForgetPeer(const std::string& peer_node_name);

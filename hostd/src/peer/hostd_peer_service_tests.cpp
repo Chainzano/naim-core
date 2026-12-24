@@ -853,6 +853,7 @@ void TestPeerImageTransfer() {
   {
     ScopedEnvironment port("NAIM_HOSTD_PEER_PORT", std::to_string(target_port));
     ScopedEnvironment discovery("NAIM_HOSTD_DISCOVERY_PORT", std::to_string(ReservePort(SOCK_DGRAM)));
+    ScopedEnvironment limit("NAIM_HOSTD_PEER_MAX_DISCOVERED_NODES", "1");
     ScopedEnvironment docker("NAIM_HOSTD_PEER_DOCKER", "false");
     target.emplace(make_options("target"));
   }
@@ -872,22 +873,77 @@ void TestPeerImageTransfer() {
   };
 
   // A new image set goes to each known peer; the peer lists it in its state.
-  target->RecordPeerForTesting("source", "127.0.0.1");
-  source->RecordPeerForTesting("target", "127.0.0.1",
-                               "http://127.0.0.1:" + std::to_string(target_port));
+  const std::string source_endpoint = "http://127.0.0.1:" + std::to_string(source_port);
+  const std::string target_endpoint = "http://127.0.0.1:" + std::to_string(target_port);
+  target->RecordPeerForTesting("source", "127.0.0.1", source_endpoint,
+                               source->InstanceIdForTesting());
+  source->RecordPeerForTesting("target", "127.0.0.1", target_endpoint);
   source->ScanLocalImagesForTesting();
-  target->FlushPeerStateForTesting();
-  const auto target_state = ReadStateFile(temporary.path() / "target-state" / "peer-discovery.json");
-  nlohmann::json announced;
-  for (const auto& peer : target_state.at("peers")) {
-    if (peer.at("peer_node_name") == "source") announced = peer.at("images");
-  }
-  Expect(announced == nlohmann::json::array({image, other, forged}),
-         "the peer did not record the announced release images only: " + announced.dump());
-  Expect(post(target_port, "/peer/v1/images/announce",
-              nlohmann::json{{"node_name", "stranger"}, {"images", {image}}}.dump())
-                 .find(" 403 ") != std::string::npos,
+  const auto peer_state = [&] {
+    target->FlushPeerStateForTesting();
+    return ReadStateFile(temporary.path() / "target-state" / "peer-discovery.json");
+  };
+  const auto source_images = [&] {
+    const auto state = peer_state();
+    for (const auto& peer : state.at("peers")) {
+      if (peer.at("peer_node_name") == "source") return peer.at("images");
+    }
+    throw std::runtime_error("the source peer was absent from discovery state");
+  };
+  const auto announce = [&](const nlohmann::json& body) {
+    return post(target_port, "/peer/v1/images/announce", body.dump());
+  };
+  const auto expected = nlohmann::json::array({image, other, forged});
+  Expect(source_images() == expected,
+         "the peer did not record the announced release images only");
+  Expect(announce({{"node_name", "stranger"}, {"images", {image}}})
+             .find(" 403 ") != std::string::npos,
          "an unknown host could announce images");
+  Expect(announce({{"node_name", "source"}, {"images", {other}},
+                   {"instance_id", target->InstanceIdForTesting()}})
+             .find(" 403 ") != std::string::npos && source_images() == expected,
+         "an announcement for another instance changed the image catalogue");
+
+  target->RecordPeerForTesting("source", "127.0.0.1", source_endpoint,
+                               source->InstanceIdForTesting());
+  Expect(source_images() == expected,
+         "a repeated discovery record lost the current image catalogue");
+  target->RecordPeerForTesting("source", "127.0.0.2", source_endpoint,
+                               source->InstanceIdForTesting());
+  Expect(source_images() == expected,
+         "a second interface of the same peer cleared the image catalogue");
+  target->RecordPeerForTesting("source", "127.0.0.1", target_endpoint,
+                               source->InstanceIdForTesting());
+  Expect(source_images().empty(),
+         "a changed endpoint inherited the previous image catalogue");
+  const auto legacy_announcement = nlohmann::json{{"node_name", "source"}, {"images", {image}}};
+  Expect(announce(legacy_announcement).find(" 200 ") != std::string::npos &&
+             source_images() == nlohmann::json::array({image}),
+         "a fresh announcement without an instance id did not restore image discovery");
+
+  target->RecordPeerForTesting("next", "127.0.0.1", target_endpoint);
+  const auto after_eviction = peer_state();
+  Expect(after_eviction.at("peers").size() == 1 &&
+             after_eviction.at("peers").front().at("peer_node_name") == "next",
+         "the discovery cap did not evict the earlier peer");
+  Expect(announce({{"node_name", "next"}, {"images", {image}},
+                   {"instance_id", source->InstanceIdForTesting()}})
+             .find(" 403 ") != std::string::npos,
+         "an announcement identified an instance missing from discovery");
+  target->RecordPeerForTesting("source", "127.0.0.1", target_endpoint,
+                               source->InstanceIdForTesting());
+  Expect(source_images().empty(),
+         "a rediscovered peer kept the image catalogue of its evicted record");
+  Expect(announce(legacy_announcement).find(" 200 ") != std::string::npos &&
+             source_images() == nlohmann::json::array({image}),
+         "the rediscovered peer could not advertise its current images");
+  target->RecordPeerForTesting("source", "127.0.0.1", target_endpoint, "new-instance");
+  Expect(source_images().empty() &&
+             announce({{"node_name", "source"}, {"images", {image}},
+                       {"instance_id", source->InstanceIdForTesting()}})
+                     .find(" 403 ") != std::string::npos &&
+             source_images().empty(),
+         "a late announcement restored the image catalogue after a restart");
 
   // The source streams an image only for a ticket of that image.
   source->AuthorizeImageForTesting("ticket-image", image);
