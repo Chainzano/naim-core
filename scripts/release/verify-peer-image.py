@@ -137,7 +137,13 @@ def verify(args):
         check_digest(value)
     # Verify the stored bytes. Compressed layer digests differ from diff_ids.
     layers = [checked_blob(folder, item, LAYER, layer=True) for item in manifest["layers"]]
+    # Match PeerImagePolicy::kContentInspectFormat. Docker reports uncompressed
+    # diff IDs here, not the digests of the stored registry layers.
+    ordered = json.dumps(rootfs["diff_ids"], separators=(",", ":"))
+    inspect_text = f"{args.platform} {ordered}".encode("ascii")
+    pin = "sha256:" + hashlib.sha256(inspect_text).hexdigest() if layers else None
     return {"image": reference, "platform": args.platform, "manifest_digest": digest,
+            "layer_pin": pin,
             "config_digest": manifest["config"]["digest"], "layers": layers}
 
 

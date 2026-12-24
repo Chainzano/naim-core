@@ -36,6 +36,10 @@ class HostdPeerImageSupport final {
       const std::string& image,
       const Source& source,
       std::chrono::seconds wait) const;
+  // Returns false for a missing image. Throws for an invalid pin map or
+  // a local image whose platform and layers do not match its pin.
+  bool LocalImageAvailable(const std::string& image) const;
+
   struct Candidate {
     std::string name;
     std::string endpoint;
@@ -50,7 +54,8 @@ class HostdPeerImageSupport final {
   bool LoadFromPeer(
       const std::string& image,
       const Source& source,
-      const Candidate& peer) const;
+      const Candidate& peer,
+      const std::string& pin) const;
   // Streams the download into `docker load` through HostdImageArchiveFilter.
   // Empty on success, else the reason of the failure.
   std::string StreamIntoDockerLoad(const std::string& curl_command, const std::string& image) const;

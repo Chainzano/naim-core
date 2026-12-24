@@ -267,9 +267,7 @@ void HostdComposeRuntimeSupport::RunComposeCommand(
 }
 
 bool HostdComposeRuntimeSupport::DockerImageExists(const std::string& image) const {
-  return command_support_.RunCommandOk(
-      command_support_.ResolvedDockerCommand() + " image inspect " +
-      command_support_.ShellQuote(image) + " >/dev/null 2>&1");
+  return peer_image_support_.LocalImageAvailable(image);
 }
 
 bool HostdComposeRuntimeSupport::LocalRuntimeBinaryExists(

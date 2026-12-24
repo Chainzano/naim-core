@@ -129,12 +129,24 @@ class VerifyPeerImageTests(unittest.TestCase):
         self.assertEqual(receipt["platform"], platform)
         self.assertEqual(receipt["manifest_digest"], manifest["digest"])
         self.assertEqual(receipt["config_digest"], config["digest"])
+        self.assertEqual(receipt["layer_pin"], digest(
+            (platform + " " + json.dumps(self.diff_ids, separators=(",", ":"))).encode("ascii")))
         self.assertEqual(receipt["layers"], [layer["digest"] for layer in self.layers])
 
     def expect_refused(self):
         result = self.verify()
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertEqual(result.stdout, "")
+
+    def test_layer_pin_matches_hostd_format(self):
+        # Shared with peer_image_policy_tests.cpp. Layer contents stay opaque to
+        # this verifier. The trusted configuration supplies the ordered diff IDs.
+        self.diff_ids = ["sha256:" + ch * 64 for ch in "12"]
+        self.write_release(self.manifest(self.config("amd64")))
+        result = self.verify()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["layer_pin"],
+                         "sha256:105ae906d0b3aabf4bff4f2bacbc6b27b1435585189ae85ad52fe619820d38e5")
 
     def test_direct_manifest(self):
         config = self.config("amd64")
