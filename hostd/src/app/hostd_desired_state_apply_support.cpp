@@ -1407,20 +1407,19 @@ void HostdDesiredStateApplySupport::AdoptDesiredNodeState(
         "infer runtime config");
   }
 
-  local_state_repository_.SaveLocalAppliedState(
-      state_root,
-      node_name,
-      desired_node_state,
-      plane_name);
-  if (desired_generation.has_value()) {
-    local_state_repository_.SaveLocalAppliedGeneration(
-        state_root,
-        node_name,
-        *desired_generation,
-        plane_name);
+  auto saved_generation = desired_generation;
+  if (!saved_generation) {
+    // Recovery can replace an unreadable record after the live state passed verification.
+    try {
+      saved_generation =
+          local_state_repository_.LoadLocalAppliedGeneration(state_root, node_name, plane_name);
+    } catch (const std::exception&) {
+      std::cerr << "hostd warning: adopting without the previous generation for " << plane_name << "\n";
+    }
   }
+  local_state_repository_.SaveLocalAppliedState(
+      state_root, node_name, desired_node_state, plane_name, saved_generation);
   local_state_repository_.RewriteAggregateLocalState(state_root, node_name);
-  local_state_repository_.RewriteAggregateLocalGeneration(state_root, node_name);
   std::cout << "adopted live state for node=" << node_name
             << " plane=" << plane_name << "\n";
 }
@@ -1440,17 +1439,13 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
   const std::string node_name =
       local_state_repository_.RequireSingleNodeName(desired_node_state);
   const std::string& plane_name = desired_node_state.plane_name;
-  auto current_local_state = local_state_repository_.LoadLocalAppliedState(
-      state_root, node_name, plane_name);
+  auto [current_local_state, applied_generation] =
+      local_state_repository_.LoadPlaneSnapshot(state_root, node_name, plane_name);
+  const auto saved_generation = desired_generation ? desired_generation : applied_generation;
   if (current_local_state.has_value()) {
     current_local_state = path_support_.ReconcileAppliedDiskPaths(
         std::move(*current_local_state), desired_node_state);
   }
-  const auto applied_generation =
-      local_state_repository_.LoadLocalAppliedGeneration(
-          state_root,
-          node_name,
-          plane_name);
   auto execution_plan = HostdDesiredStateDisplaySupport::ResolveNodeExecutionPlan(
       naim::BuildNodeExecutionPlans(current_local_state, desired_node_state, artifacts_root),
       current_local_state,
@@ -1575,11 +1570,9 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
   if (!app_image_targets.empty() && apply_plan_support_.ApplyAppImageUpdates(
           compose_plan, execution_plan.compose_file_path, app_image_targets, compose_mode,
           &peer_images)) {
-    local_state_repository_.SaveLocalAppliedState(state_root, node_name, desired_node_state, plane_name);
-    if (desired_generation.has_value())
-      local_state_repository_.SaveLocalAppliedGeneration(state_root, node_name, *desired_generation, plane_name);
+    local_state_repository_.SaveLocalAppliedState(
+        state_root, node_name, desired_node_state, plane_name, saved_generation);
     local_state_repository_.RewriteAggregateLocalState(state_root, node_name);
-    local_state_repository_.RewriteAggregateLocalGeneration(state_root, node_name);
     maybe_publish_progress("completed", "Assignment complete",
         "Application images were updated; other runtime services were retained.",
         100, plane_name, node_name);
@@ -1674,20 +1667,9 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
           plane_name);
     } else {
       local_state_repository_.SaveLocalAppliedState(
-          state_root,
-          node_name,
-          desired_node_state,
-          plane_name);
-      if (desired_generation.has_value()) {
-        local_state_repository_.SaveLocalAppliedGeneration(
-            state_root,
-            node_name,
-            *desired_generation,
-            plane_name);
-      }
+          state_root, node_name, desired_node_state, plane_name, saved_generation);
     }
     local_state_repository_.RewriteAggregateLocalState(state_root, node_name);
-    local_state_repository_.RewriteAggregateLocalGeneration(state_root, node_name);
     if (compose_mode == ComposeMode::Exec && !desired_node_state.instances.empty()) {
       wait_for_runtime_ready();
     }
@@ -1756,23 +1738,11 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
         node_name,
         plane_name);
     local_state_repository_.RewriteAggregateLocalState(state_root, node_name);
-    local_state_repository_.RewriteAggregateLocalGeneration(state_root, node_name);
     return;
   }
   local_state_repository_.SaveLocalAppliedState(
-      state_root,
-      node_name,
-      desired_node_state,
-      plane_name);
-  if (desired_generation.has_value()) {
-    local_state_repository_.SaveLocalAppliedGeneration(
-        state_root,
-        node_name,
-        *desired_generation,
-        plane_name);
-  }
+      state_root, node_name, desired_node_state, plane_name, saved_generation);
   local_state_repository_.RewriteAggregateLocalState(state_root, node_name);
-  local_state_repository_.RewriteAggregateLocalGeneration(state_root, node_name);
   if (compose_mode == ComposeMode::Exec) {
     wait_for_runtime_ready();
     post_deploy_support_.RunIfNeeded(

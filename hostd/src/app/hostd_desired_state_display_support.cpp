@@ -60,13 +60,12 @@ void HostdDesiredStateDisplaySupport::ShowStateOps(
 void HostdDesiredStateDisplaySupport::ShowLocalState(
     const std::string& node_name,
     const std::string& state_root) const {
-  const auto local_state =
-      local_state_repository_.LoadLocalAppliedState(state_root, node_name);
+  const auto [local_state, generation] =
+      local_state_repository_.LoadNodeSnapshot(state_root, node_name);
   if (!local_state.has_value()) {
     std::cout << "hostd local state for node=" << node_name << "\n";
     std::cout << "state_path=" << local_state_path_support_.LocalStatePath(state_root, node_name)
               << "\n";
-    const auto generation = local_state_repository_.LoadLocalAppliedGeneration(state_root, node_name);
     if (generation.has_value()) {
       std::cout << "applied_generation=" << *generation << "\n";
     }
@@ -78,7 +77,7 @@ void HostdDesiredStateDisplaySupport::ShowLocalState(
       *local_state,
       local_state_path_support_.LocalStatePath(state_root, node_name),
       node_name,
-      local_state_repository_.LoadLocalAppliedGeneration(state_root, node_name));
+      generation);
 }
 
 void HostdDesiredStateDisplaySupport::ShowRuntimeStatus(
@@ -274,16 +273,10 @@ void HostdDesiredStateDisplaySupport::ShowDesiredNodeOps(
     const std::optional<int>& desired_generation) const {
   const std::string node_name =
       local_state_repository_.RequireSingleNodeName(desired_node_state);
-  const auto applied_generation =
-      local_state_repository_.LoadLocalAppliedGeneration(
-          state_root,
-          node_name,
-          desired_node_state.plane_name);
+  const auto [applied_state, applied_generation] =
+      local_state_repository_.LoadPlaneSnapshot(state_root, node_name, desired_node_state.plane_name);
   const auto plan = PlanNodeWork(
-      local_state_repository_.LoadLocalAppliedState(
-          state_root,
-          node_name,
-          desired_node_state.plane_name),
+      applied_state,
       desired_node_state,
       node_name,
       artifacts_root);

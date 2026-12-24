@@ -27,14 +27,13 @@ NodeStateReader::NodeStateReader(std::string node_name, std::string state_root)
       runtime_support_(path_support_, repository_, telemetry_support_) {}
 
 json NodeStateReader::Applied() const {
-  auto state = repository_.LoadLocalAppliedState(state_root_, node_name_);
+  auto [state, generation] = repository_.LoadNodeSnapshot(state_root_, node_name_);
   if (state) {
     RemovePlaneRuntimeToken(&*state);
   }
   return {{"node", node_name_},
           {"state_path", state_path_support_.LocalStatePath(state_root_, node_name_)},
-          {"applied_generation",
-           NumberOrNull(repository_.LoadLocalAppliedGeneration(state_root_, node_name_))},
+          {"applied_generation", NumberOrNull(generation)},
           {"state", state ? json::parse(SerializeDesiredStateJson(*state)) : json()}};
 }
 
@@ -60,8 +59,9 @@ json NodeStateReader::Plan(const std::string& db_path,
   const auto state = SliceDesiredStateForNode(
       path_support_.RebaseStateForRuntimeRoot(*wanted, storage_root, runtime_root), node_name_);
   const auto node = repository_.RequireSingleNodeName(state);
+  const auto snapshot = repository_.LoadPlaneSnapshot(state_root_, node, state.plane_name);
   const auto plan = HostdDesiredStateDisplaySupport::PlanNodeWork(
-      repository_.LoadLocalAppliedState(state_root_, node, state.plane_name), state, node,
+      snapshot.state, state, node,
       artifacts_root);
   auto operations = json::array();
   for (const auto& operation : plan.operations) {
@@ -74,8 +74,7 @@ json NodeStateReader::Plan(const std::string& db_path,
           {"state_path",
            state_path_support_.LocalPlaneStatePath(state_root_, node, state.plane_name)},
           {"desired_generation", NumberOrNull(store.LoadDesiredGeneration())},
-          {"applied_generation", NumberOrNull(repository_.LoadLocalAppliedGeneration(
-                                     state_root_, node, state.plane_name))},
+          {"applied_generation", NumberOrNull(snapshot.generation)},
           {"compose_file", plan.compose_file_path},
           {"operations", std::move(operations)}};
 }
