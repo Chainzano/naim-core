@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <thread>
 
+#include "task_message_binding.h"
 #include "test_folder.h"
 
 namespace {
@@ -151,6 +152,53 @@ struct Fixture {
     throw std::runtime_error("task did not stop within two seconds");
   }
 };
+
+void TestMessageEnvelopeBinding() {
+  using naim::controller::MatchesTaskEnvelope;
+  const Json binding{{"protocol", "naim-task-delegation-v1"},
+                     {"from", "fixture-sender"},
+                     {"to", "fixture-receiver"},
+                     {"nonce", "fixture-nonce"}};
+  auto message = binding;
+  message["payload"] = {{"action", "capabilities"}};
+  auto envelope = binding;
+  envelope["ciphertext"] = "fixture-data";
+
+  Expect(MatchesTaskEnvelope(message, envelope),
+         "matching binding fields must accept a task message");
+  Expect(!MatchesTaskEnvelope(Json::array(), envelope) &&
+             !MatchesTaskEnvelope(message, nullptr),
+         "the task message and envelope must both be JSON objects");
+
+  const auto non_strings =
+      Json::array({nullptr, false, 1, Json::array(), Json::object()});
+  for (const char *field : {"protocol", "from", "to", "nonce"}) {
+    const std::string name = field;
+    auto changed_message = message;
+    auto changed_envelope = envelope;
+    changed_message.erase(field);
+    changed_envelope.erase(field);
+    Expect(!MatchesTaskEnvelope(changed_message, envelope) &&
+               !MatchesTaskEnvelope(message, changed_envelope) &&
+               !MatchesTaskEnvelope(changed_message, changed_envelope),
+           "the message and envelope must both contain " + name);
+
+    changed_message[field] = "different";
+    changed_envelope[field] = "different";
+    Expect(!MatchesTaskEnvelope(changed_message, envelope) &&
+               !MatchesTaskEnvelope(message, changed_envelope),
+           "the message and envelope must agree on " + name);
+
+    for (const auto &invalid : non_strings) {
+      changed_message[field] = invalid;
+      changed_envelope[field] = invalid;
+      Expect(!MatchesTaskEnvelope(changed_message, envelope) &&
+                 !MatchesTaskEnvelope(message, changed_envelope) &&
+                 !MatchesTaskEnvelope(changed_message, changed_envelope),
+             "the message and envelope must both use a string for " + name);
+    }
+  }
+}
 
 void TestAllOperationsAndAMD() {
   Fixture fixture;
@@ -787,27 +835,28 @@ void TestPeerReportForeignIdentityDropped() {
 }
 
 int task_delegation_tests() {
+  TestMessageEnvelopeBinding();
   TestAllOperationsAndAMD();
-    TestCompatibilityAndNoCapacity();
-    TestAuthenticationAndReplays();
-    TestOwnershipAndSingleExecution();
-    TestLimitsCancellationAndPermission();
-    TestLostReceiptAndConcurrentSubmission();
-    TestCancellationAfterLostReceipt();
-    TestUnknownExecutionReconciliation();
-    TestOutboundPolicyAfterBadCursor();
-    TestOpaqueRelay();
-    TestOwnerTaskJournal();
-    TestDeadlineAndPersistence();
-    TestLocalReservationRechecksPermissionOnRecovery();
-    TestLegacyOutboundMigration();
-    TestPeerNodeLoadExchange();
-    TestOldPeerControllerLevelFallback();
-    TestMalformedPeerReportDropped();
-    TestInvalidPeerLoadRejected();
-    TestUnsupportedPeerReportVersionRejected();
-    TestOldConsumerIgnoresReport();
-    TestPeerReportForeignIdentityDropped();
-    std::cout << "Task delegation: 21 suites passed\n";
-    return 0;
+  TestCompatibilityAndNoCapacity();
+  TestAuthenticationAndReplays();
+  TestOwnershipAndSingleExecution();
+  TestLimitsCancellationAndPermission();
+  TestLostReceiptAndConcurrentSubmission();
+  TestCancellationAfterLostReceipt();
+  TestUnknownExecutionReconciliation();
+  TestOutboundPolicyAfterBadCursor();
+  TestOpaqueRelay();
+  TestOwnerTaskJournal();
+  TestDeadlineAndPersistence();
+  TestLocalReservationRechecksPermissionOnRecovery();
+  TestLegacyOutboundMigration();
+  TestPeerNodeLoadExchange();
+  TestOldPeerControllerLevelFallback();
+  TestMalformedPeerReportDropped();
+  TestInvalidPeerLoadRejected();
+  TestUnsupportedPeerReportVersionRejected();
+  TestOldConsumerIgnoresReport();
+  TestPeerReportForeignIdentityDropped();
+  std::cout << "Task delegation: 22 suites passed\n";
+  return 0;
 }

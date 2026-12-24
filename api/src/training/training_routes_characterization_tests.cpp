@@ -89,12 +89,13 @@ class TrainingRouteRecorder final {
     invited("other", true);
     invited("viewer", false);
     fs::create_directories(root_ / "models" / "base-model");
-    fs::create_directories(root_ / "datasets");
-    std::ofstream(root_ / "datasets" / "train.jsonl") << "{\"text\":\"hello\"}\n";
-    std::ofstream(root_ / "datasets" / "chat.jsonl")
+    const auto source_root = fs::path(artifacts_root_) / "training-dataset-sources";
+    fs::create_directories(source_root);
+    std::ofstream(source_root / "train.jsonl") << "{\"text\":\"hello\"}\n";
+    std::ofstream(source_root / "chat.jsonl")
         << "{\"messages\":[{\"role\":\"user\",\"content\":\"hello\"},"
            "{\"role\":\"assistant\",\"content\":\"hi\"}]}\n";
-    std::ofstream(root_ / "datasets" / "docs.md") << "# Note\n\nTraining data.\n";
+    std::ofstream(source_root / "docs.md") << "# Note\n\nTraining data.\n";
     naim::RegisteredHostRecord host;
     host.node_name = "store-a";
     host.registration_state = "registered";
@@ -312,7 +313,7 @@ std::vector<Step> TrainingRouteSteps() {
   const std::string link = std::string(64, 'a');
   const std::string job_body =
       R"({"method":"sft_lora","runner_profile":"hf-trl-sft","model_id":"local-test-model",)"
-      R"("base_model_path":"{root}/models/base-model","dataset_source":"{root}/datasets/train.jsonl",)"
+      R"("base_model_path":"{root}/models/base-model","dataset_source":"{root}/artifacts/training-dataset-sources/train.jsonl",)"
       R"("dataset_format":"json","node_name":"train-node-a","output_root":"{root}/node-output",)"
       R"("training_config":{"dry_run":true,"max_seq_length":256}})";
   std::vector<Step> steps = {
@@ -327,25 +328,25 @@ std::vector<Step> TrainingRouteSteps() {
       {"preflight empty", "operator", "POST", "/api/v1/training/preflight", "{}", {}},
       {"preflight valid", "operator", "POST", "/api/v1/training/preflight",
        R"({"method":"sft_lora","runner_profile":"hf-trl-sft","base_model_path":"{root}/models/base-model",)"
-       R"("dataset_source":"{root}/datasets/train.jsonl","dataset_format":"json",)"
+       R"("dataset_source":"{root}/artifacts/training-dataset-sources/train.jsonl","dataset_format":"json",)"
        R"("training_config":{"dataset_text_field":"text","max_seq_length":64}})",
        {}},
       {"preflight bad json", "operator", "POST", "/api/v1/training/preflight", "{bad", {}},
       {"dataset inspect", "operator", "POST", "/api/v1/training/datasets/inspect",
-       R"({"dataset_source":"{root}/datasets/chat.jsonl","dataset_format":"auto"})", {}},
+       R"({"dataset_source":"{root}/artifacts/training-dataset-sources/chat.jsonl","dataset_format":"auto"})", {}},
       {"dataset inspect empty", "operator", "POST", "/api/v1/training/datasets/inspect", "{}",
        {}},
       {"dataset prepare", "operator", "POST", "/api/v1/training/datasets/prepare",
-       R"({"dataset_source":"{root}/datasets/docs.md","output_name":"docs-prepared"})", {}},
+       R"({"dataset_source":"{root}/artifacts/training-dataset-sources/docs.md","output_name":"docs-prepared"})", {}},
       {"dataset prepare empty", "operator", "POST", "/api/v1/training/datasets/prepare", "{}",
        {}},
       // Jobs.
       {"jobs list empty", "operator", "GET", "/api/v1/training/jobs", "", {}},
       {"job create missing model", "operator", "POST", "/api/v1/training/jobs",
-       R"({"dataset_source":"{root}/datasets/train.jsonl","node_name":"train-node-a"})", {}},
+       R"({"dataset_source":"{root}/artifacts/training-dataset-sources/train.jsonl","node_name":"train-node-a"})", {}},
       {"job create bad runner", "operator", "POST", "/api/v1/training/jobs",
        R"({"runner_profile":"unknown-runner","base_model_path":"{root}/models/base-model",)"
-       R"("dataset_source":"{root}/datasets/train.jsonl"})",
+       R"("dataset_source":"{root}/artifacts/training-dataset-sources/train.jsonl"})",
        {}},
       {"job create", "operator", "POST", "/api/v1/training/jobs", job_body, {{"job", "/job/id"}}},
       {"jobs list", "operator", "GET", "/api/v1/training/jobs", "", {}},
@@ -479,7 +480,7 @@ std::vector<Step> TrainingRouteSteps() {
        R"({"revision":{prev}})", {}},
       {"plan start", "operator", "POST", "/api/v1/training/plans/{plan}",
        R"({"output_name":"characterization","gpu_budget_hours":1,)"
-       R"("base_model_path":"{root}/models/base-model","dataset_source":"{root}/datasets/train.jsonl"})",
+       R"("base_model_path":"{root}/models/base-model","dataset_source":"{root}/artifacts/training-dataset-sources/train.jsonl"})",
        {{"run", "/run/id"}}},
       // Runs.
       {"runs anonymous", "", "GET", "/api/v1/training/runs", "", {}},

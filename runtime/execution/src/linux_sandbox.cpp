@@ -226,6 +226,7 @@ ProcessLaunch LinuxSandbox::Admit(const ProcessStartRequest &request) const {
   launch.columns = request.columns;
   launch.resource_access = scope_.access;
   launch.runtime_limit = scope_.runtime_limit;
+  launch.linux_sandbox = true;
   launch.arguments = {"--unshare-all",
                       "--unshare-user",
                       "--disable-userns",
@@ -245,8 +246,9 @@ ProcessLaunch LinuxSandbox::Admit(const ProcessStartRequest &request) const {
         {"--ro-bind", mount.source.string(), mount.destination.string()});
   launch.arguments.insert(
       launch.arguments.end(),
-      {"--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run",
-       "--tmpfs", "/home",
+      {"--proc", "/proc", "--dev", "/dev", "--size", "268435456",
+       "--tmpfs", "/tmp", "--size", "16777216", "--tmpfs", "/run",
+       "--size", "67108864", "--tmpfs", "/home",
        scope_.access == ProcessResourceAccess::Observe ? "--ro-bind" : "--bind",
        scope_.workspace.string(), "/workspace", "--chdir", directory.string(),
        "--clearenv"});

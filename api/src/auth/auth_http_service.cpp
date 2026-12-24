@@ -23,6 +23,7 @@
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/control/infra/service_outcome_code.h"
 #include "naim/http/http_message_support.h"
+#include "naim/http/public_address.h"
 #include "naim/security/crypto_utils.h"
 
 namespace naim::controller {
@@ -32,6 +33,21 @@ using nlohmann::json;
 namespace {
 
 const std::map<std::string, std::string> kNoStore{{"Cache-Control", "no-store"}};
+
+std::optional<HttpResponse> CheckBootstrapRequest(const AuthHttpSupport &support,
+                                                  const HttpRequest &request) {
+  if (request.method != "POST") {
+    return support.build_json_response(
+        405, json{{"status", "method_not_allowed"}}, {});
+  }
+  if (!PublicAddress::IsDirectLoopbackRequest(request)) {
+    return support.build_json_response(
+        403, json{{"status", "forbidden"},
+                  {"message", "Create the first administrator directly on the controller."}},
+        kNoStore);
+  }
+  return std::nullopt;
+}
 
 bool ParseOptionalBooleanField(const json &body, const char *key,
                                bool default_value) {
@@ -466,9 +482,8 @@ HttpResponse AuthHttpService::HandleLogout(const std::string &db_path,
 HttpResponse
 AuthHttpService::HandleBootstrapBegin(const std::string &db_path,
                                       const HttpRequest &request) const {
-  if (request.method != "POST") {
-    return support_.build_json_response(
-        405, json{{"status", "method_not_allowed"}}, {});
+  if (auto refusal = CheckBootstrapRequest(support_, request)) {
+    return *refusal;
   }
   try {
     const json body = HttpMessageSupport::ParseJsonBody(request);
@@ -524,9 +539,8 @@ AuthHttpService::HandleBootstrapBegin(const std::string &db_path,
 HttpResponse
 AuthHttpService::HandleBootstrapFinish(const std::string &db_path,
                                        const HttpRequest &request) const {
-  if (request.method != "POST") {
-    return support_.build_json_response(
-        405, json{{"status", "method_not_allowed"}}, {});
+  if (auto refusal = CheckBootstrapRequest(support_, request)) {
+    return *refusal;
   }
   try {
     const json body = HttpMessageSupport::ParseJsonBody(request);

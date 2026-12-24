@@ -48,7 +48,7 @@ public:
     const std::string&,
     const std::string&,
     std::uintmax_t,
-    std::uintmax_t) override {
+    std::uintmax_t, int) override {
     return nlohmann::json::object();
   }
 
@@ -61,7 +61,7 @@ public:
   nlohmann::json RequestModelArtifactManifest(
     const std::string&,
     const std::string&,
-    const std::vector<std::string>&) override {
+    const std::vector<std::string>&, int) override {
     return nlohmann::json::object();
   }
 
@@ -74,7 +74,7 @@ public:
   nlohmann::json RequestFileTransferTicket(
     const std::string&,
     const std::string&,
-    const std::vector<std::string>&) override {
+    const std::vector<std::string>&, int) override {
     return nlohmann::json::object();
   }
 
@@ -90,7 +90,7 @@ public:
     const std::string&,
     const std::string&,
     std::uintmax_t,
-    bool) override {
+    bool, int) override {
     return nlohmann::json::object();
   }
 

@@ -12,16 +12,25 @@
 
 namespace naim::controller {
 
-bool ClientConnections::Start(const SocketHandle client, Work work) {
+bool ClientConnections::Start(const SocketHandle client, std::string peer, Work work) {
   const std::lock_guard lock(mutex_);
   if (connections_.size() >= limit_) {
+    return false;
+  }
+  // The list is bounded by the global limit. Count under the same lock as
+  // MarkRequested and Run so neither path needs a second quota counter.
+  const auto pending = std::ranges::count_if(connections_, [&](const Connection& connection) {
+    return !connection.requested && !connection.ended && connection.peer == peer;
+  });
+  if (static_cast<std::size_t>(pending) >= pending_per_peer_) {
     return false;
   }
   const auto socket = naim::platform::DuplicateSocket(client);
   if (!naim::platform::IsSocketValid(socket)) {
     return false;
   }
-  auto& connection = connections_.emplace_back(Connection{.socket = socket, .thread = {}});
+  auto& connection = connections_.emplace_back(
+      Connection{.socket = socket, .peer = std::move(peer), .thread = {}});
   try {
     connection.thread =
         std::thread([this, &connection, client, work = std::move(work)] {

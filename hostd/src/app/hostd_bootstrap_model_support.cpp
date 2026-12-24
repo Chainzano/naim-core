@@ -26,6 +26,7 @@
 
 #include "naim/core/platform_compat.h"
 #include "naim/security/crypto_utils.h"
+#include "naim/storage/upload_paths.h"
 
 namespace naim::hostd {
 
@@ -624,23 +625,6 @@ std::string EnvString(const char* name) {
   return value == nullptr ? std::string{} : std::string(value);
 }
 
-std::string SanitizePathPart(std::string value) {
-  for (char& ch : value) {
-    const bool ok = std::isalnum(static_cast<unsigned char>(ch)) || ch == '-' || ch == '_' ||
-                    ch == '.';
-    if (!ok) {
-      ch = '-';
-    }
-  }
-  while (value.find("--") != std::string::npos) {
-    value.replace(value.find("--"), 2, "-");
-  }
-  if (value.empty() || value == "." || value == "..") {
-    return "model";
-  }
-  return value;
-}
-
 bool EndsWithIgnoreCase(const std::string& value, const std::string& suffix) {
   if (value.size() < suffix.size()) {
     return false;
@@ -1024,7 +1008,7 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
     if (grant && grant->may_continue && !grant->may_continue())
       throw std::runtime_error("The controller input copy was stopped.");
     auto ticket = grant ? grant->ticket() : backend->RequestFileTransferTicket(
-        node_name, *bootstrap_model.source_node_name, source_paths);
+        node_name, *bootstrap_model.source_node_name, source_paths, assignment_id.value_or(0));
     grant_refreshed = std::chrono::steady_clock::now();
     if (grant) {
       if (ticket.value("status", std::string{}) != "issued" ||
@@ -1087,7 +1071,7 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
     const nlohmann::json manifest_request = backend->RequestModelArtifactManifest(
         node_name,
         *bootstrap_model.source_node_name,
-        source_paths);
+        source_paths, assignment_id.value_or(0));
     if (manifest_request.value("status", std::string{}) != "queued") {
       throw std::runtime_error(
           "controller did not queue model artifact manifest relay: " +
@@ -1102,7 +1086,7 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
       const nlohmann::json poll =
           backend->LoadModelArtifactManifest(node_name, manifest_assignment_id);
       const std::string status = poll.value("status", std::string{});
-      if (status == "failed" || status == "superseded") {
+      if (status == "failed" || status == "superseded" || status == "denied") {
         throw std::runtime_error(
             "model artifact manifest relay failed: " +
             poll.value("status_message", std::string("unknown error")));
@@ -1360,7 +1344,7 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
           *bootstrap_model.source_node_name,
           source_path,
           offset,
-          kControllerRelayedChunkBytes);
+          kControllerRelayedChunkBytes, assignment_id.value_or(0));
       if (request.value("status", std::string{}) != "queued") {
         throw std::runtime_error(
             "controller did not queue model artifact chunk relay: " +
@@ -1376,7 +1360,7 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
         const nlohmann::json poll =
             backend->LoadModelArtifactChunk(node_name, chunk_assignment_id);
         const std::string status = poll.value("status", std::string{});
-        if (status == "failed" || status == "superseded") {
+        if (status == "failed" || status == "superseded" || status == "denied") {
           throw std::runtime_error(
               "model artifact chunk relay failed: " +
               poll.value("status_message", std::string("unknown error")));
@@ -1502,17 +1486,10 @@ bool HostdBootstrapModelSupport::TryPrepareWorkerBootstrapModel(
           NormalizeLowercase(quantization);
   const bool should_quantize =
       !preserve_model_directory && quantization != "base" && !source_quantization_matches;
-  const std::string base_stem =
-      SanitizePathPart(target_base.stem().string().empty()
-                           ? bootstrap_model.model_id
-                           : target_base.stem().string());
   const fs::path prepared_path = preserve_model_directory
                                      ? target_base
-                                     : output_dir /
-                                           (quantization == "base"
-                                                ? base_stem + ".gguf"
-                                                : base_stem + "-" +
-                                                      SanitizePathPart(quantization) + ".gguf");
+                                     : output_dir / storage::PreparedFilename(
+                                           bootstrap_model, target_base);
   const fs::path signature_path = prepared_path.string() + ".naim-prep.json";
   const nlohmann::json signature_request = {
       {"version", 1},
@@ -1570,6 +1547,7 @@ bool HostdBootstrapModelSupport::TryPrepareWorkerBootstrapModel(
   }
 
   fs::create_directories(output_dir, error);
+  const auto base_stem = storage::PreparedStem(bootstrap_model, target_base);
   const fs::path staging_root = output_dir / (base_stem + ".prepare");
   std::string source_cache_name = "source";
   if (!bootstrap_model.source_paths.empty()) {
@@ -1861,7 +1839,7 @@ void HostdBootstrapModelSupport::UploadStorageArtifactFiles(
         const auto manifest = naim::storage::BatchManifest(selected);
         const auto id = naim::ComputeSha256Hex(manifest.dump());
         const auto ticket =
-            backend->RequestFileBatchTicket(node, target, manifest);
+            backend->RequestFileBatchTicket(node, target, manifest, assignment.value_or(0));
         if (ticket.value("status", std::string{}) != "issued" ||
             ticket.value("purpose", std::string{}) != "batch-v1" ||
             ticket.at("sha256") != id)
@@ -2061,7 +2039,7 @@ void HostdBootstrapModelSupport::AcquireStorageArtifactFiles(
     }
     const auto ticket =
         grant ? grant->ticket()
-              : backend->RequestFileBatchDownloadTicket(node, source, paths);
+              : backend->RequestFileBatchDownloadTicket(node, source, paths, assignment.value_or(0));
     if (ticket.value("status", std::string{}) != "issued")
       throw std::runtime_error("The input batch ticket is unavailable.");
     std::unique_ptr<naim::storage::FileBatchStore> local_cache;
@@ -2108,30 +2086,10 @@ void HostdBootstrapModelSupport::AcquireStorageArtifactFiles(
         ticket.at("source_endpoint"), "/peer/v1/files/batch-download",
         {{"ticket_id", ticket.at("ticket_id")}, {"files", list}},
         "input batch transfer", PeerFinalizeTimeoutSeconds());
-    if (response.body.size() > 34ULL * 1024 * 1024)
-      throw std::runtime_error("The received input batch is too large.");
-    const auto archive =
-        selected.front().source.parent_path() /
-        (".input-batch-" + naim::ComputeSha256Hex(list.dump()) + ".tar");
-    fs::create_directories(archive.parent_path());
-    struct Remove {
-      fs::path path;
-      ~Remove() {
-        std::error_code ignored;
-        fs::remove(path, ignored);
-      }
-    } cleanup{archive};
-    {
-      std::ofstream output(archive, std::ios::binary);
-      output.write(response.body.data(), response.body.size());
-      output.close();
-      if (!output)
-        throw std::runtime_error("The input batch could not be saved.");
-    }
     auto unpack = selected;
     for (std::size_t i = 0; i < unpack.size(); ++i)
       unpack[i].relative_path = std::to_string(i);
-    naim::storage::ReadBatchArchive(archive, unpack, check);
+    naim::storage::UnpackDownloadBatch(response.body, unpack, check);
     if (local_cache) {
       const auto indexed = local_cache->Prepare(local_manifest);
       if (!indexed.at("missing").empty())
@@ -2219,7 +2177,7 @@ void HostdBootstrapModelSupport::VerifyStorageArtifactFiles(
         break;
     }
     auto ticket =
-        backend->RequestFileTransferTicket(node_name, source_node, relative);
+        backend->RequestFileTransferTicket(node_name, source_node, relative, assignment_id.value_or(0));
     while (ticket.value("status", std::string{}) == "not_available") {
       check();
       PublishAssignmentProgress(
@@ -2231,7 +2189,7 @@ void HostdBootstrapModelSupport::VerifyStorageArtifactFiles(
       std::this_thread::sleep_for(std::chrono::seconds(1));
       check();
       ticket =
-          backend->RequestFileTransferTicket(node_name, source_node, relative);
+          backend->RequestFileTransferTicket(node_name, source_node, relative, assignment_id.value_or(0));
     }
     if (ticket.value("status", std::string{}) != "issued")
       throw std::runtime_error(
@@ -2327,7 +2285,7 @@ bool HostdBootstrapModelSupport::UploadStorageArtifact(
       throw std::runtime_error("Storage publication needs a SHA-256 checksum.");
     const nlohmann::json ticket =
         backend->RequestFileUploadTicket(node_name, target_node, relative_path,
-                                         sha256, *size, options.if_missing);
+                                         sha256, *size, options.if_missing, assignment_id.value_or(0));
     if (ticket.value("status", std::string{}) != "issued") {
       if (failure_reason) *failure_reason = ticket.value("message", std::string("upload ticket unavailable"));
       PublishAssignmentProgress(
@@ -2473,11 +2431,8 @@ bool HostdBootstrapModelSupport::TryWriteBackPreparedModel(
           node_name);
       return false;
     }
-    const std::string quantization = bootstrap_model.quantization.value_or("base");
-    const std::string relative_path =
-        "prepared/" + SanitizePathPart(bootstrap_model.model_id) + "/" +
-        SanitizePathPart(quantization) + "/" +
-        SanitizePathPart(fs::path(prepared_path).filename().string());
+    const auto relative_path = storage::PreparedUploadPath(
+        bootstrap_model, fs::path(prepared_path).filename().string());
     return UploadStorageArtifact(
         prepared_path, target_node, relative_path, node_name, backend,
         assignment_id,

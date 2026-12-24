@@ -318,9 +318,25 @@ void ValidateBatchManifest(const Json &manifest) {
     total += size;
   }
 }
-void WriteBatchArchive(const std::vector<BatchFile> &files,
-                       const fs::path &path,
-                       const std::function<void()> &check) {
+
+namespace {
+constexpr std::uintmax_t download_bytes = 32ULL * 1024 * 1024;
+constexpr std::uintmax_t download_archive = 34ULL * 1024 * 1024;
+
+std::size_t DownloadCapacity(const std::vector<BatchFile> &files) {
+  Require(!files.empty() && files.size() <= 256, "Invalid download batch size.");
+  std::size_t total = 0;
+  for (const auto &file : files) {
+    Require(file.size_bytes <= download_bytes - total, "Download batch too large.");
+    total += static_cast<std::size_t>(file.size_bytes);
+  }
+  // USTAR header and padding per entry plus end markers and final block.
+  return total + files.size() * 1024 + 1024 + 10240;
+}
+
+template <class Open>
+void WriteArchive(const std::vector<BatchFile> &files,
+                  const std::function<void()> &check, Open open) {
   (void)BatchManifest(files);
   Require(files.size() != 1 || files.front().size_bytes <= 256ULL * 1024 * 1024,
           "Use direct chunks for a large file after checking storage reuse.");
@@ -328,8 +344,7 @@ void WriteBatchArchive(const std::vector<BatchFile> &files,
       archive_write_new(), archive_write_free);
   Require(bool(writer), "The batch archive writer could not be created.");
   Require(archive_write_set_format_ustar(writer.get()) == ARCHIVE_OK &&
-              archive_write_open_filename(writer.get(),
-                                          path.string().c_str()) == ARCHIVE_OK,
+              open(writer.get()) == ARCHIVE_OK,
           "The batch archive could not be opened.");
   std::vector<char> buffer(1024 * 1024);
   for (std::size_t i = 0; i < files.size(); ++i) {
@@ -367,20 +382,18 @@ void WriteBatchArchive(const std::vector<BatchFile> &files,
   }
   Require(archive_write_close(writer.get()) == ARCHIVE_OK,
           "The batch archive could not be closed.");
-  Require(fs::file_size(path) <= max_archive,
-          "The batch archive exceeded its size limit.");
 }
-void ReadBatchArchive(const fs::path &path, const std::vector<BatchFile> &files,
-                      const std::function<void()> &check) {
+
+template <class Open>
+void ReadArchive(const std::vector<BatchFile> &files,
+                 const std::function<void()> &check, Open open) {
   (void)BatchManifest(files);
-  Require(!fs::is_symlink(path) && fs::file_size(path) <= max_archive,
-          "The received batch is too large.");
   std::unique_ptr<archive, decltype(&archive_read_free)> reader(
       archive_read_new(), archive_read_free);
+  Require(bool(reader), "The batch archive reader could not be created.");
   archive_read_support_format_tar(reader.get());
   archive_read_support_filter_none(reader.get());
-  Require(archive_read_open_filename(reader.get(), path.string().c_str(),
-                                     1024 * 1024) == ARCHIVE_OK,
+  Require(open(reader.get()) == ARCHIVE_OK,
           "The received batch could not be opened.");
   archive_entry *entry = nullptr;
   std::size_t i = 0;
@@ -426,6 +439,47 @@ void ReadBatchArchive(const fs::path &path, const std::vector<BatchFile> &files,
   Require(status == ARCHIVE_EOF && i == files.size(),
           "The received batch is incomplete.");
 }
+} // namespace
+
+void WriteBatchArchive(const std::vector<BatchFile> &files,
+                       const fs::path &path,
+                       const std::function<void()> &check) {
+  WriteArchive(files, check, [&](archive *writer) {
+    return archive_write_open_filename(writer, path.string().c_str());
+  });
+  Require(fs::file_size(path) <= max_archive,
+          "The batch archive exceeded its size limit.");
+}
+
+void ReadBatchArchive(const fs::path &path, const std::vector<BatchFile> &files,
+                      const std::function<void()> &check) {
+  Require(!fs::is_symlink(path) && fs::file_size(path) <= max_archive,
+          "The received batch is too large.");
+  ReadArchive(files, check, [&](archive *reader) {
+    return archive_read_open_filename(reader, path.string().c_str(), 1024 * 1024);
+  });
+}
+
+std::string PackDownloadBatch(const std::vector<BatchFile> &files) {
+  std::string body(DownloadCapacity(files), '\0');
+  std::size_t used = 0;
+  WriteArchive(files, {}, [&](archive *writer) {
+    return archive_write_open_memory(writer, body.data(), body.size(), &used);
+  });
+  body.resize(used);
+  return body;
+}
+
+void UnpackDownloadBatch(std::string_view body, const std::vector<BatchFile> &files,
+                         const std::function<void()> &check) {
+  (void)DownloadCapacity(files);
+  Require(!body.empty() && body.size() <= download_archive,
+          "Invalid download archive size.");
+  ReadArchive(files, check, [&](archive *reader) {
+    return archive_read_open_memory(reader, body.data(), body.size());
+  });
+}
+
 FileBatchStore::FileBatchStore(fs::path root) : root_(fs::canonical(root)) {
   Require(root_ != root_.root_path(), "Configure a dedicated storage root.");
   fs::create_directories(Under(root_, ".naim-transfers/sessions"));

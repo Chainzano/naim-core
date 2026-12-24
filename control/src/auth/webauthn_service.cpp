@@ -42,15 +42,24 @@ struct CborValue {
   bool boolean = false;
 };
 
+struct InvalidCbor : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
 struct CborParser {
+  // Count every item, including map keys and tags, across the entire parse.
+  static constexpr std::size_t kMaxDepth = 16;
+  static constexpr std::size_t kMaxItems = 4096;
+
   const ByteVector& data;
   std::size_t offset = 0;
+  std::size_t remaining_items = kMaxItems;
 
   explicit CborParser(const ByteVector& input) : data(input) {}
 
   unsigned char ReadByte() {
     if (offset >= data.size()) {
-      throw std::runtime_error("truncated CBOR payload");
+      throw InvalidCbor("truncated CBOR payload");
     }
     return data[offset++];
   }
@@ -83,24 +92,43 @@ struct CborParser {
       }
       return value;
     }
-    throw std::runtime_error("unsupported indefinite CBOR item");
+    throw InvalidCbor("unsupported indefinite CBOR item");
   }
 
-  ByteVector ReadBytes(std::size_t size) {
-    if (offset + size > data.size()) {
-      throw std::runtime_error("truncated CBOR bytes");
+  ByteVector ReadBytes(std::uint64_t length) {
+    if (length > data.size() - offset) {
+      throw InvalidCbor("truncated CBOR bytes");
     }
+    const auto size = static_cast<std::size_t>(length);
     ByteVector out(data.begin() + static_cast<std::ptrdiff_t>(offset),
                    data.begin() + static_cast<std::ptrdiff_t>(offset + size));
     offset += size;
     return out;
   }
 
-  CborValue Parse() {
+  std::size_t CollectionSize(unsigned char additional, std::size_t items_per_entry) {
+    const auto count = ReadArgument(additional);
+    if (count > remaining_items / items_per_entry) {
+      throw InvalidCbor("CBOR item limit exceeded");
+    }
+    if (count > (data.size() - offset) / items_per_entry) {
+      throw InvalidCbor("truncated CBOR collection");
+    }
+    return static_cast<std::size_t>(count);
+  }
+
+  CborValue Parse(std::size_t depth = 0) {
+    if (remaining_items == 0) {
+      throw InvalidCbor("CBOR item limit exceeded");
+    }
+    --remaining_items;
     const unsigned char header = ReadByte();
     const unsigned char major = static_cast<unsigned char>(header >> 5U);
     const unsigned char additional = static_cast<unsigned char>(header & 0x1fU);
 
+    if (major >= 4 && major <= 6 && depth >= kMaxDepth) {
+      throw InvalidCbor("CBOR nesting limit exceeded");
+    }
     if (major == 0) {
       CborValue value;
       value.type = CborValue::Type::kUnsigned;
@@ -116,33 +144,33 @@ struct CborParser {
     if (major == 2) {
       CborValue value;
       value.type = CborValue::Type::kBytes;
-      value.bytes = ReadBytes(static_cast<std::size_t>(ReadArgument(additional)));
+      value.bytes = ReadBytes(ReadArgument(additional));
       return value;
     }
     if (major == 3) {
       CborValue value;
       value.type = CborValue::Type::kText;
-      const auto bytes = ReadBytes(static_cast<std::size_t>(ReadArgument(additional)));
+      const auto bytes = ReadBytes(ReadArgument(additional));
       value.text.assign(bytes.begin(), bytes.end());
       return value;
     }
     if (major == 4) {
       CborValue value;
       value.type = CborValue::Type::kArray;
-      const auto count = ReadArgument(additional);
-      value.array.reserve(static_cast<std::size_t>(count));
-      for (std::uint64_t index = 0; index < count; ++index) {
-        value.array.push_back(Parse());
+      const auto count = CollectionSize(additional, 1);
+      value.array.reserve(count);
+      for (std::size_t index = 0; index < count; ++index) {
+        value.array.push_back(Parse(depth + 1));
       }
       return value;
     }
     if (major == 5) {
       CborValue value;
       value.type = CborValue::Type::kMap;
-      const auto count = ReadArgument(additional);
-      for (std::uint64_t index = 0; index < count; ++index) {
-        CborValue key = Parse();
-        CborValue item = Parse();
+      const auto count = CollectionSize(additional, 2);
+      for (std::size_t index = 0; index < count; ++index) {
+        CborValue key = Parse(depth + 1);
+        CborValue item = Parse(depth + 1);
         if (key.type == CborValue::Type::kUnsigned ||
             key.type == CborValue::Type::kNegative) {
           value.int_map.emplace(key.integer, std::move(item));
@@ -154,7 +182,7 @@ struct CborParser {
     }
     if (major == 6) {
       (void)ReadArgument(additional);
-      return Parse();
+      return Parse(depth + 1);
     }
     if (major == 7) {
       CborValue value;
@@ -168,7 +196,7 @@ struct CborParser {
         return value;
       }
     }
-    throw std::runtime_error("unsupported CBOR item");
+    throw InvalidCbor("unsupported CBOR item");
   }
 };
 
@@ -308,7 +336,7 @@ CborValue ParseCbor(const ByteVector& data) {
   CborParser parser(data);
   CborValue value = parser.Parse();
   if (parser.offset != data.size()) {
-    throw WebAuthnError("unexpected trailing CBOR data");
+    throw InvalidCbor("unexpected trailing CBOR data");
   }
   return value;
 }
@@ -665,13 +693,21 @@ nlohmann::json WebAuthnService::Run(
     return GenerateRegistrationOptions(payload);
   }
   if (action == "verify-registration") {
-    return VerifyRegistration(payload);
+    try {
+      return VerifyRegistration(payload);
+    } catch (const InvalidCbor&) {
+      return json{{"verified", false}, {"registrationInfo", nullptr}};
+    }
   }
   if (action == "generate-authentication-options") {
     return GenerateAuthenticationOptions(payload);
   }
   if (action == "verify-authentication") {
-    return VerifyAuthentication(payload);
+    try {
+      return VerifyAuthentication(payload);
+    } catch (const InvalidCbor&) {
+      return json{{"verified", false}, {"authenticationInfo", nullptr}};
+    }
   }
   throw std::invalid_argument("unsupported WebAuthn action: " + action);
 }

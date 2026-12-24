@@ -82,7 +82,7 @@ nlohmann::json LocalDbHostdBackend::RequestModelArtifactChunk(
     const std::string&,
     const std::string&,
     std::uintmax_t,
-    std::uintmax_t) {
+    std::uintmax_t, int) {
   throw std::runtime_error("model artifact chunk relay requires a controller backend");
 }
 
@@ -95,7 +95,7 @@ nlohmann::json LocalDbHostdBackend::LoadModelArtifactChunk(
 nlohmann::json LocalDbHostdBackend::RequestModelArtifactManifest(
     const std::string&,
     const std::string&,
-    const std::vector<std::string>&) {
+    const std::vector<std::string>&, int) {
   throw std::runtime_error("model artifact manifest relay requires a controller backend");
 }
 
@@ -108,7 +108,7 @@ nlohmann::json LocalDbHostdBackend::LoadModelArtifactManifest(
 nlohmann::json LocalDbHostdBackend::RequestFileTransferTicket(
     const std::string&,
     const std::string&,
-    const std::vector<std::string>&) {
+    const std::vector<std::string>&, int) {
   return nlohmann::json{{"status", "not_available"}};
 }
 
@@ -124,7 +124,7 @@ nlohmann::json LocalDbHostdBackend::RequestFileUploadTicket(
     const std::string&,
     const std::string&,
     std::uintmax_t,
-    bool) {
+    bool, int) {
   return nlohmann::json{{"status", "not_available"}};
 }
 

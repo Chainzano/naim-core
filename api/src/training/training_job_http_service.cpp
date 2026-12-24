@@ -62,9 +62,9 @@ std::optional<HttpResponse> TrainingJobHttpService::HandlePreparation(
        }},
       {"training.datasets.inspect",
        [](const TrainingService& training, const TrainingCaller& caller,
-          const std::string& db_path, const std::string&,
+          const std::string& db_path, const std::string& artifacts_root,
           const nlohmann::json& body) {
-         return training.InspectDataset(caller, db_path, body);
+         return training.InspectDataset(caller, db_path, artifacts_root, body);
        }},
       {"training.datasets.prepare",
        [](const TrainingService& training, const TrainingCaller& caller,

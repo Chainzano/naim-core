@@ -3,6 +3,9 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <vector>
+
+#include <nlohmann/json_fwd.hpp>
 
 #include "naim/state/sqlite_store.h"
 
@@ -17,6 +20,13 @@ class NodeStorageFiles final {
   // node of the download job or the first node whose storage has the path.
   std::optional<std::string> FindModelSource(const std::string& node_name,
                                              const std::string& path) const;
+
+  static int RequesterAssignment(const nlohmann::json& body);
+
+  // Empty if the active assignment does not cover every requested path.
+  std::string ReadScope(const std::string& requester, int assignment_id,
+                        const std::string& source, const std::vector<std::string>& paths,
+                        int* cache_seconds = nullptr) const;
 
   // A connected node with the role storage or compute.
   static bool CanSend(const naim::RegisteredHostRecord& host);

@@ -4,6 +4,8 @@
 #include <cctype>
 #include <fstream>
 #include <regex>
+#include <sstream>
+#include <stdexcept>
 #include <vector>
 
 namespace naim::hostd {
@@ -86,6 +88,62 @@ bool HostdSelfUpdateSupport::HasImage(const std::filesystem::path& compose_file,
     }
   }
   return false;
+}
+
+std::string HostdSelfUpdateSupport::PullUpdateImage(
+    const HostdSelfUpdateRequest& request, const std::string& docker) const {
+  // The local installation selects the registry and project. A rollout can
+  // select a backend and version within that project, but cannot move it.
+  std::ifstream compose(request.compose_file);
+  const std::regex current(ImageLineExpression(request.program), std::regex::extended);
+  std::string prefix;
+  for (std::string line; std::getline(compose, line);) {
+    std::smatch match;
+    if (!std::regex_match(line, match, current)) continue;
+    if (!prefix.empty() || !match[2].matched) {
+      throw std::runtime_error("hostd-self-update: expected one explicit registry image");
+    }
+    prefix = match[2].str();
+  }
+  const auto registry = prefix.substr(0, prefix.find('/'));
+  if (compose.bad() || prefix.empty() || !request.image.starts_with(prefix) ||
+      (registry != "localhost" && registry.find_first_of(".:") == std::string::npos) ||
+      prefix.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789.-_:/") != std::string::npos ||
+      !std::isalnum(static_cast<unsigned char>(registry.front()))) {
+    throw std::runtime_error("hostd-self-update: use the installed registry and project");
+  }
+  const std::regex version(request.program +
+      "(-[a-z]+)?(:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}|@sha256:[a-f0-9]{64})");
+  if (!std::regex_match(request.image.substr(prefix.size()), version)) {
+    throw std::runtime_error("hostd-self-update: invalid program image or version");
+  }
+
+  // Never authorize a privileged launch from a local tag or a peer's claim.
+  std::string command = docker;
+  if (request.registry_config_available) {
+    command += " --config " + command_support_.ShellQuote(PathString(request.registry_config_dir));
+  }
+  int status = -1;
+  std::istringstream output(command_support_.RunCommandCapture(
+      command + " pull " + command_support_.ShellQuote(request.image), &status));
+  if (status != 0) throw std::runtime_error("hostd-self-update: registry pull failed");
+
+  std::string digest;
+  const std::regex valid_digest("sha256:[a-f0-9]{64}");
+  for (std::string line; std::getline(output, line);) {
+    if (!line.starts_with("Digest:")) continue;
+    const auto value = command_support_.Trim(line.substr(7));
+    if (!std::regex_match(value, valid_digest) || (!digest.empty() && digest != value)) {
+      throw std::runtime_error("hostd-self-update: invalid registry digest");
+    }
+    digest = value;
+  }
+  const auto separator = request.image.find_first_of(":@", prefix.size());
+  if (digest.empty() || (request.image[separator] == '@' &&
+                         request.image.substr(separator + 1) != digest)) {
+    throw std::runtime_error("hostd-self-update: missing or mismatched registry digest");
+  }
+  return request.image.substr(0, separator) + "@" + digest;
 }
 
 HostdSelfUpdatePlan HostdSelfUpdateSupport::BuildPlan(

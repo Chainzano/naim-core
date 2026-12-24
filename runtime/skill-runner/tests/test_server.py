@@ -13,6 +13,7 @@ import urllib.error
 import urllib.request
 from http import HTTPStatus
 from http.server import ThreadingHTTPServer
+from unittest.mock import patch
 
 from naim_skill_runner import SkillPackage, SkillRunner
 from naim_skill_runner.checks import PACKAGE_LIMIT
@@ -71,6 +72,22 @@ class ServiceTests(PackageTestCase):
         self.assertEqual([problem["check"] for problem in check["problems"]],
                          ["schemas"])
         self.assertEqual(check["problems"][0]["path"], "outputSchema")
+
+    def test_schema_check_reports_timeout(self):
+        chain = [request_package(package) for package in self.csv_chain()]
+        schema = {"type": "object"}
+        with patch("naim_skill_runner.server.validate",
+                   side_effect=TimeoutError) as validate:
+            status, check = self.call("/v1/check", {
+                "chain": chain, "inputSchema": schema})
+
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertEqual(check, {"passed": False, "problems": [{
+            "check": "schemas", "path": "inputSchema", "line": 0,
+            "message": "Schema validation timed out"}]})
+        validate.assert_called_once()
+        self.assertEqual(validate.call_args.args, (schema,))
+        self.assertIn("deadline", validate.call_args.kwargs)
 
     def test_unsafe_file_paths(self):
         for path in ("../skill.py", "/etc/passwd", "a//b.py", "tests/./x.py",

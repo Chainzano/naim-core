@@ -15,7 +15,7 @@ struct ControlRoleOptions {
   std::string listen_host = "127.0.0.1";
   int listen_port = 18080;
   // The address for the containers of this computer. Empty: the installation
-  // finds a private address.
+  // uses a private IPv4 address or falls back to loopback.
   std::string internal_listen_host;
   // More addresses for the MCP endpoint, with a comma between them.
   std::string mcp_allowed_hosts;

@@ -21,17 +21,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from jsonschema import Draft202012Validator
-from jsonschema.exceptions import SchemaError, ValidationError
-from referencing import Registry
-from referencing.exceptions import Unresolvable
-
 from naim_skill._operations import (CTX_GROUPS, EFFECTS, EXECUTOR_GROUPS,
                                     OPERATIONS, Operation)
 from naim_skill._skill import STATUSES
 
 from .checks import SKILL_ID, module_name
 from .sandbox import Launched, Launcher, PackageMount
+from .schema_validation import validate
 
 # The runtime and the pinned library set of this executor. The controller
 # sends a call to a client executor only when both names match the version.
@@ -468,22 +464,22 @@ class SkillRunner:
         for index, entry in enumerate(journal):
             if entry.seq != index:
                 raise ValueError("The journal entries are not in order")
+        deadline = started + limits.timeout_ms / 1000
         try:
-            Draft202012Validator.check_schema(input_schema)
-            Draft202012Validator.check_schema(output_schema)
-        except SchemaError as error:
-            raise ValueError(f"Invalid schema: {error.message}") from error
-        try:
-            Draft202012Validator(input_schema, registry=Registry()).validate(arguments)
-        except Unresolvable:
+            problem = validate(input_schema, arguments, deadline,
+                               output_schema=output_schema)
+        except TimeoutError:
+            return Outcome("failed", journal=tuple(journal), error="timeout",
+                           duration_ms=int((time.monotonic() - started) * 1000))
+        except RuntimeError as error:
             return Outcome("failed", journal=tuple(journal),
-                           error="invalid_arguments: unresolved schema reference")
-        except ValidationError as error:
+                           error=f"executor_error: {error}")
+        if problem:
             return Outcome("failed", journal=tuple(journal),
-                           error=f"invalid_arguments: {error.message}")
+                           error=f"invalid_arguments: {problem}")
         state = _CallState(list(journal), len(journal), chain[-1].effects,
                            chain[-1].ctx_groups, limits,
-                           started + limits.timeout_ms / 1000,
+                           deadline,
                            sum(len(canonical(entry.to_json()))
                                for entry in journal))
         session = self._launch(chain, limits, started)
@@ -631,13 +627,11 @@ class SkillRunner:
                                   "the journal")
         if result["status"] == "ok":
             try:
-                Draft202012Validator(output_schema, registry=Registry()).validate(
-                    result["data"])
-            except Unresolvable as error:
-                raise _Stop(violation="output_schema: unresolved schema reference") from error
-            except ValidationError as error:
-                raise _Stop(violation=f"output_schema: {error.message}") \
-                    from error
+                problem = validate(output_schema, result["data"], state.deadline)
+            except TimeoutError as error:
+                raise _Stop(error="timeout") from error
+            if problem:
+                raise _Stop(violation=f"output_schema: {problem}")
         evidence = [entry.receipt for entry in state.journal
                     if entry.receipt is not None]
         return Outcome("completed", result={

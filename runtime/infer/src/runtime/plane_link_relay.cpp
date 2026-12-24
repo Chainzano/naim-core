@@ -21,6 +21,7 @@
 #include <utility>
 
 #include "naim/security/crypto_utils.h"
+#include "plane_link_handshake.h"
 
 namespace naim::infer {
 
@@ -28,7 +29,7 @@ namespace {
 
 constexpr const char* kHello = "NAIM-PLANE-LINK-1 ";
 constexpr std::size_t kMaxLine = 256;
-constexpr int kHandshakeSeconds = 10;
+constexpr auto kHandshakeTimeout = std::chrono::seconds(10);
 constexpr int kConnectSeconds = 5;
 
 std::atomic<std::size_t> active_connections{0};
@@ -56,19 +57,17 @@ bool SendAll(int fd, const std::string& data) {
   return true;
 }
 
-// Reads one line without the end of line. The handshake lines are short, so
-// the relay reads one byte at a time and never reads into the stream.
-bool ReadLine(int fd, std::string* line) {
-  line->clear();
-  char value = 0;
-  while (line->size() < kMaxLine) {
-    const ssize_t count = recv(fd, &value, 1, 0);
-    if (count < 0 && errno == EINTR) continue;
-    if (count <= 0) return false;
-    if (value == '\n') return true;
-    line->push_back(value);
+bool WaitUntil(int fd, short events, plane_link::Deadline deadline) {
+  for (;;) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= deadline) return false;
+    const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - now);
+    pollfd item{fd, events, 0};
+    const int ready = poll(&item, 1, static_cast<int>(remaining.count()));
+    if (ready < 0 && errno == EINTR) continue;
+    return ready > 0 && (item.revents & events) != 0 &&
+           std::chrono::steady_clock::now() < deadline;
   }
-  return false;
 }
 
 int Connect(const std::string& host, int port) {
@@ -110,6 +109,38 @@ class ConnectionSlot final {
 };
 
 }  // namespace
+
+namespace plane_link {
+
+bool SendLine(int fd, const std::string& data, Deadline deadline) {
+  std::size_t sent = 0;
+  while (sent < data.size()) {
+    if (!WaitUntil(fd, POLLOUT, deadline)) return false;
+    const ssize_t count = send(fd, data.data() + sent, data.size() - sent,
+                               MSG_NOSIGNAL | MSG_DONTWAIT);
+    if (count < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+    if (count <= 0) return false;
+    sent += static_cast<std::size_t>(count);
+  }
+  return std::chrono::steady_clock::now() < deadline;
+}
+
+// Read only the handshake line. The next byte can belong to the stream.
+bool ReadLine(int fd, std::string* line, Deadline deadline) {
+  line->clear();
+  while (line->size() < kMaxLine) {
+    if (!WaitUntil(fd, POLLIN, deadline)) return false;
+    char value = 0;
+    const ssize_t count = recv(fd, &value, 1, MSG_DONTWAIT);
+    if (count < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+    if (count <= 0) return false;
+    if (value == '\n') return std::chrono::steady_clock::now() < deadline;
+    line->push_back(value);
+  }
+  return false;
+}
+
+}  // namespace plane_link
 
 PlaneLinkRelay::PlaneLinkRelay(Options options) : options_(std::move(options)) {}
 
@@ -209,24 +240,23 @@ void PlaneLinkRelay::Pipe(int first, int second) {
 }
 
 bool PlaneLinkRelay::HandshakeIn(int client) const {
+  const auto deadline = std::chrono::steady_clock::now() + kHandshakeTimeout;
   const std::string challenge = ComputeSha256Hex(RandomTokenBase64(32));
-  SetTimeout(client, SO_RCVTIMEO, kHandshakeSeconds);
   std::string proof;
-  const bool ok = SendAll(client, std::string(kHello) + challenge + "\n") &&
-                  ReadLine(client, &proof) && ProofMatches(options_.key, challenge, proof);
-  SetTimeout(client, SO_RCVTIMEO, 0);
-  return ok;
+  return plane_link::SendLine(client, std::string(kHello) + challenge + "\n", deadline) &&
+         plane_link::ReadLine(client, &proof, deadline) &&
+         ProofMatches(options_.key, challenge, proof);
 }
 
 bool PlaneLinkRelay::HandshakeOut(int upstream) const {
-  SetTimeout(upstream, SO_RCVTIMEO, kHandshakeSeconds);
+  const auto deadline = std::chrono::steady_clock::now() + kHandshakeTimeout;
   std::string hello;
-  if (!ReadLine(upstream, &hello) || !hello.starts_with(kHello)) {
+  if (!plane_link::ReadLine(upstream, &hello, deadline) || !hello.starts_with(kHello)) {
     return false;
   }
   const std::string challenge = hello.substr(std::strlen(kHello));
-  SetTimeout(upstream, SO_RCVTIMEO, 0);
-  return !challenge.empty() && SendAll(upstream, Proof(options_.key, challenge) + "\n");
+  return !challenge.empty() &&
+         plane_link::SendLine(upstream, Proof(options_.key, challenge) + "\n", deadline);
 }
 
 void PlaneLinkRelay::Serve(int client) const {
@@ -238,7 +268,7 @@ void PlaneLinkRelay::Serve(int client) const {
   }
   if (options_.mode == Mode::In && !HandshakeIn(client)) {
     refused_connections.fetch_add(1);
-    Log("refused a connection: the plane link key does not match");
+    Log("refused a connection: plane link handshake failed");
     close(client);
     return;
   }

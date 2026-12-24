@@ -24,6 +24,7 @@
 #include "naim/planning/compose_renderer.h"
 #include "naim/planning/planner.h"
 #include "naim/runtime/hugging_face_auth.h"
+#include "naim/runtime/training_publication_control.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 #include "naim/state/state_json.h"
@@ -826,18 +827,22 @@ void HostdAssignmentService::ApplyClaimedAssignment(
       return;
     }
     if (assignment->assignment_type == "model-training-run") {
-      support_.PublishAssignmentProgress(
-          backend.get(),
-          assignment->id,
-          support_.BuildAssignmentProgressPayload(
-              "starting",
-              "Starting model training",
-              "Training node accepted the model training assignment.",
-              5,
-              assignment->plane_name,
-              node_name));
+      const bool publication_only =
+          naim::HasTrainingPublicationProgress(*assignment);
+      if (!publication_only)
+        support_.PublishAssignmentProgress(
+            backend.get(),
+            assignment->id,
+            support_.BuildAssignmentProgressPayload(
+                "starting",
+                "Starting model training",
+                "Training node accepted the model training assignment.",
+                5,
+                assignment->plane_name,
+                node_name));
       auto training_payload = nlohmann::json::parse(assignment->desired_state_json);
       training_payload.erase("training_credentials_file");
+      training_payload["publication_only"] = publication_only;
       training_payload["_training_path_context"] = {
           {"storage_root", storage_root},
           {"state_root", state_root},
@@ -855,7 +860,7 @@ void HostdAssignmentService::ApplyClaimedAssignment(
                 training_payload.at("output_root").get<std::string>()) /
             "reports" /
             ("assignment-" + std::to_string(assignment->id) + ".json");
-        if (!std::filesystem::is_regular_file(completed)) {
+        if (!publication_only && !std::filesystem::is_regular_file(completed)) {
           if (!host_private_key_path)
             throw std::runtime_error(
                 "The node signing key is required for Training credentials.");
