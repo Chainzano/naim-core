@@ -63,16 +63,15 @@ class VerifyPeerImageTests(unittest.TestCase):
     def write_json(self, document, media_type):
         return self.write_blob(json.dumps(document, sort_keys=True).encode(), media_type)
 
-    def config(self, architecture):
-        return self.write_json(
-            {
-                "architecture": architecture,
-                "os": "linux",
-                "config": {"Cmd": ["/usr/bin/fixture"]},
-                "rootfs": {"type": "layers", "diff_ids": self.diff_ids},
-            },
-            CONFIG,
-        )
+    def config(self, architecture, **overrides):
+        document = {
+            "architecture": architecture,
+            "os": "linux",
+            "config": {"Cmd": ["/usr/bin/fixture"]},
+            "rootfs": {"type": "layers", "diff_ids": self.diff_ids},
+        }
+        document.update(overrides)
+        return self.write_json(document, CONFIG)
 
     def manifest(self, config, layers=None):
         return self.write_json(
@@ -147,6 +146,77 @@ class VerifyPeerImageTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["layer_pin"],
                          "sha256:105ae906d0b3aabf4bff4f2bacbc6b27b1435585189ae85ad52fe619820d38e5")
+
+    def verified_pins(self, config, **options):
+        self.write_release(self.manifest(config, **options))
+        result = self.verify()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        receipt = json.loads(result.stdout)
+        return receipt["layer_pin"], receipt["runtime_pin"]
+
+    def test_runtime_pin_matches_hostd_format(self):
+        # Shared with the Hostd C++ tests. Keep Unicode and array order.
+        self.diff_ids = ["sha256:" + ch * 64 for ch in "12"]
+        runtime = {
+            "Cmd": ["/bin/run", "", "caf\u00e9"],
+            "Entrypoint": ["sh", "-c"],
+            "Env": ["LANG=C.UTF-8", "LABEL=\u96ea"],
+            "Healthcheck": {
+                "StartInterval": (1 << 63) - 1,
+                "Test": ["CMD", "ready"],
+                "Timeout": 1000000000,
+                "Interval": 0,
+                "Retries": None,
+            },
+            "User": "1000",
+            "WorkingDir": "/srv/\u0434\u0430\u043d\u043d\u044b\u0435",
+            "Shell": [],
+            "StopSignal": None,
+            "Labels": {"fixture": "ignored"},
+        }
+        layer, pin = self.verified_pins(self.config("amd64", config=runtime))
+        self.assertEqual(layer,
+                         "sha256:105ae906d0b3aabf4bff4f2bacbc6b27b1435585189ae85ad52fe619820d38e5")
+        self.assertEqual(pin,
+                         "sha256:8ed4d742b14be0bf493c843506c4474ac9c167da27ccdbfca1cb4ea83af59db8")
+        reordered = dict(runtime, Env=list(reversed(runtime["Env"])))
+        other_layer, other_pin = self.verified_pins(self.config("amd64", config=reordered))
+        self.assertEqual(other_layer, layer)
+        self.assertNotEqual(other_pin, pin)
+
+    def test_runtime_pin_omits_empty_values(self):
+        absent = self.write_json(
+            {"architecture": "amd64", "os": "linux",
+             "rootfs": {"type": "layers", "diff_ids": self.diff_ids}},
+            CONFIG,
+        )
+        expected = self.verified_pins(absent)
+        for runtime in (
+            None, {},
+            {"Cmd": [], "Env": None, "Entrypoint": [], "Shell": None, "User": "",
+             "WorkingDir": None, "StopSignal": "", "Healthcheck": None},
+            {"Healthcheck": {"Test": [], "Timeout": 0, "StartPeriod": None}},
+        ):
+            with self.subTest(runtime=runtime):
+                self.assertEqual(self.verified_pins(self.config("amd64", config=runtime)), expected)
+
+    def test_runtime_pin_is_null_without_layers(self):
+        self.diff_ids = []
+        self.assertEqual(self.verified_pins(self.config("amd64"), layers=[]), (None, None))
+
+    def test_invalid_runtime_config_is_refused(self):
+        cases = [
+            [], {"Cmd": "run"}, {"Env": ["A=value", 1]}, {"Entrypoint": [None]},
+            {"Shell": {}}, {"User": 0}, {"WorkingDir": []}, {"StopSignal": True},
+            {"Healthcheck": []}, {"Healthcheck": {"Test": "NONE"}},
+            {"Healthcheck": {"Unknown": None}}, {"Healthcheck": {"Timeout": True}},
+            {"Healthcheck": {"Interval": -1}}, {"Healthcheck": {"Retries": 0.0}},
+            {"Healthcheck": {"StartPeriod": "0"}}, {"Healthcheck": {"StartInterval": 1 << 63}},
+        ]
+        for runtime in cases:
+            with self.subTest(runtime=runtime):
+                self.write_release(self.manifest(self.config("amd64", config=runtime)))
+                self.expect_refused()
 
     def test_direct_manifest(self):
         config = self.config("amd64")

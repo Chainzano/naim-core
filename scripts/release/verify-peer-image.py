@@ -84,6 +84,61 @@ def platform_matches(info, arch):
             and info.get("variant", "") in (("", "v8") if arch == "arm64" else ("",)))
 
 
+def config_string_array(value, field):
+    if value is None:
+        return []
+    require(isinstance(value, list) and all(isinstance(item, str) for item in value),
+            f"invalid runtime configuration field {field}")
+    return value
+
+
+def normalize_runtime_config(config):
+    if config is None:
+        return {}
+    require(isinstance(config, dict), "invalid image runtime configuration")
+    normalized = {}
+    for field in ("Cmd", "Env", "Entrypoint", "Shell"):
+        value = config_string_array(config.get(field), field)
+        if value:
+            normalized[field] = value
+    for field in ("User", "WorkingDir", "StopSignal"):
+        value = config.get(field)
+        if value is None:
+            continue
+        require(isinstance(value, str), f"invalid runtime configuration field {field}")
+        if value:
+            normalized[field] = value
+
+    health = config.get("Healthcheck")
+    if health is not None:
+        timings = {"Timeout", "Interval", "Retries", "StartPeriod", "StartInterval"}
+        require(isinstance(health, dict) and health.keys() <= timings | {"Test"},
+                "invalid runtime configuration field Healthcheck")
+        checked = {}
+        test = config_string_array(health.get("Test"), "Healthcheck.Test")
+        if test:
+            checked["Test"] = test
+        for field in timings:
+            value = health.get(field)
+            if value is None:
+                continue
+            require(type(value) is int and 0 <= value <= (1 << 63) - 1,
+                    f"invalid runtime configuration field Healthcheck.{field}")
+            if value:
+                checked[field] = value
+        if checked:
+            normalized["Healthcheck"] = checked
+    return normalized
+
+
+def runtime_pin(layer_pin, config):
+    if layer_pin is None:
+        return None
+    payload = {"config": config, "layer_pin": layer_pin, "version": 1}
+    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    return "sha256:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
 def verify(args):
     with args.release.open("rb") as stream:
         raw = stream.read(MAX_METADATA + 1)
@@ -129,6 +184,7 @@ def verify(args):
             and isinstance(manifest.get("layers"), list), "invalid image manifest")
     config = checked_blob(folder, manifest["config"], CONFIG)
     require(platform_matches(config, arch), "image configuration platform mismatch")
+    runtime_config = normalize_runtime_config(config.get("config"))
     rootfs = config.get("rootfs")
     require(isinstance(rootfs, dict) and rootfs.get("type") == "layers"
             and isinstance(rootfs.get("diff_ids"), list)
@@ -143,7 +199,7 @@ def verify(args):
     inspect_text = f"{args.platform} {ordered}".encode("ascii")
     pin = "sha256:" + hashlib.sha256(inspect_text).hexdigest() if layers else None
     return {"image": reference, "platform": args.platform, "manifest_digest": digest,
-            "layer_pin": pin,
+            "layer_pin": pin, "runtime_pin": runtime_pin(pin, runtime_config),
             "config_digest": manifest["config"]["digest"], "layers": layers}
 
 

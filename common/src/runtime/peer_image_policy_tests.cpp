@@ -68,6 +68,33 @@ int peer_image_policy_tests() {
   Expect(naim::PeerImagePolicy::ContentId(layers) ==
              "sha256:105ae906d0b3aabf4bff4f2bacbc6b27b1435585189ae85ad52fe619820d38e5",
          "Hostd layer pin differs from the offline release verifier");
+  const auto layer_pin = naim::PeerImagePolicy::ContentId(layers);
+  const auto runtime = [](const std::string& pin, std::string_view json) {
+    return naim::PeerImagePolicy::RuntimeId(pin, json);
+  };
+  // Shared UTF-8 vector with the offline verifier. Preserve array order.
+  const auto config = R"({
+    "WorkingDir":"/srv/\u0434\u0430\u043d\u043d\u044b\u0435",
+    "Entrypoint":["sh","-c"],"Shell":[],"User":"1000","StopSignal":null,
+    "Cmd":["/bin/run","","caf\u00e9"],"Env":["LANG=C.UTF-8","LABEL=\u96ea"],
+    "Labels":{"build":"ignored"},
+    "Healthcheck":{"StartInterval":9223372036854775807,"Test":["CMD","ready"],
+                   "Timeout":1000000000,"Interval":0,"Retries":null}})";
+  Expect(runtime(layer_pin, config) ==
+             "sha256:8ed4d742b14be0bf493c843506c4474ac9c167da27ccdbfca1cb4ea83af59db8",
+         "Hostd runtime pin differs from the offline release verifier");
+  Expect(runtime(layer_pin, "{}") == runtime(layer_pin, R"({"Cmd":[],"User":"","Env":null})") &&
+             runtime(layer_pin, "{}") != runtime("another-layer", "{}") &&
+             runtime(layer_pin, R"({"Cmd":["a","b"]})") !=
+                 runtime(layer_pin, R"({"Cmd":["b","a"]})"),
+         "runtime pins must bind layers and array order but ignore empty defaults");
+  for (const auto* invalid : {"", "null", "[]", R"({"Env":"a"})", R"({"Cmd":[1]})",
+                              R"({"User":2})", R"({"Healthcheck":{"Test":1}})",
+                              R"({"Healthcheck":{"Timeout":-1}})",
+                              R"({"Healthcheck":{"StartInterval":9223372036854775808}})",
+                              R"({"Healthcheck":{"Unknown":1}})"}) {
+    Expect(runtime(layer_pin, invalid).empty(), "invalid runtime configuration was accepted");
+  }
   std::cout << "ok: peer-image-reference-policy\n";
   return 0;
 }
