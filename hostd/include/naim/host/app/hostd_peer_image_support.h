@@ -36,15 +36,21 @@ class HostdPeerImageSupport final {
       const std::string& image,
       const Source& source,
       std::chrono::seconds wait) const;
+  struct Candidate {
+    std::string name;
+    std::string endpoint;
+    bool operator==(const Candidate&) const = default;
+  };
+
   // The peers that announced the image and are reachable, nearest first.
-  static std::vector<std::string> PeersWithImage(
+  static std::vector<Candidate> PeersWithImage(
       const nlohmann::json& peer_state, const std::string& image);
 
  private:
   bool LoadFromPeer(
       const std::string& image,
       const Source& source,
-      const std::string& peer_node_name) const;
+      const Candidate& peer) const;
   // Streams the download into `docker load` through HostdImageArchiveFilter.
   // Empty on success, else the reason of the failure.
   std::string StreamIntoDockerLoad(const std::string& curl_command, const std::string& image) const;

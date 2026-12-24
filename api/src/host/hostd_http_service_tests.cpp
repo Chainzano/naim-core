@@ -1093,19 +1093,31 @@ void TestImageTransferTicket() {
   naim::HostPeerLinkRecord link;
   link.observer_node_name = host.node_name;
   link.peer_node_name = source.node_name;
-  link.peer_endpoint = "http://192.168.0.10:29999";
+  link.peer_endpoint = "http://127.0.0.1:29999/not-an-endpoint";
   link.tcp_reachable = true;
   link.last_probe_at = naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
   store.UpsertHostPeerLink(link);
   std::swap(link.observer_node_name, link.peer_node_name);
   store.UpsertHostPeerLink(link);
+  Expect(DecryptResponse(request(source.node_name, image), host.node_name, token,
+                         "image-transfer-tickets/create")
+                 .at("status") == "not_available",
+         "a direct link with a malformed endpoint received an image ticket");
+  std::swap(link.observer_node_name, link.peer_node_name);
+  link.peer_endpoint = "http://127.0.0.1:29999";
+  store.UpsertHostPeerLink(link);
   const auto issued = DecryptResponse(request(source.node_name, image), host.node_name,
                                       token, "image-transfer-tickets/create");
   Expect(issued.at("status") == "issued" &&
-             issued.at("source_endpoint") == "http://192.168.0.10:29999",
-         "a direct peer did not get an image ticket");
+             !issued.at("ticket_id").get<std::string>().empty() &&
+             issued.at("requester_node_name") == host.node_name &&
+             issued.at("source_node_name") == source.node_name &&
+             issued.at("image") == image &&
+             issued.at("source_endpoint") == "http://127.0.0.1:29999",
+         "the image ticket response did not bind the requester, source, image and endpoint");
   const auto record = store.LoadFileTransferTicket(issued.at("ticket_id"));
-  Expect(record && record->source_node_name == source.node_name &&
+  Expect(record && record->requester_node_name == host.node_name &&
+             record->source_node_name == source.node_name &&
              json::parse(record->source_paths_json) ==
                  json::array({"naim-image:" + image}),
          "the image ticket did not bind only the requested image");

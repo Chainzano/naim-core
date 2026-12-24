@@ -662,7 +662,8 @@ case "$1" in
         printf '[{"Config":"layer.tar","RepoTags":[%s],"Layers":["layer.tar"]}]' "$tags" \
           >"$dir/manifest.json"
         tar -C "$dir" -cf - layer.tar manifest.json; status=$?; rm -rf "$dir"; exit $status ;;
-  load) dir=$(mktemp -d)
+  load) printf "load\n" >>"$state/load-attempts"
+        dir=$(mktemp -d)
         if ! tar -C "$dir" -xf - 2>/dev/null || [ ! -f "$dir/manifest.json" ]; then
           rm -rf "$dir"; exit 1
         fi
@@ -697,6 +698,7 @@ class ImageTicketBackend final : public naim::hostd::HostdBackend {
   FileDecisions* files = nullptr;
   std::map<std::string, std::string> tickets;  // image -> ticket id
   std::vector<std::string> requests;
+  std::map<std::string, nlohmann::json> ticket_changes;
 
   nlohmann::json RequestImageTransferTicket(const std::string& requester,
                                             const std::string& source,
@@ -704,8 +706,16 @@ class ImageTicketBackend final : public naim::hostd::HostdBackend {
     requests.push_back(requester + ">" + source + ">" + image);
     const auto ticket = tickets.find(image);
     if (ticket == tickets.end()) return {{"status", "not_available"}};
-    return {{"status", "issued"}, {"ticket_id", ticket->second},
-            {"source_endpoint", endpoint_}};
+    nlohmann::json issued{{"status", "issued"},
+                          {"ticket_id", ticket->second},
+                          {"requester_node_name", requester},
+                          {"source_node_name", source},
+                          {"image", image},
+                          {"source_endpoint", endpoint_}};
+    if (const auto changes = ticket_changes.find(source); changes != ticket_changes.end()) {
+      issued.merge_patch(changes->second);
+    }
+    return issued;
   }
   std::optional<naim::HostAssignment> ClaimNextHostAssignment(
       const std::string&, bool, bool, bool) override { return std::nullopt; }
@@ -966,43 +976,88 @@ void TestPeerImageTransfer() {
                  .find(" 404 ") != std::string::npos,
          "an image that the source does not have was not refused");
 
-  // The target loads the image from the source and checks its id.
+  // The target selects a valid discovered peer before requesting its ticket.
   const auto state_root = temporary.path() / "requester-state";
   std::filesystem::create_directories(state_root);
-  std::ofstream(state_root / "peer-discovery.json")
-      << nlohmann::json{{"peers",
-                         {{{"peer_node_name", "far"}, {"tcp_reachable", true}, {"rtt_ms", 9},
-                           {"images", {image}}},
-                          {{"peer_node_name", "source"}, {"tcp_reachable", true}, {"rtt_ms", 1},
-                           {"images", {image, forged}}},
-                          {{"peer_node_name", "down"}, {"tcp_reachable", false},
-                           {"images", {image}}}}}}
-             .dump();
+  const auto peer_record = [&](const std::string& name, const int rtt) {
+    return nlohmann::json{{"peer_node_name", name}, {"tcp_reachable", true},
+                          {"rtt_ms", rtt}, {"peer_endpoint", source_endpoint},
+                          {"images", {image, forged}}};
+  };
+  const auto near_peer = peer_record("source", 1);
+  const auto far_peer = peer_record("far", 9);
+  auto down = peer_record("down", 1);
+  down["tcp_reachable"] = false;
+  auto bad_name = peer_record("bad-name", 1);
+  bad_name["peer_node_name"] = 42;
+  auto bad_reachability = peer_record("bad-reachability", 1);
+  bad_reachability["tcp_reachable"] = "true";
+  auto bad_endpoint = peer_record("bad-endpoint", 1);
+  bad_endpoint["peer_endpoint"] = nlohmann::json::array();
+  auto missing_port = peer_record("missing-port", 1);
+  missing_port["peer_endpoint"] = "http://127.0.0.1";
+  auto extra_path = peer_record("extra-path", 1);
+  extra_path["peer_endpoint"] = source_endpoint + "/unrelated";
+  const auto write_peers = [&](const nlohmann::json& peers) {
+    std::ofstream(state_root / "peer-discovery.json")
+        << nlohmann::json{{"peers", peers}}.dump();
+  };
+  const auto candidates = nlohmann::json::array(
+      {far_peer, down, bad_name, bad_reachability, bad_endpoint, missing_port, extra_path,
+       near_peer});
+  write_peers(candidates);
+  using PeerCandidate = naim::hostd::HostdPeerImageSupport::Candidate;
   Expect(naim::hostd::HostdPeerImageSupport::PeersWithImage(
              nlohmann::json::parse(std::ifstream(state_root / "peer-discovery.json")), image) ==
-             std::vector<std::string>{"source", "far"},
-         "peers with the image must be reachable and nearest first");
+             std::vector<PeerCandidate>{{"source", source_endpoint}, {"far", source_endpoint}},
+         "peer selection must skip malformed entries and put the nearest peer first");
+
   ScopedEnvironment path("PATH", bin.string() + ":" + std::string(std::getenv("PATH")));
   ScopedEnvironment target_state_env("NAIM_FAKE_DOCKER_STATE", target_docker.string());
-  ImageTicketBackend backend("http://127.0.0.1:" + std::to_string(source_port));
+  ImageTicketBackend backend(source_endpoint);
   backend.tickets = {{image, "ticket-image"}, {forged, "ticket-forged"}, {retag, "ticket-retag"}};
   source->AuthorizeImageForTesting("ticket-retag", retag);
   const naim::hostd::HostdCommandSupport commands;
   const naim::hostd::HostdPeerImageSupport support(commands);
   const naim::hostd::HostdPeerImageSupport::Source peer_source{&backend, "target", state_root};
+  const auto load_attempts = target_docker / "load-attempts";
+  const auto image_file = target_docker / ("id-" + FakeDockerKey(image));
+  const auto near_request = "target>source>" + image;
+  const auto far_request = "target>far>" + image;
+  write_peers(nlohmann::json::array({near_peer}));
+  for (const auto& change : {nlohmann::json{{"status", "not_available"}},
+                             nlohmann::json{{"ticket_id", ""}},
+                             nlohmann::json{{"requester_node_name", nullptr}},
+                             nlohmann::json{{"requester_node_name", "other-requester"}},
+                             nlohmann::json{{"source_node_name", nullptr}},
+                             nlohmann::json{{"source_node_name", "other-source"}},
+                             nlohmann::json{{"image", nullptr}},
+                             nlohmann::json{{"image", other}},
+                             nlohmann::json{{"source_endpoint", nullptr}},
+                             nlohmann::json{{"source_endpoint", target_endpoint}}}) {
+    backend.requests.clear();
+    backend.ticket_changes["source"] = change;
+    Expect(!support.LoadFromPeers(image, peer_source, 0s) &&
+               backend.requests == std::vector<std::string>{near_request} &&
+               !std::filesystem::exists(load_attempts) && !std::filesystem::exists(image_file),
+           "an incomplete or mismatched image ticket reached Docker");
+  }
+
+  write_peers(candidates);
+  backend.requests.clear();
+  backend.ticket_changes["source"] = {{"source_endpoint", target_endpoint}};
   Expect(support.LoadFromPeers(image, peer_source, 0s) &&
-             std::filesystem::exists(target_docker / ("id-" + FakeDockerKey(image))),
-         "the image did not load from the nearest peer");
-  Expect(backend.requests.front() == "target>source>" + image,
-         "the nearest peer was not asked first");
+             backend.requests == std::vector<std::string>{near_request, far_request} &&
+             std::filesystem::exists(load_attempts) && std::filesystem::exists(image_file),
+         "the next peer did not load the image after the nearest ticket was refused");
+  backend.ticket_changes.clear();
+  write_peers(nlohmann::json::array({near_peer}));
   Expect(!support.LoadFromPeers(forged, peer_source, 0s) &&
              !std::filesystem::exists(target_docker / ("id-" + FakeDockerKey(forged))),
          "an image with other content than the source reported was kept");
-  std::ofstream(state_root / "peer-discovery.json")
-      << nlohmann::json{{"peers",
-                         {{{"peer_node_name", "source"}, {"tcp_reachable", true}, {"rtt_ms", 1},
-                           {"images", {retag}}}}}}
-             .dump();
+  auto retag_peer = near_peer;
+  retag_peer["images"] = {retag};
+  write_peers(nlohmann::json::array({retag_peer}));
   Expect(!support.LoadFromPeers(retag, peer_source, 0s) &&
              !std::filesystem::exists(target_docker / ("id-" + FakeDockerKey(retag))),
          "an archive that names another image was loaded");

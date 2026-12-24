@@ -46,6 +46,14 @@ int peer_image_policy_tests() {
         "localhost:5000/naim/hostd:f4a823e-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}) {
     Expect(!naim::PeerImagePolicy::IsTransferable(image), std::string("image must be refused: ") + image);
   }
+  for (const auto* endpoint : {"http://127.0.0.1:1", "http://192.0.2.1:65535"}) {
+    Expect(naim::PeerImagePolicy::IsDirectEndpoint(endpoint), "invalid direct image endpoint");
+  }
+  for (const auto* endpoint : {"", "http://0.0.0.0:1", "http://224.0.0.1:1", "http://peer:1",
+                               "http://192.0.2.1", "http://192.0.2.1:0", "http://192.0.2.1:65536",
+                               "http://192.0.2.1:01", "http://192.0.2.1:1/path"}) {
+    Expect(!naim::PeerImagePolicy::IsDirectEndpoint(endpoint), "unexpected image endpoint");
+  }
   Expect(naim::PeerImagePolicy::TicketEntry("localhost:5000/naim/hostd:abcdef0") ==
              "naim-image:localhost:5000/naim/hostd:abcdef0",
          "ticket entry must name the image");

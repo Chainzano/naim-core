@@ -1,6 +1,10 @@
 #include "naim/runtime/peer_image_policy.h"
 
+#include <charconv>
 #include <cstddef>
+#include <cstdint>
+
+#include "naim/core/platform_compat.h"
 
 #include "naim/security/crypto_utils.h"
 
@@ -38,6 +42,28 @@ bool PeerImagePolicy::IsTransferable(const std::string_view image) {
     if (slash == std::string_view::npos) return true;
     repository.remove_prefix(slash + 1);
   }
+}
+
+bool PeerImagePolicy::IsDirectEndpoint(std::string_view endpoint) {
+  constexpr std::string_view scheme = "http://";
+  if (!endpoint.starts_with(scheme)) return false;
+  endpoint.remove_prefix(scheme.size());
+  const auto colon = endpoint.find(':');
+  if (colon >= INET_ADDRSTRLEN || endpoint.find('\0') != std::string_view::npos) {
+    return false;
+  }
+  in_addr address{};
+  if (inet_pton(AF_INET, std::string(endpoint.substr(0, colon)).c_str(), &address) != 1) {
+    return false;
+  }
+  const auto host = ntohl(address.s_addr);
+  if (!host || host == 0xffffffffU || (host & 0xf0000000U) == 0xe0000000U) return false;
+  endpoint.remove_prefix(colon + 1);
+  if (endpoint.empty() || endpoint.front() == '0') return false;
+  std::uint16_t port = 0;
+  const auto end = endpoint.data() + endpoint.size();
+  const auto parsed = std::from_chars(endpoint.data(), end, port);
+  return parsed.ec == std::errc{} && parsed.ptr == end && port != 0;
 }
 
 std::string PeerImagePolicy::TicketEntry(const std::string_view image) {
