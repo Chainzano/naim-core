@@ -312,6 +312,9 @@ InteractionRepository::LoadArchiveEligibleInteractionSessions(
       "version, created_at, updated_at "
       "FROM interaction_sessions "
       "WHERE state = 'active' AND last_used_at != '' AND last_used_at < ?1 "
+      // Never replace a file held for recovery after its owner disappeared.
+      "AND NOT EXISTS (SELECT 1 FROM orphaned_interaction_archives AS orphan "
+      "WHERE orphan.session_id = interaction_sessions.session_id) "
       "AND (last_used_at, session_id) > (?3, ?4) "
       "ORDER BY last_used_at, session_id LIMIT ?2;");
   statement.BindText(1, cutoff_timestamp);

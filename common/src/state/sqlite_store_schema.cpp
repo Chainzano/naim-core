@@ -1,5 +1,6 @@
 #include "naim/state/sqlite_store_schema.h"
 
+#include <stdexcept>
 #include <string>
 
 #include "naim/state/sqlite_statement.h"
@@ -652,6 +653,59 @@ void ApplyVersionTwo(sqlite3* db) {
       "ON network_snapshots(captured_at_ms DESC, id DESC);");
 }
 
+// Keep legacy private archives with missing users for offline recovery.
+void ApplyVersionThree(sqlite3* db) {
+  Exec(db, R"SQL(
+    CREATE TABLE IF NOT EXISTS orphaned_interaction_archives (
+      session_id TEXT PRIMARY KEY NOT NULL,
+      plane_name TEXT NOT NULL,
+      owner_kind TEXT NOT NULL,
+      owner_user_id INTEGER NOT NULL,
+      archive_path TEXT NOT NULL,
+      archive_codec TEXT NOT NULL,
+      archive_sha256 TEXT NOT NULL,
+      archived_at TEXT NOT NULL,
+      restore_state TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    INSERT INTO orphaned_interaction_archives (
+      session_id, plane_name, owner_kind, owner_user_id, archive_path,
+      archive_codec, archive_sha256, archived_at, restore_state, created_at, updated_at
+    )
+    SELECT session_id, plane_name, owner_kind, owner_user_id, archive_path,
+           archive_codec, archive_sha256, archived_at, restore_state, created_at, updated_at
+    FROM interaction_archives AS archive
+    WHERE archive.owner_user_id IS NOT NULL AND NOT EXISTS (
+      SELECT 1 FROM users WHERE id = archive.owner_user_id
+    );
+
+    -- Keep normal conversation deletion away from the retained archive file.
+    UPDATE interaction_sessions AS session
+    SET archive_path = '', archive_codec = '', archive_sha256 = ''
+    WHERE session.archive_path != '' AND EXISTS (
+      SELECT 1 FROM orphaned_interaction_archives AS archive
+      WHERE archive.session_id = session.session_id
+        AND archive.plane_name = session.plane_name
+        AND archive.archive_path = session.archive_path
+    );
+    DELETE FROM interaction_archives AS archive
+    WHERE archive.owner_user_id IS NOT NULL AND NOT EXISTS (
+      SELECT 1 FROM users WHERE id = archive.owner_user_id
+    );
+    DELETE FROM auth_sessions AS session
+    WHERE session.revoked_at != '' AND NOT EXISTS (
+      SELECT 1 FROM users WHERE id = session.user_id
+    );
+  )SQL");
+  Statement unresolved(db,
+      "SELECT 1 FROM auth_sessions AS session WHERE NOT EXISTS "
+      "(SELECT 1 FROM users WHERE id = session.user_id) LIMIT 1;");
+  if (unresolved.StepRow()) {
+    throw std::runtime_error("an unrevoked authentication session has no user");
+  }
+}
+
 // The migration registry. Every database records the highest schema version
 // applied to it; databases older than versioning have no registry and read as
 // version 0.
@@ -702,6 +756,9 @@ void InitializeSchema(sqlite3* db, std::string_view bootstrap_sql) {
   StoreTransaction transaction(db);
   if (version < 2) {
     ApplyVersionTwo(db);
+  }
+  if (version < 3) {
+    ApplyVersionThree(db);
   }
   StampSchemaVersion(db, kCurrentSchemaVersion);
   transaction.Commit();

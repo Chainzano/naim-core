@@ -179,7 +179,7 @@ void TestVersionOneUpgrade() {
         "ALTER TABLE auth_sessions DROP COLUMN ssh_key_id;"
         "UPDATE schema_migrations SET version=1;");
     store.Initialize();
-    Expect(QuerySchemaVersion(db.get()) == 2 &&
+    Expect(QuerySchemaVersion(db.get()) == kCurrentSchemaVersion &&
                TableExists(db.get(), "network_snapshots") &&
                IndexExists(db.get(), "idx_network_snapshots_latest") &&
                naim::sqlite_store_support::TableHasColumn(db.get(), "auth_sessions", "ssh_key_id"),
@@ -192,6 +192,99 @@ void TestVersionOneUpgrade() {
         "SELECT id FROM network_snapshots WHERE controller_name='saved-controller';");
     Expect(NodeExists(db.get(), "saved-node") && saved.StepRow(),
            "opening the upgraded schema twice must preserve existing and new data");
+  }
+  RemoveDatabaseArtifacts(path);
+}
+
+void TestVersionTwoRepairsOrphans() {
+  const auto path = UniqueDbPath("orphans");
+  {
+    naim::ControllerStore store(path.string());
+    store.Initialize();
+    const auto db = OpenInspection(path);
+    naim::sqlite_store_support::Exec(db.get(), R"SQL(
+      PRAGMA foreign_keys=OFF;
+      DROP TABLE orphaned_interaction_archives;
+      UPDATE schema_migrations SET version=2;
+      INSERT INTO planes(name, shared_disk_name, state)
+        VALUES('migration-plane', 'shared', 'running');
+      INSERT INTO users(id, username, role) VALUES(1, 'kept-owner', 'user');
+      INSERT INTO auth_sessions(token_hash, user_id, session_kind, expires_at) VALUES
+        ('valid-token', 1, 'web', '2099-01-01'), ('orphan-token', 99, 'web', '2020-01-01');
+      INSERT INTO interaction_sessions(session_id, plane_name, owner_kind, owner_user_id,
+                                       archive_path, last_used_at) VALUES
+        ('orphan', 'migration-plane', 'anonymous', NULL, '/private-archive', '2020-01-01'),
+        ('valid', 'migration-plane', 'user', 1, '/valid-archive', '2020-01-01');
+      INSERT INTO interaction_archives(session_id, plane_name, owner_kind, owner_user_id,
+                                       archive_path, archive_codec, archive_sha256,
+                                       archived_at, restore_state, created_at, updated_at) VALUES
+        ('orphan', 'migration-plane', 'user', 99, '/private-archive', 'zstd', 'old-digest',
+         '2020-01-02', 'archived', '2020-01-01', '2020-01-02'),
+        ('valid', 'migration-plane', 'user', 1, '/valid-archive', 'zstd', 'valid-digest',
+         '2020-01-02', 'archived', '2020-01-01', '2020-01-02');
+    )SQL");
+
+    bool upgrade_rejected = false;
+    try {
+      store.Initialize();
+    } catch (const std::runtime_error& error) {
+      upgrade_rejected = std::string(error.what()) ==
+                         "an unrevoked authentication session has no user";
+    }
+    Expect(upgrade_rejected && QuerySchemaVersion(db.get()) == 2 &&
+               !TableExists(db.get(), "orphaned_interaction_archives"),
+           "an unrevoked orphan must stop the upgrade and roll back archive changes");
+    naim::sqlite_store_support::Exec(db.get(),
+        "UPDATE auth_sessions SET revoked_at='2020-01-02' WHERE token_hash='orphan-token';");
+
+    store.Initialize();
+    store.Initialize();
+    Expect(QuerySchemaVersion(db.get()) == kCurrentSchemaVersion,
+           "the version 2 database must reach the current version");
+    naim::SqliteStatement check(db.get(), "PRAGMA foreign_key_check;");
+    Expect(!check.StepRow(), "the upgrade must repair all the fixture's dangling references");
+    naim::SqliteStatement retained(db.get(), R"SQL(
+      SELECT session_id FROM orphaned_interaction_archives
+      WHERE session_id='orphan' AND owner_kind='user' AND owner_user_id=99
+        AND plane_name='migration-plane' AND archive_path='/private-archive'
+        AND archive_codec='zstd' AND archive_sha256='old-digest'
+        AND archived_at='2020-01-02' AND restore_state='archived'
+        AND created_at='2020-01-01' AND updated_at='2020-01-02';
+    )SQL");
+    Expect(retained.StepRow(), "offline recovery must retain the original archive metadata");
+    Expect(!store.LoadInteractionArchiveForOwner("migration-plane", "orphan", "anonymous",
+                                                 std::nullopt) &&
+               !store.LoadInteractionArchiveForOwner("migration-plane", "orphan", "user", 99),
+           "the private archive must not be accessible under any live owner");
+    const auto valid = store.LoadInteractionArchiveForOwner("migration-plane", "valid", "user", 1);
+    Expect(valid && valid->archive_path == "/valid-archive", "the valid archive must stay usable");
+    const auto eligible = store.LoadArchiveEligibleInteractionSessions("2020-01-03", 10, "", "");
+    Expect(eligible.size() == 1 && eligible.front().session_id == "valid",
+           "the archive sweep must not overwrite the retained file");
+    const auto parent =
+        store.LoadInteractionSessionForOwner("migration-plane", "orphan", "anonymous", std::nullopt);
+    Expect(parent && parent->archive_path.empty(),
+           "normal anonymous conversation deletion must not collect the private archive path");
+    naim::SqliteStatement sessions(db.get(), "SELECT token_hash FROM auth_sessions;");
+    Expect(sessions.StepRow() &&
+               naim::sqlite_store_support::ToColumnText(sessions.raw(), 0) == "valid-token" &&
+               !sessions.StepRow(),
+           "only the revoked authentication session with no user must be removed");
+  }
+  {
+    naim::ControllerStore reopened(path.string());
+    naim::AuthSessionRecord session;
+    session.token_hash = "attempt-without-user";
+    session.user_id = 99;
+    session.session_kind = "web";
+    session.expires_at = "2099-01-01";
+    bool rejected = false;
+    try {
+      reopened.InsertAuthSession(session);
+    } catch (const std::runtime_error&) {
+      rejected = true;
+    }
+    Expect(rejected, "a fresh connection must enforce foreign keys before Initialize");
   }
   RemoveDatabaseArtifacts(path);
 }
@@ -270,6 +363,7 @@ void TestRecreatedFileGetsFullSchema() {
 int sqlite_store_schema_tests() {
   TestFreshDatabaseGetsCurrentVersion();
   TestVersionOneUpgrade();
+  TestVersionTwoRepairsOrphans();
   TestRepeatedInitializeIsNoOp();
   TestLegacyDatabaseWithoutRegistryGetsStamped();
   TestRecreatedFileGetsFullSchema();
