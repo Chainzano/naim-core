@@ -49,7 +49,7 @@ void HostdPeerImageCatalog::MarkFailed(
   retry_after_[peer_node_name] = now + kRetryAfterFailure;
 }
 
-void HostdPeerImageCatalog::SetPeerImages(
+std::size_t HostdPeerImageCatalog::SetPeerImages(
     const std::string& peer_node_name, std::vector<std::string> images) {
   std::erase_if(images, [](const std::string& image) {
     return !naim::PeerImagePolicy::IsTransferable(image);
@@ -58,7 +58,9 @@ void HostdPeerImageCatalog::SetPeerImages(
   images.erase(std::unique(images.begin(), images.end()), images.end());
   if (images.size() > kMaxImagesPerHost) images.resize(kMaxImagesPerHost);
   std::lock_guard lock(mutex_);
+  const auto count = images.size();
   peer_images_[peer_node_name] = std::move(images);
+  return count;
 }
 
 std::vector<std::string> HostdPeerImageCatalog::PeerImages(

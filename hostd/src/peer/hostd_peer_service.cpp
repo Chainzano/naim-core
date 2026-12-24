@@ -793,13 +793,18 @@ void HostdPeerService::ImageLoop() {
 
 void HostdPeerService::AnnounceLocalImages() {
   const auto now = std::chrono::steady_clock::now();
-  std::vector<std::pair<std::string, std::string>> targets;
+  struct Target {
+    std::string name;
+    std::string endpoint;
+    std::uint64_t generation;
+  };
+  std::vector<Target> targets;
   {
     std::lock_guard<std::mutex> lock(peers_mutex_);
     for (const auto& [name, peer] : peers_) {
       if (peer.tcp_reachable && !peer.peer_endpoint.empty() &&
           image_catalog_.NeedsAnnouncement(name, now)) {
-        targets.emplace_back(name, peer.peer_endpoint);
+        targets.push_back({name, peer.peer_endpoint, peer.generation});
       }
     }
   }
@@ -810,13 +815,22 @@ void HostdPeerService::AnnounceLocalImages() {
   const std::string body = json{
       {"service", "naim-peer-v1"},
       {"node_name", options_.node_name},
+      {"instance_id", instance_id_},
       {"images", image_catalog_.LocalImages(&version)},
   }.dump();
-  for (const auto& [name, endpoint] : targets) {
+  for (const auto& [name, endpoint, generation] : targets) {
     if (stop_requested_) {
       return;
     }
-    if (PostPeerJson(endpoint, "/peer/v1/images/announce", body)) {
+    const bool sent = PostPeerJson(endpoint, "/peer/v1/images/announce", body);
+    // Keep network I/O outside the lock. A late reply must not delay an
+    // announcement to another peer that now has the same name.
+    std::lock_guard<std::mutex> lock(peers_mutex_);
+    const auto current = peers_.find(name);
+    if (current == peers_.end() || current->second.generation != generation) {
+      continue;
+    }
+    if (sent) {
       image_catalog_.MarkAnnounced(name, version, now);
     } else {
       image_catalog_.MarkFailed(name, now);
@@ -880,7 +894,9 @@ std::string HostdPeerService::HandleImageAnnounce(
     const int client_fd, const std::string& body, int* status_code) {
   const auto request = json::parse(body, nullptr, false);
   if (!request.is_object() || !request.contains("node_name") ||
-      !request.at("node_name").is_string() || !request.contains("images") ||
+      !request.at("node_name").is_string() ||
+      (request.contains("instance_id") && !request.at("instance_id").is_string()) ||
+      !request.contains("images") ||
       !request.at("images").is_array() ||
       request.at("images").size() > HostdPeerImageCatalog::kMaxImagesPerHost) {
     *status_code = 400;
@@ -899,10 +915,18 @@ std::string HostdPeerService::HandleImageAnnounce(
 #else
   (void)client_fd;
 #endif
+  std::vector<std::string> images;
+  for (const auto& image : request.at("images")) {
+    if (image.is_string()) {
+      images.push_back(image.get<std::string>());
+    }
+  }
+  std::size_t recorded = 0;
   {
     // Only a discovered peer of this cluster can announce, from the address
     // of its beacon or of its peer endpoint.
     std::lock_guard<std::mutex> lock(peers_mutex_);
+    PrunePeersLocked(std::chrono::steady_clock::now());
     const auto peer = peers_.find(node_name);
     std::string endpoint_host;
     if (peer != peers_.end() && !peer->second.peer_endpoint.empty()) {
@@ -912,26 +936,17 @@ std::string HostdPeerService::HandleImageAnnounce(
       }
     }
     if (remote_text.empty() || peer == peers_.end() ||
+        (request.contains("instance_id") && request.at("instance_id") != peer->second.instance_id) ||
         (peer->second.remote_address != remote_text && endpoint_host != remote_text)) {
       *status_code = 403;
       return json{{"status", "unknown_peer"}}.dump();
     }
-  }
-  std::vector<std::string> images;
-  for (const auto& image : request.at("images")) {
-    if (image.is_string()) {
-      images.push_back(image.get<std::string>());
-    }
-  }
-  image_catalog_.SetPeerImages(node_name, std::move(images));
-  {
-    std::lock_guard<std::mutex> lock(peers_mutex_);
+    // Check and replace the catalog under the same discovery lock.
+    recorded = image_catalog_.SetPeerImages(node_name, std::move(images));
     peer_state_dirty_ = true;
   }
   WritePeerState();
-  return json{{"status", "recorded"},
-              {"images", image_catalog_.PeerImages(node_name).size()}}
-      .dump();
+  return json{{"status", "recorded"}, {"images", recorded}}.dump();
 }
 
 bool HostdPeerService::ServeImageExport(
@@ -1051,13 +1066,21 @@ void HostdPeerService::RecordPeer(PeerRecord peer) {
             return left.second.last_seen_monotonic < right.second.last_seen_monotonic;
           });
       if (oldest != peers_.end()) {
+        image_catalog_.ForgetPeer(oldest->first);
         peers_.erase(oldest);
       }
     }
     const auto known = peers_.find(peer.peer_node_name);
-    if (known != peers_.end() && known->second.instance_id != peer.instance_id) {
-      // The peer restarted: it lost the images that this host announced.
-      image_catalog_.ForgetPeer(peer.peer_node_name);
+    // The same service can send beacons over more than one interface.
+    // Without a stable instance and endpoint, require the same address.
+    const bool identified = !peer.instance_id.empty() && !peer.peer_endpoint.empty();
+    if (known != peers_.end() && known->second.instance_id == peer.instance_id &&
+        known->second.peer_endpoint == peer.peer_endpoint &&
+        (identified || known->second.remote_address == peer.remote_address)) {
+      peer.generation = known->second.generation;
+    } else {
+      if (known != peers_.end()) image_catalog_.ForgetPeer(peer.peer_node_name);
+      peer.generation = ++next_peer_generation_;
     }
     peers_[peer.peer_node_name] = std::move(peer);
     peer_state_dirty_ = true;
@@ -1068,8 +1091,10 @@ void HostdPeerService::RecordPeer(PeerRecord peer) {
 #if defined(NAIM_HOSTD_PEER_SERVICE_TESTING)
 void HostdPeerService::RecordPeerForTesting(const std::string& peer_node_name,
                                             const std::string& remote_address,
-                                            const std::string& peer_endpoint) {
+                                            const std::string& peer_endpoint,
+                                            const std::string& instance_id) {
   PeerRecord peer;
+  peer.instance_id = instance_id;
   peer.peer_node_name = peer_node_name;
   peer.remote_address = remote_address;
   peer.peer_endpoint = peer_endpoint;
