@@ -77,7 +77,7 @@ class HostdBackend {
       const std::string& target_relative_path,
       const std::string& sha256,
       std::uintmax_t size_bytes,
-      bool if_missing) = 0;
+      bool if_missing, int assignment_id) = 0;
   virtual nlohmann::json ValidateFileUploadTicket(
       const std::string& target_node_name,
       const std::string& ticket_id) = 0;
@@ -99,7 +99,7 @@ class HostdBackend {
   }
   virtual nlohmann::json RequestFileBatchTicket(const std::string &,
                                                 const std::string &,
-                                                const nlohmann::json &) {
+                                                const nlohmann::json &, int) {
     throw std::runtime_error(
         "Batch publication requires a controller session.");
   }

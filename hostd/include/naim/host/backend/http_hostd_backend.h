@@ -67,7 +67,7 @@ public:
                           const std::string &target_node_name,
                           const std::string &target_relative_path,
                           const std::string &sha256, std::uintmax_t size_bytes,
-                          bool if_missing) override;
+                          bool if_missing, int assignment_id) override;
   nlohmann::json
   ValidateFileUploadTicket(const std::string &target_node_name,
                            const std::string &ticket_id) override;
@@ -77,7 +77,7 @@ public:
       const std::vector<std::string> &paths) override;
   nlohmann::json
   RequestFileBatchTicket(const std::string &uploader, const std::string &target,
-                         const nlohmann::json &manifest) override;
+                         const nlohmann::json &manifest, int assignment_id) override;
   nlohmann::json ExchangeTrainingUpload(
       const std::string& node, const nlohmann::json& input) override;
   nlohmann::json ExchangeControllerCheck(const std::string &node,

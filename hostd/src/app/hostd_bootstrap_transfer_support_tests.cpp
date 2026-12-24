@@ -90,7 +90,7 @@ public:
     const std::string&,
     const std::string&,
     std::uintmax_t,
-    bool) override {
+    bool, int) override {
     return nlohmann::json::object();
   }
 

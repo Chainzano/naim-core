@@ -126,7 +126,7 @@ class AppModelRelayBackend final : public naim::hostd::HostdBackend {
       const std::string&,
       const std::string&,
       std::uintmax_t,
-      bool) override {
+      bool, int) override {
     return nlohmann::json{{"status", "not_available"}};
   }
   nlohmann::json ValidateFileUploadTicket(const std::string&, const std::string&) override {

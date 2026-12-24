@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstdint>
 #include <filesystem>
 #include <limits>
@@ -13,6 +14,8 @@
 #include "naim/control/training/training_native_artifacts.h"
 #include "naim/runtime/peer_image_policy.h"
 #include "naim/security/crypto_utils.h"
+#include "naim/state/state_json_settings_codecs.h"
+#include "naim/storage/upload_paths.h"
 
 namespace naim::controller {
 
@@ -26,6 +29,71 @@ constexpr std::uintmax_t kMaxBatchBytes = 8 * 1024 * 1024;
 constexpr int kFileTicketSeconds = 7200;
 // One image goes in one stream; a slow LAN sends 10 GB in less than 30 minutes.
 constexpr int kImageTicketSeconds = 1800;
+
+bool AllowsUpload(const naim::HostAssignment& assignment,
+                  const naim::FileUploadTicketRecord& ticket) {
+  const auto& path = ticket.target_relative_path;
+  const auto& target = ticket.target_node_name;
+  const auto& type = assignment.assignment_type;
+  if (type != "apply-node-state" && type != "model-training-run" &&
+      type != "model-training-workspace-release") return false;
+  const auto data = json::parse(assignment.desired_state_json, nullptr, false);
+  if (!data.is_object()) return false;
+  try {
+    if (type == "apply-node-state") {
+      const auto model = naim::StateJsonSettingsCodecs::BootstrapModelSpecFromJson(
+          data.at("bootstrap_model"));
+      if (!model.writeback_enabled || model.model_id.empty() || ticket.purpose != "file" ||
+          (!ticket.if_missing && model.writeback_if_missing) ||
+          target != model.writeback_target_node_name.value_or(model.source_node_name.value_or("")))
+        return false;
+      const auto filename = storage::ModelTargetFilename(model);
+      return !filename.empty() &&
+             path == storage::PreparedUploadPath(model, storage::PreparedFilename(model, filename));
+    }
+    if (!ticket.if_missing) return false;
+    if (type == "model-training-workspace-release") {
+      const auto& plan = data.at("plan");
+      const auto root = plan.at("records_relative_root").get<std::string>();
+      return ticket.purpose == "file" && target == plan.at("storage_node_name").get<std::string>() &&
+             root.starts_with("training/workspace-records/") &&
+             (path == root + "/workspace-records.json" || path.starts_with(root + "/files/"));
+    }
+    const auto& publication = data.at("training_config").at("storage_publication");
+    if (target != publication.at("node_name").get<std::string>()) return false;
+    const auto root = publication.at("relative_root").get<std::string>() + "/" +
+                      data.at("job_id").get<std::string>() + "/assignment-" +
+                      std::to_string(assignment.id);
+    if (publication.value("format", "") != "files-v2")
+      return ticket.purpose == "file" && path == root + ".tar";
+    // The receiver checks each batch path against the ticket-bound manifest.
+    return ticket.purpose == "batch-v1" || storage::IsArtifactUpload(path, ticket.sha256) ||
+           path == root + "/reports/" + ticket.sha256 + ".json";
+  } catch (const json::exception&) {
+    return false;
+  }
+}
+
+// Keep the random secret and bind the stored ticket to one claim attempt.
+std::string UploadScope(naim::ControllerStore& store,
+                        const naim::FileUploadTicketRecord& ticket, int assignment_id) {
+  const auto assignment = store.LoadActiveUploadAssignment(ticket.uploader_node_name, assignment_id);
+  if (!assignment || !AllowsUpload(*assignment, ticket)) return {};
+  return "u" + std::to_string(assignment->id) + "-" +
+         std::to_string(assignment->attempt_count) + "-";
+}
+
+bool CurrentUpload(naim::ControllerStore& store, const naim::FileUploadTicketRecord& ticket) {
+  const auto& id = ticket.ticket_id;
+  if (!id.starts_with('u')) return false;
+  int assignment_id = 0;
+  const auto end = id.data() + id.size();
+  const auto parsed = std::from_chars(id.data() + 1, end, assignment_id);
+  if (parsed.ec != std::errc{} || parsed.ptr == end || *parsed.ptr != '-' || assignment_id <= 0)
+    return false;
+  const auto scope = UploadScope(store, ticket, assignment_id);
+  return !scope.empty() && id.starts_with(scope);
+}
 
 }  // namespace
 
@@ -144,10 +212,7 @@ ServiceResult NodeTransferTickets::IssueUpload(const std::string& node_name,
   naim::FileUploadTicketRecord ticket;
   ticket.uploader_node_name = body.value("uploader_node_name", node_name);
   ticket.target_node_name = body.value("target_node_name", std::string{});
-  ticket.target_relative_path =
-      std::filesystem::path(body.value("target_relative_path", std::string{}))
-          .lexically_normal()
-          .generic_string();
+  ticket.target_relative_path = body.value("target_relative_path", std::string{});
   ticket.sha256 = body.value("sha256", std::string{});
   const auto size = body.value("size_bytes", json(nullptr));
   const bool valid_size = size.is_number_integer() && size >= 0 &&
@@ -158,12 +223,17 @@ ServiceResult NodeTransferTickets::IssueUpload(const std::string& node_name,
   if (ticket.uploader_node_name != node_name || !valid_size || !IsValidUpload(ticket)) {
     return BadRequest("invalid uploader, target, path, sha256, or size");
   }
+  const auto id = body.value("assignment_id", json(nullptr));
+  if (!id.is_number_integer() || id <= 0 || id > std::numeric_limits<int>::max())
+    return BadRequest("A positive upload assignment_id is required.");
+  const auto scope = UploadScope(store_, ticket, id.get<int>());
+  if (scope.empty()) return Answer("denied", "No active assignment permits this upload.");
   const auto endpoint =
       NodePeerLinks(store_).DirectEndpoint(ticket.uploader_node_name, ticket.target_node_name);
   if (!endpoint.has_value()) {
     return Answer("not_available", "target node is not directly reachable over LAN");
   }
-  ticket.ticket_id = naim::RandomTokenBase64(32);
+  ticket.ticket_id = scope + naim::RandomTokenBase64(32);
   ticket.expires_at = ControllerTimeSupport::SqlTimestampAfterSeconds(kFileTicketSeconds);
   ticket.max_chunk_bytes = kMaxChunkBytes;
   store_.InsertFileUploadTicket(ticket);
@@ -192,6 +262,8 @@ ServiceResult NodeTransferTickets::CheckUpload(const std::string& node_name,
   if (!IsValid(ticket->expires_at)) {
     return Answer("expired", "ticket expired");
   }
+  if (!CurrentUpload(store_, *ticket))
+    return Answer("denied", "The upload assignment is no longer active.");
   store_.MarkFileUploadTicketValidated(ticket->ticket_id,
                                        ControllerTimeSupport::UtcNowSqlTimestamp());
   return ServiceResult{
@@ -257,7 +329,9 @@ bool NodeTransferTickets::IsSafeRelativePath(const std::string& value) {
 
 bool NodeTransferTickets::IsValidUpload(const naim::FileUploadTicketRecord& ticket) {
   const bool batch = ticket.purpose == "batch-v1";
-  return !ticket.target_node_name.empty() && IsSafeRelativePath(ticket.target_relative_path) &&
+  return !ticket.target_node_name.empty() && IsNormalPath(ticket.target_relative_path) &&
+         !ticket.target_relative_path.ends_with('/') &&
+         IsSafeRelativePath(ticket.target_relative_path) &&
          (ticket.purpose == "file" || batch) &&
          (!batch || (ticket.target_relative_path == "training/artifacts" &&
                      ticket.size_bytes <= kMaxBatchBytes)) &&

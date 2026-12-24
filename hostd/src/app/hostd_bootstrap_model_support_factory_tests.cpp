@@ -295,7 +295,7 @@ public:
     const std::string&,
     const std::string&,
     std::uintmax_t,
-    bool) override {
+    bool, int) override {
     ++upload_ticket_requests;
     if (!upload_endpoint.empty()) return nlohmann::json{
         {"status", "issued"}, {"ticket_id", "upload-test"}, {"target_endpoint", upload_endpoint}};

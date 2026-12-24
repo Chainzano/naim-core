@@ -60,7 +60,7 @@ class LocalDbHostdBackend final : public HostdBackend {
       const std::string& target_relative_path,
       const std::string& sha256,
       std::uintmax_t size_bytes,
-      bool if_missing) override;
+      bool if_missing, int assignment_id) override;
   nlohmann::json ValidateFileUploadTicket(
       const std::string& target_node_name,
       const std::string& ticket_id) override;

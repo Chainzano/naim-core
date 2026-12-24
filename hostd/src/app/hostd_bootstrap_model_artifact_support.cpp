@@ -1,4 +1,5 @@
 #include "naim/host/app/hostd_bootstrap_model_artifact_support.h"
+#include "naim/storage/upload_paths.h"
 
 #include <filesystem>
 #include <stdexcept>
@@ -62,16 +63,8 @@ std::vector<HostdBootstrapModelArtifact> HostdBootstrapModelArtifactSupport::Bui
     return artifacts;
   }
 
-  if (bootstrap_model.target_filename.has_value() && !bootstrap_model.target_filename->empty()) {
-    filename = *bootstrap_model.target_filename;
-  } else if (bootstrap_model.local_path.has_value() && !bootstrap_model.local_path->empty()) {
-    filename = fs::path(*bootstrap_model.local_path).filename().string();
-  } else if (bootstrap_model.source_url.has_value() && !bootstrap_model.source_url->empty()) {
-    filename = FilenameFromUrl(*bootstrap_model.source_url);
-  }
-  if (filename.empty()) {
-    filename = "model.gguf";
-  }
+  filename = storage::ModelTargetFilename(bootstrap_model);
+  if (filename.empty()) throw std::runtime_error("Missing bootstrap model filename");
   artifacts.push_back(HostdBootstrapModelArtifact{
       bootstrap_model.local_path,
       bootstrap_model.source_url,
@@ -111,10 +104,7 @@ bool HostdBootstrapModelArtifactSupport::LooksLikeRecognizedModelDirectory(
 
 std::string HostdBootstrapModelArtifactSupport::FilenameFromUrl(
     const std::string& source_url) {
-  const auto query = source_url.find_first_of("?#");
-  const std::string without_query =
-      query == std::string::npos ? source_url : source_url.substr(0, query);
-  const std::string filename = fs::path(without_query).filename().string();
+  const auto filename = storage::ModelFilenameFromUrl(source_url);
   if (filename.empty()) {
     throw std::runtime_error("failed to infer filename from bootstrap model URL: " + source_url);
   }

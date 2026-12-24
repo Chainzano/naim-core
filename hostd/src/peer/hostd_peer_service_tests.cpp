@@ -478,7 +478,7 @@ void TestScopedFileTransfers() {
   const nlohmann::json batch{
       {"version", 1},
       {"files", nlohmann::json::array(
-                    {{{"relative_path", "training/artifacts/v2/test/empty"},
+                    {{{"relative_path", "training/artifacts/v2/" + std::string(64, 'a') + "/payload/empty"},
                       {"sha256", naim::ComputeSha256Hex("")},
                       {"size_bytes", 0}}})}};
   service.AuthorizeUploadForTesting("batch", "training/artifacts",
@@ -494,6 +494,14 @@ void TestScopedFileTransfers() {
           nlohmann::json{{"ticket_id", "batch"}, {"manifest", changed}}.dump())
               .find(" 403 ") != std::string::npos,
       "A batch ticket authorized a different manifest.");
+  changed["files"][0]["relative_path"] = "training/artifacts/other/empty";
+  service.AuthorizeUploadForTesting("wrong-layout", "training/artifacts",
+                                    naim::ComputeSha256Hex(changed.dump()),
+                                    changed.dump().size(), "batch-v1");
+  Expect(exchange("batch-start", nlohmann::json{{"ticket_id", "wrong-layout"},
+                                               {"manifest", changed}}.dump())
+             .find(" 403 ") != std::string::npos,
+         "A matching digest authorized a path outside the publication layout.");
   const auto start = exchange(
       "batch-start",
       nlohmann::json{{"ticket_id", "batch"}, {"manifest", batch}}.dump());
@@ -598,7 +606,7 @@ class ImageTicketBackend final : public naim::hostd::HostdBackend {
   }
   nlohmann::json RequestFileUploadTicket(const std::string&, const std::string&,
                                          const std::string&, const std::string&,
-                                         std::uintmax_t, bool) override { return {}; }
+                                         std::uintmax_t, bool, int) override { return {}; }
   nlohmann::json ValidateFileUploadTicket(const std::string&, const std::string&) override {
     return {};
   }
