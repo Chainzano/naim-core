@@ -65,19 +65,15 @@ class HostdLocalStateRepository final {
   PlaneRecords ReadPlaneRecords(
       const std::string& state_root,
       const std::string& node_name) const;
-  AppliedSnapshot ReadPlaneSnapshot(
+  AppliedSnapshot ReadSnapshot(
       const std::string& state_root,
       const std::string& node_name,
-      const std::string& plane_name,
+      const std::optional<std::string>& plane_name,
       bool strict_generation) const;
-  std::optional<int> ReadGenerationForSummary(const std::string& path) const;
   std::optional<int> LoadGenerationFromPath(const std::string& path) const;
   std::optional<naim::DesiredState> LoadStateFromPath(const std::string& path) const;
   naim::DesiredState MergeLocalAppliedStates(const std::vector<naim::DesiredState>& states) const;
   void RemoveStateFileIfExists(const std::string& path) const;
-  void WriteLocalStateFile(
-      const naim::DesiredState& state,
-      const std::string& path) const;
 
   const HostdLocalStatePathSupport& path_support_;
 };

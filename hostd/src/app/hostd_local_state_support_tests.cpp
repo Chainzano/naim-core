@@ -83,6 +83,29 @@ naim::DesiredState BuildPartialLlmStateWithoutInfer(
   return state;
 }
 
+#if defined(__linux__)
+template <typename Write>
+void ExpectInterruptedWrite(Write write) {
+  const pid_t child = ::fork();
+  Expect(child >= 0, "could not start the local state write test process");
+  if (child == 0) {
+    const rlimit limit{256, 256};
+    if (std::signal(SIGXFSZ, SIG_IGN) == SIG_ERR || ::setrlimit(RLIMIT_FSIZE, &limit) != 0) {
+      ::_exit(2);
+    }
+    try {
+      write();
+    } catch (const std::runtime_error&) {
+      ::_exit(0);
+    }
+    ::_exit(1);
+  }
+  int status = 0;
+  Expect(::waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+         "a partial file write must report an error");
+}
+#endif
+
 }  // namespace
 
 int hostd_local_state_support_tests() {
@@ -107,6 +130,83 @@ int hostd_local_state_support_tests() {
     local_state_repository,
     runtime_telemetry_support);
 
+  {
+    const std::string root = (temp_root / "node-summary").string();
+    const auto path = local_state_path_support.LocalStatePath(root, node_name);
+    const auto generation = local_state_path_support.LocalGenerationPath(root, node_name);
+    fs::create_directories(local_state_path_support.LocalPlaneRoot(root, node_name, plane_a));
+    auto state = BuildState(plane_a, node_name);
+    std::ofstream(generation) << "8";
+    Expect(!local_state_repository.LoadNodeSnapshot(root, node_name).generation,
+           "a generation without a node state must not survive removal");
+    std::ofstream(path) << naim::SerializeDesiredStateJson(state);
+    local_state_repository.RemoveLocalAppliedPlaneState(root, node_name, plane_a);
+    const auto old = local_state_repository.LoadNodeSnapshot(root, node_name);
+    Expect(old.state && old.generation == 8, "read the old pair even with an empty plane directory");
+    local_state_repository.SaveLocalAppliedState(root, node_name, state, plane_a, 9);
+    local_state_repository.RewriteAggregateLocalState(root, node_name);
+    const auto saved = json::parse(std::ifstream(path));
+    Expect(saved.at("hostd_applied_generation") == 9, "save the generation in the node snapshot");
+    const auto backup = (temp_root / "summary-only").string();
+    const auto backup_path = local_state_path_support.LocalStatePath(backup, node_name);
+    fs::create_directories(fs::path(backup_path).parent_path());
+    std::ofstream(local_state_path_support.LocalGenerationPath(backup, node_name)) << "99";
+    std::ofstream(backup_path) << saved;
+    const auto restored = local_state_repository.LoadNodeSnapshot(backup, node_name);
+    Expect(restored.state && restored.generation == 9, "ignore a stale node generation file");
+    auto unknown = saved;
+    unknown["hostd_applied_generation"] = nullptr;
+    std::ofstream(backup_path) << unknown;
+    Expect(!local_state_repository.LoadNodeSnapshot(backup, node_name).generation,
+           "an unknown node generation must not use a previous value");
+#if defined(__linux__)
+    state.control_root = "/control/changed";
+    local_state_repository.SaveLocalAppliedState(root, node_name, state, plane_a, 10);
+    ExpectInterruptedWrite([&] {
+      local_state_repository.RewriteAggregateLocalState(root, node_name);
+    });
+    Expect(json::parse(std::ifstream(path)) == saved,
+           "a failed node summary write must preserve the previous complete snapshot");
+#endif
+    local_state_repository.RemoveLocalAppliedPlaneState(root, node_name, plane_a);
+    // A rebuild that read the plane before removal publishes its old copy late.
+    std::ofstream(path) << saved;
+    const naim::hostd::HostdLocalStateRepository reopened(local_state_path_support);
+    const auto empty = reopened.LoadNodeSnapshot(root, node_name);
+    Expect(!empty.state && !empty.generation &&
+             reopened.LoadAllLocalAppliedStates(root, node_name).empty(),
+           "a restart before rebuilding must not restore a removed plane");
+    reopened.RewriteAggregateLocalState(root, node_name);
+    Expect(!fs::exists(path), "the last plane must leave no active node snapshot");
+
+    reopened.SaveLocalAppliedState(root, node_name, BuildState(plane_b, node_name), plane_b, 11);
+    Expect(reopened.LoadNodeSnapshot(root, node_name).generation == 11,
+           "the marker must allow new plane snapshots");
+
+#if defined(__linux__)
+    const auto broken_root = (temp_root / "broken-link").string();
+    fs::create_directories(local_state_path_support.LocalPlaneRoot(broken_root, node_name, plane_a));
+    std::ofstream(local_state_path_support.LocalStatePath(broken_root, node_name)) << saved;
+    fs::create_symlink("missing.json",
+                       local_state_path_support.LocalPlaneStatePath(broken_root, node_name, plane_a));
+    reopened.RemoveLocalAppliedPlaneState(broken_root, node_name, plane_a);
+    Expect(!reopened.LoadNodeSnapshot(broken_root, node_name).state,
+           "removal of a broken state link must also invalidate the old summary");
+#endif
+
+    const auto blocked_root = (temp_root / "marker-failure").string();
+    reopened.SaveLocalAppliedState(blocked_root, node_name, state, plane_a, 11);
+    fs::create_directories(fs::path(blocked_root) / node_name / "plane-records-only");
+    bool blocked = false;
+    try {
+      reopened.RemoveLocalAppliedPlaneState(blocked_root, node_name, plane_a);
+    } catch (const std::runtime_error&) {
+      blocked = true;
+    }
+    Expect(blocked && reopened.LoadPlaneSnapshot(blocked_root, node_name, plane_a).generation == 11,
+           "a marker failure must preserve the plane");
+  }
+
   // Existing installations have separate state and generation files.
   const auto legacy = [&](const std::string& plane, int generation) {
     fs::create_directories(local_state_path_support.LocalPlaneRoot(state_root, node_name, plane));
@@ -121,6 +221,7 @@ int hostd_local_state_support_tests() {
 
   {
     const auto aggregate = local_state_path_support.LocalGenerationPath(state_root, node_name);
+    const auto summary = local_state_path_support.LocalStatePath(state_root, node_name);
     const auto first =
         local_state_path_support.LocalPlaneGenerationPath(state_root, node_name, plane_a);
     const auto second =
@@ -149,13 +250,11 @@ int hostd_local_state_support_tests() {
     Expect(local_state_repository.LoadLocalAppliedGeneration(state_root, node_name) == 11,
            "a corrupt summary must fall back to readable plane generations");
     local_state_repository.RewriteAggregateLocalState(state_root, node_name);
-    std::ifstream saved(aggregate);
-    int value = 0;
-    Expect((saved >> value) && value == 11, "a rewrite must skip a corrupt plane generation");
-    saved.close();
+    Expect(json::parse(std::ifstream(summary)).at("hostd_applied_generation") == 11,
+           "a rewrite must skip a corrupt plane generation");
     std::ofstream(first) << "broken";
     local_state_repository.RewriteAggregateLocalState(state_root, node_name);
-    Expect(!fs::exists(aggregate) &&
+    Expect(json::parse(std::ifstream(summary)).at("hostd_applied_generation").is_null() &&
              !local_state_repository.LoadLocalAppliedGeneration(state_root, node_name),
            "no valid generation must leave no stale summary");
     Expect(fs::exists(first) && fs::exists(second), "keep damaged plane files for inspection");
@@ -203,24 +302,10 @@ int hostd_local_state_support_tests() {
 
 #if defined(__linux__)
   {
-    const pid_t child = ::fork();
-    Expect(child >= 0, "could not start the local state write test process");
-    if (child == 0) {
-      const rlimit limit{256, 256};
-      if (std::signal(SIGXFSZ, SIG_IGN) == SIG_ERR || ::setrlimit(RLIMIT_FSIZE, &limit) != 0) {
-        ::_exit(2);
-      }
-      try {
-        local_state_repository.SaveLocalAppliedState(
-          state_root, node_name, BuildState(plane_a, node_name), plane_a, 22);
-      } catch (const std::runtime_error&) {
-        ::_exit(0);
-      }
-      ::_exit(1);
-    }
-    int status = 0;
-    Expect(::waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0,
-           "a partial file write must report an error");
+    ExpectInterruptedWrite([&] {
+      local_state_repository.SaveLocalAppliedState(
+        state_root, node_name, BuildState(plane_a, node_name), plane_a, 22);
+    });
     const naim::hostd::HostdLocalStateRepository reopened(local_state_path_support);
     const auto saved = reopened.LoadPlaneSnapshot(state_root, node_name, plane_a);
     Expect(saved.state && saved.state->control_root == "/control/updated" &&
