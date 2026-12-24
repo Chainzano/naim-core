@@ -1,6 +1,5 @@
 #include "naim/host/app/hostd_local_state_repository.h"
 
-#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -26,19 +25,34 @@ std::optional<int> HostdLocalStateRepository::LoadLocalAppliedGeneration(
     return LoadGenerationFromPath(
         path_support_.LocalPlaneGenerationPath(state_root, node_name, *plane_name));
   }
-  const std::string aggregate_path = path_support_.LocalGenerationPath(state_root, node_name);
-  if (std::filesystem::exists(aggregate_path)) {
-    return LoadGenerationFromPath(aggregate_path);
+  const auto cached =
+      ReadGenerationForSummary(path_support_.LocalGenerationPath(state_root, node_name));
+  if (cached) {
+    return cached;
   }
+  return MaxPlaneGeneration(state_root, node_name);
+}
+
+std::optional<int> HostdLocalStateRepository::ReadGenerationForSummary(
+    const std::string& path) const {
+  try {
+    return LoadGenerationFromPath(path);
+  } catch (const std::runtime_error&) {
+    std::cerr << "hostd warning: cannot load applied generation " << path << "\n";
+    return std::nullopt;
+  }
+}
+
+std::optional<int> HostdLocalStateRepository::MaxPlaneGeneration(
+    const std::string& state_root,
+    const std::string& node_name) const {
   std::optional<int> generation;
-  for (const auto& current_plane_name : path_support_.ListLocalPlaneNames(state_root, node_name)) {
-    const auto plane_generation = LoadGenerationFromPath(
-        path_support_.LocalPlaneGenerationPath(state_root, node_name, current_plane_name));
-    if (!plane_generation.has_value()) {
-      continue;
+  for (const auto& plane_name : path_support_.ListLocalPlaneNames(state_root, node_name)) {
+    const auto value = ReadGenerationForSummary(
+        path_support_.LocalPlaneGenerationPath(state_root, node_name, plane_name));
+    if (value && (!generation || *value > *generation)) {
+      generation = value;
     }
-    generation = generation.has_value() ? std::max(*generation, *plane_generation)
-                                        : *plane_generation;
   }
   return generation;
 }
@@ -48,6 +62,9 @@ void HostdLocalStateRepository::SaveLocalAppliedGeneration(
     const std::string& node_name,
     int generation,
     const std::optional<std::string>& plane_name) const {
+  if (generation < 0) {
+    throw std::invalid_argument("applied generation must be nonnegative");
+  }
   const std::string path = plane_name.has_value()
                                ? path_support_.LocalPlaneGenerationPath(
                                      state_root,
@@ -128,16 +145,7 @@ void HostdLocalStateRepository::RewriteAggregateLocalState(
 void HostdLocalStateRepository::RewriteAggregateLocalGeneration(
     const std::string& state_root,
     const std::string& node_name) const {
-  std::optional<int> generation;
-  for (const auto& plane_name : path_support_.ListLocalPlaneNames(state_root, node_name)) {
-    const auto plane_generation = LoadGenerationFromPath(
-        path_support_.LocalPlaneGenerationPath(state_root, node_name, plane_name));
-    if (!plane_generation.has_value()) {
-      continue;
-    }
-    generation = generation.has_value() ? std::max(*generation, *plane_generation)
-                                        : *plane_generation;
-  }
+  const auto generation = MaxPlaneGeneration(state_root, node_name);
   if (generation.has_value()) {
     SaveLocalAppliedGeneration(state_root, node_name, *generation, std::nullopt);
   } else {
@@ -245,8 +253,13 @@ std::optional<int> HostdLocalStateRepository::LoadGenerationFromPath(
     throw std::runtime_error("failed to open generation file: " + path);
   }
   int generation = 0;
-  input >> generation;
-  if (!input.good() && !input.eof()) {
+  if (!(input >> generation) || generation < 0) {
+    throw std::runtime_error("invalid generation number: " + path);
+  }
+  if (!input.eof()) {
+    input >> std::ws;
+  }
+  if (!input.eof() || input.bad()) {
     throw std::runtime_error("failed to parse generation file: " + path);
   }
   return generation;

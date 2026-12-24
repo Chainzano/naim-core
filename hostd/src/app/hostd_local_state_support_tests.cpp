@@ -129,6 +129,54 @@ int hostd_local_state_support_tests() {
   local_state_repository.RewriteAggregateLocalState(state_root, node_name);
   local_state_repository.RewriteAggregateLocalGeneration(state_root, node_name);
 
+  {
+    const auto aggregate = local_state_path_support.LocalGenerationPath(state_root, node_name);
+    const auto first =
+        local_state_path_support.LocalPlaneGenerationPath(state_root, node_name, plane_a);
+    const auto second =
+        local_state_path_support.LocalPlaneGenerationPath(state_root, node_name, plane_b);
+    bool write_rejected = false;
+    try {
+      local_state_repository.SaveLocalAppliedGeneration(state_root, node_name, -1, plane_b);
+    } catch (const std::invalid_argument&) {
+      write_rejected = true;
+    }
+    Expect(write_rejected &&
+             local_state_repository.LoadLocalAppliedGeneration(state_root, node_name, plane_b) == 12,
+           "an invalid write must preserve the previous generation");
+    for (const auto* invalid : {"", "  ", "12junk", "12\n13", "99999999999999999999", "-1"}) {
+      std::ofstream(second) << invalid;
+      bool rejected = false;
+      try {
+        (void)local_state_repository.LoadLocalAppliedGeneration(state_root, node_name, plane_b);
+      } catch (const std::runtime_error&) {
+        rejected = true;
+      }
+      Expect(rejected, "a direct read must reject an invalid generation");
+    }
+    std::ofstream(aggregate) << "bad";
+    Expect(local_state_repository.LoadLocalAppliedGeneration(state_root, node_name) == 11,
+           "a corrupt summary must fall back to readable plane generations");
+    local_state_repository.RewriteAggregateLocalGeneration(state_root, node_name);
+    std::ifstream saved(aggregate);
+    int value = 0;
+    Expect((saved >> value) && value == 11, "a rewrite must skip a corrupt plane generation");
+    saved.close();
+    std::ofstream(first) << "broken";
+    local_state_repository.RewriteAggregateLocalGeneration(state_root, node_name);
+    Expect(!fs::exists(aggregate) &&
+             !local_state_repository.LoadLocalAppliedGeneration(state_root, node_name),
+           "no valid generation must leave no stale summary");
+    Expect(fs::exists(first) && fs::exists(second), "keep damaged plane files for inspection");
+    std::ofstream(first) << "0";
+    std::ofstream(second) << "12\r\n";
+    Expect(local_state_repository.LoadLocalAppliedGeneration(state_root, node_name, plane_a) == 0 &&
+             local_state_repository.LoadLocalAppliedGeneration(state_root, node_name) == 12,
+           "zero and a trailing line break must remain valid");
+    local_state_repository.SaveLocalAppliedGeneration(state_root, node_name, 11, plane_a);
+    local_state_repository.RewriteAggregateLocalGeneration(state_root, node_name);
+  }
+
 #if defined(__linux__)
   {
     const pid_t child = ::fork();

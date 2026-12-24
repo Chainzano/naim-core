@@ -56,6 +56,10 @@ class HostdLocalStateRepository final {
       const std::string& state_root,
       const std::string& node_name,
       bool& has_unreadable_state) const;
+  std::optional<int> ReadGenerationForSummary(const std::string& path) const;
+  std::optional<int> MaxPlaneGeneration(
+      const std::string& state_root,
+      const std::string& node_name) const;
   std::optional<int> LoadGenerationFromPath(const std::string& path) const;
   std::optional<naim::DesiredState> LoadStateFromPath(const std::string& path) const;
   naim::DesiredState MergeLocalAppliedStates(const std::vector<naim::DesiredState>& states) const;
