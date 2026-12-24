@@ -244,7 +244,7 @@ void TestTrainingReads(const std::string& db_path, naim::ControllerStore& store)
   const json file{{"storage_node_name", "storage"}, {"payload_kind", "directory"},
                   {"payload_source_path", "/srv/naim/inputs/data"},
                   {"manifest_source_path", "/srv/naim/inputs/list.json"}};
-  const json archive{{"storage_node_name", "storage"}, {"archive_path", "/srv/naim/job.tar"}};
+  const json archive{{"storage_node_name", "storage"}, {"archive_path", "/srv/naim//job.tar"}};
   const json config{{"executor_files", {file}}, {"model_artifact", archive}};
   json data{{"training_config", config}, {"job_id", "input"}};
   const int inspect = ClaimRead(store, "inspect", "model-training-inspect", data);
@@ -291,6 +291,10 @@ void TestTrainingReads(const std::string& db_path, naim::ControllerStore& store)
 
 void TestVerifiedTrainingInputs(const std::string& db_path, naim::ControllerStore& store) {
   const NodeTransferTickets tickets(db_path, store);
+  const auto original_storage = *store.LoadRegisteredHost("storage");
+  auto storage = original_storage;
+  storage.capabilities_json = json{{"storage_root", "/srv/naim/"}}.dump();
+  store.UpsertRegisteredHost(storage);
   const std::string sha(64, 'c');
   const std::string dataset_root = "/srv/naim/training/dataset";
   const std::string dataset_archive = dataset_root + "/package/dataset.tar";
@@ -315,7 +319,7 @@ void TestVerifiedTrainingInputs(const std::string& db_path, naim::ControllerStor
       "compute");
   const auto relative = "training/archives/model/assignment-" +
                         std::to_string(model_producer) + ".tar";
-  const json model{{"storage_node_name", "storage"}, {"archive_path", "/srv/naim/" + relative},
+  const json model{{"storage_node_name", "storage"}, {"archive_path", "/srv/naim//" + relative},
                    {"archive_sha256", sha}};
   const json report{{"job_id", "model"}, {"assignment_id", model_producer},
                     {"status", "completed"},
@@ -331,7 +335,10 @@ void TestVerifiedTrainingInputs(const std::string& db_path, naim::ControllerStor
                                 {{"training_config", config}});
     json query{{"source_node_name", "storage"}, {"requester_assignment_id", reader},
                {"source_paths", {dataset_archive, "/srv/naim/" + relative}}};
-    ExpectStatus(tickets.IssueFiles("worker", query), ServiceOutcome::Ok, "issued");
+    const auto ticket = tickets.IssueFiles("worker", query);
+    ExpectStatus(ticket, ServiceOutcome::Ok, "issued");
+    ExpectStatus(tickets.CheckDownload("storage", {{"ticket_id", ticket.payload.at("ticket_id")}}),
+                 ServiceOutcome::Ok, "valid");
     ExpectStatus(tickets.IssueFiles("compute", query), ServiceOutcome::Ok, "denied");
     query["source_paths"] = {dataset_root + "/another.tar"};
     ExpectStatus(tickets.IssueFiles("worker", query), ServiceOutcome::Ok, "denied");
@@ -345,6 +352,17 @@ void TestVerifiedTrainingInputs(const std::string& db_path, naim::ControllerStor
       {"requester_assignment_id", wrong_sha}, {"source_paths", {dataset_archive}}}),
       ServiceOutcome::Ok, "denied");
   store.UpdateHostAssignmentStatus(wrong_sha, naim::HostAssignmentStatus::Applied);
+
+  config["model_artifact"]["archive_path"] = "/srv/naim/other/../" + relative;
+  for (const bool workflow_inputs : {false, true}) {
+    const int traversal = ClaimRead(store, "training:traversal", "model-training-run",
+        {{"training_config", config}, {"controller_workflow_inputs", workflow_inputs}});
+    ExpectStatus(tickets.IssueFiles("worker", {{"source_node_name", "storage"},
+        {"requester_assignment_id", traversal}, {"source_paths", {"/srv/naim/" + relative}}}),
+        ServiceOutcome::Ok, "denied");
+    store.UpdateHostAssignmentStatus(traversal, naim::HostAssignmentStatus::Applied);
+  }
+  store.UpsertRegisteredHost(original_storage);
 }
 
 void TestVerifiedTrainingFiles(const std::string& db_path, naim::ControllerStore& store) {

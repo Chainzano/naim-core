@@ -2086,30 +2086,10 @@ void HostdBootstrapModelSupport::AcquireStorageArtifactFiles(
         ticket.at("source_endpoint"), "/peer/v1/files/batch-download",
         {{"ticket_id", ticket.at("ticket_id")}, {"files", list}},
         "input batch transfer", PeerFinalizeTimeoutSeconds());
-    if (response.body.size() > 34ULL * 1024 * 1024)
-      throw std::runtime_error("The received input batch is too large.");
-    const auto archive =
-        selected.front().source.parent_path() /
-        (".input-batch-" + naim::ComputeSha256Hex(list.dump()) + ".tar");
-    fs::create_directories(archive.parent_path());
-    struct Remove {
-      fs::path path;
-      ~Remove() {
-        std::error_code ignored;
-        fs::remove(path, ignored);
-      }
-    } cleanup{archive};
-    {
-      std::ofstream output(archive, std::ios::binary);
-      output.write(response.body.data(), response.body.size());
-      output.close();
-      if (!output)
-        throw std::runtime_error("The input batch could not be saved.");
-    }
     auto unpack = selected;
     for (std::size_t i = 0; i < unpack.size(); ++i)
       unpack[i].relative_path = std::to_string(i);
-    naim::storage::ReadBatchArchive(archive, unpack, check);
+    naim::storage::UnpackDownloadBatch(response.body, unpack, check);
     if (local_cache) {
       const auto indexed = local_cache->Prepare(local_manifest);
       if (!indexed.at("missing").empty())
