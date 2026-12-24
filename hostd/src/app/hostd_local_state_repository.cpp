@@ -20,6 +20,25 @@ namespace {
 
 constexpr char kGeneration[] = "hostd_applied_generation";
 
+// Only older installations need a summary as the sole source of node state.
+// A late summary write must never restore a plane after its removal.
+std::filesystem::path PlaneRecordsMarker(
+    const std::string& state_root,
+    const std::string& node_name) {
+  return std::filesystem::path(state_root) / node_name / "plane-records-only";
+}
+
+void WriteSnapshot(const std::string& path,
+                   const naim::DesiredState& state,
+                   std::optional<int> generation) {
+  if (generation && *generation < 0) {
+    throw std::invalid_argument("applied generation must be nonnegative");
+  }
+  auto document = naim::DesiredStateDocument(state);
+  document[kGeneration] = generation ? nlohmann::json(*generation) : nlohmann::json(nullptr);
+  WriteLocalFileAtomically(path, document.dump(2) + "\n");
+}
+
 }  // namespace
 
 HostdLocalStateRepository::HostdLocalStateRepository(
@@ -36,29 +55,21 @@ std::optional<int> HostdLocalStateRepository::LoadLocalAppliedGeneration(
   return LoadNodeSnapshot(state_root, node_name).generation;
 }
 
-std::optional<int> HostdLocalStateRepository::ReadGenerationForSummary(
-    const std::string& path) const {
-  try {
-    return LoadGenerationFromPath(path);
-  } catch (const std::runtime_error&) {
-    std::cerr << "hostd warning: cannot load applied generation " << path << "\n";
-    return std::nullopt;
-  }
-}
-
 HostdLocalStateRepository::AppliedSnapshot HostdLocalStateRepository::LoadPlaneSnapshot(
     const std::string& state_root,
     const std::string& node_name,
     const std::string& plane_name) const {
-  return ReadPlaneSnapshot(state_root, node_name, plane_name, true);
+  return ReadSnapshot(state_root, node_name, plane_name, true);
 }
 
-HostdLocalStateRepository::AppliedSnapshot HostdLocalStateRepository::ReadPlaneSnapshot(
+HostdLocalStateRepository::AppliedSnapshot HostdLocalStateRepository::ReadSnapshot(
     const std::string& state_root,
     const std::string& node_name,
-    const std::string& plane_name,
+    const std::optional<std::string>& plane_name,
     bool strict_generation) const {
-  const auto path = path_support_.LocalPlaneStatePath(state_root, node_name, plane_name);
+  const auto path = plane_name
+      ? path_support_.LocalPlaneStatePath(state_root, node_name, *plane_name)
+      : path_support_.LocalStatePath(state_root, node_name);
   if (!std::filesystem::exists(path)) {
     return {};
   }
@@ -72,8 +83,9 @@ HostdLocalStateRepository::AppliedSnapshot HostdLocalStateRepository::ReadPlaneS
     const auto field = document.find(kGeneration);
     if (field == document.end()) {
       // Only records written before the first snapshot use the separate generation file.
-      snapshot.generation = LoadGenerationFromPath(
-          path_support_.LocalPlaneGenerationPath(state_root, node_name, plane_name));
+      snapshot.generation = LoadGenerationFromPath(plane_name
+          ? path_support_.LocalPlaneGenerationPath(state_root, node_name, *plane_name)
+          : path_support_.LocalGenerationPath(state_root, node_name));
     } else if (!field->is_null()) {
       if (!field->is_number_integer() || *field < 0 ||
           *field > std::numeric_limits<int>::max()) {
@@ -85,7 +97,7 @@ HostdLocalStateRepository::AppliedSnapshot HostdLocalStateRepository::ReadPlaneS
     if (strict_generation) {
       throw;
     }
-    std::cerr << "hostd warning: cannot load applied generation for " << plane_name << "\n";
+    std::cerr << "hostd warning: cannot load applied generation for " << path << "\n";
   }
   return snapshot;
 }
@@ -96,7 +108,7 @@ HostdLocalStateRepository::PlaneRecords HostdLocalStateRepository::ReadPlaneReco
   PlaneRecords records;
   for (const auto& plane : path_support_.ListLocalPlaneNames(state_root, node_name)) {
     try {
-      auto [state, generation] = ReadPlaneSnapshot(state_root, node_name, plane, false);
+      auto [state, generation] = ReadSnapshot(state_root, node_name, plane, false);
       if (state) {
         records.states.push_back(std::move(*state));
         if (generation && (!records.generation || *generation > *records.generation)) {
@@ -119,18 +131,18 @@ HostdLocalStateRepository::AppliedSnapshot HostdLocalStateRepository::LoadNodeSn
     return {MergeLocalAppliedStates(records.states), records.generation};
   }
   // An older aggregate may contain stale copies of unreadable planes.
-  if (records.unreadable) {
+  if (records.unreadable || std::filesystem::exists(PlaneRecordsMarker(state_root, node_name))) {
     return {};
   }
-  return {LoadStateFromPath(path_support_.LocalStatePath(state_root, node_name)),
-          ReadGenerationForSummary(path_support_.LocalGenerationPath(state_root, node_name))};
+  return ReadSnapshot(state_root, node_name, std::nullopt, false);
 }
 
 std::vector<naim::DesiredState> HostdLocalStateRepository::LoadAllLocalAppliedStates(
     const std::string& state_root,
     const std::string& node_name) const {
   auto records = ReadPlaneRecords(state_root, node_name);
-  if (records.states.empty() && !records.unreadable) {
+  if (records.states.empty() && !records.unreadable &&
+      !std::filesystem::exists(PlaneRecordsMarker(state_root, node_name))) {
     auto state = LoadStateFromPath(path_support_.LocalStatePath(state_root, node_name));
     if (state) {
       records.states.push_back(std::move(*state));
@@ -159,17 +171,10 @@ void HostdLocalStateRepository::RewriteAggregateLocalState(
     const std::string& node_name) const {
   const auto records = ReadPlaneRecords(state_root, node_name);
   if (!records.states.empty()) {
-    WriteLocalStateFile(
-        MergeLocalAppliedStates(records.states), path_support_.LocalStatePath(state_root, node_name));
+    WriteSnapshot(path_support_.LocalStatePath(state_root, node_name),
+                  MergeLocalAppliedStates(records.states), records.generation);
   } else if (!records.unreadable) {
     RemoveStateFileIfExists(path_support_.LocalStatePath(state_root, node_name));
-  }
-  const auto generation = records.generation;
-  if (generation.has_value()) {
-    WriteLocalFileAtomically(
-        path_support_.LocalGenerationPath(state_root, node_name), std::to_string(*generation) + "\n");
-  } else {
-    RemoveStateFileIfExists(path_support_.LocalGenerationPath(state_root, node_name));
   }
 }
 
@@ -179,13 +184,8 @@ void HostdLocalStateRepository::SaveLocalAppliedState(
     const naim::DesiredState& state,
     const std::string& plane_name,
     std::optional<int> generation) const {
-  if (generation && *generation < 0) {
-    throw std::invalid_argument("applied generation must be nonnegative");
-  }
-  auto document = naim::DesiredStateDocument(state);
-  document[kGeneration] = generation ? nlohmann::json(*generation) : nlohmann::json(nullptr);
-  WriteLocalFileAtomically(
-      path_support_.LocalPlaneStatePath(state_root, node_name, plane_name), document.dump(2) + "\n");
+  WriteSnapshot(path_support_.LocalPlaneStatePath(state_root, node_name, plane_name),
+                state, generation);
 }
 
 void HostdLocalStateRepository::RemoveLocalAppliedPlaneState(
@@ -196,6 +196,12 @@ void HostdLocalStateRepository::RemoveLocalAppliedPlaneState(
       path_support_.LocalPlaneRoot(state_root, node_name, plane_name));
   if (!std::filesystem::exists(plane_root)) {
     return;
+  }
+  // An empty directory can belong to a failed first write on an older node.
+  const auto plane_path = path_support_.LocalPlaneStatePath(state_root, node_name, plane_name);
+  if (std::filesystem::exists(std::filesystem::symlink_status(plane_path))) {
+    // Refresh on each removal, including a retry after a failed directory sync.
+    WriteLocalFileAtomically(PlaneRecordsMarker(state_root, node_name), "1\n");
   }
   std::error_code error;
   std::filesystem::remove_all(plane_root, error);
@@ -345,12 +351,6 @@ void HostdLocalStateRepository::RemoveStateFileIfExists(const std::string& path)
   if (error) {
     throw std::runtime_error("failed to remove state file: " + path + ": " + error.message());
   }
-}
-
-void HostdLocalStateRepository::WriteLocalStateFile(
-    const naim::DesiredState& state,
-    const std::string& path) const {
-  WriteLocalFileAtomically(path, naim::SerializeDesiredStateJson(state) + "\n");
 }
 
 }  // namespace naim::hostd
