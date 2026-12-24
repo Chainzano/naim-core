@@ -402,6 +402,122 @@ int hostd_training_artifact_publication_tests() {
             "repeated batches downloaded checked inputs again");
     }
     {
+      const auto cache_root = root / "storage/training/cache/files";
+      auto retry_job = job;
+      const auto workspace = root / "storage/retry-cache";
+      retry_job["output_root"] = workspace.string();
+      retry_job["training_config"] = Json::object();
+      const auto fixture = [&](const std::string &name, const std::string &data,
+                               std::uintmax_t size) {
+        const auto sha = naim::ComputeSha256Hex(data);
+        std::filesystem::create_directories(cache_root / sha);
+        return naim::storage::BatchFile{workspace / name, name, sha, size};
+      };
+      const auto acquire = [](const auto &, const auto &, const auto &,
+                              const auto &) {
+        throw std::runtime_error("Expected batch input acquisition.");
+      };
+      const auto run = [&](const naim::storage::BatchFile &file,
+                           const naim::hostd::TrainingBatchAcquirer &batch) {
+        naim::hostd::AcquireTrainingCachedFiles(retry_job, "store01",
+                                              {file}, acquire, batch);
+      };
+
+      const auto small = fixture("small", "fresh", 5);
+      const auto small_partial = cache_root / small.sha256 / "payload.partial";
+      std::ofstream(small_partial) << "wrong";
+      int downloaded = 0;
+      run(small, [&](const auto &, const auto &pending) {
+        check(pending.size() == 1 && pending.front().source == small_partial &&
+                  !std::filesystem::exists(small_partial),
+              "a failed small download was kept for the new batch");
+        std::ofstream(small_partial) << "fresh";
+        ++downloaded;
+      });
+      check(downloaded == 1 &&
+                std::filesystem::equivalent(small.source, cache_root / small.sha256 / "payload"),
+            "retry did not publish the checked cache file");
+
+      const auto complete = fixture("complete", "complete", 8);
+      const auto complete_partial = cache_root / complete.sha256 / "payload.partial";
+      std::ofstream(complete_partial) << "complete";
+      run(complete, [](const auto &, const auto &) {
+        throw std::runtime_error("A verified partial download was fetched again.");
+      });
+      check(std::filesystem::equivalent(complete.source, cache_root / complete.sha256 / "payload"),
+            "a verified partial download was not preserved");
+
+      // Force the low-space branch without filling the disk. Stop at the
+      // first wait and verify that the checked partial needs no extra bytes.
+      const auto recovered = fixture("low-space", "saved", 5);
+      const auto recovered_dir = cache_root / recovered.sha256;
+      std::ofstream(recovered_dir / "payload.partial") << "saved";
+      const auto reserve = std::filesystem::space(cache_root).capacity + 1;
+      auto limited = retry_job;
+      limited["training_config"]["storage_reserve_bytes"] = reserve;
+      std::uintmax_t waiting_for = 0;
+      try {
+        naim::hostd::AcquireTrainingCachedFiles(
+            limited, "store01", {recovered}, acquire,
+            [&](const auto &, const auto &) { ++downloaded; }, [] { return true; },
+            [&](std::uintmax_t, std::uintmax_t needed) {
+              waiting_for = needed;
+              throw std::runtime_error("End the low-space check.");
+            });
+      } catch (const std::runtime_error &) {
+        check(waiting_for == reserve, "storage wait charged for a checked partial");
+      }
+      check(waiting_for == reserve && downloaded == 1 &&
+                std::filesystem::is_regular_file(recovered_dir / "payload"),
+            "low-space recovery did not keep the verified file");
+
+      const auto pinned = fixture("pinned", "right", 5);
+      const auto pinned_partial = cache_root / pinned.sha256 / "payload.partial";
+      const auto pinned_target = root / "storage/pinned-source";
+      std::ofstream(pinned_target) << "wrong";
+      std::filesystem::create_hard_link(pinned_target, pinned_partial);
+      bool rejected = false;
+      try {
+        run(pinned, [&](const auto &, const auto &) { ++downloaded; });
+      } catch (const std::exception &) {
+        rejected = true;
+      }
+      check(rejected && downloaded == 1 &&
+                std::filesystem::equivalent(pinned_partial, pinned_target) &&
+                naim::ComputeFileSha256Hex(pinned_target.string()) ==
+                    naim::ComputeSha256Hex("wrong"),
+            "retry modified an invalid partial file with another hard link");
+      std::filesystem::remove(pinned_partial);
+      std::filesystem::create_symlink(pinned_target, pinned_partial);
+      rejected = false;
+      try {
+        run(pinned, [&](const auto &, const auto &) { ++downloaded; });
+      } catch (const std::exception &) {
+        rejected = true;
+      }
+      check(rejected && downloaded == 1 && std::filesystem::is_symlink(pinned_partial),
+            "retry followed or removed a symbolic link");
+
+      const auto large = fixture("large", "large", 32ULL * 1024 * 1024 + 1);
+      const auto large_partial = cache_root / large.sha256 / "payload.partial";
+      const auto resume = cache_root / large.sha256 / "payload.partial.part";
+      std::ofstream(large_partial) << "large partial";
+      std::ofstream(resume) << "resumable bytes";
+      bool attempted_resume = false;
+      try {
+        run(large, [&](const auto &, const auto &pending) {
+          attempted_resume = pending.size() == 1 &&
+                           pending.front().source == large_partial &&
+                           std::filesystem::file_size(large_partial) == 13 &&
+                           std::filesystem::file_size(resume) == 15;
+          throw std::runtime_error("Stop the fixture before writing a large file.");
+        });
+      } catch (const std::exception &) {
+        check(attempted_resume, "retry discarded a resumable partial file");
+      }
+      check(attempted_resume, "large download did not reach the resumable path");
+    }
+    {
       const auto cache_root = root / "storage/training/cache";
       const auto kept_sha = naim::ComputeSha256Hex("parallel");
       const auto kept_version = naim::ComputeSha256Hex("planned-version");
