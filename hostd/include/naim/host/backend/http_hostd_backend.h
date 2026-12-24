@@ -41,20 +41,20 @@ public:
   nlohmann::json RequestModelArtifactChunk(
       const std::string &requester_node_name,
       const std::string &source_node_name, const std::string &source_path,
-      std::uintmax_t offset, std::uintmax_t max_bytes) override;
+      std::uintmax_t offset, std::uintmax_t max_bytes, int assignment_id) override;
   nlohmann::json LoadModelArtifactChunk(const std::string &requester_node_name,
                                         int assignment_id) override;
   nlohmann::json RequestModelArtifactManifest(
       const std::string &requester_node_name,
       const std::string &source_node_name,
-      const std::vector<std::string> &source_paths) override;
+      const std::vector<std::string> &source_paths, int assignment_id) override;
   nlohmann::json
   LoadModelArtifactManifest(const std::string &requester_node_name,
                             int assignment_id) override;
   nlohmann::json RequestFileTransferTicket(
       const std::string &requester_node_name,
       const std::string &source_node_name,
-      const std::vector<std::string> &source_paths) override;
+      const std::vector<std::string> &source_paths, int assignment_id) override;
   nlohmann::json RequestImageTransferTicket(
       const std::string &requester_node_name,
       const std::string &source_node_name,
@@ -74,7 +74,7 @@ public:
   std::string RegisteredStorageRoot() const override { return storage_root_; }
   nlohmann::json RequestFileBatchDownloadTicket(
       const std::string &node, const std::string &source,
-      const std::vector<std::string> &paths) override;
+      const std::vector<std::string> &paths, int assignment_id) override;
   nlohmann::json
   RequestFileBatchTicket(const std::string &uploader, const std::string &target,
                          const nlohmann::json &manifest, int assignment_id) override;

@@ -999,6 +999,19 @@ void TestStorageRelativeTransferTicket() {
   store.UpsertHostPeerLink(link);
   std::swap(link.observer_node_name, link.peer_node_name);
   store.UpsertHostPeerLink(link);
+  naim::HostAssignment job;
+  job.node_name = host.node_name;
+  job.plane_name = "training:inputs";
+  job.assignment_type = "model-training-run";
+  const json input{{"storage_node_name", source.node_name},
+                   {"manifest_source_path", "/srv/source/training/a.bin"},
+                   {"payload_source_path", "/srv/source/training/b.bin"},
+                   {"payload_kind", "file"}};
+  job.desired_state_json = json{{"controller_workflow_inputs", true},
+                               {"training_config", {{"executor_files", {input}}}}}.dump();
+  store.EnqueueHostAssignments({job});
+  const auto claim = store.ClaimNextHostAssignment(job.node_name);
+  Expect(claim.has_value(), "claim training inputs");
   std::uint64_t sequence = 0;
   const auto exchange = [&](const json &paths) {
     return Send(service, db,
@@ -1006,6 +1019,7 @@ void TestStorageRelativeTransferTicket() {
                                      host.node_name, token,
                                      "file-transfer-tickets/create", ++sequence,
                                      {{"source_node_name", source.node_name},
+                                      {"requester_assignment_id", claim->id},
                                       {"source_paths", paths}}));
   };
   const auto issued = DecryptResponse(

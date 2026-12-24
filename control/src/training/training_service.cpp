@@ -50,8 +50,12 @@ std::optional<ServiceResult> CheckRuntimeOverrides(const TrainingCaller& caller,
                                                     bool registered_executor) {
   if (!caller.credentials()) return std::nullopt;
   const auto restricted = [](const json& settings, bool allow_image) {
-    return (!allow_image && settings.contains("training_image")) ||
-           settings.contains("gpu_budget_path") ||
+    // Empty strings select the node image and the job-local budget ledger.
+    const auto overrides = [&](const char* key) {
+      return settings.contains(key) && settings.at(key) != "";
+    };
+    return (!allow_image && overrides("training_image")) ||
+           overrides("gpu_budget_path") ||
            (settings.contains("trust_remote_code") && settings.at("trust_remote_code") != false);
   };
   if (!restricted(body, false) &&
@@ -62,7 +66,8 @@ std::optional<ServiceResult> CheckRuntimeOverrides(const TrainingCaller& caller,
   if (TrainingAccess::Check(db_path, caller, TrainingAccess::Need::AdministratorChange)) {
     return ServiceResult{ServiceOutcome::Forbidden,
                          {{"status", "forbidden"},
-                          {"message", "Only administrators can change training runtime settings."}}};
+                          {"message", "Use the node defaults or an approved executor. "
+                                      "Only administrators can change training runtime settings."}}};
   }
   return std::nullopt;
 }
@@ -155,14 +160,18 @@ void ReconcileTrainingJob(ControllerStore& store, ModelTrainingJobRecord& job) {
 
 void QueueTrainingRun(ControllerStore &store, const ModelTrainingJobRecord &job,
                       const std::string &artifacts_root,
-                      HostAssignmentStatus initial_status = HostAssignmentStatus::Pending) {
+                      HostAssignmentStatus initial_status = HostAssignmentStatus::Pending,
+                      bool workflow_inputs = false) {
   HostAssignment assignment;
   assignment.node_name = job.node_name;
   assignment.plane_name = "training:" + job.id;
   assignment.desired_generation = NextTrainingGeneration(store, job);
   assignment.assignment_type = "model-training-run";
   assignment.status = initial_status;
-  assignment.desired_state_json = TrainingAssignmentPayload(job).dump();
+  auto desired = TrainingAssignmentPayload(job);
+  if (workflow_inputs)
+    desired["controller_workflow_inputs"] = true;
+  assignment.desired_state_json = desired.dump();
   assignment.artifacts_root = artifacts_root;
   if (job.id.starts_with("wf-")) store.EnsureHostAssignment(assignment);
   else store.EnqueueHostAssignments({assignment}, "queue training job");
@@ -413,7 +422,9 @@ json InspectDatasetSample(
   }
   std::filesystem::path dataset_path(dataset_source);
   if (preflight && !dataset_path.is_absolute()) {
-    AddCheck(checks, "warning", "dataset_relative_path", "dataset_source is not absolute; hostd may resolve it differently.");
+    AddCheck(checks, "warning", "dataset_relative_path",
+             "The controller skipped the dataset sample. Use an absolute path "
+             "under <artifacts_root>/training-dataset-sources/ for controller sampling.");
     summary["available"] = false;
     summary["reason"] = "relative_path";
     return summary;
@@ -421,6 +432,15 @@ json InspectDatasetSample(
   LocalDataset dataset;
   try {
     dataset = OpenDataset(artifacts_root, dataset_source, DatasetUse::Inspect);
+  } catch (const DatasetPathPolicyError& error) {
+    if (!preflight) throw;
+    AddCheck(checks, "warning", "dataset_path_policy",
+             "The controller skipped the dataset sample. " + std::string(error.what()) +
+                 " To inspect a dataset on a node, send datasets/inspect with "
+                 "node_name and the path on that node.");
+    summary["available"] = false;
+    summary["reason"] = "path_policy";
+    return summary;
   } catch (const DatasetPathError&) {
     if (!preflight) throw;
     AddCheck(checks, "info", "dataset_not_local",
@@ -1861,12 +1881,14 @@ ServiceResult TrainingService::CreateJob(const TrainingCaller& caller,
     }
 
     auto configuration = json::parse(job.training_config_json);
+    // Only the workflow resolves remote inputs. Never accept this flag from a request.
+    configuration.erase("controller_workflow_inputs");
     if (initial_status != HostAssignmentStatus::Held) {
       configuration.erase("controller_budget_source");
       configuration.erase("controller_source_request");
       configuration.erase("controller_check_spec_sha256");
-      job.training_config_json = configuration.dump();
     }
+    job.training_config_json = configuration.dump();
 
     if (job.runner_profile != "naim-executor" &&
         (configuration.contains("native_source") ||
@@ -2012,7 +2034,8 @@ ServiceResult TrainingService::CreateJob(const TrainingCaller& caller,
     store.SaveModelTrainingJobOwner(job.id, TrainingOwnership(store, caller).CallerUserId());
     TrainingArtifacts(store).CommitJob(job);
     if (!job.node_name.empty()) {
-      QueueTrainingRun(store, job, artifacts_root, initial_status);
+      QueueTrainingRun(store, job, artifacts_root, initial_status,
+                       caller.component() == "training.workflow");
     }
     return Result(ServiceOutcome::Accepted, json{{"status", "queued"}, {"job", BuildJobPayload(job)}});
   } catch (const std::invalid_argument &error) {

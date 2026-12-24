@@ -136,7 +136,7 @@ public:
     const std::string& source_node_name,
     const std::string& source_path,
     std::uintmax_t offset,
-    std::uintmax_t max_bytes) override {
+    std::uintmax_t max_bytes, int) override {
     Expect(requester_node_name == "node-a", "relay requester should be compute node");
     Expect(source_node_name == "storage-a", "relay source should be storage node");
     Expect(artifacts_.count(source_path) != 0, "relay source path should exist");
@@ -179,7 +179,7 @@ public:
   nlohmann::json RequestModelArtifactManifest(
     const std::string& requester_node_name,
     const std::string& source_node_name,
-    const std::vector<std::string>& source_paths) override {
+    const std::vector<std::string>& source_paths, int) override {
     Expect(requester_node_name == "node-a", "manifest requester should be compute node");
     Expect(source_node_name == "storage-a", "manifest source should be storage node");
     manifest_requests_[next_assignment_id_] = source_paths;
@@ -260,7 +260,7 @@ public:
 
   nlohmann::json
   RequestFileTransferTicket(const std::string &, const std::string &,
-                            const std::vector<std::string> &paths) override {
+                            const std::vector<std::string> &paths, int) override {
     if (!verification_endpoint.empty()) {
       transfer_batch_sizes.push_back(paths.size());
       if (!forced_transfer_status.empty() ||

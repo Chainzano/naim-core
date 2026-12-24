@@ -23,7 +23,7 @@
 
 namespace naim::hostd {
 
-class HttpHostdBackend;
+class HostdBackend;
 
 class HostdPeerService final {
  public:
@@ -43,6 +43,7 @@ class HostdPeerService final {
                             const std::string& peer_endpoint = {});
   void AuthorizeImageForTesting(const std::string& ticket_id, const std::string& image);
   void ScanLocalImagesForTesting();
+  void SetBackendForTesting(std::unique_ptr<HostdBackend> backend);
   void FlushPeerStateForTesting();
   void AuthorizeDownloadForTesting(const std::string &ticket_id,
                                    const std::vector<std::string> &paths);
@@ -80,6 +81,7 @@ class HostdPeerService final {
     std::vector<std::string> source_paths;
     std::uintmax_t max_chunk_bytes = 0;
     std::time_t expires_at_epoch = 0;
+    std::chrono::steady_clock::time_point refresh_at = std::chrono::steady_clock::time_point::max();
   };
   struct CachedUploadTicket {
     std::string purpose = "file";
@@ -90,6 +92,7 @@ class HostdPeerService final {
     std::uintmax_t max_chunk_bytes = 0;
     bool if_missing = true;
     std::time_t expires_at_epoch = 0;
+    std::chrono::steady_clock::time_point refresh_at = std::chrono::steady_clock::time_point::max();
   };
 
   void BeaconLoop();
@@ -178,7 +181,8 @@ class HostdPeerService final {
                             std::string *sha256, std::uintmax_t *size_bytes,
                             bool *if_missing, std::uintmax_t *max_chunk_bytes,
                             std::string *purpose = nullptr,
-                            std::string *reuse_manifests = nullptr) const;
+                            std::string *reuse_manifests = nullptr,
+                            bool refresh = false) const;
   std::filesystem::path ResolveUploadTargetPath(const std::string& relative_path) const;
   std::string ReadPrivateKey() const;
 
@@ -215,7 +219,8 @@ class HostdPeerService final {
   std::chrono::steady_clock::time_point last_peer_state_write_{};
   mutable std::mutex backend_mutex_;
   mutable std::time_t next_ticket_prune_ = 0;
-  mutable std::unique_ptr<naim::hostd::HttpHostdBackend> cached_backend_;
+  mutable std::mutex ticket_mutex_;
+  mutable std::unique_ptr<HostdBackend> cached_backend_;
   mutable std::map<std::string, CachedTransferTicket> transfer_ticket_cache_;
   mutable std::map<std::string, CachedUploadTicket> upload_ticket_cache_;
 };

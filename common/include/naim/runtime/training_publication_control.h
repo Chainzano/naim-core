@@ -23,6 +23,30 @@ inline nlohmann::json TrainingExportReceipt(const nlohmann::json &report,
                                  : "stopped"}};
 }
 
+// A reclaimed publication must resume the same compute result.
+inline bool HasTrainingPublicationProgress(const HostAssignment &assignment) {
+  if (assignment.assignment_type != "model-training-run")
+    return false;
+  const auto progress =
+      nlohmann::json::parse(assignment.progress_json, nullptr, false);
+  const auto payload =
+      nlohmann::json::parse(assignment.desired_state_json, nullptr, false);
+  if (!progress.is_object() || !payload.is_object() ||
+      !payload.contains("job_id"))
+    return false;
+  const auto report = progress.value("report", nlohmann::json());
+  if (!report.is_object() ||
+      report.value("job_id", nlohmann::json()) != payload.at("job_id") ||
+      report.value("assignment_id", nlohmann::json()) != assignment.id)
+    return false;
+  const auto publication =
+      report.value("storage_publication", nlohmann::json());
+  if (!publication.is_object())
+    return false;
+  const auto status = publication.value("status", nlohmann::json());
+  return status == "publishing" || status == "verified" || status == "failed";
+}
+
 // A stop prevents input preparation. Finished work can still be saved.
 inline bool MaySaveTrainingResults(const HostAssignment &assignment,
                                    const ModelTrainingJobRecord &job,

@@ -1008,7 +1008,7 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
     if (grant && grant->may_continue && !grant->may_continue())
       throw std::runtime_error("The controller input copy was stopped.");
     auto ticket = grant ? grant->ticket() : backend->RequestFileTransferTicket(
-        node_name, *bootstrap_model.source_node_name, source_paths);
+        node_name, *bootstrap_model.source_node_name, source_paths, assignment_id.value_or(0));
     grant_refreshed = std::chrono::steady_clock::now();
     if (grant) {
       if (ticket.value("status", std::string{}) != "issued" ||
@@ -1071,7 +1071,7 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
     const nlohmann::json manifest_request = backend->RequestModelArtifactManifest(
         node_name,
         *bootstrap_model.source_node_name,
-        source_paths);
+        source_paths, assignment_id.value_or(0));
     if (manifest_request.value("status", std::string{}) != "queued") {
       throw std::runtime_error(
           "controller did not queue model artifact manifest relay: " +
@@ -1086,7 +1086,7 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
       const nlohmann::json poll =
           backend->LoadModelArtifactManifest(node_name, manifest_assignment_id);
       const std::string status = poll.value("status", std::string{});
-      if (status == "failed" || status == "superseded") {
+      if (status == "failed" || status == "superseded" || status == "denied") {
         throw std::runtime_error(
             "model artifact manifest relay failed: " +
             poll.value("status_message", std::string("unknown error")));
@@ -1344,7 +1344,7 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
           *bootstrap_model.source_node_name,
           source_path,
           offset,
-          kControllerRelayedChunkBytes);
+          kControllerRelayedChunkBytes, assignment_id.value_or(0));
       if (request.value("status", std::string{}) != "queued") {
         throw std::runtime_error(
             "controller did not queue model artifact chunk relay: " +
@@ -1360,7 +1360,7 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
         const nlohmann::json poll =
             backend->LoadModelArtifactChunk(node_name, chunk_assignment_id);
         const std::string status = poll.value("status", std::string{});
-        if (status == "failed" || status == "superseded") {
+        if (status == "failed" || status == "superseded" || status == "denied") {
           throw std::runtime_error(
               "model artifact chunk relay failed: " +
               poll.value("status_message", std::string("unknown error")));
@@ -2039,7 +2039,7 @@ void HostdBootstrapModelSupport::AcquireStorageArtifactFiles(
     }
     const auto ticket =
         grant ? grant->ticket()
-              : backend->RequestFileBatchDownloadTicket(node, source, paths);
+              : backend->RequestFileBatchDownloadTicket(node, source, paths, assignment.value_or(0));
     if (ticket.value("status", std::string{}) != "issued")
       throw std::runtime_error("The input batch ticket is unavailable.");
     std::unique_ptr<naim::storage::FileBatchStore> local_cache;
@@ -2197,7 +2197,7 @@ void HostdBootstrapModelSupport::VerifyStorageArtifactFiles(
         break;
     }
     auto ticket =
-        backend->RequestFileTransferTicket(node_name, source_node, relative);
+        backend->RequestFileTransferTicket(node_name, source_node, relative, assignment_id.value_or(0));
     while (ticket.value("status", std::string{}) == "not_available") {
       check();
       PublishAssignmentProgress(
@@ -2209,7 +2209,7 @@ void HostdBootstrapModelSupport::VerifyStorageArtifactFiles(
       std::this_thread::sleep_for(std::chrono::seconds(1));
       check();
       ticket =
-          backend->RequestFileTransferTicket(node_name, source_node, relative);
+          backend->RequestFileTransferTicket(node_name, source_node, relative, assignment_id.value_or(0));
     }
     if (ticket.value("status", std::string{}) != "issued")
       throw std::runtime_error(

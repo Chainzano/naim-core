@@ -1,5 +1,8 @@
+#include "naim/host/app/hostd_app_assignment_support.h"
 #include "naim/host/app/hostd_training_artifact_publication.h"
 #include "naim/host/app/hostd_training_file_cache.h"
+#include "naim/host/backend/local_db_hostd_backend.h"
+#include "naim/runtime/training_publication_control.h"
 #include "naim/security/crypto_utils.h"
 #include <algorithm>
 #include <atomic>
@@ -551,6 +554,88 @@ int hostd_training_artifact_publication_tests() {
     check(rejected &&
               failed.at("storage_publication").at("status") != "verified",
           "an interrupted file transfer reported a complete artifact");
+    const auto database = (root / "retry.sqlite").string();
+    naim::ControllerStore store(database);
+    store.Initialize();
+    naim::ModelTrainingJobRecord training;
+    training.id = "publication-retry";
+    training.node_name = "fixture";
+    training.status = "publishing";
+    store.UpsertModelTrainingJob(training);
+    auto retry_job = job;
+    retry_job["job_id"] = training.id;
+    retry_job["base_model_path"] = (root / "unavailable-model").string();
+    retry_job["dataset_source"] = (root / "unavailable-dataset").string();
+    retry_job["training_config"] = {
+        {"gpu_ids", Json::array({"0"})},
+        {"storage_publication", {{"format", "files-v2"},
+                                 {"node_name", training.node_name},
+                                 {"relative_root", "blocked-reports"}}}};
+    naim::HostAssignment assignment;
+    assignment.node_name = training.node_name;
+    assignment.plane_name = "training:" + training.id;
+    assignment.assignment_type = "model-training-run";
+    assignment.desired_state_json = retry_job.dump();
+    const int assignment_id = store.EnsureHostAssignment(assignment);
+    const auto first = store.ClaimNextHostAssignment(training.node_name);
+    check(first && first->id == assignment_id, "claim training publication");
+    const auto receipt_dir = output / "reports";
+    std::filesystem::create_directories(receipt_dir);
+    const auto receipt_path =
+        receipt_dir / ("assignment-" + std::to_string(assignment_id) + ".json");
+    const Json compute = {{"job_id", training.id},
+                          {"assignment_id", assignment_id},
+                          {"status", "completed"}, {"gpu_count", 1},
+                          {"elapsed_seconds", 45},
+                          {"outputs", {{"model", descriptor}}}};
+    std::ofstream(receipt_path) << compute.dump();
+    const auto blocker = root / "storage/blocked-reports";
+    std::ofstream(blocker) << "block report publication";
+    naim::hostd::LocalDbHostdBackend backend(database);
+    const naim::hostd::NodeAgentSettings settings;
+    const naim::hostd::HostdAppAssignmentSupport support("test", settings);
+    support.RunModelTrainingJob(retry_job, training.node_name, &backend,
+                                assignment_id);
+    const auto pending = store.LoadHostAssignment(assignment_id);
+    check(pending && pending->status == naim::HostAssignmentStatus::Pending &&
+              naim::HasTrainingPublicationProgress(*pending),
+          "report publication failure did not retain the result for retry");
+    const auto retry = store.ClaimNextHostAssignment(training.node_name);
+    check(retry && retry->attempt_count == 2 &&
+              naim::HasTrainingPublicationProgress(*retry),
+          "reclaim erased saved publication state");
+    retry_job["publication_only"] = naim::HasTrainingPublicationProgress(*retry);
+    retry_job["publication_attempt"] = retry->attempt_count;
+    const auto backup_receipt = receipt_dir / "retained-compute.json";
+    std::filesystem::rename(receipt_path, backup_receipt);
+    bool missing_rejected = false;
+    try {
+      support.RunModelTrainingJob(retry_job, training.node_name, &backend,
+                                  assignment_id);
+    } catch (const std::runtime_error &error) {
+      missing_rejected =
+          std::string(error.what()).find("retained training result is missing") !=
+          std::string::npos;
+    }
+    check(missing_rejected, "a missing compute receipt fell through to GPU work");
+    std::filesystem::rename(backup_receipt, receipt_path);
+    std::filesystem::remove(blocker);
+    support.RunModelTrainingJob(retry_job, training.node_name, &backend,
+                                assignment_id);
+    const auto completed = store.LoadHostAssignment(assignment_id);
+    check(completed && completed->status == naim::HostAssignmentStatus::Applied,
+          "retained result did not publish without a training container");
+    const auto result =
+        Json::parse(completed->progress_json).at("report");
+    const auto &publication = result.at("storage_publication");
+    const auto canonical_report =
+        root / "storage" / publication.at("report_relative_path").get<std::string>();
+    check(publication.at("status") == "verified" &&
+              result.at("gpu_count") == 1 && result.at("elapsed_seconds") == 45 &&
+              std::filesystem::is_regular_file(canonical_report) &&
+              naim::ComputeFileSha256Hex(receipt_path.string()) ==
+                  naim::ComputeSha256Hex(compute.dump()),
+          "publication retry changed the compute result or lost its report");
   } catch (...) {
     std::filesystem::remove_all(root);
     throw;

@@ -2330,10 +2330,10 @@ ControllerStore::LoadHostAssignment(int assignment_id) const {
   return AssignmentRepository(AsSqlite(db_)).LoadHostAssignment(assignment_id);
 }
 
-std::optional<HostAssignment> ControllerStore::LoadActiveUploadAssignment(
-    const std::string& node_name, int assignment_id) const {
+std::optional<HostAssignment> ControllerStore::LoadActiveTransferAssignment(
+    const std::string& node_name, int assignment_id, int* cache_seconds) const {
   return AssignmentRepository(AsSqlite(db_))
-      .LoadActiveUploadAssignment(node_name, assignment_id);
+      .LoadActiveTransferAssignment(node_name, assignment_id, cache_seconds);
 }
 
 std::vector<HostAssignment> ControllerStore::LoadHostAssignments(

@@ -196,13 +196,19 @@ int training_service_tests() {
   const auto outside_file = root / "outside.jsonl";
   const std::string outside_rows = "{\"text\":\"Outside fixture.\"}\n";
   std::ofstream(outside_file) << outside_rows;
-  Expect(dataset_request("prepare",
-                         {{"dataset_source", outside_file.string()}, {"output_name", "outside"}})
-                 .status_code == 422 &&
+  const auto outside_prepare = dataset_request(
+      "prepare", {{"dataset_source", outside_file.string()}, {"output_name", "outside"}});
+  Expect(outside_prepare.status_code == 422 &&
+             Body(outside_prepare).at("error").at("message").get<std::string>().find(
+                 "<artifacts_root>/training-dataset-sources/") != std::string::npos &&
              !fs::exists(output_root / "outside"),
-         "controller preparation must reject a source outside its approved directory");
-  Expect(dataset_request("inspect", {{"dataset_source", outside_file.string()}}).status_code == 422,
-         "controller inspection must reject a source outside its approved directories");
+         "controller preparation must reject an outside source and show the approved input directory");
+  const auto outside_inspect = dataset_request(
+      "inspect", {{"dataset_source", outside_file.string()}});
+  Expect(outside_inspect.status_code == 422 &&
+             Body(outside_inspect).at("error").at("message").get<std::string>().find(
+                 "<artifacts_root>/training-datasets/<name>/train.jsonl") != std::string::npos,
+         "controller inspection must reject an outside source and show the prepared dataset path");
 
   Expect(dataset_request("prepare", {{"dataset_source", docs_dataset_path.string()},
                                     {"output_name", "invalid/name"}})
@@ -327,21 +333,45 @@ int training_service_tests() {
       "valid preflight without node should warn that assignment will not run "
       "automatically");
 
-  const auto remote_preflight = client.Send(
-      db_path.string(),
-      artifacts_root.string(),
-      JsonRequest("POST", "/api/v1/training/preflight",
-                  {{"method", "sft_lora"},
-                   {"runner_profile", "hf-trl-sft"},
-                   {"base_model_path", model_root.string()},
-                   {"dataset_source", outside_file.string()},
-                   {"dataset_format", "json"}}));
-  Expect(remote_preflight.has_value() && remote_preflight->status_code == 200,
-         "preflight should defer source paths outside the controller's approved directories");
-  const auto remote_summary = Body(*remote_preflight).at("preflight").at("dataset_summary");
-  Expect(!remote_summary.at("available").get<bool>() &&
+  const auto preflight_for_dataset = [&](const fs::path& source) {
+    const auto response = client.Send(
+        db_path.string(),
+        artifacts_root.string(),
+        JsonRequest("POST", "/api/v1/training/preflight",
+                    {{"method", "sft_lora"},
+                     {"runner_profile", "hf-trl-sft"},
+                     {"base_model_path", model_root.string()},
+                     {"dataset_source", source.string()},
+                     {"dataset_format", "json"},
+                     {"node_name", "train-node-a"}}));
+    Expect(response.has_value() && response->status_code == 200,
+           "preflight should return validation payload");
+    return Body(*response).at("preflight");
+  };
+  const auto remote_preflight = preflight_for_dataset(outside_file);
+  const auto& remote_summary = remote_preflight.at("dataset_summary");
+  Expect(remote_preflight.at("ok").get<bool>() &&
+             remote_summary.at("reason") == "path_policy" &&
+             !remote_summary.at("available").get<bool>() &&
              !remote_summary.contains("preview_rows") && !remote_summary.contains("total_rows"),
-         "preflight must not sample a source that is outside its approved directories");
+         "preflight must defer a source outside its approved directories without failing the job");
+  const auto& remote_checks = remote_preflight.at("checks");
+  Expect(std::any_of(remote_checks.begin(), remote_checks.end(), [](const json& check) {
+           return check.at("code") == "dataset_path_policy" &&
+                  check.at("severity") == "warning" &&
+                  check.at("message").get<std::string>().find("node_name") != std::string::npos;
+         }),
+         "preflight must warn when it skips the sample and explain how to inspect on a node");
+
+  const auto unavailable_preflight =
+      preflight_for_dataset(source_root / "missing.jsonl");
+  const auto& unavailable_checks = unavailable_preflight.at("checks");
+  Expect(unavailable_preflight.at("dataset_summary").at("reason") == "not_local" &&
+             std::any_of(unavailable_checks.begin(), unavailable_checks.end(), [](const json& check) {
+               return check.at("code") == "dataset_not_local" &&
+                      check.at("severity") == "info";
+             }),
+         "preflight must distinguish an unavailable approved path from a policy refusal");
 
   const auto missing_model_response = client.Send(
       db_path.string(),
@@ -395,7 +425,8 @@ int training_service_tests() {
               {"dataset_format", "json"},
               {"node_name", "train-node-a"},
                       {"output_root", (root / "node-output").string()},
-              {"training_config", json{{"dry_run", true}, {"max_seq_length", 256}}},
+              {"training_config", json{{"dry_run", true}, {"max_seq_length", 256},
+                                       {"controller_workflow_inputs", true}}},
           }));
   Expect(create_response.has_value(), "create training response should be handled");
   Expect(create_response->status_code == 202, "training job create should be accepted");
@@ -403,6 +434,8 @@ int training_service_tests() {
   const std::string job_id = create_body.at("job").at("id").get<std::string>();
   const auto stored_job = store.LoadModelTrainingJob(job_id);
   Expect(stored_job.has_value(), "training job should be persisted");
+  Expect(!json::parse(stored_job->training_config_json).contains("controller_workflow_inputs"),
+         "a direct request cannot authorize remote workflow inputs");
   Expect(stored_job->status == "queued", "training job should start queued");
   Expect(fs::exists(stored_job->progress_store_path), "training progress RocksDB should exist");
 

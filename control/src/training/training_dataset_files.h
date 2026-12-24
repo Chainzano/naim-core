@@ -9,6 +9,9 @@ namespace naim::controller {
 struct DatasetPathError : std::invalid_argument {
   using std::invalid_argument::invalid_argument;
 };
+struct DatasetPathPolicyError : DatasetPathError {
+  using DatasetPathError::DatasetPathError;
+};
 struct LocalDataset {
   bool directory = false;
   std::uintmax_t bytes = 0;

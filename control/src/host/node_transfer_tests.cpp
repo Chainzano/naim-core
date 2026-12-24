@@ -9,6 +9,7 @@
 #include "naim/control/host/node_peer_links.h"
 #include "naim/control/host/node_transfer_tickets.h"
 #include "naim/control/infra/controller_time_support.h"
+#include "naim/control/training/training_artifacts.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 #include "test_folder.h"
@@ -71,15 +72,39 @@ void TestPeerLinks(naim::ControllerStore& store) {
          "wrong summary: " + all.dump());
 }
 
+int ClaimRead(naim::ControllerStore& store, const std::string& plane, const std::string& type,
+              const json& data, const std::string& node = "worker") {
+  naim::HostAssignment assignment;
+  assignment.node_name = node;
+  assignment.plane_name = plane;
+  assignment.desired_generation = 1;
+  assignment.assignment_type = type;
+  assignment.desired_state_json = data.dump();
+  store.EnqueueHostAssignments({assignment});
+  const auto claimed = store.ClaimNextHostAssignment(node);
+  Expect(claimed && claimed->plane_name == plane, "claim read fixture");
+  return claimed->id;
+}
+
 void TestTickets(const std::string& db_path, naim::ControllerStore& store) {
   const NodeTransferTickets tickets(db_path, store);
-  const json request{{"source_node_name", "storage"}, {"source_paths", {"models/a.gguf"}}};
+  const json read_model{{"source_node_name", "storage"}, {"local_path", "/srv/naim/models/a.gguf"}};
+  const json data{{"bootstrap_model", read_model}};
+  json request{{"source_node_name", "storage"}, {"source_paths", {"models/a.gguf"}}};
+  ExpectStatus(tickets.IssueFiles("worker", request), ServiceOutcome::Ok, "denied");
+  const auto reader = ClaimRead(store, "bootstrap", "apply-node-state", data);
+  request["requester_assignment_id"] = reader;
+  auto mixed = request;
+  mixed["source_paths"].push_back("models/b.gguf");
+  ExpectStatus(tickets.IssueFiles("worker", mixed), ServiceOutcome::Ok, "denied");
   const auto issued = tickets.IssueFiles("worker", request);
   ExpectStatus(issued, ServiceOutcome::Ok, "issued");
   Expect(issued.payload.at("source_paths") == json{"/srv/naim/models/a.gguf"},
          "the path is not in the storage folder");
   const json ticket{{"ticket_id", issued.payload.at("ticket_id")}};
-  ExpectStatus(tickets.CheckDownload("storage", ticket), ServiceOutcome::Ok, "valid");
+  const auto checked_download = tickets.CheckDownload("storage", ticket);
+  ExpectStatus(checked_download, ServiceOutcome::Ok, "valid");
+  Expect(checked_download.payload.at("cache_seconds") == 2, "fresh download approval window");
   ExpectStatus(tickets.CheckDownload("worker", ticket), ServiceOutcome::Ok, "denied");
   for (const char* path : {"../a", "/etc/passwd", "models//a", "", "models\\a"}) {
     ExpectStatus(tickets.IssueFiles(
@@ -90,7 +115,16 @@ void TestTickets(const std::string& db_path, naim::ControllerStore& store) {
                                               {"source_node_name", "storage"},
                                               {"source_paths", {"models/a.gguf"}}}),
                ServiceOutcome::InvalidRequest, "bad_request");
+  ExpectStatus(tickets.IssueFiles("compute", request), ServiceOutcome::Ok, "denied");
+  request["requester_assignment_id"] =
+      ClaimRead(store, "offline", "apply-node-state", data, "compute");
   ExpectStatus(tickets.IssueFiles("compute", request), ServiceOutcome::Ok, "not_available");
+  store.UpdateHostAssignmentStatus(reader, naim::HostAssignmentStatus::Failed);
+  ExpectStatus(tickets.CheckDownload("storage", ticket), ServiceOutcome::Ok, "denied");
+  Expect(store.RetryFailedHostAssignment(reader), "retry read");
+  Expect(store.ClaimNextHostAssignment("worker").has_value(), "claim retry read");
+  ExpectStatus(tickets.CheckDownload("storage", ticket), ServiceOutcome::Ok, "denied");
+  store.UpdateHostAssignmentStatus(reader, naim::HostAssignmentStatus::Applied);
 
   json upload{{"target_node_name", "storage"},
               {"target_relative_path", "prepared/example/base/b.gguf"},
@@ -130,7 +164,9 @@ void TestTickets(const std::string& db_path, naim::ControllerStore& store) {
   const auto target = tickets.IssueUpload("worker", upload);
   ExpectStatus(target, ServiceOutcome::Ok, "issued");
   const json upload_ticket{{"ticket_id", target.payload.at("ticket_id")}};
-  ExpectStatus(tickets.CheckUpload("storage", upload_ticket), ServiceOutcome::Ok, "valid");
+  const auto checked_upload = tickets.CheckUpload("storage", upload_ticket);
+  ExpectStatus(checked_upload, ServiceOutcome::Ok, "valid");
+  Expect(checked_upload.payload.at("cache_seconds") == 2, "fresh upload approval window");
   ExpectStatus(tickets.CheckUpload("worker", upload_ticket), ServiceOutcome::Ok, "denied");
   store.UpdateHostAssignmentStatus(claim->id, naim::HostAssignmentStatus::Failed);
   ExpectStatus(tickets.CheckUpload("storage", upload_ticket), ServiceOutcome::Ok, "denied");
@@ -203,11 +239,187 @@ void TestTickets(const std::string& db_path, naim::ControllerStore& store) {
                "bad_request");
 }
 
+void TestTrainingReads(const std::string& db_path, naim::ControllerStore& store) {
+  const NodeTransferTickets tickets(db_path, store);
+  const json file{{"storage_node_name", "storage"}, {"payload_kind", "directory"},
+                  {"payload_source_path", "/srv/naim/inputs/data"},
+                  {"manifest_source_path", "/srv/naim/inputs/list.json"}};
+  const json archive{{"storage_node_name", "storage"}, {"archive_path", "/srv/naim/job.tar"}};
+  const json config{{"executor_files", {file}}, {"model_artifact", archive}};
+  json data{{"training_config", config}, {"job_id", "input"}};
+  const int inspect = ClaimRead(store, "inspect", "model-training-inspect", data);
+  json query{{"source_node_name", "storage"}, {"requester_assignment_id", inspect},
+             {"source_paths", {"inputs/list.json", "inputs/data/a.bin", "job.tar"}}};
+  ExpectStatus(tickets.IssueFiles("worker", query), ServiceOutcome::Ok, "denied");
+  store.UpdateHostAssignmentStatus(inspect, naim::HostAssignmentStatus::Applied);
+  const int direct = ClaimRead(store, "training:input", "model-training-run", data);
+  query["requester_assignment_id"] = direct;
+  ExpectStatus(tickets.IssueFiles("worker", query), ServiceOutcome::Ok, "denied");
+  store.UpdateHostAssignmentStatus(direct, naim::HostAssignmentStatus::Applied);
+  data["training_config"]["controller_workflow_inputs"] = true;
+  const int old_direct = ClaimRead(store, "training:input", "model-training-run", data);
+  query["requester_assignment_id"] = old_direct;
+  ExpectStatus(tickets.IssueFiles("worker", query), ServiceOutcome::Ok, "denied");
+  store.UpdateHostAssignmentStatus(old_direct, naim::HostAssignmentStatus::Applied);
+
+  data["controller_workflow_inputs"] = true;
+  const int run = ClaimRead(store, "training:input", "model-training-run", data);
+  query["requester_assignment_id"] = run;
+  ExpectStatus(tickets.IssueFiles("worker", query), ServiceOutcome::Ok, "issued");
+  query["source_paths"] = {"job.tar/extra"};
+  ExpectStatus(tickets.IssueFiles("worker", query), ServiceOutcome::Ok, "denied");
+
+  const std::string sha(64, 'a'), manifest(64, 'b');
+  const json output{{"path", "artifact"}, {"sha256", sha}, {"manifest_sha256", manifest}};
+  const json report{{"job_id", "input"}, {"outputs", {{"model", output}}}};
+  Expect(store.UpdateHostAssignmentProgress(run, json{{"report", report}}.dump()),
+         "save source report");
+  store.UpdateHostAssignmentStatus(run, naim::HostAssignmentStatus::Applied);
+  const json plan{{"job_id", "input"}, {"source_assignment_id", run},
+                  {"source_report_sha256", naim::ComputeSha256Hex(report.dump())},
+                  {"storage_node_name", "storage"}};
+  const int release = ClaimRead(store, "release", "model-training-workspace-release",
+                                {{"plan", plan}});
+  query["requester_assignment_id"] = release;
+  query["source_paths"] = {"training/artifacts/manifests/" + manifest + ".json",
+                           "training/artifacts/v2/" + sha + "/payload/model.bin"};
+  ExpectStatus(tickets.IssueFiles("worker", query), ServiceOutcome::Ok, "issued");
+  query["source_paths"] = {"training/artifacts/v2/" + manifest + "/payload/model.bin"};
+  ExpectStatus(tickets.IssueFiles("worker", query), ServiceOutcome::Ok, "denied");
+  store.UpdateHostAssignmentStatus(release, naim::HostAssignmentStatus::Applied);
+}
+
+void TestVerifiedTrainingInputs(const std::string& db_path, naim::ControllerStore& store) {
+  const NodeTransferTickets tickets(db_path, store);
+  const std::string sha(64, 'c');
+  const std::string dataset_root = "/srv/naim/training/dataset";
+  const std::string dataset_archive = dataset_root + "/package/dataset.tar";
+  const json dataset{{"storage_node_name", "storage"}, {"archive_path", dataset_archive},
+                     {"archive_sha256", sha}};
+  const int producer = ClaimRead(store, "training:dataset", "model-training-run",
+      {{"job_id", "dataset"}, {"method", "dataset_prepare"}, {"output_root", dataset_root}},
+      "storage");
+  const auto dataset_receipt = [&](const json& reference) {
+    return json{{"report", {{"job_id", "dataset"}, {"assignment_id", producer},
+                             {"status", "completed"}, {"inspection", {{"valid", true}}},
+                             {"dataset_artifact", reference}}}}.dump();
+  };
+  Expect(store.UpdateHostAssignmentProgress(producer, dataset_receipt(dataset)),
+         "save checked dataset");
+  store.UpdateHostAssignmentStatus(producer, naim::HostAssignmentStatus::Applied);
+
+  const int model_producer = ClaimRead(store, "training:model", "model-training-run",
+      {{"job_id", "model"}, {"output_root", "/srv/naim/training/model"},
+       {"training_config", {{"storage_publication", {{"node_name", "storage"},
+                                                      {"relative_root", "training/archives"}}}}}},
+      "compute");
+  const auto relative = "training/archives/model/assignment-" +
+                        std::to_string(model_producer) + ".tar";
+  const json model{{"storage_node_name", "storage"}, {"archive_path", "/srv/naim/" + relative},
+                   {"archive_sha256", sha}};
+  const json report{{"job_id", "model"}, {"assignment_id", model_producer},
+                    {"status", "completed"},
+                    {"storage_publication", {{"node_name", "storage"}, {"status", "verified"},
+                                             {"relative_path", relative}, {"archive_sha256", sha}}}};
+  Expect(store.UpdateHostAssignmentProgress(model_producer, json{{"report", report}}.dump()),
+         "save checked model");
+  store.UpdateHostAssignmentStatus(model_producer, naim::HostAssignmentStatus::Applied);
+
+  json config{{"dataset_artifact", dataset}, {"model_artifact", model}};
+  for (const auto* type : {"model-training-run", "model-training-inspect"}) {
+    const int reader = ClaimRead(store, "training:checked-inputs", type,
+                                {{"training_config", config}});
+    json query{{"source_node_name", "storage"}, {"requester_assignment_id", reader},
+               {"source_paths", {dataset_archive, "/srv/naim/" + relative}}};
+    ExpectStatus(tickets.IssueFiles("worker", query), ServiceOutcome::Ok, "issued");
+    ExpectStatus(tickets.IssueFiles("compute", query), ServiceOutcome::Ok, "denied");
+    query["source_paths"] = {dataset_root + "/another.tar"};
+    ExpectStatus(tickets.IssueFiles("worker", query), ServiceOutcome::Ok, "denied");
+    store.UpdateHostAssignmentStatus(reader, naim::HostAssignmentStatus::Applied);
+  }
+
+  config["dataset_artifact"]["archive_sha256"] = std::string(64, 'd');
+  const int wrong_sha = ClaimRead(store, "training:wrong-input", "model-training-run",
+                                {{"training_config", config}});
+  ExpectStatus(tickets.IssueFiles("worker", {{"source_node_name", "storage"},
+      {"requester_assignment_id", wrong_sha}, {"source_paths", {dataset_archive}}}),
+      ServiceOutcome::Ok, "denied");
+  store.UpdateHostAssignmentStatus(wrong_sha, naim::HostAssignmentStatus::Applied);
+}
+
+void TestVerifiedTrainingFiles(const std::string& db_path, naim::ControllerStore& store) {
+  const NodeTransferTickets tickets(db_path, store);
+  const std::string sha(64, 'e'), manifest_sha(64, 'f');
+  const std::string payload = "training/artifacts/v2/" + sha + "/payload";
+  const std::string manifest = "training/artifacts/manifests/" + manifest_sha + ".json";
+  naim::ModelTrainingJobRecord job;
+  job.id = "checked-files";
+  job.node_name = "compute";
+  job.output_root = "/srv/naim/training/checked-files";
+  job.status = "completed";
+  job.training_config_json =
+      json{{"storage_publication", {{"format", "files-v2"}, {"node_name", "storage"}}}}.dump();
+  store.UpsertModelTrainingJob(job);
+  const int producer = ClaimRead(store, "training:" + job.id, "model-training-run",
+                                 {{"job_id", job.id}}, job.node_name);
+  const json publication{{"type", "files-v2"}, {"status", "verified"}, {"node_name", "storage"},
+                         {"manifest_sha256", manifest_sha}, {"size_bytes", 32}, {"file_count", 1},
+                         {"manifest_relative_path", manifest}, {"payload_relative_path", payload},
+                         {"payload_kind", "directory"}};
+  const json artifact{
+      {"artifact_contract_version", 2}, {"kind", "dataset"}, {"format", "fixture-v2"},
+      {"sha256", sha}, {"dependencies", json::array()}, {"size_bytes", 32}, {"file_count", 1},
+      {"path", job.output_root + "/data"}, {"manifest_path", job.output_root + "/data.json"},
+      {"manifest_relative_path", "data.json"}, {"manifest_sha256", manifest_sha},
+      {"storage_publication", publication}};
+  const json report{{"job_id", job.id}, {"assignment_id", producer}, {"status", "completed"},
+                    {"outputs", {{"data", artifact}}}, {"storage_publication", publication}};
+  Expect(store.UpdateHostAssignmentProgress(producer, json{{"report", report}}.dump()),
+         "save checked files");
+  store.UpdateHostAssignmentStatus(producer, naim::HostAssignmentStatus::Applied);
+  naim::controller::TrainingArtifacts(store).RegisterJob(job.id, "Checked files");
+
+  json reference{{"storage_node_name", "storage"}, {"payload_kind", "directory"},
+                 {"payload_source_path", "/srv/naim/" + payload}, {"sha256", sha},
+                 {"manifest_source_path", "/srv/naim/" + manifest},
+                 {"manifest_sha256", manifest_sha}};
+  const auto claim = [&](const json& input) {
+    return ClaimRead(store, "training:file-consumer", "model-training-run",
+                     {{"training_config", {{"executor_files", {input}}}}});
+  };
+  const int reader = claim(reference);
+  json query{{"source_node_name", "storage"}, {"requester_assignment_id", reader},
+             {"source_paths", {manifest, payload + "/shard-0.bin"}}};
+  ExpectStatus(tickets.IssueFiles("worker", query), ServiceOutcome::Ok, "issued");
+  query["source_paths"] = {payload + "-other/shard-0.bin"};
+  ExpectStatus(tickets.IssueFiles("worker", query), ServiceOutcome::Ok, "denied");
+  store.UpdateHostAssignmentStatus(reader, naim::HostAssignmentStatus::Applied);
+
+  reference["payload_source_path"] = "/srv/naim/training";
+  const int broader = claim(reference);
+  query["requester_assignment_id"] = broader;
+  query["source_paths"] = {payload + "/shard-0.bin"};
+  ExpectStatus(tickets.IssueFiles("worker", query), ServiceOutcome::Ok, "denied");
+  store.UpdateHostAssignmentStatus(broader, naim::HostAssignmentStatus::Applied);
+}
+
 void TestModelFiles(naim::ControllerStore& store) {
   const ModelFileRequests requests(store);
   const std::string path = "/srv/naim/models/a.gguf";
+  const json mount{{"source_node_name", "storage"}, {"source_path", path},
+                   {"source_paths", {path, "/srv/naim/models/dir"}}};
+  const json instance{{"node_name", "worker"}, {"app_model_mounts", {mount}}};
+  const int reader = ClaimRead(store, "app", "apply-node-state", {{"instances", {instance}}});
+  json query{{"source_node_name", "storage"}, {"requester_assignment_id", reader},
+             {"source_path", "/srv/naim/models/dir/config.json"}};
+  ExpectStatus(requests.RequestChunk("worker", query), ServiceOutcome::Ok, "queued");
+  query["source_path"] = "/srv/naim/models/dir2/config.json";
+  ExpectStatus(requests.RequestChunk("worker", query), ServiceOutcome::Ok, "denied");
+  query["source_paths"] = {path, "/srv/naim/models/b.gguf"};
+  ExpectStatus(requests.RequestManifest("worker", query), ServiceOutcome::Ok, "denied");
   const auto queued = requests.RequestChunk(
-      "worker", {{"source_node_name", "storage"}, {"source_path", path}, {"max_bytes", 0U}});
+      "worker", {{"source_node_name", "storage"}, {"source_path", path},
+                 {"requester_assignment_id", reader}, {"max_bytes", 0U}});
   ExpectStatus(queued, ServiceOutcome::Ok, "queued");
   Expect(queued.payload.at("max_bytes") == 4194304 && queued.payload.at("offset") == 0 &&
              queued.payload.at("source_path") == path,
@@ -223,9 +435,14 @@ void TestModelFiles(naim::ControllerStore& store) {
   ExpectStatus(requests.RequestManifest("worker", json::object()), ServiceOutcome::Ok,
                "bad_request");
   const auto manifest = requests.RequestManifest(
-      "worker", {{"source_node_name", "storage"}, {"source_paths", {path, path}}});
+      "worker", {{"source_node_name", "storage"}, {"requester_assignment_id", reader},
+                 {"source_paths", {path, path}}});
   ExpectStatus(manifest, ServiceOutcome::Ok, "queued");
   Expect(manifest.payload.at("source_paths") == json{path}, "a path is in the list two times");
+  store.UpdateHostAssignmentStatus(reader, naim::HostAssignmentStatus::Applied);
+  ExpectStatus(requests.ReadChunk("worker", poll), ServiceOutcome::Ok, "denied");
+  ExpectStatus(requests.ReadManifest("worker", {{"assignment_id", manifest.payload.at("assignment_id")}}),
+               ServiceOutcome::Ok, "denied");
 }
 
 void TestLinkAddress() {
@@ -252,6 +469,9 @@ int node_transfer_tests() {
   AddNode(store, "storage", "storage");
   TestPeerLinks(store);
   TestTickets(db_path, store);
+  TestTrainingReads(db_path, store);
+  TestVerifiedTrainingInputs(db_path, store);
+  TestVerifiedTrainingFiles(db_path, store);
   TestModelFiles(store);
   TestLinkAddress();
   std::cout << "node transfer tests passed\n";
