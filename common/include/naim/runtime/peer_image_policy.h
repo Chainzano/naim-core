@@ -30,6 +30,10 @@ class PeerImagePolicy final {
   // "sha256:<hex>" of the trimmed inspect output, or empty for empty output.
   static std::string ContentId(std::string_view inspect_output);
 
+  // Version 1 covers the layer pin and selected Docker startup settings.
+  // Empty on malformed inspection data. Never log the supplied configuration.
+  static std::string RuntimeId(std::string_view layer_pin, std::string_view config_json);
+
  private:
   static bool IsRepositoryComponent(std::string_view component);
   static bool IsImmutableTag(std::string_view tag);

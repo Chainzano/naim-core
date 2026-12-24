@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -37,7 +38,7 @@ class HostdPeerImageSupport final {
       const Source& source,
       std::chrono::seconds wait) const;
   // Returns false for a missing image. Throws for an invalid pin map or
-  // a local image whose platform and layers do not match its pin.
+  // a local image that does not match all configured pins.
   bool LocalImageAvailable(const std::string& image) const;
 
   struct Candidate {
@@ -51,16 +52,27 @@ class HostdPeerImageSupport final {
       const nlohmann::json& peer_state, const std::string& image);
 
  private:
+  struct ImagePins {
+    std::string layers;
+    std::string runtime;
+
+    bool Matches(const ImagePins& actual) const {
+      return (layers.empty() || layers == actual.layers) &&
+             (runtime.empty() || runtime == actual.runtime);
+    }
+  };
+
+  static ImagePins ExpectedPins(const std::string& image);
+  std::optional<ImagePins> Inspect(const std::string& image, bool runtime) const;
   bool LoadFromPeer(
       const std::string& image,
       const Source& source,
       const Candidate& peer,
-      const std::string& pin) const;
+      const ImagePins& pins) const;
   // Streams the download into `docker load` through HostdImageArchiveFilter.
   // Empty on success, else the reason of the failure.
   std::string StreamIntoDockerLoad(const std::string& curl_command, const std::string& image) const;
   nlohmann::json ReadPeerState(const std::filesystem::path& state_root) const;
-  std::string LocalContentId(const std::string& image) const;
 
   const HostdCommandSupport& command_support_;
 };

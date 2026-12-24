@@ -1,8 +1,13 @@
 #include "naim/runtime/peer_image_policy.h"
 
+#include <algorithm>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <utility>
+
+#include <nlohmann/json.hpp>
 
 #include "naim/core/platform_compat.h"
 
@@ -78,6 +83,58 @@ std::string PeerImagePolicy::ContentId(std::string_view inspect_output) {
   }
   if (inspect_output.empty()) return {};
   return "sha256:" + naim::ComputeSha256Hex(std::string(inspect_output));
+}
+
+std::string PeerImagePolicy::RuntimeId(const std::string_view layer_pin,
+                                       const std::string_view config_json) {
+  using Json = nlohmann::json;
+  if (layer_pin.empty()) return {};
+  const auto config = Json::parse(config_json, nullptr, false);
+  if (!config.is_object()) return {};
+
+  // Keep the canonical form in sync with scripts/release/verify-peer-image.py.
+  // Docker can materialize omitted fields as null or empty defaults.
+  Json fields = Json::object();
+  const auto string_array = [](const Json& value) {
+    return value.is_array() && std::all_of(value.begin(), value.end(),
+                                           [](const Json& item) { return item.is_string(); });
+  };
+  for (const auto* key : {"Entrypoint", "Cmd", "Env", "Shell"}) {
+    const auto value = config.find(key);
+    if (value == config.end() || value->is_null()) continue;
+    if (!string_array(*value)) return {};
+    if (!value->empty()) fields[key] = *value;
+  }
+  for (const auto* key : {"User", "WorkingDir", "StopSignal"}) {
+    const auto value = config.find(key);
+    if (value == config.end() || value->is_null()) continue;
+    if (!value->is_string()) return {};
+    if (!value->get_ref<const std::string&>().empty()) fields[key] = *value;
+  }
+  const auto check = config.find("Healthcheck");
+  if (check != config.end() && !check->is_null()) {
+    if (!check->is_object()) return {};
+    for (const auto& [key, value] : check->items()) {
+      if (key == "Test") {
+        if (value.is_null()) continue;
+        if (!string_array(value)) return {};
+        if (value.empty()) continue;
+      } else {
+        if (key != "Interval" && key != "Timeout" && key != "Retries" &&
+            key != "StartPeriod" && key != "StartInterval") return {};
+        if (value.is_null()) continue;
+        if (!value.is_number_integer() ||
+            value.get<std::uint64_t>() > std::numeric_limits<std::int64_t>::max()) {
+          return {};
+        }
+        if (value == 0) continue;
+      }
+      fields["Healthcheck"][key] = value;
+    }
+  }
+  const Json normalized = {{"config", std::move(fields)}, {"layer_pin", std::string(layer_pin)},
+                           {"version", 1}};
+  return "sha256:" + naim::ComputeSha256Hex(normalized.dump());
 }
 
 // One repository path component: [a-z0-9]+ joined by single . _ or -.

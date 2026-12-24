@@ -35,28 +35,28 @@ constexpr std::size_t kStreamBlockBytes = 1024U * 1024U;
 
 // The operator supplies these values outside the peer protocol. An empty
 // result means the normal transfer policy applies to this exact tag.
-std::string LayerPin(const std::string& image) {
-  const char* configured = std::getenv("NAIM_HOSTD_IMAGE_LAYER_PINS");
-  if (!configured || !naim::PeerImagePolicy::IsTransferable(image)) return {};
+std::string ImagePin(const char* setting, const std::string& image) {
+  const char* configured = std::getenv(setting);
+  if (!configured) return {};
   using Json = nlohmann::json;
   std::set<std::string> keys;
   const auto unique_keys = [&](int depth, Json::parse_event_t event, Json& value) {
     if (depth > 1 || (event == Json::parse_event_t::key &&
                       !keys.insert(value.get<std::string>()).second)) {
-      throw std::runtime_error("Invalid or duplicate image layer pin.");
+      throw std::runtime_error("Invalid or duplicate image pin.");
     }
     return true;
   };
   const auto pins = Json::parse(configured, unique_keys, false);
-  if (!pins.is_object()) throw std::runtime_error("Invalid NAIM_HOSTD_IMAGE_LAYER_PINS.");
+  if (!pins.is_object()) throw std::runtime_error(std::string("Invalid ") + setting);
   for (const auto& [tag, value] : pins.items()) {
     if (!naim::PeerImagePolicy::IsTransferable(tag) || !value.is_string()) {
-      throw std::runtime_error("Expected a release image tag and a layer pin.");
+      throw std::runtime_error("Expected a release image tag and an image pin.");
     }
     const auto& pin = value.get_ref<const std::string&>();
     if (pin.size() != 71 || !pin.starts_with("sha256:") ||
         pin.find_first_not_of("0123456789abcdef", 7) != std::string::npos) {
-      throw std::runtime_error("Invalid image layer pin for " + tag);
+      throw std::runtime_error("Invalid image pin for " + tag);
     }
   }
   return pins.value(image, std::string{});
@@ -75,12 +75,12 @@ bool HostdPeerImageSupport::LoadFromPeers(
       !naim::PeerImagePolicy::IsTransferable(image)) {
     return false;
   }
-  const auto pin = LayerPin(image);
+  const auto pins = ExpectedPins(image);
   const auto deadline = std::chrono::steady_clock::now() + wait;
   bool waiting_reported = false;
   while (true) {
     for (const auto& peer : PeersWithImage(ReadPeerState(source.state_root), image)) {
-      if (peer.name != source.node_name && LoadFromPeer(image, source, peer, pin)) {
+      if (peer.name != source.node_name && LoadFromPeer(image, source, peer, pins)) {
         return true;
       }
     }
@@ -145,27 +145,44 @@ nlohmann::json HostdPeerImageSupport::ReadPeerState(
   return parsed.is_discarded() ? nlohmann::json::object() : parsed;
 }
 
-std::string HostdPeerImageSupport::LocalContentId(const std::string& image) const {
+HostdPeerImageSupport::ImagePins HostdPeerImageSupport::ExpectedPins(const std::string& image) {
+  if (!naim::PeerImagePolicy::IsTransferable(image)) return {};
+  return {ImagePin("NAIM_HOSTD_IMAGE_LAYER_PINS", image),
+          ImagePin("NAIM_HOSTD_IMAGE_RUNTIME_PINS", image)};
+}
+
+std::optional<HostdPeerImageSupport::ImagePins> HostdPeerImageSupport::Inspect(
+    const std::string& image, const bool runtime) const {
+  std::string format(naim::PeerImagePolicy::kContentInspectFormat);
+  if (runtime) format += "\n{{json .Config}}";
   int status = 0;
   const std::string output = command_support_.RunCommandCapture(
       command_support_.ResolvedDockerCommand() + " image inspect --format " +
-          command_support_.ShellQuote(std::string(naim::PeerImagePolicy::kContentInspectFormat)) +
-          " " + command_support_.ShellQuote(image) + " 2>/dev/null",
+          command_support_.ShellQuote(format) + " " + command_support_.ShellQuote(image) +
+          " 2>/dev/null",
       &status);
-  return status == 0 ? naim::PeerImagePolicy::ContentId(output) : std::string{};
+  if (status != 0) return std::nullopt;
+  const std::string_view text(output);
+  const auto separator = text.find('\n');
+  ImagePins result;
+  result.layers = naim::PeerImagePolicy::ContentId(text.substr(0, separator));
+  if (runtime && separator != std::string_view::npos) {
+    result.runtime = naim::PeerImagePolicy::RuntimeId(result.layers, text.substr(separator + 1));
+  }
+  return result;
 }
 
 bool HostdPeerImageSupport::LocalImageAvailable(const std::string& image) const {
-  const auto pin = LayerPin(image);
-  if (pin.empty()) {
+  const auto pins = ExpectedPins(image);
+  if (pins.layers.empty() && pins.runtime.empty()) {
     return command_support_.RunCommandOk(
         command_support_.ResolvedDockerCommand() + " image inspect " +
         command_support_.ShellQuote(image) + " >/dev/null 2>&1");
   }
-  const auto content = LocalContentId(image);
-  if (content.empty()) return false;
-  if (content != pin) {
-    throw std::runtime_error("Local image layers differ from the operator pin: " + image);
+  const auto actual = Inspect(image, !pins.runtime.empty());
+  if (!actual) return false;
+  if (!pins.Matches(*actual)) {
+    throw std::runtime_error("Local image differs from the operator pins: " + image);
   }
   return true;
 }
@@ -174,13 +191,13 @@ bool HostdPeerImageSupport::LoadFromPeer(
     const std::string& image,
     const Source& source,
     const Candidate& peer,
-    const std::string& pin) const {
+    const ImagePins& pins) const {
   const auto& peer_node_name = peer.name;
 #if defined(_WIN32)
   (void)image;
   (void)source;
   (void)peer_node_name;
-  (void)pin;
+  (void)pins;
   return false;
 #else
   nlohmann::json ticket;
@@ -254,14 +271,14 @@ bool HostdPeerImageSupport::LoadFromPeer(
   std::error_code ignored;
   std::filesystem::remove_all(directory, ignored);
 
-  // Compare the same Docker inspection with both the source and the
-  // independent platform and layer pin. Neither check covers runtime config.
-  const std::string loaded_content = failure.empty() ? LocalContentId(image) : std::string{};
-  const bool wrong_pin = !pin.empty() && loaded_content != pin;
+  // Only the layer ID comes from the source. Runtime settings stay local.
+  const auto actual = failure.empty() ? Inspect(image, !pins.runtime.empty()) : std::nullopt;
+  const auto loaded_content = actual ? actual->layers : std::string{};
+  const bool wrong_pin = actual && !pins.Matches(*actual);
   if (failure.empty() &&
       (wrong_pin || expected_content.empty() || loaded_content != expected_content)) {
     failure = wrong_pin ? "content differs from the operator pin" : "content differs from the source";
-    if (!loaded_content.empty()) {
+    if (actual) {
       command_support_.RunCommandOk(command_support_.ResolvedDockerCommand() + " image rm " +
                                     command_support_.ShellQuote(image) + " >/dev/null 2>&1");
     }

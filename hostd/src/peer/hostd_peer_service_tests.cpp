@@ -673,12 +673,22 @@ case "$1" in
         done
         rm -rf "$dir"; exit 0 ;;
   pull) [ -f "$state/registry" ] || exit 1
-        cat "$state/registry" >"$state/id-$(key "$2")"; exit $? ;;
+        name=$(key "$2")
+        if [ -f "$state/registry-config" ]; then
+          cp "$state/registry-config" "$state/config-$name" || exit 1
+        fi
+        cat "$state/registry" >"$state/id-$name"; exit $? ;;
 esac
 if [ "$1 $2" = "image ls" ]; then cat "$state/images" 2>/dev/null; exit 0; fi
 if [ "$1 $2" = "image rm" ]; then rm -f "$state/id-$(key "${@: -1}")"; exit 0; fi
 if [ "$1 $2" = "image inspect" ]; then
-  file="$state/id-$(key "${@: -1}")"; [ -f "$file" ] && cat "$file" && exit 0; exit 1
+  name=$(key "${@: -1}")
+  file="$state/id-$name"
+  [ -f "$file" ] && cat "$file" || exit 1
+  if [[ "$3" == "--format" && "$4" == *'{{json .Config}}' ]]; then
+    [ ! -f "$state/config-$name" ] || cat "$state/config-$name" || exit 1
+  fi
+  exit 0
 fi
 exit 1
 )SH";
@@ -812,6 +822,7 @@ void TestPeerImageCatalog() {
 
 void TestPeerImageTransfer() {
   ScopedEnvironment no_pins("NAIM_HOSTD_IMAGE_LAYER_PINS", "{}");
+  ScopedEnvironment no_runtime_pins("NAIM_HOSTD_IMAGE_RUNTIME_PINS", "{}");
   TemporaryDirectory temporary;
   const auto bin = temporary.path() / "bin";
   const auto source_docker = temporary.path() / "source-docker";
@@ -1160,6 +1171,71 @@ void TestPeerImageTransfer() {
     const naim::hostd::HostdPeerImageSupport unpinned(commands);
     Expect(download_again(unpinned) && std::filesystem::exists(image_file),
            "an unrelated layer pin stopped the ordinary image transfer");
+  }
+  {
+    const std::string config = R"({"Entrypoint":["/usr/bin/fixture"],"Cmd":["serve"],"User":"1000"})";
+    const std::string changed = R"({"Entrypoint":["/usr/bin/fixture"],"Cmd":["inspect"],"User":"1000"})";
+    const auto runtime_pin = naim::PeerImagePolicy::RuntimeId(pinned_content, config);
+    Expect(!runtime_pin.empty(), "the known runtime configuration did not produce a pin");
+    ScopedEnvironment pins("NAIM_HOSTD_IMAGE_RUNTIME_PINS", set_pins(image, runtime_pin));
+    const naim::hostd::HostdPeerImageSupport pinned(commands);
+    const naim::hostd::HostdComposeRuntimeSupport compose(commands, pinned);
+    const auto config_file = target_docker / ("config-" + FakeDockerKey(image));
+
+    std::filesystem::remove(image_file);
+    std::ofstream(config_file) << config << "\n";
+    source->AuthorizeImageForTesting("ticket-image", image);
+    const auto loads_before = std::filesystem::file_size(load_attempts);
+    compose.EnsureImageAvailable(image, &peer_source);
+    const auto loads_after = std::filesystem::file_size(load_attempts);
+    Expect(loads_after > loads_before && std::filesystem::exists(image_file),
+           "Compose did not load a peer image with matching runtime configuration");
+    compose.EnsureImageAvailable(image, nullptr);
+    Expect(std::filesystem::file_size(load_attempts) == loads_after,
+           "Compose reloaded a cached image whose runtime pin matched");
+    {
+      ScopedEnvironment conflict("NAIM_HOSTD_IMAGE_LAYER_PINS", set_pins(image, other_content));
+      expect_pin_error([&] { compose.EnsureImageAvailable(image, nullptr); },
+                       "a matching runtime pin overrode a conflicting layer pin");
+    }
+    {
+      ScopedEnvironment both("NAIM_HOSTD_IMAGE_LAYER_PINS", valid_pins);
+      compose.EnsureImageAvailable(image, nullptr);
+    }
+
+    std::ofstream(config_file) << changed << "\n";
+    expect_pin_error([&] { compose.EnsureImageAvailable(image, nullptr); },
+                     "Compose used a cached image with changed runtime configuration");
+    Expect(std::filesystem::exists(image_file),
+           "a runtime pin mismatch removed the cached image");
+    std::filesystem::remove(image_file);
+    Expect(!download_again(pinned) && !std::filesystem::exists(image_file) &&
+               std::filesystem::file_size(load_attempts) > loads_after,
+           "matching layers hid a mismatch in the peer image runtime configuration");
+
+    std::filesystem::remove(config_file);
+    Expect(!download_again(pinned) && !std::filesystem::exists(image_file),
+           "a peer image with no reported runtime configuration was accepted");
+
+    std::ofstream(config_file) << changed << "\n";
+    const auto registry = target_docker / "registry";
+    const auto registry_config = target_docker / "registry-config";
+    std::ofstream(registry) << ContentText(image) << "\n";
+    std::ofstream(registry_config) << config << "\n";
+    source->AuthorizeImageForTesting("ticket-image", image);
+    compose.EnsureImageAvailable(image, &peer_source);
+    Expect(pinned.LocalImageAvailable(image),
+           "Compose did not recover from the runtime mismatch through the registry");
+    std::filesystem::remove(image_file);
+    std::ofstream(registry_config) << changed << "\n";
+    expect_pin_error([&] { compose.EnsureImageAvailable(image, nullptr); },
+                     "Compose accepted a registry image with changed runtime configuration");
+
+    std::ifstream unrelated(target_docker / ("id-" + FakeDockerKey(victim)));
+    std::string unrelated_content;
+    std::getline(unrelated, unrelated_content);
+    Expect(unrelated_content == "victim content",
+           "a runtime pin mismatch removed or changed another tag");
   }
   source->Stop();
   target->Stop();
