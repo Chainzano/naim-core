@@ -127,7 +127,7 @@ ReadBoundedHttpRequest(const naim::platform::SocketHandle client_fd,
     }
     naim::platform::PollFd client_state{};
     client_state.fd = client_fd;
-    client_state.events = POLLIN | POLLERR | POLLHUP;
+    client_state.events = POLLIN;
     const int poll_result =
         naim::platform::Poll(&client_state, 1, limits.poll_interval_ms);
     if (poll_result < 0) {

@@ -36,6 +36,11 @@ if(NAIM_ENABLE_TESTS)
 endif()
 
 if(NAIM_ENABLE_TESTS AND WIN32)
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_test(NAME connector-health COMMAND "${Python3_EXECUTABLE}" -I
+    "${CMAKE_CURRENT_SOURCE_DIR}/connector_health.py" "$<TARGET_FILE:naim-server-connector>")
+  set_tests_properties(connector-health PROPERTIES TIMEOUT 30)
+
   add_executable(naim-skills-factory-storage-tests skills_factory_repository_tests.cpp)
   target_link_libraries(naim-skills-factory-storage-tests PRIVATE naim-common Threads::Threads reproc++)
   naim_enable_strict_warnings(naim-skills-factory-storage-tests)
