@@ -18,9 +18,14 @@ class ValidationStopped(InterruptedError):
     """A requested stop interrupted a validation batch."""
 
 
+def worker_report_path(root, assignment):
+    return Path(root) / "reports" / f"worker-{assignment}.json"
+
+
 class Progress:
-    def __init__(self, job):
+    def __init__(self, job, *, group_worker=False):
         self.job = job
+        self.group_worker = group_worker
         self.root = Path(job["output_root"])
         self.root.mkdir(parents=True, exist_ok=True)
         self.config = job.get("training_config", {})
@@ -159,6 +164,9 @@ class Progress:
                         ledger.write(json.dumps(entry) + "\n")
                         rows.append(entry)
                     report["gpu_budget_used_hours"] = sum(row["gpu_seconds"] for row in rows) / 3600
+            if self.group_worker:
+                atomic_json(worker_report_path(self.root, self.attempt), report)
+                return
             atomic_json(self.root / "training-report.json", report)
             atomic_json(self.root / "reports" / f"assignment-{self.attempt}.json", report)
 

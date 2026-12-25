@@ -304,13 +304,14 @@ def main() -> int:
 
     job = load_job(Path(args.job_file))
     job_output_root(job)
-    progress = Progress(job)
+    group_worker = "training_group" in job and "NAIM_GROUP_SPEC" in os.environ
+    progress = Progress(job, group_worker=group_worker)
     progress.emit("logs", level="info", message="training runner started")
     try:
         if not is_dry_run(job) and job.get("method") != "dataset_prepare" and progress.should_stop():
             progress.report("stopped")
             return 0
-        if "training_group" in job and "NAIM_GROUP_SPEC" not in os.environ:
+        if "training_group" in job and not group_worker:
             from group_launcher import launch
             launch(job, progress)
             return 0

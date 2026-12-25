@@ -1,7 +1,6 @@
 """Rank-ordered collectives over pinned TLS. Local workers use private Unix sockets."""
 import hashlib
 import json
-import os
 from pathlib import Path
 import socket
 import ssl
@@ -12,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from lora_channel import Channel, read_exact
 
-FRAME = struct.Struct("!32sQI")
+FRAME = struct.Struct("!32sQI")  # Digest, sequence, and response size.
 LIMIT = 8 * 1024 * 1024
 BASE_PORT = 39547
 
@@ -108,23 +107,24 @@ class Link:
                     raise
                 time.sleep(.25)
 
-    def receive(self, header):
+    def receive(self, header, request_size):
         def read(stream):
             while True:
                 message = bytes(read_exact(stream, FRAME.size))
                 if message == header:
-                    return read_exact(stream, FRAME.unpack(header)[2])
+                    return read_exact(stream, request_size)
                 # The sender lost our last response. Replay that result once
                 # per request, without adding the sender to a reduction twice.
                 if not self.previous or message != self.previous[0]:
                     raise ValueError("worker step, model or settings differ")
-                read_exact(stream, FRAME.unpack(message)[2])
+                _, result, previous_size = self.previous
+                read_exact(stream, previous_size)
                 stream.sendall(message)
-                stream.sendall(self.previous[1])
+                stream.sendall(result)
         return self.retry(read)
 
-    def send(self, header, result):
-        self.previous = (header, result)
+    def send(self, header, result, request_size):
+        self.previous = (header, result, request_size)
         try:
             self.connection.sendall(header)
             self.connection.sendall(result)
@@ -137,7 +137,7 @@ class Link:
             stream.sendall(payload)
             if read_exact(stream, FRAME.size) != header:
                 raise ValueError("unexpected group response")
-            return read_exact(stream, len(payload))
+            return read_exact(stream, FRAME.unpack(header)[2])
         return self.retry(send)
 
 
@@ -170,22 +170,40 @@ class Collective:
             link.close()
 
     def reduce(self, label, payload, combine):
-        if len(payload) > LIMIT:
+        return self._exchange(label, len(payload), payload, combine)
+
+    def broadcast(self, label, source, size, payload):
+        """Send a result from one rank to all ranks in a single exchange."""
+        if not 0 <= source < self.world:
+            raise ValueError("invalid collective source rank")
+        if len(payload) != (size if self.rank == source else 0):
+            raise ValueError("invalid collective source payload size")
+        return self._exchange(f"{label}:{source}", size, payload, lambda values: values[source], source)
+
+    def _exchange(self, label, size, payload, combine, source=None):
+        if not 0 <= size <= LIMIT:
             raise ValueError("group frame exceeds chunk size")
         sequence = self.sequence
         self.sequence += 1
+        label_bytes = label.encode()
 
         def header(link):
-            digest = hashlib.sha256(link.key + label.encode()).digest()
-            return FRAME.pack(digest, sequence, len(payload))
+            digest = hashlib.sha256(link.key + label_bytes).digest()
+            return FRAME.pack(digest, sequence, size)
 
         if self.rank:
             return self.links[0].submit(header(self.links[0]), payload)
-        futures = [self.pool.submit(link.receive, header(link)) for link in self.links]
+        requests = [(link, header(link), size if source is None or rank == source else 0)
+                    for rank, link in enumerate(self.links, 1)]
+        futures = [self.pool.submit(link.receive, message, request_size)
+                   for link, message, request_size in requests]
         value = combine([payload] + [item.result() for item in futures])
-        if len(value) != len(payload):
+        if len(value) != size:
             raise ValueError("invalid collective result size")
-        list(self.pool.map(lambda link: link.send(header(link), value), self.links))
+        replies = [self.pool.submit(link.send, message, value, request_size)
+                   for link, message, request_size in requests]
+        for reply in replies:
+            reply.result()
         return value
 
     def finish(self, rounds):
@@ -197,7 +215,7 @@ class Collective:
             if self.rank:
                 link.retry(lambda stream: stream.sendall(header))
             else:
-                link.receive(header)
+                link.receive(header, 0)
         if self.rank:
             acknowledge(self.links[0])
         else:
@@ -213,6 +231,6 @@ class Collective:
             array /= len(values)
             if not np.isfinite(array).all():
                 raise ValueError("nonfinite model update")
-            return array.tobytes()
+            return memoryview(array).cast("B")
 
         return self.reduce(label, payload, average)

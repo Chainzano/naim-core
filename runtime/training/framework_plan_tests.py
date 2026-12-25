@@ -13,6 +13,46 @@ from executors.framework_plans import with_saved_model_plans
 
 
 class FrameworkPlanTests(unittest.TestCase):
+    def test_release_manifests_allow_groups_on_every_gpu_training_operation(self):
+        from executors.acceptance_manifest import build as acceptance
+        from executors.core_manifest import build as files
+        from executors.search_manifest import build as search
+
+        root = Path(__file__).resolve().parents[2]
+        raw = (root / "control/src/training/training_workflow_catalog.inc").read_text()
+        catalogue = json.loads(raw[raw.index("(") + 1:raw.rindex(")CATALOG")])
+        image = "example.invalid/runtime@sha256:" + "a" * 64
+        manifests = [files(image), search(image), acceptance(image), speech(image, catalogue),
+                     *huggingface(image), tabular(image), reinforcement(image), forecasting(image),
+                     diffusion(image), video(image)]
+        expected = {
+            "naim-files": ("20", set()),
+            "naim-search": ("6", set()),
+            "naim-checks": ("5", set()),
+            "naim-speech": ("57", {"train", "punctuation_train"}),
+            "naim-text": ("8", {"train"}),
+            "naim-embeddings": ("8", {"train"}),
+            "naim-vision": ("8", {"train"}),
+            "naim-tts": ("9", {"train"}),
+            "naim-multimodal": ("8", {"train"}),
+            "naim-tabular": ("8", {"train"}),
+            "naim-reinforcement": ("8", {"train"}),
+            "naim-forecasting": ("8", {"train"}),
+            "naim-diffusion": ("11", {"train"}),
+            "naim-video": ("10", {"train"}),
+        }
+        self.assertCountEqual([manifest["id"] for manifest in manifests], expected)
+        for manifest in manifests:
+            with self.subTest(executor=manifest["id"]):
+                with_saved_model_plans(manifest)
+                validate_manifest(manifest)
+                version, trains = expected[manifest["id"]]
+                self.assertEqual(manifest["version"], version)
+                self.assertEqual({op["id"] for op in manifest["operations"]
+                                  if op["category"] == "train" and op["resources"]["gpu"]}, trains)
+                self.assertEqual({op["id"] for op in manifest["operations"]
+                                  if op["resources"].get("training_group")}, trains)
+
     def test_reference_retention_requires_a_connected_saved_reference(self):
         from executors.speech import prepare
         with tempfile.TemporaryDirectory() as temp:

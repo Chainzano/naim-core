@@ -96,7 +96,7 @@ def main():
         install_chronos()
         return
     if pack not in {"diffusion", "video"}: return
-    target = Path("/opt/naim/frameworks/diffusers"); target.mkdir(parents=True)
+    target = Path("/opt/naim/frameworks/diffusers"); target.mkdir(parents=True, exist_ok=True)
     directory = "text_to_image" if pack == "diffusion" else "cogvideo"
     for name, expected in (DIFFUSERS_FILES if pack == "diffusion" else VIDEO_FILES).items():
         url = f"https://raw.githubusercontent.com/huggingface/diffusers/{DIFFUSERS_REVISION}/examples/{directory}/{name}"

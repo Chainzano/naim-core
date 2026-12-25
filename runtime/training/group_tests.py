@@ -94,8 +94,8 @@ class GroupTests(unittest.TestCase):
                 self.assertEqual(list(pool.map(run, range(3))), [bytes([6])] * 3)
                 sender = links[0].links[0]
 
-                def lose_last_reply(header, payload):
-                    sender.previous = (header, payload)
+                def lose_last_reply(header, payload, request_size):
+                    sender.previous = (header, payload, request_size)
                     sender.disconnect()
 
                 sender.send = lose_last_reply
@@ -104,18 +104,70 @@ class GroupTests(unittest.TestCase):
                 for link in links:
                     link.close()
 
+    def test_tree_broadcast_and_replay(self):
+        from group_optimizer import Updates
+
+        class Model:
+            def __init__(self, rank):
+                self.rank = rank
+
+            def save_raw(self, raw_format):
+                return bytearray([self.rank] * 19)
+
+        with tempfile.TemporaryDirectory() as root, ThreadPoolExecutor(3) as pool:
+            group = assignment(root)["training_group"]
+            group["workers"].pop()
+            group.update(mode="joint", world_size=3)
+            channels = [Collective(group, r, Path(root)) for r in range(3)]
+            try:
+                for channel in channels:
+                    channel.chunk_bytes = 8
+                updates = [Updates(channel) for channel in channels]
+                receiver = channels[0].links[0]
+                send = receiver.send
+                requests = []
+
+                def drop_first_tree_reply(header, payload, request_size):
+                    requests.append(request_size)
+                    if len(requests) == 2:
+                        receiver.previous = (header, payload, request_size)
+                        receiver.disconnect()
+                    else:
+                        send(header, payload, request_size)
+
+                receiver.send = drop_first_tree_reply
+
+                def tree(losses):
+                    return list(pool.map(lambda r: updates[r].tree(Model(r), losses[r]), range(3)))
+
+                self.assertEqual(tree([2.0, 2.0, 1.0]), [bytes([2] * 19)] * 3)
+                self.assertEqual(requests, [24, 0, 0, 0])
+                self.assertEqual(tree([1.0, 1.0, 2.0]), [bytes(19)] * 3)
+                self.assertEqual([update.rounds for update in updates], [2] * 3)
+            finally:
+                for channel in channels:
+                    channel.close()
+
     @unittest.skipUnless(find_spec("torch") and find_spec("numpy"), "requires torch and numpy")
     def test_optimizer(self):
         code = """
 import os, torch
-from group_optimizer import synchronize
-weight = torch.nn.Parameter(torch.ones(4))
-opt = torch.optim.SGD([weight], lr=.1)
+from group_optimizer import current, synchronize
+weight = torch.nn.Parameter(torch.ones(4, dtype=torch.float16))
+matrix = torch.nn.Parameter(torch.ones((3, 5)).transpose(0, 1))
+empty = torch.nn.Parameter(torch.empty(0))
+opt = torch.optim.SGD([weight, matrix, empty], lr=.125)
 with synchronize():
+    current().channel.chunk_bytes = 12
     for step in (1, 2):
-        weight.grad = torch.full((4,), float(int(os.environ["NAIM_GROUP_RANK"]) + 1))
+        rank_value = float(int(os.environ["NAIM_GROUP_RANK"]) + 1)
+        weight.grad = torch.full_like(weight, rank_value)
+        matrix.grad = torch.full_like(matrix, rank_value)
         opt.step()
-        torch.testing.assert_close(weight.detach(), torch.full((4,), 1 - step * .2))
+        for parameter in (weight, matrix):
+            expected = torch.full_like(parameter, 1 - step * .25)
+            torch.testing.assert_close(parameter.detach(), expected, rtol=0, atol=0)
+        assert not matrix.is_contiguous()
 """
         self.processes(code)
 

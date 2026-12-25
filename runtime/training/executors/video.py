@@ -118,7 +118,7 @@ def main():
         resume_path = recovery.stage(trained)
         if resume_path: command.extend(["--resume_from_checkpoint", resume_path])
         from executors.upstream import run
-        run(value, command, trained / "logs")
+        run(value, command, trained / "logs", fp16=params["precision"] == "fp16")
         checkpoint = recovery.output()
         pipeline = CogVideoXPipeline.from_pretrained(source["path"], local_files_only=True, torch_dtype=dtype).to("cuda:0")
         pipeline.load_lora_weights(trained, local_files_only=True)

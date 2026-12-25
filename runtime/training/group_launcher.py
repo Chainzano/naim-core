@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 
-from progress import atomic_json
+from progress import atomic_json, worker_report_path
 
 
 def validate(job):
@@ -155,7 +155,8 @@ def launch(job, progress):
             for local in range(len(devices)):
                 if not (Path(directory) / f"{group['rank_offset'] + local}.finished").exists():
                     raise RuntimeError("training method did not complete group synchronization")
-    reports = [json.loads((root / "training-report.json").read_text()) for root in paths]
+    assignment = job["assignment_id"]
+    reports = [json.loads(worker_report_path(root, assignment).read_text()) for root in paths]
     if any(r["status"] not in ("completed", "stopped", "finalizing") for r in reports):
         raise RuntimeError("a local rank did not produce a valid result")
     report = reports[0]

@@ -15,7 +15,7 @@ DPO_METRICS = [("pair_accuracy", "DPO reward accuracy", "maximize"),
                ("pair_margin", "DPO reward margin", "maximize")]
 
 
-def pack(image, name, label, family, module, training, columns, model_format, gpu_memory, evaluation=None, dataset=True, required=None):
+def pack(image, name, label, family, module, training, columns, model_format, gpu_memory, evaluation=None, dataset=True, required=None, version="8"):
     model = port("model", "model", "Model", "A verified base model or the trained model package.")
     data = port("dataset", "dataset", "Dataset", "Map source columns before this action.",
                 formats=["naim-records-v1"], splits=["train", "validation", "test"],
@@ -92,7 +92,7 @@ def pack(image, name, label, family, module, training, columns, model_format, gp
     check["metrics"] = [{"key": key, "label": label, "direction": direction, "unit": ""} for key, label, direction in measured]
     for op in [train, check]:
         op["resources"].update(min_gpu_memory_mb=gpu_memory, min_host_memory_mb=4096, min_disk_mb=8192)
-    manifest = {"schema_version": 1, "id": name, "version": "7", "label": label,
+    manifest = {"schema_version": 1, "id": name, "version": version, "label": label,
             "description": "Framework methods for " + label + ". Registration does not establish that a model or method passed GPU acceptance.",
             "image": image, "families": [family], "operations": [train, check]}
     from executors.framework_plans import build, saved_dataset
@@ -129,7 +129,7 @@ def huggingface(image):
                   {**common(), "num_classes": field("Class count", "Number of distinct target labels, starting at zero.", "integer", default=3, minimum=2)},
                   ["image", "label"], "transformers-image-classification-v1", 2048)
     tts = pack(image, "naim-tts", "SpeechT5 speech synthesis", "tts", "executors.hf_tts", common(),
-               ["audio", "text"], "transformers-speecht5-v1", 4096)
+               ["audio", "text"], "transformers-speecht5-v1", 4096, version="9")
     features = port("features", "cache", "Speaker features", "Complete X-vector features for this exact dataset.", formats=["speaker-xvectors-v1"])
     tts["operations"][0]["inputs"].extend([features, port("vocoder", "model", "Vocoder", "A SpeechT5 HiFi-GAN vocoder. It is included in the saved package.")])
     tts["operations"][1]["inputs"].append(features)
@@ -200,7 +200,7 @@ def diffusion(image):
               "lora_rank": field("LoRA rank", "Number of adapter channels. Full updates ignore this field.", "integer", minimum=1, maximum=1024, default=8),
               "gradient_accumulation_steps": field("Gradient accumulation", "Number of batches combined for one optimizer update.", "integer", minimum=1, default=1)}
     value = pack(image, "naim-diffusion", "Stable Diffusion images", "image_generation", "executors.diffusion", params,
-                 ["image", "caption"], "diffusers-stable-diffusion-v1", 4096,
+                 ["image", "caption"], "diffusers-stable-diffusion-v1", 4096, version="11",
                  evaluation={"preview_steps": field("Preview denoising steps", "Inference steps for a saved preview. Held-out quality is measured separately as noise prediction loss.", "integer", minimum=1, maximum=1000, default=20)})
     value["operations"][0]["resources"].update(min_disk_mb=32768, min_host_memory_mb=8192)
     value["operations"][0]["inputs"][1] = port("dataset", "dataset", "Prepared image folder", "Images and captions prepared by the CPU input block.", formats=["diffusers-imagefolder-v1"], splits=["train"])
@@ -226,7 +226,7 @@ def video(image):
         "gradient_accumulation_steps": field("Gradient accumulation", "Batches combined for each optimizer update.", "integer", minimum=1, default=1)}
     params["batch_size"]["default"] = 1
     value = pack(image, "naim-video", "CogVideoX video LoRA", "video_generation", "executors.video", params,
-        ["video", "caption"], "diffusers-cogvideox-v1", 12288,
+        ["video", "caption"], "diffusers-cogvideox-v1", 12288, version="10",
         evaluation={"preview_steps": field("Preview denoising steps", "Inference steps for one saved preview. Quality checks cover every held-out clip with the stated latent loss, not human video quality.", "integer", minimum=1, maximum=1000, default=20)})
     value["operations"][0]["resources"].update(min_disk_mb=65536, min_host_memory_mb=8192)
     value["operations"][0]["inputs"][1] = port("dataset", "dataset", "Prepared videos", "Normalized training clips and captions. The public trainer's host-memory estimate is checked before model loading.", formats=["cogvideox-videos-v1"], splits=["train"])
