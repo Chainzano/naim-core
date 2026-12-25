@@ -120,21 +120,26 @@ class Link:
                 _, result, previous_size = self.previous
                 read_exact(stream, previous_size)
                 stream.sendall(message)
-                stream.sendall(result)
+                if result:
+                    stream.sendall(result)
         return self.retry(read)
 
     def send(self, header, result, request_size):
         self.previous = (header, result, request_size)
         try:
             self.connection.sendall(header)
-            self.connection.sendall(result)
+            # A peer can acknowledge the final header and close immediately.
+            # A second, empty write can fail and discard the queued acknowledgment.
+            if result:
+                self.connection.sendall(result)
         except OSError:
             self.disconnect()
 
     def submit(self, header, payload):
         def send(stream):
             stream.sendall(header)
-            stream.sendall(payload)
+            if payload:
+                stream.sendall(payload)
             if read_exact(stream, FRAME.size) != header:
                 raise ValueError("unexpected group response")
             return read_exact(stream, FRAME.unpack(header)[2])

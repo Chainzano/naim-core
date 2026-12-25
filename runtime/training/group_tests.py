@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock
 
-from group_collective import Collective
+from group_collective import Collective, Link
 from group_launcher import describe, validate, workers_running
 
 
@@ -91,6 +91,14 @@ class GroupTests(unittest.TestCase):
         job["training_group"]["workers"][1]["node_name"] = "first"
         with self.assertRaises(ValueError):
             validate(job)
+
+    def test_final_header_has_no_second_write(self):
+        link = Link(assignment(".")["training_group"], 1, None, False, Path("."), Path("."))
+        connection = link.connection = Mock()
+        connection.sendall.side_effect = [None, BrokenPipeError()]
+        link.send(b"finish", b"", 0)
+        connection.sendall.assert_called_once_with(b"finish")
+        self.assertIs(link.connection, connection)
 
     def test_three_ranks_and_disconnect(self):
         with tempfile.TemporaryDirectory() as root, ThreadPoolExecutor(3) as pool:
