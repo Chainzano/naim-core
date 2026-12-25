@@ -8,9 +8,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock
 
 from group_collective import Collective
-from group_launcher import describe, validate
+from group_launcher import describe, validate, workers_running
 
 
 def assignment(root):
@@ -23,6 +24,17 @@ def assignment(root):
 
 
 class GroupTests(unittest.TestCase):
+    def test_worker_failure_while_primary_waits(self):
+        primary, peer = Mock(), Mock()
+        primary.poll.return_value = None
+        peer.poll.return_value = 1
+        with self.assertRaisesRegex(RuntimeError, "worker 1 failed"):
+            workers_running([primary, peer])
+        peer.poll.return_value = 0
+        self.assertTrue(workers_running([primary, peer]))
+        primary.poll.return_value = 0
+        self.assertFalse(workers_running([primary, peer]))
+
     @unittest.skipUnless(find_spec("jsonschema"), "requires manifest validation")
     def test_group_manifests(self):
         from executors import framework_manifests as manifests
