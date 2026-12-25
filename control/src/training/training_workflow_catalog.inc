@@ -761,6 +761,21 @@ R"CATALOG({
           "help": "Select explicit GPUs. Every selected GPU holds a model replica. Select devices with enough free memory; other devices stay outside this job."
         },
         {
+          "key": "lora_peer_node",
+          "label": "Second LoRA node",
+          "type": "node",
+          "optional": true,
+          "default": "",
+          "help": "Leave empty to train on one node. For paired LoRA, configure both worker profiles and mirror the verified model and prepared dataset at the same paths."
+        },
+        {
+          "key": "lora_peer_gpu",
+          "label": "Second LoRA GPU",
+          "type": "string",
+          "default": "0",
+          "help": "Select one device reported by the second node."
+        },
+        {
           "key": "max_minutes",
           "label": "Time limit · minutes",
           "type": "number",

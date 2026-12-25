@@ -1,4 +1,5 @@
 #include "naim/host/backend/local_db_hostd_backend.h"
+#include "naim/host/app/hostd_lora_profile.h"
 
 #include "naim/runtime/training_publication_control.h"
 #include <stdexcept>
@@ -51,7 +52,14 @@ bool LocalDbHostdBackend::MayContinueTrainingPublication(
       assignment->status != naim::HostAssignmentStatus::Claimed)
     return false;
   const auto payload = nlohmann::json::parse(assignment->desired_state_json);
-  const auto job = store_.LoadModelTrainingJob(payload.at("job_id"));
+  auto job = store_.LoadModelTrainingJob(payload.at("job_id"));
+  const auto group = payload.value("lora_group", nlohmann::json::object());
+  if (job && group.value("rank", 0) == 1 &&
+      group.at("primary_node") == job->node_name &&
+      group.at("peer_node") == assignment->node_name &&
+      nlohmann::json::parse(job->training_config_json).at("lora_peer_node") ==
+          assignment->node_name)
+    job->node_name = assignment->node_name;
   return job &&
          naim::MaySaveTrainingResults(*assignment, *job,
                                       saving_completed_work) &&
@@ -139,6 +147,7 @@ void LocalDbHostdBackend::UpsertHostObservation(const naim::HostObservation& obs
   store_.UpsertHostObservation(observation);
   if (auto host = store_.LoadRegisteredHost(observation.node_name)) {
     auto capabilities = nlohmann::json::parse(host->capabilities_json);
+    capabilities["runtime_capabilities"]["training_lora_pair"] = LoraPairEnabled() ? 1 : 0;
     capabilities["runtime_capabilities"]["training_executor"] = 1;
     capabilities["runtime_capabilities"]["training_credentials"] = 1;
     capabilities["runtime_capabilities"]["training_storage_browser"] = 1;

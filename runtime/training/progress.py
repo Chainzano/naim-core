@@ -136,8 +136,14 @@ class Progress:
                 "world_size": int(os.environ.get("WORLD_SIZE", "1")),
                 "stop_reason": self.stop_reason,
                 "gpu_count": 0 if self.config.get("dry_run") else len(self.config.get("gpu_ids", [])),
-                "checkpoints": [{"path": str(path), "resumable": (path / "trainer_state.json").exists() and (path / "optimizer.pt").exists()}
-                                for path in sorted(self.root.glob("checkpoint-*")) if path.is_dir()], **values}
+                "checkpoints": [
+                    {"path": str(path), "resumable": (path / "trainer_state.json").exists() and (
+                        (path / "optimizer.pt").exists() or (
+                            (path / "optimizer.safetensors").exists() and (path / "lora-state.json").exists()
+                        )
+                    )}
+                    for path in sorted(self.root.glob("checkpoint-*")) if path.is_dir()
+                ], **values}
             budget_path = self.config.get("gpu_budget_path")
             if budget_path and status in {"completed", "stopped", "failed"}:
                 import fcntl

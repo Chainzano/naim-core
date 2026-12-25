@@ -10230,6 +10230,21 @@
        "type": "gpus"
       },
       {
+       "default": "",
+       "help": "Leave empty to train on one node. For paired LoRA, configure both worker profiles and mirror the verified model and prepared dataset at the same paths.",
+       "key": "lora_peer_node",
+       "label": "Second LoRA node",
+       "optional": true,
+       "type": "node"
+      },
+      {
+       "default": "0",
+       "help": "Select one device reported by the second node.",
+       "key": "lora_peer_gpu",
+       "label": "Second LoRA GPU",
+       "type": "string"
+      },
+      {
        "default": 60,
        "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
        "key": "max_minutes",
@@ -11607,6 +11622,8 @@
          "gradient_accumulation_steps": 8,
          "learning_rate": 0.0002,
          "logging_steps": 1,
+         "lora_peer_gpu": "0",
+         "lora_peer_node": "",
          "lora_r": 16,
          "lr_scheduler_type": "linear",
          "max_minutes": 60,
@@ -11780,6 +11797,8 @@
          "gradient_accumulation_steps": 8,
          "learning_rate": 0.0002,
          "logging_steps": 1,
+         "lora_peer_gpu": "0",
+         "lora_peer_node": "",
          "lora_r": 16,
          "lr_scheduler_type": "linear",
          "max_minutes": 60,

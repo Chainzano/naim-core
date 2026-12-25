@@ -4,6 +4,7 @@
 #include "naim/control/training/training_controller_link.h"
 #include "naim/control/training/training_executor_contract.h"
 #include "naim/control/training/training_service.h"
+#include "naim/control/training/training_workflow_catalog.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
@@ -123,6 +124,120 @@ int training_controller_checks_tests() {
     job["training_config"] = {{"gpu_ids", Json::array()}};
     check(!queue("cpu-job").contains("training_gpu_backend"),
           "CPU preparation inherited a GPU backend.");
+  }
+  {
+    const auto path = (temporary.root / "lora.sqlite").string();
+    naim::ControllerStore store(path);
+    store.Initialize();
+    auto primary = host;
+    auto capabilities = Json::parse(primary.capabilities_json);
+    capabilities["runtime_capabilities"]["training_lora_pair"] = 1;
+    primary.capabilities_json = capabilities.dump();
+    auto peer = primary;
+    peer.node_name = "rocm-node";
+    capabilities["storage_root"] = (temporary.root / "rocm-storage").string();
+    peer.capabilities_json = capabilities.dump();
+    store.UpsertRegisteredHost(primary);
+    store.UpsertRegisteredHost(peer);
+    naim::GpuTelemetrySnapshot gpu;
+    gpu.source = "vulkan-memory-budget";
+    gpu.devices.emplace_back().gpu_device = "/dev/dri/renderD128";
+    naim::HostObservation observation;
+    observation.node_name = peer.node_name;
+    observation.gpu_telemetry_json = naim::SerializeGpuTelemetryJson(gpu);
+    store.UpsertHostObservation(observation);
+
+    const ControllerRequestSupport support;
+    const TrainingService service(support, {});
+    const auto caller = TrainingCaller::Component("training.workflow");
+    Json request = {{"id", "lora-pair"}, {"node_name", primary.node_name},
+                    {"base_model_path", "/models/base"},
+                    {"dataset_source", "/data/train.jsonl"},
+                    {"output_root", "/runs/lora-pair"},
+                    {"training_config",
+                     {{"gpu_ids", Json::array({"GPU-a"})},
+                      {"lora_peer_node", primary.node_name},
+                      {"training_image", "local-cuda"},
+                      {"dataset_artifact", {{"version", "test"}}}}}};
+    check(service.CreateJob(caller, path, temporary.root.string(), request).outcome ==
+              ServiceOutcome::Unprocessable,
+          "a LoRA pair accepted the same worker twice");
+    request["training_config"]["lora_peer_node"] = peer.node_name;
+    Json graph = {
+        {"nodes", Json::array({
+            {{"id", "base"}, {"type", "model"},
+             {"settings", {{"model_path", "/models/base"}}}},
+            {{"id", "data"}, {"type", "dataset"},
+             {"settings", {{"job_id", "checked-data"}}}},
+            {{"id", "train"}, {"type", "train"},
+             {"settings", {{"node_name", primary.node_name},
+                           {"gpu_ids", Json::array({"GPU-a"})},
+                           {"lora_peer_node", peer.node_name},
+                           {"max_minutes", 30}}}}
+        })},
+        {"edges", Json::array({
+            {{"source", "base"}, {"target", "train"}, {"targetHandle", "model"}},
+            {{"source", "data"}, {"target", "train"}, {"targetHandle", "dataset"}}
+        })}
+    };
+    check(ValidateTrainingWorkflow(graph).at("ok").get<bool>(),
+          "the graph rejected a valid paired LoRA placement");
+    const auto estimate = TrainingWorkflowEstimate(graph, Json::array(), 1);
+    check(estimate.at("gpu_hour_cap") == 1 &&
+              estimate.at("serial_duration_cap_minutes") == 30 &&
+              estimate.at("actions").back().at("lora_peer_node") == peer.node_name,
+          "the graph estimate lost the second LoRA GPU");
+    graph["nodes"][2]["settings"]["lora_peer_node"] = "";
+    check(ValidateTrainingWorkflow(graph).at("ok").get<bool>(),
+          "the optional second worker broke single-node LoRA");
+    graph["nodes"][2]["settings"]["lora_peer_node"] = primary.node_name;
+    check(!ValidateTrainingWorkflow(graph).at("ok").get<bool>(),
+          "the graph accepted a duplicate LoRA worker");
+    const auto created = service.CreateJob(caller, path, temporary.root.string(), request);
+    check(created.outcome == ServiceOutcome::Accepted,
+          "the controller could not create a paired LoRA job");
+    const auto assignments =
+        store.LoadHostAssignments(std::nullopt, std::nullopt, "training:lora-pair");
+    check(assignments.size() == 2 &&
+              assignments[0].node_name == primary.node_name &&
+              assignments[1].node_name == peer.node_name,
+          "a paired LoRA job did not dispatch to both selected nodes");
+    const auto first = Json::parse(assignments[0].desired_state_json);
+    const auto second = Json::parse(assignments[1].desired_state_json);
+    check(first.at("lora_group").at("id") == second.at("lora_group").at("id") &&
+              first.at("lora_group").at("rank") == 0 &&
+              second.at("lora_group").at("rank") == 1 &&
+              second.at("job_id") == first.at("job_id") &&
+              second.at("dataset_source") == first.at("dataset_source") &&
+              second.at("output_root") != first.at("output_root") &&
+              second.at("training_gpu_backend") == "rocm" &&
+              second.at("training_config").at("gpu_ids") ==
+                  Json::array({"/dev/dri/renderD128"}) &&
+              !second.at("training_config").contains("training_image") &&
+              !second.at("training_config").contains("dataset_artifact") &&
+              !second.contains("controller_workflow_inputs"),
+          "one worker inherited the other worker's runtime policy or paths");
+    store.UpdateHostAssignmentStatus(assignments[0].id,
+                                     naim::HostAssignmentStatus::Applied, "done");
+    const auto read = [&] {
+      return service.GetJob(caller, path, "lora-pair", false).payload.at("job");
+    };
+    check(read().at("status") == "queued" && read().at("lora_nodes").size() == 2,
+          "primary completion hid a peer that was still active");
+    store.UpdateHostAssignmentStatus(assignments[1].id,
+                                     naim::HostAssignmentStatus::Applied, "done");
+    check(read().at("status") == "completed",
+          "terminal paired assignments did not complete the job");
+    request["id"] = "lora-stop";
+    check(service.CreateJob(caller, path, temporary.root.string(), request).outcome ==
+              ServiceOutcome::Accepted &&
+              service.UpdateJobStatus(caller, path, "lora-stop", "stopping",
+                                      "stopping").outcome == ServiceOutcome::Ok,
+          "the paired LoRA stop request failed");
+    const auto controls =
+        store.LoadHostAssignments(std::nullopt, std::nullopt, "training-control:lora-stop");
+    check(controls.size() == 2 && controls[0].node_name != controls[1].node_name,
+          "the stop request did not reach both LoRA workers");
   }
   const auto image = "example.invalid/check@sha256:" + std::string(64, 'a');
   const Json operation = {

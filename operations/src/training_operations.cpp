@@ -244,8 +244,10 @@ std::vector<Operation> TrainingOperations::List() {
                    .type = "string",
                    .help = "Reconcile the previous execution before a new attempt. retry_transfer "
                            "publishes retained output without training again. finalize_result "
-                           "verifies a timed-out export on CPU with executor_update.",
-                   .values = {"reconcile", "new_attempt", "retry_transfer", "finalize_result"}},
+                           "verifies a timed-out export on CPU with executor_update. "
+                           "resume_checkpoint restores a retained paired LoRA state.",
+                   .values = {"reconcile", "new_attempt", "retry_transfer", "finalize_result",
+                              "resume_checkpoint"}},
                   {.name = "settings",
                    .type = "object",
                    .help = "Changed fields from the affected block schema for new_attempt.",

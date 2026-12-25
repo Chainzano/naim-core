@@ -317,13 +317,37 @@ Json TrainingBudgetLedger::Reserve(const std::string &budget,
                                    const std::string &job,
                                    const std::string &node, int count,
                                    std::int64_t maximum) {
+  Transaction transaction(db_.get());
+  const auto result = ReserveInsideTransaction(budget, key, run, job, node, count, maximum);
+  transaction.Commit();
+  return result;
+}
+
+Json TrainingBudgetLedger::ReserveLoraPair(
+    const std::string &budget, const std::string &key,
+    const std::string &run, const std::string &job, const std::string &primary,
+    const std::string &peer, std::int64_t gpu_ms_per_node) {
+  if (primary == peer)
+    throw std::invalid_argument("Reserve two distinct LoRA workers.");
+  Transaction transaction(db_.get());
+  const auto first = ReserveInsideTransaction(budget, key, run, job, primary,
+                                              1, gpu_ms_per_node);
+  const auto second = ReserveInsideTransaction(budget, key + "/peer", run, job,
+                                               peer, 1, gpu_ms_per_node);
+  transaction.Commit();
+  return Json::array({first, second});
+}
+
+Json TrainingBudgetLedger::ReserveInsideTransaction(
+    const std::string &budget, const std::string &key,
+    const std::string &run, const std::string &job, const std::string &node,
+    int count, std::int64_t maximum) {
   for (const auto &text : {budget, key, run, job, node})
     TextValue(text);
   if (count <= 0 || count > 1024 || maximum < count * 10000LL ||
       maximum > Maximum)
     throw std::invalid_argument(
         "Reserve at least ten seconds for each selected GPU.");
-  Transaction transaction(db_.get());
   Statement existing(db_.get(),
                      "SELECT id FROM training_gpu_leases WHERE request_key=?1");
   existing.BindText(1, key);
@@ -335,7 +359,6 @@ Json TrainingBudgetLedger::Reserve(const std::string &budget,
         previous.at("maximum_gpu_ms") != maximum)
       throw TrainingBudgetConflict(
           "The GPU reservation key already identifies different work.");
-    transaction.Commit();
     return previous;
   }
   CheckMcpGpuReservation(db_.get(), run, maximum);
@@ -361,9 +384,7 @@ Json TrainingBudgetLedger::Reserve(const std::string &budget,
   q.BindInt64(9, now);
   q.BindInt64(10, now + 600000);
   q.StepDone();
-  const auto result = Lease(id);
-  transaction.Commit();
-  return result;
+  return Lease(id);
 }
 
 Json TrainingBudgetLedger::Lease(const std::string &id) {

@@ -244,6 +244,9 @@ class TrainingService final {
                                       const ModelTrainingJobRecord &job,
                                       const std::string &artifacts_root);
 
+  static void EnsureWorkflowAssignment(ControllerStore &store,
+                                       const ModelTrainingJobRecord &job,
+                                       const std::string &artifacts_root);
   nlohmann::json BuildJobPayload(const naim::ModelTrainingJobRecord& job,
                                   bool summary = false) const;
   nlohmann::json BuildRunPayload(ControllerStore &store,

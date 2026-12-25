@@ -100,6 +100,8 @@ std::optional<Json> TrainingReportReuseIdentity(const Json &job) {
                 {"operation", operation},
                 {"node_name", job.at("node_name")},
                 {"gpu_ids", config.value("gpu_ids", Json::array())},
+                {"lora_peer_node", config.value("lora_peer_node", std::string{})},
+                {"lora_peer_gpu", config.value("lora_peer_gpu", std::string("0"))},
                 {"parameters", config.at("executor_parameters")},
                 {"inputs", InputIdentity(config.at("executor_inputs"))}};
   } catch (const Json::exception &) {

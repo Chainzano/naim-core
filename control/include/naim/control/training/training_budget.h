@@ -40,6 +40,13 @@ public:
                          const std::string &run_id, const std::string &job_id,
                          const std::string &node, int gpu_count,
                          std::int64_t maximum_gpu_ms);
+  nlohmann::json ReserveLoraPair(const std::string &budget_id,
+                                const std::string &request_key,
+                                const std::string &run_id,
+                                const std::string &job_id,
+                                const std::string &primary,
+                                const std::string &peer,
+                                std::int64_t gpu_ms_per_node);
   nlohmann::json Lease(const std::string &id);
   std::optional<nlohmann::json> FindReservation(const std::string &request_key);
   nlohmann::json Leases(const std::string &budget_id);
@@ -59,6 +66,12 @@ public:
   void ExpireQueued();
 
 private:
+  nlohmann::json ReserveInsideTransaction(const std::string &budget_id,
+                                          const std::string &request_key,
+                                          const std::string &run_id,
+                                          const std::string &job_id,
+                                          const std::string &node, int gpu_count,
+                                          std::int64_t maximum_gpu_ms);
   std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db_{nullptr,
                                                          sqlite3_close};
   Clock clock_;
