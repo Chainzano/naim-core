@@ -1,7 +1,7 @@
 ARG TRAINING_BASE
 FROM ${TRAINING_BASE}
 # For a prebuilt framework pack, leave STACK empty to update only the runner.
-ARG STACK
+ARG STACK=""
 RUN set -eu; case "$STACK" in \
       cu130) vision=0.26.0; extra="decord2==3.4.0 cupy-cuda13x==14.2.0 xgboost==3.4.1" ;; \
       rocm7.1) vision=0.25.0; extra="decord==0.6.0" ;; \
