@@ -1,4 +1,5 @@
 #include "naim/control/training/training_executor_contract.h"
+#include "naim/control/training/training_placement.h"
 #include "naim/control/training/training_artifacts.h"
 #include <algorithm>
 #include <cstdint>
@@ -800,6 +801,10 @@ Json TrainingExecutorBlocks(const Json &executors) {
                           {"default", Json::array()},
                           {"help", "Only these GPUs are exposed. Model "
                                    "computation requires CUDA."}});
+      if (operation.value("category", std::string{}) == "train" &&
+          operation.at("resources").at("gpu") &&
+          operation.at("resources").value("training_group", false))
+        fields.insert(fields.begin(), TrainingPlacementField());
       if (operation.value("check_action", std::string{}) == "evaluate")
         fields.push_back({{"key", "reuse_checked_results"},
                           {"type", "boolean"},

@@ -7,6 +7,7 @@
 #include "naim/control/training/training_credentials.h"
 #include "naim/control/training/training_executor_contract.h"
 #include "naim/control/training/training_lora_pair.h"
+#include "naim/control/training/training_placement.h"
 #include "naim/control/training/training_native_artifacts.h"
 #include "naim/control/training/training_ownership.h"
 #include "naim/control/training/training_recovery.h"
@@ -16,6 +17,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -180,7 +182,7 @@ int NextTrainingGeneration(ControllerStore &store,
 
 void ReconcileTrainingJob(ControllerStore& store, ModelTrainingJobRecord& job) {
   if (!ActiveTrainingStatus(job.status)) return;
-  if (ReconcileLoraTrainingJob(store, job))
+  if (ReconcileTrainingGroup(store, job) || ReconcileLoraTrainingJob(store, job))
     return;
   const auto latest = LatestTrainingAssignment(store, job.node_name, job.id);
   if (!latest)
@@ -196,6 +198,115 @@ void ReconcileTrainingJob(ControllerStore& store, ModelTrainingJobRecord& job) {
   } else return;
   job.updated_at = ControllerTimeSupport::UtcNowSqlTimestamp();
   store.UpsertModelTrainingJob(job);
+}
+
+void ReserveStandaloneTrainingGroup(ControllerStore &store,
+                                    const ModelTrainingJobRecord &job,
+                                    const TrainingPlacement &placement,
+                                    int owner, json &config, int generation) {
+  const auto duration = config.value("training_group_requested_seconds",
+                                    config.value("max_runtime_seconds", 3600.0));
+  if (!std::isfinite(duration) || duration < 10 || duration > 604800)
+    throw std::invalid_argument("Set a training-group time limit between 10 seconds and 7 days.");
+  const auto cap = config.value("gpu_budget_hours", placement.world_size * duration / 3600);
+  TrainingBudgetLedger ledger(store.db_path());
+  const auto run = "training-job/" + job.id;
+  const auto budget = ledger.CreateForRun(
+      "Training group " + job.id, cap, owner, owner, run).at("id");
+  const auto allowance = std::min(
+      static_cast<std::int64_t>(duration * 1000),
+      ledger.AvailableForRun(budget, run, cap) / placement.world_size);
+  if (allowance < 10000)
+    throw TrainingBudgetConflict("The job does not have ten seconds of GPU time on every worker.");
+  const auto leases = ledger.ReserveGroup(
+      budget, run + "/" + std::to_string(generation), run, job.id,
+      GroupLeaseMembers(placement), allowance);
+  SetGroupLeases(config, budget, leases);
+  config["training_group_requested_seconds"] = duration;
+  config["max_runtime_seconds"] = std::min(duration, allowance / 1000.0);
+}
+
+void ResolveGroupExecutorWorker(ControllerStore &store, const ModelTrainingJobRecord &job,
+                                const nlohmann::json &caps, json &settings) {
+  const auto manifest = settings.at("executor_manifest");
+  const auto binding = TrainingExecutorOperation(
+      json::array({manifest}), "runtime." + manifest.at("id").get<std::string>() +
+                                  "." + settings.at("executor_operation").get<std::string>());
+  const auto &operation = binding.at("operation");
+  const auto &parameters = settings.at("executor_parameters");
+  settings.erase("executor_credential_envelope");
+  if (const auto sealed = ResolveTrainingCredential(
+          store, job.node_name, operation, parameters); !sealed.is_null())
+    settings["executor_credential_envelope"] = sealed;
+  if (operation.contains("native_source_parameter"))
+    settings["native_source"] = ResolveTrainingNativeArtifactSource(
+        store, parameters.at(operation.at("native_source_parameter").get<std::string>()),
+        job.node_name);
+  settings["executor_mounts"] =
+      TrainingExecutorMounts(operation, parameters, TrainingWorkerRoot(caps).string());
+  settings.erase("executor_files");
+  auto inputs = settings.at("executor_inputs");
+  PrepareTrainingExecutorInputs(store, job.node_name, job.output_root, inputs, settings, true);
+  settings["executor_inputs"] = std::move(inputs);
+}
+
+std::vector<HostAssignment> BuildTrainingGroupAssignments(
+    ControllerStore &store, const ModelTrainingJobRecord &job,
+    const TrainingPlacement &placement, const json &config,
+    const HostAssignment &initial, bool workflow_inputs) {
+  std::vector<HostAssignment> assignments;
+  const auto &leases = config.at("training_group_lease_ids");
+  const auto &workers = config.at("training_placement").at("workers");
+  const auto id = job.id + ":" + std::to_string(initial.desired_generation);
+  int offset = 0;
+  for (std::size_t index = 0; index < placement.workers.size(); ++index) {
+    const auto &worker = placement.workers[index];
+    const auto caps = TrainingWorkerCapabilities(store, worker.node_name, TrainingPlacementNeedsTls(placement));
+    auto local = job;
+    local.node_name = worker.node_name;
+    auto settings = config;
+    settings.erase("training_group_lease_ids");
+    settings.erase("training_resume_job_id");
+    settings.erase("gpu_budget_path");
+    settings.erase("gpu_budget_hours");
+    settings["gpu_ids"] = worker.gpu_ids;
+    settings["gpu_lease_id"] = leases.at(index);
+    if (index != 0) {
+      local.output_root = TrainingGroupWorkspace(caps, job.id);
+      local.adapter_artifact_path =
+          (std::filesystem::path(local.output_root) / "adapter").string();
+      settings.erase("storage_publication");
+      settings.erase("previous_output_root");
+      if (config.contains("training_resume_job_id")) {
+        const auto previous = LatestTrainingAssignment(
+            store, worker.node_name, config.at("training_resume_job_id"));
+        if (!previous)
+          throw std::invalid_argument("The independent worker has no retained workspace.");
+        settings["previous_output_root"] =
+            json::parse(previous->desired_state_json).at("output_root");
+      }
+      if (job.runner_profile == "naim-executor")
+        ResolveGroupExecutorWorker(store, local, caps, settings);
+      else {
+        for (const auto *key : {"dataset_artifact", "dataset_sources", "dataset_recipe",
+                                "executor_archives"})
+          settings.erase(key);
+      }
+    }
+    local.training_config_json = settings.dump();
+    auto payload = TrainingAssignmentPayload(store, local);
+    payload["training_group"] = {
+        {"id", id}, {"mode", placement.mode}, {"workers", workers},
+        {"node_index", index}, {"world_size", placement.world_size}, {"rank_offset", offset}};
+    if (workflow_inputs && (index == 0 || job.runner_profile == "naim-executor"))
+      payload["controller_workflow_inputs"] = true;
+    auto assignment = initial;
+    assignment.node_name = worker.node_name;
+    assignment.desired_state_json = payload.dump();
+    assignments.push_back(std::move(assignment));
+    offset += static_cast<int>(worker.gpu_ids.size());
+  }
+  return assignments;
 }
 
 void QueueTrainingRun(ControllerStore &store, const ModelTrainingJobRecord &job,
@@ -214,6 +325,12 @@ void QueueTrainingRun(ControllerStore &store, const ModelTrainingJobRecord &job,
   assignment.desired_state_json = desired.dump();
   assignment.artifacts_root = artifacts_root;
   const auto config = json::parse(job.training_config_json);
+  if (const auto placement = ReadTrainingPlacement(config)) {
+    const auto assignments = BuildTrainingGroupAssignments(
+        store, job, *placement, config, assignment, workflow_inputs);
+    store.EnqueueHostAssignments(assignments, "queue training group");
+    return;
+  }
   const auto peer = LoraPeer(config);
   if (peer.empty()) {
     if (job.id.starts_with("wf-"))
@@ -1972,8 +2089,36 @@ ServiceResult TrainingService::CreateJob(const TrainingCaller& caller,
     configuration.erase("controller_workflow_inputs");
     configuration.erase("training_gpu_backend");
     configuration.erase("lora_group");
-    if (caller.component() != "training.workflow")
+    configuration.erase("training_group");
+    configuration.erase("training_group_requested_seconds");
+    if (caller.component() != "training.workflow") {
       configuration.erase("lora_peer_gpu_lease_id");
+      configuration.erase("training_group_lease_ids");
+      configuration.erase("training_resume_job_id");
+      configuration.erase("training_resume_step");
+    }
+    const auto placement = ReadTrainingPlacement(configuration);
+    if (placement) {
+      if (initial_status != HostAssignmentStatus::Pending ||
+          configuration.value("dry_run", false) ||
+          configuration.value("input_preparation", false) ||
+          !std::filesystem::path(job.base_model_path).is_absolute() ||
+          !std::filesystem::path(job.dataset_source).is_absolute())
+        throw std::invalid_argument("Use a live GPU job with verified local inputs for training groups.");
+      if (job.method != "sft_lora" && job.method != "sft_qlora" &&
+          job.method != "ctc_head" && job.method != "ctc_lora" &&
+          job.method != "punctuation_head" && job.method != "executor_run")
+        throw std::invalid_argument("Select a training method for the worker group.");
+      if (configuration.contains("resume_from_checkpoint") &&
+          configuration.at("resume_from_checkpoint") != false &&
+          configuration.at("resume_from_checkpoint") != nullptr &&
+          !configuration.contains("training_resume_job_id"))
+        throw std::invalid_argument("Use the group recovery action to continue from a retained checkpoint.");
+      job.node_name = placement->workers.front().node_name;
+      configuration["gpu_ids"] = placement->workers.front().gpu_ids;
+      if (job.runner_profile != "naim-executor")
+        configuration.erase("training_image");
+    }
     ValidateLoraPair(configuration, job.node_name, job.method);
     if (!LoraPeer(configuration).empty())
       configuration.erase("training_image");
@@ -2006,6 +2151,9 @@ ServiceResult TrainingService::CreateJob(const TrainingCaller& caller,
       configuration["executor_parameters"] = TrainingExecutorParameters(
           binding.at("operation"), configuration.at("executor_parameters"));
       const bool training = binding.at("operation").value("category", std::string{}) == "train";
+      if (placement && (!training ||
+                        !binding.at("operation").at("resources").value("training_group", false)))
+        throw std::invalid_argument("Select a training operation that supports the chosen group mode.");
       configuration["completion_policy"] = training ? "training_limit" : "until_result";
       if (!training)
         configuration.erase("max_runtime_seconds");
@@ -2078,6 +2226,16 @@ ServiceResult TrainingService::CreateJob(const TrainingCaller& caller,
     }
     ControllerStore duplicate_store(db_path);
     const auto lora_peer = LoraPeer(configuration);
+    if (placement)
+      for (const auto &worker : placement->workers) {
+        const auto caps = TrainingWorkerCapabilities(duplicate_store, worker.node_name, TrainingPlacementNeedsTls(*placement));
+        (void)TrainingWorkerRoot(caps);
+        const auto runtime = caps.at("runtime_capabilities");
+        if (job.runner_profile == "naim-executor" &&
+            (runtime.value("training_executor", 0) != 1 ||
+             runtime.value("training_artifact_files", 0) != 1))
+          throw std::invalid_argument("Update every worker to run checked Training executors.");
+      }
     if (!lora_peer.empty()) {
       if (initial_status != HostAssignmentStatus::Pending ||
           !std::filesystem::path(job.base_model_path).is_absolute() ||
@@ -2089,12 +2247,15 @@ ServiceResult TrainingService::CreateJob(const TrainingCaller& caller,
       (void)LoraHostCapabilities(duplicate_store, job.node_name);
       (void)LoraPeerWorkspace(duplicate_store, lora_peer, job.id);
     }
-    if (const auto run = TrainingOwnership::OwningRun(duplicate_store, job.id)) {
+    const auto run = TrainingOwnership::OwningRun(duplicate_store, job.id);
+    if (run) {
       const auto parent = json::parse(run->payload_json);
       if (parent.value("control", "running") != "running" ||
           parent.value("hidden", false))
         return Result(ServiceOutcome::Conflict, json{{"message",
                        "resume the training run before submitting a stage"}});
+      if (placement && parent.value("execution_contract_version", 0) != 2)
+        throw std::invalid_argument("Start a new workflow to reserve every training worker.");
       if (parent.value("execution_contract_version", 0) == 2 &&
           !configuration.value("dry_run", false) &&
           !configuration.value("gpu_ids", json::array()).empty()) {
@@ -2112,6 +2273,22 @@ ServiceResult TrainingService::CreateJob(const TrainingCaller& caller,
                 parent.at("experiment_budget_id").get<std::string>())
           return Result(ServiceOutcome::Conflict, {{"message",
                      "The GPU reservation does not match this graph block."}});
+        if (placement) {
+          const auto ids = configuration.value("training_group_lease_ids", json::array());
+          if (!ids.is_array() || ids.size() != placement->workers.size() ||
+              ids.front() != configuration.at("gpu_lease_id"))
+            throw std::invalid_argument("Reserve GPU time for each training worker.");
+          TrainingBudgetLedger ledger(db_path);
+          for (std::size_t index = 0; index < placement->workers.size(); ++index) {
+            const auto &worker = placement->workers[index];
+            const auto member = ledger.Lease(ids.at(index));
+            if (member.at("state") != "queued" || member.at("job_id") != job.id ||
+                member.at("run_id") != parent.at("id") || member.at("node_name") != worker.node_name ||
+                member.at("gpu_count") != worker.gpu_ids.size() ||
+                member.at("budget_id") != parent.at("experiment_budget_id"))
+              throw std::invalid_argument("A GPU reservation does not match the training worker.");
+          }
+        }
         if (!lora_peer.empty()) {
           if (!configuration.contains("lora_peer_gpu_lease_id"))
             return Result(ServiceOutcome::Conflict,
@@ -2137,6 +2314,11 @@ ServiceResult TrainingService::CreateJob(const TrainingCaller& caller,
           json{{"status", "validation_error"},
                {"message", "output_root on the training node is required"}});
     }
+    if (placement && !run)
+      ReserveStandaloneTrainingGroup(
+          duplicate_store, job, *placement,
+          TrainingOwnership(duplicate_store, caller).CallerUserId(), configuration, 1);
+    job.training_config_json = configuration.dump();
     if (!job.node_name.empty()) {
       job.progress_store_path =
           (std::filesystem::path(artifacts_root) / "training-progress" /
@@ -2159,6 +2341,8 @@ ServiceResult TrainingService::CreateJob(const TrainingCaller& caller,
                        caller.component() == "training.workflow");
     }
     return Result(ServiceOutcome::Accepted, json{{"status", "queued"}, {"job", BuildJobPayload(job)}});
+  } catch (const TrainingBudgetConflict &error) {
+    return Result(ServiceOutcome::Conflict, {{"message", error.what()}});
   } catch (const std::invalid_argument &error) {
     return Result(ServiceOutcome::Unprocessable, json{{"status", "validation_error"}, {"message", error.what()}});
   } catch (const std::exception& error) {
@@ -2224,7 +2408,32 @@ ServiceResult TrainingService::GetJob(const TrainingCaller& caller,
     if (!latest_run.has_value() || assignment.id > latest_run->id)
       latest_run = assignment;
   }
-  const auto peer = LoraPeer(json::parse(job->training_config_json));
+  const auto config = json::parse(job->training_config_json);
+  if (const auto placement = ReadTrainingPlacement(config)) {
+    payload["training_workers"] = json::array();
+    int offset = 0;
+    for (const auto &worker : placement->workers) {
+      const auto member = LatestTrainingAssignment(store, worker.node_name, job_id);
+      json detail{{"node_name", worker.node_name}, {"gpu_ids", worker.gpu_ids},
+                  {"rank_offset", offset},
+                  {"status", member ? ToString(member->status) : "unassigned"}};
+      if (member) {
+        const auto assigned = json::parse(member->desired_state_json);
+        detail["output_root"] = assigned.at("output_root");
+        if (const auto result = TrainingMemberReport(*member); !result.empty())
+          detail["result"] = result;
+        if (member->status == HostAssignmentStatus::Failed)
+          detail["error_message"] = member->status_message;
+        if (const auto probe = TrainingMemberProbe(store, *member, job_id))
+          detail["reconciliation"] = {
+              {"id", probe->id}, {"status", ToString(probe->status)},
+              {"result", TrainingMemberProbeResult(*probe)}};
+      }
+      payload["training_workers"].push_back(std::move(detail));
+      offset += static_cast<int>(worker.gpu_ids.size());
+    }
+  }
+  const auto peer = LoraPeer(config);
   if (!peer.empty()) {
     payload["lora_nodes"] = json::array();
     const auto second = LatestTrainingAssignment(store, peer, job_id);
@@ -2321,10 +2530,42 @@ ServiceResult TrainingService::UpdateJobStatus(const TrainingCaller& caller,
       (void)LoraHostCapabilities(store, job->node_name);
       (void)LoraPeerWorkspace(store, peer, job_id);
     }
-    if (config.contains("gpu_lease_id"))
+    if (const auto placement = ReadTrainingPlacement(config);
+        placement && !TrainingOwnership::OwningRun(store, job_id)) {
+      bool confirmed = true;
+      for (const auto &worker : placement->workers) {
+        const auto member = LatestTrainingAssignment(store, worker.node_name, job_id);
+        if (!member || TrainingAssignmentActive(member->status))
+          return Result(ServiceOutcome::Conflict, {{"message", "Wait for all original workers to exit."}});
+        if (!TrainingMemberConfirmedClosed(store, *member, job_id)) {
+          QueueTrainingMemberProbe(store, *member, job_id);
+          confirmed = false;
+        }
+      }
+      if (!confirmed)
+        return Result(ServiceOutcome::Conflict,
+                      {{"message", "Confirming that all original workers exited. Retry when confirmed."}});
+      if (job->runner_profile == "naim-executor")
+        return Result(ServiceOutcome::Conflict,
+                      {{"message", "Use a checked executor checkpoint for every worker."}});
+      const auto checkpoint = SelectTrainingGroupCheckpoint(store, *job, *placement);
+      if (!checkpoint)
+        return Result(ServiceOutcome::Conflict,
+                      {{"message", "No compatible retained checkpoint is available on all training workers."}});
+      config.erase("training_resume_step");
+      if (checkpoint->joint_step)
+        config["training_resume_step"] = *checkpoint->joint_step;
+      try {
+        ReserveStandaloneTrainingGroup(
+            store, *job, *placement, store.LoadModelTrainingJobOwner(job_id),
+            config, NextTrainingGeneration(store, *job));
+      } catch (const TrainingBudgetConflict &error) {
+        return Result(ServiceOutcome::Conflict, {{"message", error.what()}});
+      }
+    } else if (config.contains("gpu_lease_id"))
       return Result(ServiceOutcome::Conflict,
-                       {{"message", "Use the block recovery menu to create a "
-                                    "separately budgeted attempt."}});
+                     {{"message", "Use the block recovery menu to create a "
+                                  "separately budgeted attempt."}});
     if(const auto owner=TrainingOwnership::OwningRun(store,job_id)) {
       const auto parent=json::parse(owner->payload_json);
       if(parent.contains("graph")) {
@@ -2368,10 +2609,14 @@ ServiceResult TrainingService::UpdateJobStatus(const TrainingCaller& caller,
     if (job->status == "stopping")
       return Result(ServiceOutcome::Ok,
                        json{{"status", "ok"}, {"job", BuildJobPayload(*job)}});
-    const auto peer = LoraPeer(json::parse(job->training_config_json));
+    const auto config = json::parse(job->training_config_json);
+    const auto peer = LoraPeer(config);
     std::vector<std::string> workers{job->node_name};
     if (!peer.empty())
       workers.push_back(peer);
+    if (const auto placement = ReadTrainingPlacement(config))
+      for (std::size_t index = 1; index < placement->workers.size(); ++index)
+        workers.push_back(placement->workers[index].node_name);
     std::vector<HostAssignment> commands;
     for (const auto &node : workers) {
       const auto member = LatestTrainingAssignment(store, node, job_id);

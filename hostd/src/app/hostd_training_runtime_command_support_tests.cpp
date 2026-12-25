@@ -13,6 +13,7 @@
 #include <nlohmann/json.hpp>
 
 #include "naim/host/app/hostd_command_support.h"
+#include "naim/host/app/hostd_training_group_support.h"
 #include "naim/host/app/hostd_training_runtime_command_support.h"
 #include "naim/host/state_apply/hostd_training_credentials.h"
 #include "naim/host/state_apply/hostd_training_paths.h"
@@ -43,6 +44,170 @@ fs::path MakeTempRoot() {
 bool Contains(const std::string& value, const std::string& fragment) {
   return value.find(fragment) != std::string::npos;
 }
+
+#if defined(__linux__)
+void TestTrainingGroup(const json &payload, const fs::path &root,
+                       const naim::hostd::HostdCommandSupport &commands) {
+  using naim::hostd::HostdTrainingRuntimeCommandSupport;
+  using naim::hostd::TrainingGroupsEnabled;
+  using naim::hostd::TrainingGroupsTlsEnabled;
+  const auto profiles = root / "group-profiles";
+  const auto make_profile = [&](const std::string &node) {
+    const auto path = profiles / node;
+    fs::create_directories(path);
+    for (const auto *name : {"identity.pem", "key.pem", "peer.pem"})
+      std::ofstream(path / name) << "fixture";
+    fs::permissions(path / "key.pem", fs::perms::owner_read);
+    std::ofstream(path / "endpoint.json") << R"({"host":"192.0.2.3"})";
+    return path;
+  };
+  const auto primary = make_profile("primary");
+  const auto peer = make_profile("peer");
+  const auto third = make_profile("third");
+  const std::string runtime = "registry.example/naim/training@sha256:" + std::string(64, 'a');
+  const std::string executor = "registry.example/naim/executors@sha256:" + std::string(64, 'b');
+  setenv("NAIM_TRAINING_IMAGE", runtime.c_str(), 1);
+  unsetenv("NAIM_TRAINING_GROUP_EXECUTOR_IMAGES");
+  unsetenv("NAIM_LORA_PROFILES");
+  Expect(TrainingGroupsEnabled() && !TrainingGroupsTlsEnabled(),
+         "local group capability must not depend on TLS profiles");
+  setenv("NAIM_LORA_PROFILES", profiles.c_str(), 1);
+  Expect(TrainingGroupsTlsEnabled(), "the local TLS profile root must enable group TLS");
+
+  auto job = payload;
+  job["node_name"] = "primary";
+  job["method"] = "sft_lora";
+  job["runner_profile"] = "hf-trl-sft";
+  job["training_image"] = "controller-requested:untrusted";
+  job["training_config"] = {{"gpu_ids", {"GPU-a", "GPU-b"}},
+                            {"gpu_lease_id", "test-lease"}};
+  job["gpu_lease_deadline_monotonic_ms"] = 123456;
+  job["gpu_lease_boot_id"] = "fixture";
+  job["training_group"] = {
+      {"id", "train-test:1"}, {"mode", "joint"}, {"node_index", 0}, {"rank_offset", 0},
+      {"world_size", 5},
+      {"workers", json::array({{{"node_name", "primary"}, {"gpu_ids", {"0", "1"}}},
+                               {{"node_name", "peer"}, {"gpu_ids", {"0", "1"}}},
+                               {{"node_name", "third"}, {"gpu_ids", {"0"}}}})}};
+  const auto launch = [&](const json &input,
+                          const std::vector<unsigned int> &minors = {}) {
+    return HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+        commands, input, root / "job.json",
+        HostdTrainingRuntimeCommandSupport::ResolveTrainingImage(input), false, false, minors);
+  };
+  const auto reject = [&](const json &input, const std::string &message) {
+    try {
+      (void)launch(input);
+    } catch (const std::exception &) {
+      return;
+    }
+    throw std::runtime_error(message);
+  };
+
+  const auto leader_command = launch(job);
+  Expect(Contains(leader_command, "192.0.2.3:39548:39548/tcp") &&
+             Contains(leader_command, "192.0.2.3:39549:39549/tcp") &&
+             Contains(leader_command, "192.0.2.3:39550:39550/tcp") &&
+             !Contains(leader_command, ":39547:") &&
+             !Contains(leader_command, "/run/naim/group/primary/") &&
+             Contains(leader_command, "/run/naim/group/peer/key.pem:ro") &&
+             Contains(leader_command, "/run/naim/group/third/key.pem:ro"),
+         "the primary must publish each remote rank and keep local ranks private");
+  Expect(Contains(leader_command, " --pull=never") && Contains(leader_command, runtime) &&
+             !Contains(leader_command, "controller-requested:untrusted") &&
+             Contains(leader_command, "python3 /runtime/training/lease_watchdog.py") &&
+             Contains(leader_command, " -- python3 /runtime/training/runner.py") &&
+             !Contains(leader_command, "torchrun"),
+         "groups must use the installed image and keep the normal hard lease deadline");
+
+  auto secondary = job;
+  secondary["node_name"] = "peer";
+  secondary["training_group"]["node_index"] = 1;
+  secondary["training_group"]["rank_offset"] = 2;
+  secondary["training_gpu_backend"] = "rocm";
+  secondary["training_config"]["gpu_ids"] = {"/dev/dri/renderD128", "/dev/dri/renderD130"};
+  const auto worker_command = launch(secondary, {128, 130});
+  Expect(!Contains(worker_command, " --publish ") &&
+             Contains(worker_command, "/run/naim/group/primary/key.pem:ro") &&
+             !Contains(worker_command, "/run/naim/group/third/") &&
+             Contains(worker_command, "/dev/dri/renderD130:/dev/dri/renderD130:rw"),
+         "the peer must receive only the primary profile and its admitted AMD devices");
+
+  auto independent = job;
+  independent["training_group"]["mode"] = "independent";
+  unsetenv("NAIM_LORA_PROFILES");
+  const auto independent_command = launch(independent);
+  auto local = job;
+  local["training_group"]["workers"] =
+      json::array({job.at("training_group").at("workers").front()});
+  local["training_group"]["world_size"] = 2;
+  const auto local_command = launch(local);
+  for (const auto &command : {independent_command, local_command})
+    Expect(Contains(command, " --network none") && !Contains(command, " --publish ") &&
+               !Contains(command, "/run/naim/group/") && !Contains(command, "torchrun"),
+           "independent and local groups must not use a network or TLS profiles");
+  reject(job, "joint groups with remote ranks require the local TLS profile root");
+  setenv("NAIM_LORA_PROFILES", profiles.c_str(), 1);
+
+  auto invalid = job;
+  invalid["training_group"]["rank_offset"] = 1;
+  reject(invalid, "the supplied rank offset must match the preceding workers");
+  invalid = job;
+  invalid["training_group"]["world_size"] = 4;
+  reject(invalid, "the supplied world size must include each listed device");
+  invalid = job;
+  invalid["training_group"]["node_index"] = 1;
+  reject(invalid, "the actual node must match its group index");
+  invalid = job;
+  invalid["training_config"]["gpu_ids"] = {"GPU-a"};
+  reject(invalid, "the group cannot launch with a partial allocation");
+  invalid = job;
+  invalid["training_group"]["workers"][2]["node_name"] = "peer";
+  reject(invalid, "the same node must not occur twice");
+  invalid = job;
+  invalid["training_group"]["workers"][2]["node_name"] = "../third";
+  reject(invalid, "a group node must not select a profile outside the configured root");
+  invalid = job;
+  invalid["training_config"]["trust_remote_code"] = true;
+  reject(invalid, "groups must not permit execution of remote model code");
+  invalid = job;
+  invalid["lora_group"] = json::object();
+  reject(invalid, "a group must not use the legacy LoRA peer placement");
+  invalid = job;
+  invalid["training_config"]["lora_peer_node"] = "old";
+  reject(invalid, "group configuration must not retain an old LoRA peer");
+
+  std::ofstream(third / "endpoint.json") << R"({"host":"192.0.2.9"})";
+  reject(job, "the primary must use the same LAN address for every remote rank");
+  std::ofstream(third / "endpoint.json") << R"({"host":"0.0.0.0"})";
+  reject(job, "group TCP publishes must not listen on every host interface");
+  std::ofstream(third / "endpoint.json") << R"({"host":"192.0.2.3"})";
+  fs::permissions(peer / "key.pem", fs::perms::group_read, fs::perm_options::add);
+  reject(job, "a group private key must not be group-readable");
+  fs::permissions(peer / "key.pem", fs::perms::owner_read);
+  fs::remove(peer / "key.pem");
+  fs::create_symlink(primary / "key.pem", peer / "key.pem");
+  reject(job, "a group private key must not be a symlink");
+
+  auto registered = independent;
+  registered["runner_profile"] = "naim-executor";
+  registered["training_config"]["executor_manifest"] = {{"image", executor}};
+  reject(registered, "a registered executor image must be allowed locally");
+  const auto allowlist = executor + "\n" + runtime;
+  setenv("NAIM_TRAINING_GROUP_EXECUTOR_IMAGES", allowlist.c_str(), 1);
+  const auto executor_command = launch(registered);
+  Expect(Contains(executor_command, executor) && !Contains(executor_command, runtime) &&
+             Contains(executor_command, " --network none"),
+         "independent registered executors must use their exact allowed digest");
+  registered["training_config"]["executor_manifest"]["image"] =
+      "registry.example/naim/executors:mutable";
+  reject(registered, "a tag alone is not permitted for a group executor");
+  unsetenv("NAIM_TRAINING_GROUP_EXECUTOR_IMAGES");
+  unsetenv("NAIM_LORA_PROFILES");
+  unsetenv("NAIM_TRAINING_IMAGE");
+  Expect(!TrainingGroupsEnabled(), "the group capability must require an installed image selection");
+}
+#endif
 
 }  // namespace
 
@@ -151,6 +316,7 @@ int hostd_training_runtime_command_support_tests() {
     unsetenv("NAIM_TRAINING_IMAGE");
     Expect(rejected(), "missing profile must fail closed");
   }
+  TestTrainingGroup(payload, root, command_support);
 #endif
   Expect(
       naim::hostd::HostdTrainingRuntimeCommandSupport::ResolveTrainingImage(

@@ -8,6 +8,8 @@
 #include <sqlite3.h>
 #include <stdexcept>
 #include <string>
+#include <vector>
+#include <utility>
 
 namespace naim::controller {
 
@@ -40,6 +42,11 @@ public:
                          const std::string &run_id, const std::string &job_id,
                          const std::string &node, int gpu_count,
                          std::int64_t maximum_gpu_ms);
+  nlohmann::json ReserveGroup(
+      const std::string &budget_id, const std::string &request_key,
+      const std::string &run_id, const std::string &job_id,
+      const std::vector<std::pair<std::string, int>> &members,
+      std::int64_t gpu_ms_per_device);
   nlohmann::json ReserveLoraPair(const std::string &budget_id,
                                 const std::string &request_key,
                                 const std::string &run_id,

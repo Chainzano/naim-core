@@ -95,6 +95,7 @@ def collate(rows):
 
 
 def train(job, progress):
+    from group_optimizer import rank_seed
     from transformers import Trainer, TrainingArguments, set_seed
     if not torch.cuda.is_available():
         raise ValueError("punctuation training requires CUDA; CPU fallback is disabled")
@@ -130,7 +131,8 @@ def train(job, progress):
         bf16=True, eval_strategy="steps", eval_steps=200, save_steps=200, save_total_limit=2,
         logging_steps=20, load_best_model_at_end=True, metric_for_best_model="punctuation_macro_f1",
         greater_is_better=True, report_to=[], remove_unused_columns=False,
-        label_names=["punct_labels", "case_labels"], seed=int(config.get("seed", 42)))
+        label_names=["punct_labels", "case_labels"], seed=int(config.get("seed", 42)),
+        data_seed=rank_seed(config.get("seed", 42)))
     trainer = Trainer(model=model, args=arguments, train_dataset=training, eval_dataset=validation,
         data_collator=collate, compute_metrics=metrics, callbacks=[trainer_callback(progress)],
         preprocess_logits_for_metrics=lambda logits, labels: tuple(value.argmax(-1) for value in logits))

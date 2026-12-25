@@ -11,6 +11,7 @@
 #include "naim/control/training/training_assignment_results.h"
 #include "naim/control/training/training_budget.h"
 #include "naim/control/training/training_lora_pair.h"
+#include "naim/control/training/training_placement.h"
 #include "naim/control/training/training_controller_checks.h"
 #include "naim/runtime/training_publication_control.h"
 
@@ -126,6 +127,34 @@ bool HostAssignmentReports::MayContinue(const naim::HostAssignment& assignment,
     const auto job = store_.LoadModelTrainingJob(payload.at("job_id"));
     if (!job)
       return false;
+    if (payload.contains("training_group")) {
+      const auto placement =
+          ReadTrainingPlacement(json::parse(job->training_config_json));
+      if (!placement)
+        return false;
+      const auto &group = payload.at("training_group");
+      const auto index = group.at("node_index").get<std::size_t>();
+      if (index >= placement->workers.size() ||
+          placement->workers.at(index).node_name != assignment.node_name)
+        return false;
+      const auto latest = LatestTrainingAssignment(store_, assignment.node_name, job->id);
+      if (!latest || latest->id != assignment.id)
+        return false;
+      // Finalization still records usage and reports the exit of a failed or stopped rank.
+      if (report.value("saving_completed_work", false))
+        return store_.RenewHostAssignmentLease(assignment.id);
+      if (job->status != "queued" && job->status != "running")
+        return false;
+      if (placement->mode == "joint")
+        for (const auto &worker : placement->workers) {
+          const auto member = LatestTrainingAssignment(store_, worker.node_name, job->id);
+          if (!member || member->desired_generation != assignment.desired_generation ||
+              member->status == HostAssignmentStatus::Failed ||
+              member->status == HostAssignmentStatus::Superseded)
+            return false;
+        }
+      return store_.RenewHostAssignmentLease(assignment.id);
+    }
     const auto group = payload.value("lora_group", json::object());
     if (!group.empty()) {
       const auto rank = group.at("rank").get<int>();

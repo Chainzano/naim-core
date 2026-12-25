@@ -1,5 +1,6 @@
 #include "naim/host/backend/http_hostd_backend.h"
 #include "naim/host/app/hostd_lora_profile.h"
+#include "naim/host/app/hostd_training_group_support.h"
 #include "naim/security/host_session_protocol.h"
 
 #include <arpa/inet.h>
@@ -435,6 +436,8 @@ void HttpHostdBackend::UpsertHostObservation(
 #endif
 #if defined(__linux__)
   payload["runtime_capabilities"]["training_lora_pair"] = LoraPairEnabled() ? 1 : 0;
+  payload["runtime_capabilities"]["training_groups"] = TrainingGroupsEnabled() ? 1 : 0;
+  payload["runtime_capabilities"]["training_groups_tls"] = TrainingGroupsTlsEnabled() ? 1 : 0;
   payload["runtime_capabilities"]["training_budget"] = 1;
   payload["runtime_capabilities"]["training_artifact_files"] = 1;
   payload["runtime_capabilities"]["training_input_cache"] = 2;

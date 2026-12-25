@@ -168,6 +168,45 @@ void TestPairedTrainingFinalization() {
          "two terminal LoRA assignments did not acknowledge a stop");
 }
 
+void TestTrainingGroupControl() {
+  Fixture fixture("training-group");
+  naim::ModelTrainingJobRecord job;
+  job.id = "group";
+  job.node_name = "worker-a";
+  job.status = "running";
+  const auto workers = json::array({
+      {{"node_name", "worker-a"}, {"gpu_ids", json::array({"0", "1"})}},
+      {{"node_name", "worker-b"}, {"gpu_ids", json::array({"0"})}}});
+  job.training_config_json =
+      json{{"training_placement", {{"mode", "joint"}, {"workers", workers}}}}.dump();
+  fixture.store.UpsertModelTrainingJob(job);
+  json payload{{"job_id", job.id},
+               {"training_group", {{"id", "group:1"}, {"mode", "joint"},
+                                    {"workers", workers}, {"node_index", 0},
+                                    {"world_size", 3}, {"rank_offset", 0}}}};
+  const auto first = fixture.Claim("model-training-run", "training:group",
+                                   payload, "worker-a", 1);
+  payload["training_group"]["node_index"] = 1;
+  payload["training_group"]["rank_offset"] = 2;
+  const auto second = fixture.Claim("model-training-run", "training:group",
+                                    payload, "worker-b", 1);
+  const auto may_continue = [&](const naim::HostAssignment &worker, bool save) {
+    return fixture.reports.Progress(
+        worker, {{"control_poll", true}, {"saving_completed_work", save}})
+        .at("continue").get<bool>();
+  };
+  Expect(may_continue(first, false) && may_continue(second, false),
+         "the workers could not continue an active joint group");
+  fixture.reports.Failed(second, "training link failed", false);
+  Expect(!may_continue(first, false) && may_continue(first, true),
+         "the joint group did not stop compute and preserve the final receipt");
+  Expect(fixture.store.LoadModelTrainingJob(job.id)->status == "running",
+         "one worker changed a still active group to terminal");
+  fixture.reports.Failed(first, "joint computation stopped", false);
+  Expect(fixture.store.LoadModelTrainingJob(job.id)->status == "failed",
+         "a group with failed compute did not become terminal");
+}
+
 void TestModelDownload() {
   Fixture fixture("download");
   naim::ModelLibraryDownloadJobRecord job;
@@ -201,6 +240,7 @@ int host_assignment_tests() {
   TestAppliedGeneration();
   TestTrainingJob();
   TestPairedTrainingFinalization();
+  TestTrainingGroupControl();
   TestModelDownload();
   std::cout << "host assignment tests passed\n";
   return 0;

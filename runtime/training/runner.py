@@ -199,7 +199,7 @@ def run_trl_sft(job: dict, progress=None) -> None:
     if not dataset_source:
         raise ValueError("training job is missing dataset_source")
 
-    synchronous = bool(job.get("lora_group") or config.get("lora_peer_node") or config.get("lora_sync"))
+    synchronous = "training_group" not in job and bool(job.get("lora_group") or config.get("lora_peer_node") or config.get("lora_sync"))
     if synchronous and (trust_remote_code_enabled(config) or job["method"] != "sft_lora"):
         raise ValueError("synchronous LoRA requires a local model without remote code")
     dataset_format = resolve_dataset_format(
@@ -219,6 +219,8 @@ def run_trl_sft(job: dict, progress=None) -> None:
     if synchronous:
         options.update(local_files_only=True, use_safetensors=True)
     model = AutoModelForCausalLM.from_pretrained(base_model_path, **options)
+    if os.environ.get("NAIM_GROUP_SPEC"):
+        torch.manual_seed(int(config.get("seed", 42)))
     peft_config = LoraConfig(
         r=int(config.get("lora_r", 16)),
         lora_alpha=int(config.get("lora_alpha", 32)),
@@ -230,7 +232,9 @@ def run_trl_sft(job: dict, progress=None) -> None:
         from synchronous_lora import train
         train(job, progress, model, tokenizer, dataset, dataset_text_field, peft_config)
         return
+    from group_optimizer import rank_seed
     training_arg_values = {
+        "data_seed": rank_seed(config.get("seed", 42)),
         "output_dir": str(output_root),
         "per_device_train_batch_size": int(config.get("per_device_train_batch_size", 1)),
         "gradient_accumulation_steps": int(config.get("gradient_accumulation_steps", 8)),
@@ -306,6 +310,10 @@ def main() -> int:
         if not is_dry_run(job) and job.get("method") != "dataset_prepare" and progress.should_stop():
             progress.report("stopped")
             return 0
+        if "training_group" in job and "NAIM_GROUP_SPEC" not in os.environ:
+            from group_launcher import launch
+            launch(job, progress)
+            return 0
         verify_rocm_assignment(job)
         if job.get("training_config", {}).get("dataset_artifact") and not job.get("training_config", {}).get("input_preparation"):
             from speech_dataset import materialize
@@ -313,53 +321,56 @@ def main() -> int:
         if not is_dry_run(job) and job.get("method") != "dataset_prepare" and progress.should_stop():
             progress.report("stopped")
             return 0
-        if job.get("runner_profile") == "naim-executor":
-            from executor_runtime import run
-            run(job, progress)
-        elif job.get("training_config", {}).get("input_preparation"):
-            from input_verification import prepare_inputs
-            prepare_inputs(job, progress)
-        elif job.get("training_config", {}).get("checkpoint_export"):
-            from speech_checkpoint import restore
-            restore(job, progress)
-        elif job.get("training_config", {}).get("inspection_only"):
-            from inspection import inspect_job
-            inspect_job(job, progress)
-        elif job.get("runner_profile") == "speech-data" and not is_dry_run(job):
-            from speech_dataset import prepare
-            prepare(job, progress)
-        elif is_dry_run(job):
-            run_dry_job(job)
-            progress.report("completed", artifact_type="dry_run")
-        elif job.get("runner_profile", "hf-trl-sft") == "hf-audio-ctc":
-            if job.get("method") == "ctc_cache":
-                from speech_cache import build
-                build(job, progress)
-            elif job.get("method") == "ctc_calibrate":
-                if job["training_config"].get("checkpoint_mode") == "all_saved":
-                    from speech_candidate_calibration import run_job
+        from contextlib import nullcontext
+        from group_optimizer import synchronize
+        with nullcontext() if job.get("runner_profile") == "naim-executor" else synchronize():
+            if job.get("runner_profile") == "naim-executor":
+                from executor_runtime import run
+                run(job, progress)
+            elif job.get("training_config", {}).get("input_preparation"):
+                from input_verification import prepare_inputs
+                prepare_inputs(job, progress)
+            elif job.get("training_config", {}).get("checkpoint_export"):
+                from speech_checkpoint import restore
+                restore(job, progress)
+            elif job.get("training_config", {}).get("inspection_only"):
+                from inspection import inspect_job
+                inspect_job(job, progress)
+            elif job.get("runner_profile") == "speech-data" and not is_dry_run(job):
+                from speech_dataset import prepare
+                prepare(job, progress)
+            elif is_dry_run(job):
+                run_dry_job(job)
+                progress.report("completed", artifact_type="dry_run")
+            elif job.get("runner_profile", "hf-trl-sft") == "hf-audio-ctc":
+                if job.get("method") == "ctc_cache":
+                    from speech_cache import build
+                    build(job, progress)
+                elif job.get("method") == "ctc_calibrate":
+                    if job["training_config"].get("checkpoint_mode") == "all_saved":
+                        from speech_candidate_calibration import run_job
+                    else:
+                        from speech_calibration import run_job
+                    run_job(job, progress)
+                elif job.get("method") == "ctc_audit":
+                    from speech_audit import run_job
+                    run_job(job, progress)
+                elif job.get("method") == "ctc_evaluate":
+                    from benchmark_asr import run_job
+                    run_job(job, progress)
                 else:
-                    from speech_calibration import run_job
-                run_job(job, progress)
-            elif job.get("method") == "ctc_audit":
-                from speech_audit import run_job
-                run_job(job, progress)
-            elif job.get("method") == "ctc_evaluate":
-                from benchmark_asr import run_job
-                run_job(job, progress)
-            else:
-                from audio_ctc import train
+                    from audio_ctc import train
+                    train(job, progress)
+            elif job.get("runner_profile") == "hf-audio-punct":
+                from speech_punctuation import train
                 train(job, progress)
-        elif job.get("runner_profile") == "hf-audio-punct":
-            from speech_punctuation import train
-            train(job, progress)
-        elif job.get("method") == "sft_evaluate":
-            from text_evaluation import run_job
-            run_job(job, progress)
-        elif job.get("runner_profile", "hf-trl-sft") == "hf-trl-sft":
-            run_trl_sft(job, progress)
-        else:
-            raise ValueError("unsupported training runner profile")
+            elif job.get("method") == "sft_evaluate":
+                from text_evaluation import run_job
+                run_job(job, progress)
+            elif job.get("runner_profile", "hf-trl-sft") == "hf-trl-sft":
+                run_trl_sft(job, progress)
+            else:
+                raise ValueError("unsupported training runner profile")
     except InterruptedError as error:
         progress.emit("logs", level="info", message=str(error))
         progress.report("stopped", stop_detail=str(error))

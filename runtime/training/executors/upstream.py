@@ -24,7 +24,8 @@ def run(value, command, log_root):
                     seen[path, tag] = scalar.step
                     key = "framework_" + tag if tag in PROGRESS_FIELDS else tag
                     progress.emit("metrics", phase="framework-training", step=scalar.step, **{key: scalar.value})
-    process = subprocess.Popen(command, env={**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"})
+    from group_optimizer import worker_command
+    process = subprocess.Popen(worker_command(command), env={**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"})
     try:
         while process.poll() is None:
             # The pinned entrypoints read the assignment control file. A second

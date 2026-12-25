@@ -254,6 +254,8 @@ def checked_request(job):
                 "inputs": config.get("executor_inputs", {}),
                 "resources": {"image": manifest["image"], "gpu_ids": config.get("gpu_ids", [])}}
     expected["previous_output_root"] = config.get("previous_output_root")
+    if "training_group" in job:
+        expected["resources"]["gpu_ids"] = config["gpu_ids"][:1]
     if any(request.get(key) != item for key, item in expected.items()):
         raise ValueError("result verification request differs from its assigned work")
     return request, manifest, operation
@@ -306,7 +308,11 @@ def run(job, progress):
                   executor_version=manifest["version"], operation=operation["id"])
     with (root / "executor-console.log").open("ab", buffering=0) as console:
         output = ConsoleProgress(root / "executor-console.log", progress, console.tell())
-        process = subprocess.Popen(operation["entrypoint"], env=environment, stdout=console,
+        from group_optimizer import worker_command
+        command = operation["entrypoint"]
+        if manifest["id"] not in {"naim-diffusion", "naim-video"}:
+            command = worker_command(command)
+        process = subprocess.Popen(command, env=environment, stdout=console,
                                    stderr=subprocess.STDOUT, start_new_session=True)
         try:
             last_heartbeat = 0.0
@@ -354,7 +360,9 @@ def run(job, progress):
         return
     if process.returncode and not progress.stop_reason:
         raise RuntimeError(f"executor {manifest['id']}/{operation['id']} exited with code {process.returncode}; inspect executor-console.log")
-    if operation["resources"]["gpu"] and config.get("gpu_lease_id"):
+    if (operation["resources"]["gpu"] and config.get("gpu_lease_id")
+            and (not os.environ.get("NAIM_GROUP_SPEC") or
+                 int(os.environ["NAIM_GROUP_RANK"]) == job["training_group"]["rank_offset"])):
         # The GPU process has exported its files. Release its lease before CPU
         # hashing, dependency checks and storage publication. This is not yet
         # a usable result and carries no unverified output descriptors.

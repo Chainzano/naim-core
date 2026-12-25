@@ -1,5 +1,6 @@
 #include "naim/host/backend/local_db_hostd_backend.h"
 #include "naim/host/app/hostd_lora_profile.h"
+#include "naim/host/app/hostd_training_group_support.h"
 
 #include "naim/runtime/training_publication_control.h"
 #include <stdexcept>
@@ -60,6 +61,20 @@ bool LocalDbHostdBackend::MayContinueTrainingPublication(
       nlohmann::json::parse(job->training_config_json).at("lora_peer_node") ==
           assignment->node_name)
     job->node_name = assignment->node_name;
+  if (job && payload.contains("training_group")) {
+    const auto &group = payload.at("training_group");
+    const auto &workers = group.at("workers");
+    const auto index = group.at("node_index").get<std::size_t>();
+    const auto config = nlohmann::json::parse(job->training_config_json);
+    const auto placement = config.value("training_placement", nlohmann::json::object());
+    if (!workers.is_array() || index >= workers.size() ||
+        workers.at(index).at("node_name") != assignment->node_name ||
+        workers.front().at("node_name") != job->node_name ||
+        placement.value("workers", nlohmann::json::array()) != workers ||
+        placement.value("mode", std::string{}) != group.at("mode").get<std::string>())
+      return false;
+    job->node_name = assignment->node_name;
+  }
   return job &&
          naim::MaySaveTrainingResults(*assignment, *job,
                                       saving_completed_work) &&
@@ -148,6 +163,8 @@ void LocalDbHostdBackend::UpsertHostObservation(const naim::HostObservation& obs
   if (auto host = store_.LoadRegisteredHost(observation.node_name)) {
     auto capabilities = nlohmann::json::parse(host->capabilities_json);
     capabilities["runtime_capabilities"]["training_lora_pair"] = LoraPairEnabled() ? 1 : 0;
+    capabilities["runtime_capabilities"]["training_groups"] = TrainingGroupsEnabled() ? 1 : 0;
+    capabilities["runtime_capabilities"]["training_groups_tls"] = TrainingGroupsTlsEnabled() ? 1 : 0;
     capabilities["runtime_capabilities"]["training_executor"] = 1;
     capabilities["runtime_capabilities"]["training_credentials"] = 1;
     capabilities["runtime_capabilities"]["training_storage_browser"] = 1;

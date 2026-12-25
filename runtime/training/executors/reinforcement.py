@@ -1,4 +1,5 @@
 """CUDA policy training and independent episode checks with Stable Baselines3."""
+from group_optimizer import rank_seed
 import hashlib
 import json
 import os
@@ -45,6 +46,8 @@ def main():
             model = model or CheckpointPPO("MlpPolicy", environment, device="cuda:0", learning_rate=params["learning_rate"],
                         n_steps=params["rollout_steps"], batch_size=params["batch_size"],
                         seed=params["seed"], verbose=0)
+            if not resuming:
+                model.get_env().seed(rank_seed(params["seed"]))
             if model.device.type != "cuda":
                 raise ValueError("PPO policy did not use CUDA")
             if not resuming and "model" in value["inputs"]:

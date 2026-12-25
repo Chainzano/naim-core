@@ -19,7 +19,11 @@ def request():
     # Framework callbacks poll stopped() and save their native checkpoint.
     import signal
     signal.signal(signal.SIGTERM, _request_stop)
-    return json.loads(Path(os.environ["NAIM_EXECUTOR_REQUEST"]).read_text(encoding="utf-8"))
+    value = json.loads(Path(os.environ["NAIM_EXECUTOR_REQUEST"]).read_text(encoding="utf-8"))
+    if os.environ.get("NAIM_GROUP_SPEC") and not os.environ.get("NAIM_GROUP_DIGEST"):
+        params = value["parameters"]
+        params["seed"] = (params.get("seed", 42) + int(os.environ["NAIM_GROUP_RANK"])) % (2 ** 32)
+    return value
 
 
 def emit(kind, **values):

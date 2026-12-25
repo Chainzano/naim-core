@@ -24,6 +24,34 @@ def matrix(dataset, split, params):
     return xgb.DMatrix(cp.asarray(features), label=cp.asarray(labels)), labels
 
 
+def fit(xgb, options, train, validation, previous, rounds, progress):
+    from group_optimizer import current
+    group = current()
+    if group is None:
+        return xgb.train(options, train, num_boost_round=rounds, xgb_model=previous,
+                         evals=[(validation, "validation")], callbacks=[progress], verbose_eval=False)
+    import numpy as np
+    # Rank-local candidate trees use disjoint rows. Select against all training
+    # rows, never against the held-out validation or test split.
+    rank, count = group.channel.rank, group.channel.world
+    if train.num_row() < count:
+        raise ValueError("each tree worker needs at least one row")
+    shard = train.slice(np.arange(rank, train.num_row(), count, dtype=np.int32))
+    metric = options["eval_metric"]
+    for index in range(rounds):
+        history = {}
+        candidate = xgb.train(options, shard, num_boost_round=1, xgb_model=previous,
+                              evals=[(train, "train")], evals_result=history, verbose_eval=False)
+        shared = group.tree(candidate, history["train"][metric][-1])
+        previous = xgb.Booster(params=options)
+        previous.load_model(shared)
+        previous.set_param(options)
+        score = float(previous.eval(validation, name="validation").rsplit(":", 1)[1])
+        if progress.after_iteration(previous, index, {"validation": {metric: [score]}}):
+            break
+    return previous
+
+
 def main():
     import numpy as np
     import xgboost as xgb
@@ -55,10 +83,10 @@ def main():
                 if step % params["checkpoint_steps"] == 0 or stop or step == params["max_steps"]:
                     recovery.save(model)
                 return stop
-        booster = xgb.train({"device": "cuda:0", "tree_method": "hist", "objective": objective,
-                             "eta": params["learning_rate"], "max_depth": params["max_depth"], "seed": params["seed"], **extra},
-                            train, num_boost_round=params["max_steps"] - initial_step, xgb_model=previous,
-                            evals=[(validation, "validation")], callbacks=[Progress()], verbose_eval=False)
+        options = {"device": "cuda:0", "tree_method": "hist", "objective": objective,
+                   "eta": params["learning_rate"], "max_depth": params["max_depth"],
+                   "seed": params["seed"], **extra}
+        booster = fit(xgb, options, train, validation, previous, params["max_steps"] - initial_step, Progress())
         config = json.loads(booster.save_config())
         if not config["learner"]["generic_param"]["device"].startswith("cuda"):
             raise ValueError("XGBoost did not use CUDA")

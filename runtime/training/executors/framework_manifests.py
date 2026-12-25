@@ -92,7 +92,7 @@ def pack(image, name, label, family, module, training, columns, model_format, gp
     check["metrics"] = [{"key": key, "label": label, "direction": direction, "unit": ""} for key, label, direction in measured]
     for op in [train, check]:
         op["resources"].update(min_gpu_memory_mb=gpu_memory, min_host_memory_mb=4096, min_disk_mb=8192)
-    manifest = {"schema_version": 1, "id": name, "version": "6", "label": label,
+    manifest = {"schema_version": 1, "id": name, "version": "7", "label": label,
             "description": "Framework methods for " + label + ". Registration does not establish that a model or method passed GPU acceptance.",
             "image": image, "families": [family], "operations": [train, check]}
     from executors.framework_plans import build, saved_dataset

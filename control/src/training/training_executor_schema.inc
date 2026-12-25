@@ -167,6 +167,9 @@ R"SCHEMA({
                 "type": "integer",
                 "minimum": 0
               },
+              "training_group": {
+                "type": "boolean"
+              },
               "distributed": {
                 "type": "boolean"
               },

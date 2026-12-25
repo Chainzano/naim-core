@@ -1,4 +1,5 @@
 """CUDA image classification with the Transformers Trainer."""
+from group_optimizer import rank_seed
 import json
 from pathlib import Path
 
@@ -44,7 +45,7 @@ def main():
     loaded = AutoModelForImageClassification.from_pretrained(source["path"], **kwargs).to("cuda:0")
     arguments = {"output_dir": str(root / "checkpoints"), "per_device_train_batch_size": params["batch_size"],
                  "per_device_eval_batch_size": params["batch_size"], "report_to": [], "use_cpu": False,
-                 "remove_unused_columns": False, "logging_steps": 1, "seed": params["seed"]}
+                 "remove_unused_columns": False, "logging_steps": 1, "seed": params["seed"], "data_seed": rank_seed(params["seed"])}
     if value["operation"] == "train":
         arguments.update(max_steps=params["max_steps"], learning_rate=params["learning_rate"],
                          save_steps=params["checkpoint_steps"], save_total_limit=2)

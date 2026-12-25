@@ -1,4 +1,5 @@
 """Checked text preparation and punctuation adaptation for Training graphs."""
+from group_optimizer import rank_seed
 from collections import Counter, defaultdict
 import hashlib
 import json
@@ -249,7 +250,7 @@ def train(source, data, target, config, progress):
                for group, row in zip(groups, training.rows)]
     class BalancedTrainer(Trainer):
         def _get_train_sampler(self, train_dataset=None):
-            return EpochWeightedSampler(weights, self.args.seed)
+            return EpochWeightedSampler(weights, rank_seed(self.args.seed))
     def metrics(prediction):
         result = []
         validation_groups = list(zip(validation.sources, validation.languages))
