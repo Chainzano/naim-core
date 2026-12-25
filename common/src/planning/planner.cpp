@@ -74,7 +74,7 @@ std::optional<ComposeVolume> BuildDirectModelCacheVolume(
           ? *model.target_filename
           : std::filesystem::path(local_path).filename().string();
   return ComposeVolume{
-      (std::filesystem::path(disk->host_path) / relative / filename).string(), local_path, true};
+      (std::filesystem::path(disk->host_path) / relative / filename).generic_string(), local_path, true};
 }
 
 bool IsLoopbackHost(std::string_view host) {
@@ -514,8 +514,8 @@ ComposeService BuildComposeService(
       // Model code must not read the plane snapshot or other service context.
       if (!state.bootstrap_model.has_value() || state.bootstrap_model->materialization_mode != "reference") {
         service.volumes.push_back({
-            (std::filesystem::path(shared_disk.host_path) / "models").string(),
-            (std::filesystem::path(shared_disk.container_path) / "models").string(), true});
+            (std::filesystem::path(shared_disk.host_path) / "models").generic_string(),
+            (std::filesystem::path(shared_disk.container_path) / "models").generic_string(), true});
       }
       service.volumes.push_back({
           naim::ModelRuntimePaths{}.ControlRoot(state.plane_name), state.control_root, false});

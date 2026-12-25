@@ -557,7 +557,8 @@ int compose_renderer_tests() {
              model_yaml.find("        aliases:") == std::string::npos,
          "the model component must not join the serving mesh");
   for (const auto* source : {"/", "/proc/1/root", "/sys/fs/cgroup", "/dev/shm/private",
-                             "/run/secrets", "/var/run/docker.sock", "relative/model"}) {
+                             "/run/secrets", "/var/run/docker.sock", "/data/../dev/shm",
+                             "relative/model"}) {
     auto unsafe = voice_plan;
     unsafe.services.back().volumes.push_back({source, "/data", false});
     bool rejected = false;

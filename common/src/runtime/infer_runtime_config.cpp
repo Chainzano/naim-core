@@ -264,7 +264,7 @@ std::string InferRuntimeConfigRelativePath(const std::string& infer_instance_nam
   if (infer_instance_name.empty()) {
     return "infer-runtime.json";
   }
-  return (std::filesystem::path("infer") / infer_instance_name / "infer-runtime.json").string();
+  return (std::filesystem::path("infer") / infer_instance_name / "infer-runtime.json").generic_string();
 }
 
 std::string InferRuntimeConfigControlPath(
@@ -281,7 +281,7 @@ std::string InferRuntimeStatusRelativePath(const std::string& infer_instance_nam
   if (infer_instance_name.empty()) {
     return "runtime-status.json";
   }
-  return (std::filesystem::path("infer") / infer_instance_name / "runtime-status.json").string();
+  return (std::filesystem::path("infer") / infer_instance_name / "runtime-status.json").generic_string();
 }
 
 std::string InferRuntimeStatusControlPath(

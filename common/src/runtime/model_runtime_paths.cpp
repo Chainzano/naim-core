@@ -13,7 +13,7 @@ std::string ModelRuntimePaths::ControlRoot(const std::string& plane_name) const 
       })) {
     throw std::invalid_argument("Model runtime needs an admitted plane name");
   }
-  return (std::filesystem::path("/var/lib/naim-node/model-runtime-control") / plane_name).string();
+  return (std::filesystem::path("/var/lib/naim-node/model-runtime-control") / plane_name).generic_string();
 }
 
 std::string ModelRuntimePaths::DataRoot(const std::string& plane_name, const std::string& instance_name) const {
@@ -21,7 +21,7 @@ std::string ModelRuntimePaths::DataRoot(const std::string& plane_name, const std
   (void)ControlRoot(instance_name);
   (void)ControlRoot(plane_name);
   return (std::filesystem::path("/var/lib/naim-node/model-runtime-data") /
-          plane_name / instance_name).string();
+          plane_name / instance_name).generic_string();
 }
 
 }  // namespace naim

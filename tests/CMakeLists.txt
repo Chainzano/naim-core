@@ -55,12 +55,13 @@ if(NAIM_ENABLE_TESTS AND WIN32)
 
   add_executable(naim-windows-core-tests
     windows_core_tests.cpp
+    ../common/src/planning/compose_renderer_tests.cpp
     ../hostd/src/agent/node_lock_tests.cpp
     ../hostd/src/app/hostd_file_support_tests.cpp
     ../hostd/src/state_apply/hostd_assignment_lock_tests.cpp)
   target_link_libraries(naim-windows-core-tests PRIVATE naim-hostd-core)
   naim_enable_strict_warnings(naim-windows-core-tests)
-  foreach(suite IN ITEMS node_lock hostd_assignment_lock hostd_file_support)
+  foreach(suite IN ITEMS compose_renderer node_lock hostd_assignment_lock hostd_file_support)
     add_test(NAME "${suite}_tests" COMMAND naim-windows-core-tests "${suite}")
     set_tests_properties("${suite}_tests" PROPERTIES TIMEOUT 30)
   endforeach()

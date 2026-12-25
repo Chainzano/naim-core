@@ -91,7 +91,8 @@ class ControllerFixture:
                "TMPDIR": str(self.work), "LANG": "C.UTF-8",
                "LD_LIBRARY_PATH": os.environ.get("LD_LIBRARY_PATH", "")}
         if os.name == "nt":
-            env.update(SystemRoot=os.environ["SystemRoot"], TEMP=str(self.work), TMP=str(self.work))
+            env.update(SystemRoot=os.environ["SystemRoot"], ProgramData=os.environ["ProgramData"],
+                       TEMP=str(self.work), TMP=str(self.work))
         return env
 
     def _command(self, *arguments):
