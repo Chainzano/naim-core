@@ -1,5 +1,6 @@
 #pragma once
 
+#include <climits>
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
@@ -264,6 +265,14 @@ inline bool GmTime(const std::time_t* time_value, std::tm* output) {
 }
 #endif
 
+inline std::time_t TimeGm(std::tm* time_value) {
+#if defined(_WIN32)
+  return _mkgmtime(time_value);
+#else
+  return timegm(time_value);
+#endif
+}
+
 // A connection to a closed local port in the ephemeral port range can get the
 // same source port. TCP then connects the socket to itself, and a read waits for
 // a peer that does not exist.
@@ -292,6 +301,15 @@ inline bool IsSelfConnected(const SocketHandle socket_handle) {
   return false;
 }
 
+// Winsock accepts an int. A large buffer can require more than one call.
+inline auto SocketTransferSize(std::size_t size) {
+#if defined(_WIN32)
+  return size > INT_MAX ? INT_MAX : static_cast<int>(size);
+#else
+  return size;
+#endif
+}
+
 // A signal can interrupt a blocking socket call without closing the connection.
 // Retry only EINTR. Timeouts, disconnects and partial writes keep their normal
 // results, and the caller retains its existing byte and timeout limits.
@@ -299,7 +317,7 @@ inline ssize_t ReceiveSocket(const SocketHandle socket_handle, char *buffer,
                              std::size_t size, int flags = 0) {
   ssize_t result;
   do {
-    result = recv(socket_handle, buffer, size, flags);
+    result = recv(socket_handle, buffer, SocketTransferSize(size), flags);
   } while (result < 0 && LastSocketErrorWasInterrupted());
   return result;
 }
@@ -313,7 +331,7 @@ inline ssize_t SendSocket(const SocketHandle socket_handle, const char *buffer,
 #endif
   ssize_t result;
   do {
-    result = send(socket_handle, buffer, size, flags);
+    result = send(socket_handle, buffer, SocketTransferSize(size), flags);
   } while (result < 0 && LastSocketErrorWasInterrupted());
   return result;
 }

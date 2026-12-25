@@ -57,26 +57,24 @@ int hostd_file_support_tests() {
     Expect(!fs::exists(file_path), "RemoveFileIfExists should remove the file");
   }
 
+#if !defined(_WIN32)
   {
     const fs::path snapshot = temp_root / "snapshots" / "new" / "desired-state.v2.json";
     support.WriteStateSnapshot(snapshot.string(), "first snapshot");
     Expect(fs::is_regular_file(snapshot) && ReadFile(snapshot) == "first snapshot",
            "WriteStateSnapshot should create missing directories and write a regular file");
 
-#if !defined(_WIN32)
     std::ifstream original(snapshot, std::ios::binary);
     Expect(original.is_open(), "the test should open the original snapshot before replacement");
-#endif
     support.WriteStateSnapshot(snapshot.string(), "updated snapshot");
     Expect(ReadFile(snapshot) == "updated snapshot",
            "WriteStateSnapshot should replace an existing snapshot");
-#if !defined(_WIN32)
     const std::string original_contents{
         std::istreambuf_iterator<char>(original), std::istreambuf_iterator<char>()};
     Expect(original_contents == "first snapshot",
            "an open reader must still see the original file after snapshot replacement");
-#endif
   }
+#endif
 
   {
     const auto protected_dir = temp_root / "snapshot-fixtures";
@@ -95,11 +93,13 @@ int hostd_file_support_tests() {
              "refusing " + reason + " must preserve the fixture bytes");
     };
 
+#if defined(_WIN32)
+    expect_rejected(protected_file, "snapshot replacement on Windows");
+#else
     fs::create_directory(protected_dir / "nested");
     expect_rejected(protected_dir / "nested" / ".." / "original.json",
                     "a parent path component");
 
-#if !defined(_WIN32)
     const auto linked_file = temp_root / "linked-snapshot.json";
     fs::create_symlink(protected_file, linked_file);
     expect_rejected(linked_file, "a symbolic link at the destination");

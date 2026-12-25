@@ -964,6 +964,7 @@ std::string HostdDiskRuntimeSupport::MovedPayloadPath(
 void HostdDiskRuntimeSupport::SetMountPointImmutable(
     const std::string& mount_point,
     const bool immutable) const {
+#if defined(__linux__)
   const int descriptor = ::open(
       mount_point.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
   if (descriptor < 0) {
@@ -979,6 +980,10 @@ void HostdDiskRuntimeSupport::SetMountPointImmutable(
     }
   }
   ::close(descriptor);
+#else
+  static_cast<void>(mount_point);
+  static_cast<void>(immutable);
+#endif
 }
 
 ManagedDiskRestoreResult HostdDiskRuntimeSupport::RestoreDiskAfterHostRestart(

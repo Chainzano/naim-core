@@ -32,7 +32,7 @@ bool SocketOfficeStreamSink::Wait(std::chrono::milliseconds time) {
                           .count();
     naim::platform::PollFd fd_state{};
     fd_state.fd = client_fd_;
-    fd_state.events = POLLIN | POLLERR | POLLHUP;
+    fd_state.events = POLLIN;
     const int result = naim::platform::Poll(&fd_state, 1, static_cast<int>(left > 0 ? left : 0));
     if (result < 0) {
       if (naim::platform::LastSocketErrorWasInterrupted()) {

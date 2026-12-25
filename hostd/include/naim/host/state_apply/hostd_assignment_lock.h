@@ -3,6 +3,8 @@
 #include <optional>
 #include <string>
 
+#include "naim/host/agent/node_lock.h"
+
 namespace naim::hostd {
 
 class HostdAssignmentLock {
@@ -10,20 +12,19 @@ class HostdAssignmentLock {
   HostdAssignmentLock() = default;
   HostdAssignmentLock(const HostdAssignmentLock&) = delete;
   HostdAssignmentLock& operator=(const HostdAssignmentLock&) = delete;
-  HostdAssignmentLock(HostdAssignmentLock&& other) noexcept;
-  HostdAssignmentLock& operator=(HostdAssignmentLock&& other) noexcept;
-  ~HostdAssignmentLock();
+  HostdAssignmentLock(HostdAssignmentLock&&) noexcept = default;
+  HostdAssignmentLock& operator=(HostdAssignmentLock&&) noexcept = default;
 
   static std::optional<HostdAssignmentLock> TryAcquire(
       const std::string& state_root,
       const std::string& node_name);
 
-  [[nodiscard]] bool acquired() const { return fd_ >= 0; }
+  [[nodiscard]] bool acquired() const { return lock_.acquired(); }
 
  private:
-  explicit HostdAssignmentLock(int fd);
+  explicit HostdAssignmentLock(NodeLock lock);
 
-  int fd_ = -1;
+  NodeLock lock_;
 };
 
 }  // namespace naim::hostd

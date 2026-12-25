@@ -17,8 +17,10 @@
 #include <vector>
 
 #include <sodium.h>
+#if !defined(_WIN32)
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 #include "naim/runtime/hugging_face_auth_header_file.h"
 #include "naim/runtime/hugging_face_download.h"
@@ -76,6 +78,10 @@ std::optional<std::uintmax_t> HostdBootstrapTransferSupport::FileSizeIfExists(
 
 std::optional<std::uintmax_t> HostdBootstrapTransferSupport::ProbeContentLength(
     const std::string& source_url) const {
+#if defined(_WIN32)
+  static_cast<void>(source_url);
+  return std::nullopt;
+#else
   // A gated or private repository answers 401 to a request without the token.
   const auto auth_header =
       naim::IsHuggingFaceResolveUrl(source_url)
@@ -118,6 +124,7 @@ std::optional<std::uintmax_t> HostdBootstrapTransferSupport::ProbeContentLength(
     }
   }
   return content_length;
+#endif
 }
 
 bool HostdBootstrapTransferSupport::CheckFileSha256Hex(
@@ -263,6 +270,7 @@ void HostdBootstrapTransferSupport::CopyFileWithProgress(
   fs::rename(temp_path, target_path);
 }
 
+#if !defined(_WIN32)
 // The download client runs in its own process group. A stop request ends
 // the client and its child processes together.
 int HostdBootstrapTransferSupport::StartProcessGroup(const std::string& command) {
@@ -430,6 +438,16 @@ bool HostdBootstrapTransferSupport::DownloadFileWithProgress(
   staging.Publish(content_length);
   return true;
 }
+
+#else
+bool HostdBootstrapTransferSupport::DownloadFileWithProgress(
+    const std::string&, const std::string&, HostdBackend*,
+    const std::optional<int>&, const std::string&, const std::string&,
+    std::size_t, std::size_t, std::uintmax_t,
+    const std::optional<std::uintmax_t>&, const std::string&, bool) const {
+  throw std::runtime_error("Bootstrap model downloads require a POSIX host.");
+}
+#endif
 
 std::string HostdBootstrapTransferSupport::CurlPath() {
   const char* configured = std::getenv("NAIM_CURL_PATH");

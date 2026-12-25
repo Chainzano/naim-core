@@ -19,6 +19,9 @@ target_link_libraries(
   PRIVATE
     Boost::regex
 )
+if(WIN32)
+  target_link_libraries(naim-webgateway-runtime PRIVATE reproc++)
+endif()
 if(TARGET zstd::libzstd_shared)
   target_link_libraries(naim-webgateway-runtime PRIVATE zstd::libzstd_shared)
 elseif(TARGET zstd::libzstd_static)

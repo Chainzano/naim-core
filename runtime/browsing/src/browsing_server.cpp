@@ -24,9 +24,12 @@
 #include <utility>
 #include <vector>
 
-#include <sys/types.h>
+#include "naim/core/platform_compat.h"
+#ifdef _WIN32
+#include "naim/core/windows_private_directory.h"
+#else
 #include <sys/stat.h>
-#include <unistd.h>
+#endif
 #include <sodium.h>
 #include <zstd.h>
 
@@ -2979,7 +2982,7 @@ std::string BrowsingServer::UtcNow() const {
   const auto now = std::chrono::system_clock::now();
   const std::time_t time = std::chrono::system_clock::to_time_t(now);
   std::tm tm{};
-  gmtime_r(&time, &tm);
+  naim::platform::GmTime(&time, &tm);
   char buffer[32];
   std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%SZ", &tm);
   return buffer;
@@ -3414,9 +3417,18 @@ nlohmann::json BrowsingServer::ExecuteReleasedOperation(
   const auto root = config_.state_root /
       ("outbound-" + ShellSafeToken(naim::RandomTokenBase64(18)));
   // One create operation sets the permissions before a proof is written.
+#ifdef _WIN32
+  try {
+    naim::CreateWindowsPrivateDirectory(root);
+  } catch (const std::system_error&) {
+    throw ApiError(503, "egress_boundary_unavailable",
+                   "The outbound request directory is unavailable");
+  }
+#else
   if (::mkdir(root.c_str(), 0700) != 0)
     throw ApiError(503, "egress_boundary_unavailable",
                    "The outbound request directory is unavailable");
+#endif
   struct RemoveRequest {
     std::filesystem::path root;
     ~RemoveRequest() {
@@ -3436,7 +3448,11 @@ nlohmann::json BrowsingServer::ExecuteReleasedOperation(
   }
   const auto response = outbound_transport_(CommandRequest{
       .args = {"/usr/bin/curl", "--disable", "--silent", "--show-error", "--fail-with-body",
-               "--noproxy", "*", "--proxy", "", "--proto", "=http", "--max-redirs", "0",
+               "--noproxy", "*",
+#ifndef _WIN32
+               "--proxy", "",
+#endif
+               "--proto", "=http", "--max-redirs", "0",
                "--connect-timeout", "2", "--max-time", "25", "--max-filesize", "8388608",
                "--write-out", "\n%{http_code}",
                "--header", "Content-Type: application/json", "--data-binary", "@" + request_path.string(),
@@ -3757,7 +3773,7 @@ nlohmann::json BrowsingServer::HandleSearchPayload(const nlohmann::json& payload
           formatted >> std::get_time(&date, "%a, %d %b %Y %H:%M:%S GMT");
           if (!formatted.fail())
             cooldown =
-                std::max<long long>(0, timegm(&date) - std::time(nullptr));
+                std::max<long long>(0, naim::platform::TimeGm(&date) - std::time(nullptr));
         }
         state.retry_at =
             SearchClock::now() +

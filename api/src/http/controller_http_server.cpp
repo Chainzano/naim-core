@@ -157,7 +157,7 @@ void ControllerHttpServer::StreamEventsSse(
 
     naim::platform::PollFd fd_state{};
     fd_state.fd = client_fd;
-    fd_state.events = POLLIN | POLLERR | POLLHUP;
+    fd_state.events = POLLIN;
     const int poll_result = naim::platform::Poll(&fd_state, 1, 1000);
     if (poll_result < 0) {
       if (naim::platform::LastSocketErrorWasInterrupted()) {
@@ -290,7 +290,7 @@ void ControllerHttpServer::StreamTelemetrySse(
 
     naim::platform::PollFd fd_state{};
     fd_state.fd = client_fd;
-    fd_state.events = POLLIN | POLLERR | POLLHUP;
+    fd_state.events = POLLIN;
     const int poll_result = naim::platform::Poll(&fd_state, 1, 250);
     if (poll_result < 0) {
       if (naim::platform::LastSocketErrorWasInterrupted()) {
@@ -456,7 +456,7 @@ void ControllerHttpServer::StreamLiveSse(
 
     naim::platform::PollFd fd_state{};
     fd_state.fd = client_fd;
-    fd_state.events = POLLIN | POLLERR | POLLHUP;
+    fd_state.events = POLLIN;
     const int poll_result = naim::platform::Poll(&fd_state, 1, 250);
     if (poll_result < 0) {
       if (naim::platform::LastSocketErrorWasInterrupted()) {
@@ -547,7 +547,7 @@ int ControllerHttpServer::Serve(const Config& config, std::stop_token stop) {
         }
         naim::platform::PollFd client_state{};
         client_state.fd = client_fd;
-        client_state.events = POLLIN | POLLERR | POLLHUP;
+        client_state.events = POLLIN;
         const int poll_result = naim::platform::Poll(
             &client_state, 1, static_cast<int>(remaining.count()));
         if (poll_result < 0) {

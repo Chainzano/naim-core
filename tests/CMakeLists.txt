@@ -9,6 +9,66 @@
 # their dedicated executables).
 
 if(NAIM_ENABLE_TESTS)
+  # The installed Naim package: install it into a new prefix and build the
+  # consumer project (tests/package) against it.
+  # A list argument of add_test becomes several arguments: pass "|" instead.
+  string(REPLACE ";" "|" naim_package_prefixes "${CMAKE_PREFIX_PATH}")
+  add_test(NAME naim-package-consumer
+    COMMAND "${CMAKE_COMMAND}"
+      "-Dparent_build=${CMAKE_BINARY_DIR}"
+      "-Dwork=${CMAKE_CURRENT_BINARY_DIR}/package-check"
+      "-Dconsumer_source=${CMAKE_CURRENT_SOURCE_DIR}/package"
+      "-Dversion=${PROJECT_VERSION}"
+      "-Dgenerator=${CMAKE_GENERATOR}"
+      "-Dcompiler=${CMAKE_CXX_COMPILER}"
+      "-Dflags=${CMAKE_CXX_FLAGS}"
+      "-Dplatform=${CMAKE_GENERATOR_PLATFORM}"
+      "-Dtoolset=${CMAKE_GENERATOR_TOOLSET}"
+      "-Dconfig=$<CONFIG>"
+      "-Dctest=${CMAKE_CTEST_COMMAND}"
+      "-Dprefixes=${naim_package_prefixes}"
+      "-Dtoolchain=${CMAKE_TOOLCHAIN_FILE}"
+      "-Dvcpkg_installed_dir=${VCPKG_INSTALLED_DIR}"
+      "-Dvcpkg_triplet=${VCPKG_TARGET_TRIPLET}"
+      "-Dpack_script=$<$<PLATFORM_ID:Linux>:${CMAKE_SOURCE_DIR}/scripts/release/pack-library.sh>"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/package/check_package.cmake")
+  set_tests_properties(naim-package-consumer PROPERTIES TIMEOUT 900)
+endif()
+
+if(NAIM_ENABLE_TESTS AND WIN32)
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_test(NAME connector-health COMMAND "${Python3_EXECUTABLE}" -I
+    "${CMAKE_CURRENT_SOURCE_DIR}/connector_health.py" "$<TARGET_FILE:naim-server-connector>")
+  set_tests_properties(connector-health PROPERTIES TIMEOUT 30)
+
+  add_executable(naim-skills-factory-storage-tests skills_factory_repository_tests.cpp)
+  target_link_libraries(naim-skills-factory-storage-tests PRIVATE naim-common Threads::Threads reproc++)
+  naim_enable_strict_warnings(naim-skills-factory-storage-tests)
+  add_test(NAME canonical-skills-storage COMMAND naim-skills-factory-storage-tests)
+  set_tests_properties(canonical-skills-storage PROPERTIES TIMEOUT 120)
+
+  add_executable(naim-windows-process-test windows_process_test.cpp)
+  target_link_libraries(naim-windows-process-test PRIVATE naim-webgateway-runtime)
+  naim_enable_strict_warnings(naim-windows-process-test)
+  add_test(NAME windows-process COMMAND naim-windows-process-test)
+  set_tests_properties(windows-process PROPERTIES TIMEOUT 30)
+
+  add_executable(naim-windows-core-tests
+    windows_core_tests.cpp
+    ../common/src/planning/compose_renderer_tests.cpp
+    ../hostd/src/agent/node_lock_tests.cpp
+    ../hostd/src/app/hostd_file_support_tests.cpp
+    ../hostd/src/state_apply/hostd_assignment_lock_tests.cpp)
+  target_link_libraries(naim-windows-core-tests PRIVATE naim-hostd-core)
+  naim_enable_strict_warnings(naim-windows-core-tests)
+  foreach(suite IN ITEMS compose_renderer node_lock hostd_assignment_lock hostd_file_support)
+    add_test(NAME "${suite}_tests" COMMAND naim-windows-core-tests "${suite}")
+    set_tests_properties("${suite}_tests" PROPERTIES TIMEOUT 30)
+  endforeach()
+endif()
+
+# The combined suite includes POSIX runtime and deployment fixtures.
+if(NAIM_ENABLE_TESTS AND NOT WIN32)
   add_executable(naim-managed-operations-fixture managed_operations_fixture.cpp)
   target_link_libraries(naim-managed-operations-fixture PRIVATE naim-common)
   naim_enable_strict_warnings(naim-managed-operations-fixture)
@@ -132,9 +192,6 @@ if(NAIM_ENABLE_TESTS)
   elseif(TARGET zstd::libzstd_static)
     target_link_libraries(naim-tests PRIVATE zstd::libzstd_static)
   endif()
-  if(WIN32)
-    target_link_libraries(naim-tests PRIVATE ws2_32)
-  endif()
   naim_enable_strict_warnings(naim-tests)
 
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -193,31 +250,6 @@ if(NAIM_ENABLE_TESTS)
         Threads::Threads
     )
   endif()
-
-  # The installed Naim package: install it into a new prefix and build the
-  # consumer project (tests/package) against it.
-  # A list argument of add_test becomes several arguments: pass "|" instead.
-  string(REPLACE ";" "|" naim_package_prefixes "${CMAKE_PREFIX_PATH}")
-  add_test(NAME naim-package-consumer
-    COMMAND "${CMAKE_COMMAND}"
-      "-Dparent_build=${CMAKE_BINARY_DIR}"
-      "-Dwork=${CMAKE_CURRENT_BINARY_DIR}/package-check"
-      "-Dconsumer_source=${CMAKE_CURRENT_SOURCE_DIR}/package"
-      "-Dversion=${PROJECT_VERSION}"
-      "-Dgenerator=${CMAKE_GENERATOR}"
-      "-Dcompiler=${CMAKE_CXX_COMPILER}"
-      "-Dflags=${CMAKE_CXX_FLAGS}"
-      "-Dplatform=${CMAKE_GENERATOR_PLATFORM}"
-      "-Dtoolset=${CMAKE_GENERATOR_TOOLSET}"
-      "-Dconfig=$<CONFIG>"
-      "-Dctest=${CMAKE_CTEST_COMMAND}"
-      "-Dprefixes=${naim_package_prefixes}"
-      "-Dtoolchain=${CMAKE_TOOLCHAIN_FILE}"
-      "-Dvcpkg_installed_dir=${VCPKG_INSTALLED_DIR}"
-      "-Dvcpkg_triplet=${VCPKG_TARGET_TRIPLET}"
-      "-Dpack_script=$<$<PLATFORM_ID:Linux>:${CMAKE_SOURCE_DIR}/scripts/release/pack-library.sh>"
-      -P "${CMAKE_CURRENT_SOURCE_DIR}/package/check_package.cmake")
-  set_tests_properties(naim-package-consumer PROPERTIES TIMEOUT 900)
 
   add_executable(naim-skills-factory-storage-tests
     skills_factory_repository_tests.cpp)
@@ -333,9 +365,6 @@ if(NAIM_ENABLE_TESTS)
       naim-office-runtime
       Threads::Threads
   )
-  if(WIN32)
-    target_link_libraries(naim-http-transport-probe PRIVATE ws2_32)
-  endif()
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)
     if(Python3_VERSION VERSION_GREATER_EQUAL "3.9")

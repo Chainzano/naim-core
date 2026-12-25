@@ -36,10 +36,12 @@
     {
       "name": "windows-x64",
       "displayName": "Windows x64",
-      "generator": "Unix Makefiles",
+      "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/windows/x64",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug",
+        "NAIM_ENABLE_LLAMA_RUNTIME": "OFF",
+        "NAIM_ENABLE_VOICE_MODULE": "OFF",
+        "CMAKE_BUILD_TYPE": "Release",
         "VCPKG_TARGET_TRIPLET": "x64-windows"
       }
     },

@@ -20,7 +20,12 @@ const std::regex kDrmRenderNode("/dev/dri/renderD[0-9]+");
 const std::regex kNvidiaDevice("([0-9]+|GPU-[A-Fa-f0-9-]+)");
 bool IsForbiddenVoiceMount(const std::string& source) {
   const auto path = std::filesystem::path(source).lexically_normal();
-  if (!path.is_absolute() || path == "/") return true;
+  // Compose describes the Linux node even when the planner runs on Windows.
+  // A Linux root has no Windows drive or UNC server.
+  if (!source.starts_with('/') || path.has_root_name() || path == "/") return true;
+#if defined(_WIN32)
+  if (source.find('\\') != std::string::npos) return true;
+#endif
   for (const auto* root : {"/proc", "/sys", "/dev", "/run", "/var/run"}) {
     const auto relative = path.lexically_relative(root);
     if (!relative.empty() && *relative.begin() != "..") return true;

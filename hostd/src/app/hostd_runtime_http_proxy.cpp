@@ -8,10 +8,7 @@
 #include <stdexcept>
 #include <utility>
 
-#include <netdb.h>
-#if defined(_WIN32)
-#include <winsock2.h>
-#else
+#if !defined(_WIN32)
 #include <sys/time.h>
 #endif
 
@@ -179,7 +176,7 @@ HostdRuntimeHttpResponse HostdRuntimeHttpProxy::Send(
     if (!naim::platform::IsSocketValid(fd)) {
       continue;
     }
-    if (connect(fd, candidate->ai_addr, candidate->ai_addrlen) == 0) {
+    if (connect(fd, candidate->ai_addr, static_cast<socklen_t>(candidate->ai_addrlen)) == 0) {
       break;
     }
     naim::platform::CloseSocket(fd);
@@ -241,7 +238,7 @@ HostdRuntimeHttpResponse HostdRuntimeHttpProxy::Send(
   std::string response_text;
   std::array<char, 8192> buffer{};
   while (true) {
-    const ssize_t read_count = recv(fd, buffer.data(), buffer.size(), 0);
+    const ssize_t read_count = naim::platform::ReceiveSocket(fd, buffer.data(), buffer.size(), 0);
     if (read_count < 0) {
       const std::string error = naim::platform::LastSocketErrorMessage();
       throw std::runtime_error("failed to read " + proxy_label + " response: " + error);

@@ -416,7 +416,7 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
                                   : json::array();
           const auto has_scope = [&](std::string_view scope) {
             return scopes.is_array() &&
-                   std::find(scopes.begin(), scopes.end(), scope) != scopes.end();
+                   std::find(scopes.begin(), scopes.end(), json(scope)) != scopes.end();
           };
           if (has_scope("subject:access")) {
             const bool exporting =

@@ -23,6 +23,10 @@ foreach(file IN ITEMS
   set(source "${PROJECT_SOURCE_DIR}/scripts/${CMAKE_MATCH_2}")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
   file(READ "${source}" ${variable})
+  if(MSVC)
+    # Split the raw literal at line ends without changing the installed bytes.
+    string(REPLACE "\n" ")NAIM_FILE\" \"\\n\"\nR\"NAIM_FILE(" ${variable} "${${variable}}")
+  endif()
 endforeach()
 configure_file(templates/node_security_files_content.h.in
   "${CMAKE_CURRENT_BINARY_DIR}/generated/node_security_files_content.h" @ONLY)

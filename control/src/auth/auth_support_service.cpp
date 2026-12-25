@@ -13,7 +13,15 @@
 #include <optional>
 #include <sstream>
 #include <stdexcept>
+#include <system_error>
 #include <vector>
+
+#if defined(_WIN32)
+#include <reproc++/run.hpp>
+
+#include "naim/core/platform_compat.h"
+#include "naim/core/windows_private_directory.h"
+#endif
 
 #include "naim/control/auth/service_account_scopes.h"
 #include "naim/control/auth/webauthn_service.h"
@@ -152,6 +160,31 @@ FindControllerSessionToken(const AuthCredentials &credentials) {
   return credentials.bearer_token;
 }
 
+#if defined(_WIN32)
+std::string ToUtf8Path(const std::filesystem::path &path) {
+  const auto utf8 = path.u8string();
+  return {reinterpret_cast<const char *>(utf8.data()), utf8.size()};
+}
+
+std::string SshKeygenPath() {
+  std::array<wchar_t, MAX_PATH> system{};
+  const auto size = GetSystemDirectoryW(system.data(), static_cast<UINT>(system.size()));
+  if (size == 0 || size >= system.size()) {
+    throw std::runtime_error("cannot locate the Windows system directory");
+  }
+  return ToUtf8Path(std::filesystem::path(system.data()) / L"OpenSSH" / L"ssh-keygen.exe");
+}
+
+reproc::options SshKeygenOptions() {
+  reproc::options options;
+  options.redirect.in.type = reproc::redirect::discard;
+  options.redirect.err.type = reproc::redirect::discard;
+  options.deadline = std::chrono::seconds(15);
+  options.stop.first = {reproc::stop::wait, std::chrono::seconds(15)};
+  options.stop.second = {reproc::stop::kill, std::chrono::seconds(3)};
+  return options;
+}
+#else
 bool RunCommand(const std::string &command) {
   const int rc = std::system(command.c_str());
   return rc == 0;
@@ -169,7 +202,7 @@ std::string EscapeShellArg(const std::string &value) {
   escaped.push_back('\'');
   return escaped;
 }
-
+#endif
 
 // A system key has no user owner, so it acts as a synthetic service user.
 // A key owned by a disabled user, or a key whose owner role does not allow
@@ -326,17 +359,29 @@ std::string AuthSupportService::ComputeSshPublicKeyFingerprint(
   const std::filesystem::path temp_dir =
       std::filesystem::temp_directory_path() /
       ("naim-ssh-key-" + SanitizeTokenForPath(naim::RandomTokenBase64(12)));
+#if defined(_WIN32)
+  CreateWindowsPrivateDirectory(temp_dir);
+#else
   std::filesystem::create_directories(temp_dir);
+#endif
   const std::filesystem::path key_path = temp_dir / "key.pub";
   try {
     {
       std::ofstream out(key_path);
       out << public_key << "\n";
     }
+    std::string output;
+#if defined(_WIN32)
+    const std::vector<std::string> args{SshKeygenPath(), "-lf", ToUtf8Path(key_path)};
+    const auto [rc, error] = reproc::run(args, SshKeygenOptions(),
+                                         reproc::sink::string(output), reproc::sink::null);
+    if (error) {
+      throw std::system_error(error, "failed to run Windows OpenSSH ssh-keygen");
+    }
+#else
     const std::string command =
         "ssh-keygen -lf " + EscapeShellArg(key_path.string()) + " 2>/dev/null";
     std::array<char, 512> buffer{};
-    std::string output;
     FILE *pipe = popen(command.c_str(), "r");
     if (pipe == nullptr) {
       throw std::runtime_error("failed to spawn ssh-keygen for fingerprint");
@@ -346,6 +391,7 @@ std::string AuthSupportService::ComputeSshPublicKeyFingerprint(
       output += buffer.data();
     }
     const int rc = pclose(pipe);
+#endif
     if (rc != 0 || output.empty()) {
       throw std::runtime_error("ssh-keygen rejected SSH public key");
     }
@@ -371,7 +417,11 @@ bool AuthSupportService::VerifySshDetachedSignature(
   const std::filesystem::path temp_dir =
       std::filesystem::temp_directory_path() /
       ("naim-ssh-verify-" + SanitizeTokenForPath(naim::RandomTokenBase64(12)));
+#if defined(_WIN32)
+  CreateWindowsPrivateDirectory(temp_dir);
+#else
   std::filesystem::create_directories(temp_dir);
+#endif
   const std::filesystem::path allowed_signers_path =
       temp_dir / "allowed_signers";
   const std::filesystem::path message_path = temp_dir / "message.txt";
@@ -382,13 +432,24 @@ bool AuthSupportService::VerifySshDetachedSignature(
       out << username << " " << public_key << "\n";
     }
     {
-      std::ofstream out(message_path);
+      std::ofstream out(message_path, std::ios::binary);
       out << message;
     }
     {
       std::ofstream out(signature_path);
       out << signature;
     }
+#if defined(_WIN32)
+    const std::vector<std::string> args{SshKeygenPath(), "-Y", "verify", "-f",
+                                        ToUtf8Path(allowed_signers_path), "-I", username, "-n",
+                                        signature_namespace, "-s", ToUtf8Path(signature_path)};
+    const auto stdin_path = ToUtf8Path(message_path);
+    auto options = SshKeygenOptions();
+    options.redirect.in.type = reproc::redirect::path_;
+    options.redirect.in.path = stdin_path.c_str();
+    const auto [rc, error] = reproc::run(args, options, reproc::sink::null, reproc::sink::null);
+    const bool verified = !error && rc == 0;
+#else
     const std::string command =
         "ssh-keygen -Y verify"
         " -f " +
@@ -397,6 +458,7 @@ bool AuthSupportService::VerifySshDetachedSignature(
         " -s " + EscapeShellArg(signature_path.string()) + " < " +
         EscapeShellArg(message_path.string()) + " >/dev/null 2>/dev/null";
     const bool verified = RunCommand(command);
+#endif
     std::filesystem::remove_all(temp_dir);
     return verified;
   } catch (...) {

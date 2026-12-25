@@ -212,7 +212,7 @@ std::map<std::string, std::string> InferRuntimeConfigPathsForNode(
       continue;
     }
     result[instance.name] =
-        ((*control_root) / InferRuntimeConfigRelativePath(instance.name)).string();
+        ((*control_root) / InferRuntimeConfigRelativePath(instance.name)).generic_string();
   }
   return result;
 }

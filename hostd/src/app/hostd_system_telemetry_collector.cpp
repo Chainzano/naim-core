@@ -1,5 +1,6 @@
 #include "naim/host/app/hostd_system_telemetry_collector.h"
 
+#include "naim/core/platform_compat.h"
 #include "naim/host/app/hostd_vulkan_memory_summary.h"
 #include "naim/runtime/gpu_telemetry_policy.h"
 
@@ -571,7 +572,7 @@ struct MountInfo {
 
 std::optional<MountInfo> GetMountInfo(const std::string& mount_point) {
 #if defined(_WIN32)
-  std::wstring wpath = ToWString(path);
+  std::wstring wpath = ToWString(mount_point);
   if (!wpath.empty() && wpath.back() != L'\\' && wpath.back() != L'/') {
     wpath += L'\\';
   }

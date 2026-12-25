@@ -1,4 +1,44 @@
 #include "naim/host/app/hostd_training_gpu_lease.h"
+
+#if defined(_WIN32)
+#include <stdexcept>
+
+namespace naim::hostd {
+namespace {
+
+[[noreturn]] void ReportUnsupportedJournal() {
+  throw std::runtime_error("Training GPU receipt journals require a POSIX host.");
+}
+
+} // namespace
+
+void PrepareTrainingGpuLaunch(const nlohmann::json &, const std::string &, int) {
+  ReportUnsupportedJournal();
+}
+
+void MarkTrainingGpuLaunchRequested(const nlohmann::json &, const std::string &,
+                                    int) {
+  ReportUnsupportedJournal();
+}
+
+void QueueTrainingGpuReceipt(const std::filesystem::path &, const std::string &,
+                             const nlohmann::json &) {
+  ReportUnsupportedJournal();
+}
+
+void SendTrainingGpuReceipt(const std::filesystem::path &, const std::string &,
+                            const nlohmann::json &,
+                            const TrainingGpuReceiptSender &) {
+  ReportUnsupportedJournal();
+}
+
+void RetryTrainingGpuReceipts(const std::filesystem::path &, const std::string &,
+                              const TrainingGpuReceiptSender &) {
+  // The host cannot start a managed GPU launch or create a receipt journal.
+}
+
+} // namespace naim::hostd
+#else
 #include "naim/security/crypto_utils.h"
 
 #include <cerrno>
@@ -243,3 +283,4 @@ void RetryTrainingGpuReceipts(const fs::path &state, const std::string &node,
     std::rethrow_exception(failure);
 }
 } // namespace naim::hostd
+#endif
