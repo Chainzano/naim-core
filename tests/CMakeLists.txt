@@ -343,6 +343,9 @@ if(NAIM_ENABLE_TESTS)
         "${CMAKE_SOURCE_DIR}/scripts/release/verify-peer-image-tests.py")
       set_tests_properties(offline-peer-image PROPERTIES TIMEOUT 60)
     endif()
+    add_test(NAME training-group-runtime COMMAND "${Python3_EXECUTABLE}" -B
+      "${CMAKE_CURRENT_SOURCE_DIR}/../runtime/training/group_tests.py")
+    set_tests_properties(training-group-runtime PROPERTIES TIMEOUT 100)
     add_test(NAME lora-pair-contract COMMAND "${Python3_EXECUTABLE}" -B
       "${CMAKE_CURRENT_SOURCE_DIR}/../runtime/training/lora_pair_tests.py")
     add_test(NAME interaction-dispatch-http COMMAND "${Python3_EXECUTABLE}"

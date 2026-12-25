@@ -1,4 +1,5 @@
 """Use TRL's maintained visual SFT trainer and complete held-out loss checks."""
+from group_optimizer import rank_seed
 import gc
 import json
 from pathlib import Path
@@ -53,7 +54,7 @@ def main():
     progress = FrameworkProgress(value)
     arguments = {"output_dir": str(root / "checkpoints"), "per_device_train_batch_size": params["batch_size"],
                  "per_device_eval_batch_size": params["batch_size"], "report_to": [], "logging_steps": 1,
-                 "use_cpu": False, "bf16": settings["precision"] == "bf16", "seed": params["seed"],
+                 "use_cpu": False, "bf16": settings["precision"] == "bf16", "seed": params["seed"], "data_seed": rank_seed(params["seed"]),
                  "prediction_loss_only": True, "remove_unused_columns": False}
     if training:
         arguments.update(max_steps=params["max_steps"], learning_rate=params["learning_rate"],

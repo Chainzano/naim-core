@@ -1,3 +1,4 @@
+#include <set>
 #include "naim/control/training/training_budget.h"
 #include "naim/control/auth/mcp_keys.h"
 #include "naim/security/crypto_utils.h"
@@ -321,6 +322,29 @@ Json TrainingBudgetLedger::Reserve(const std::string &budget,
   const auto result = ReserveInsideTransaction(budget, key, run, job, node, count, maximum);
   transaction.Commit();
   return result;
+}
+
+Json TrainingBudgetLedger::ReserveGroup(
+    const std::string &budget, const std::string &key,
+    const std::string &run, const std::string &job,
+    const std::vector<std::pair<std::string, int>> &members,
+    std::int64_t gpu_ms_per_device) {
+  if (members.empty() || gpu_ms_per_device < 10000 || gpu_ms_per_device > Maximum)
+    throw std::invalid_argument("Set a bounded allowance for every training device.");
+  Transaction transaction(db_.get());
+  std::set<std::string> seen;
+  Json leases = Json::array();
+  for (std::size_t index = 0; index < members.size(); ++index) {
+    const auto &[node, count] = members[index];
+    if (count < 1 || count > 1024 || gpu_ms_per_device > Maximum / count ||
+        !seen.insert(node).second)
+      throw std::invalid_argument("Reserve each training worker once with valid GPU time.");
+    const auto lease_key = index == 0 ? key : key + "/member/" + std::to_string(index);
+    leases.push_back(ReserveInsideTransaction(
+        budget, lease_key, run, job, node, count, count * gpu_ms_per_device));
+  }
+  transaction.Commit();
+  return leases;
 }
 
 Json TrainingBudgetLedger::ReserveLoraPair(

@@ -716,6 +716,8 @@ void TestObservationPersistsTrainingProtocols() {
                       {"runtime_capabilities", runtime}});
   };
   const json supported = {{"training_lora_pair", 1},
+                          {"training_groups", 1},
+                          {"training_groups_tls", 1},
                           {"training_input_cache", 2},
                           {"training_executor", 1},
                           {"training_budget", 1},
@@ -738,7 +740,8 @@ void TestObservationPersistsTrainingProtocols() {
   Expect(stored() == supported, "all supported Training protocols must reach "
                                 "scheduling and source browsing");
   for (const auto *key :
-       {"training_executor", "training_lora_pair", "reader_checkpoint_comparison",
+       {"training_executor", "training_lora_pair", "training_groups",
+        "training_groups_tls", "reader_checkpoint_comparison",
         "training_credentials", "training_storage_browser", "training_upload",
         "training_budget", "training_artifact_files",
         "training_workspace_release", "training_unpublished_work_release",

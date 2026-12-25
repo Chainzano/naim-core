@@ -1,4 +1,5 @@
 """CUDA sentence embedding fine-tuning and complete similarity checks."""
+from group_optimizer import rank_seed
 from pathlib import Path
 
 from executor_sdk import emit, request, result, stopped
@@ -29,7 +30,7 @@ def main():
             args=SentenceTransformerTrainingArguments(output_dir=str(root / "checkpoints"), max_steps=params["max_steps"],
                 learning_rate=params["learning_rate"], per_device_train_batch_size=params["batch_size"],
                 per_device_eval_batch_size=params["batch_size"], save_steps=params["checkpoint_steps"], save_total_limit=2,
-                logging_steps=1, report_to=[], seed=params["seed"], use_cpu=False),
+                logging_steps=1, report_to=[], seed=params["seed"], data_seed=rank_seed(params["seed"]), use_cpu=False),
             train_dataset=split("train"), eval_dataset=split("validation"), loss=CoSENTLoss(model),
             callbacks=[trainer_callback(FrameworkProgress(value)), recovery.callback()])
         trainer.train(resume_from_checkpoint=recovery.resume_path)

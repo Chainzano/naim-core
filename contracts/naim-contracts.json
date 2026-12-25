@@ -10191,6 +10191,13 @@
      "description": "Train weights or an adapter from the selected data.",
      "fields": [
       {
+       "default": {},
+       "help": "Select the workers and GPUs. The first worker publishes the result. Independent training keeps each worker's local results.",
+       "key": "training_placement",
+       "label": "Training group",
+       "type": "training_placement"
+      },
+      {
        "default": "",
        "help": "The connected node that performs this action. Select a node with the required files and GPU memory.",
        "key": "node_name",
@@ -11645,6 +11652,7 @@
          "selection_metric": "wer",
          "selection_subsets": [],
          "source_sampling_weights": {},
+         "training_placement": {},
          "vocabulary_policy": "preserve",
          "warmup_steps": 0
         },
@@ -11820,6 +11828,7 @@
          "selection_metric": "wer",
          "selection_subsets": [],
          "source_sampling_weights": {},
+         "training_placement": {},
          "vocabulary_policy": "preserve",
          "warmup_steps": 0
         },

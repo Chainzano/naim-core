@@ -21,6 +21,7 @@
 #include "naim/host/app/hostd_training_file_cache.h"
 #include "naim/host/app/hostd_training_gpu_lease.h"
 #include "naim/host/app/hostd_training_progress_support.h"
+#include "naim/host/app/hostd_training_group_support.h"
 #include "naim/host/app/hostd_training_runtime_command_support.h"
 #include "naim/host/app/hostd_training_work_support.h"
 #include "naim/host/app/hostd_training_workspace_release.h"
@@ -446,6 +447,17 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
                              std::move(report), 0);
     return;
   }
+  const bool training_group = job.contains("training_group");
+  if (training_group) {
+    const auto trusted_image = HostdTrainingRuntimeCommandSupport::ResolveTrainingImage(job);
+    // Verify the profiles and the installed image before preparing inputs or
+    // activating the GPU lease. Do not fetch it on a controller request.
+    (void)TrainingGroupDockerOptions(command_support_, job, trusted_image);
+    if (!command_support_.RunCommandOk(docker + " image inspect " +
+                                       command_support_.ShellQuote(trusted_image) +
+                                       " >/dev/null 2>&1"))
+      throw std::runtime_error("Install the trusted training group image locally before launch.");
+  }
   const TrainingPaths paths(job.at("_training_path_context"));
   auto next_preparation_control = std::chrono::steady_clock::time_point::min();
   const auto preparation_may_continue = [&] {
@@ -655,8 +667,8 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
       command_support_.ShellQuote("label=naim.training.node=" + node_name) +
       " --format " + command_support_.ShellQuote("{{.Label \"naim.training.gpu_ids\"}}"),
       &list_status);
-  if (!rocm_render_minors.empty() && list_status != 0)
-    throw std::runtime_error("Cannot check AMD training GPU reservations.");
+  if (list_status != 0 && (training_group || !rocm_render_minors.empty()))
+    throw std::runtime_error("Cannot check training GPU reservations.");
   for (const auto& id : canonical_devices) {
     std::istringstream rows(used_devices);
     std::string row;
@@ -672,15 +684,17 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
   const std::string image =
       HostdTrainingRuntimeCommandSupport::ResolveTrainingImage(job);
   if (config.contains("gpu_lease_id")) {
-    // Pull and check runtime support without GPU access before activation.
+    // Check runtime support without GPU access before activation. A group
+    // can use only an image that is already installed on this host.
     if (image.find("@sha256:") == std::string::npos)
       throw std::runtime_error(
           "GPU leases require an immutable Training image.");
-    if (!command_support_.EnsureDockerImage(docker, image))
+    if (!training_group && !command_support_.EnsureDockerImage(docker, image))
       throw std::runtime_error(
           "Cannot acquire the pinned Training image before GPU allocation.");
+    const auto pull = training_group ? " --pull=never" : "";
     if (!command_support_.RunCommandOk(
-            docker + " run --rm --runtime=runc --network none "
+            docker + " run --rm" + pull + " --runtime=runc --network none "
                      "-e NVIDIA_VISIBLE_DEVICES=void -e CUDA_VISIBLE_DEVICES= "
                      "--entrypoint python3 " +
             command_support_.ShellQuote(image) + " -c " +

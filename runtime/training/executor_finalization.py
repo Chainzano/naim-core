@@ -44,6 +44,9 @@ def finalize(job):
               "gpu_count": receipt["gpu_count"], "stop_reason": reason,
               "executor_id": manifest["id"], "executor_version": manifest["version"],
               "executor_image": manifest["image"]}
+    if "training_group" in job:
+        report.update(world_size=job["training_group"]["world_size"],
+                      training_workers=receipt["training_workers"])
     protected = set(report) | {"status", "compute_status", "storage_publication", "error_message",
                                "gpu_budget_used_hours", "result_finalization"}
     report.update({key: item for key, item in value.items() if key not in protected})

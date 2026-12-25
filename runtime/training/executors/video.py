@@ -1,4 +1,5 @@
 """CogVideoX LoRA through the pinned public Diffusers training program."""
+from group_optimizer import rank_seed
 import importlib.util
 import json
 from pathlib import Path
@@ -112,7 +113,7 @@ def main():
             "--rank", str(params["lora_rank"]), "--lora_alpha", str(params["lora_rank"]),
             "--gradient_accumulation_steps", str(params["gradient_accumulation_steps"]), "--gradient_checkpointing",
             "--checkpointing_steps", str(params["checkpoint_steps"]), "--checkpoints_total_limit", "2",
-            "--seed", str(params["seed"]), "--mixed_precision", params["precision"], "--enable_slicing", "--enable_tiling",
+            "--seed", str(rank_seed(params["seed"])), "--mixed_precision", params["precision"], "--enable_slicing", "--enable_tiling",
             "--dataloader_num_workers", "0", "--report_to", "tensorboard", "--logging_dir", "logs"]
         resume_path = recovery.stage(trained)
         if resume_path: command.extend(["--resume_from_checkpoint", resume_path])

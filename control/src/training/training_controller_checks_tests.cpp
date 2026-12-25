@@ -3,6 +3,7 @@
 #include "naim/control/training/training_controller_checks.h"
 #include "naim/control/training/training_controller_link.h"
 #include "naim/control/training/training_executor_contract.h"
+#include "naim/control/training/training_placement.h"
 #include "naim/control/training/training_service.h"
 #include "naim/control/training/training_workflow_catalog.h"
 #include "naim/runtime/runtime_status.h"
@@ -238,6 +239,108 @@ int training_controller_checks_tests() {
         store.LoadHostAssignments(std::nullopt, std::nullopt, "training-control:lora-stop");
     check(controls.size() == 2 && controls[0].node_name != controls[1].node_name,
           "the stop request did not reach both LoRA workers");
+  }
+  {
+    const auto path = (temporary.root / "group.sqlite").string();
+    naim::ControllerStore store(path);
+    store.Initialize();
+    auto member = host;
+    auto capabilities = Json::parse(member.capabilities_json);
+    capabilities["runtime_capabilities"]["training_groups"] = 1;
+    capabilities["runtime_capabilities"]["training_groups_tls"] = 1;
+    member.capabilities_json = capabilities.dump();
+    for (const auto *node : {"group-a", "group-b", "group-c"}) {
+      member.node_name = node;
+      store.UpsertRegisteredHost(member);
+    }
+    const ControllerRequestSupport support;
+    const TrainingService service(support, {});
+    const auto caller = TrainingCaller::Component("training.workflow");
+    const Json placement = {
+        {"mode", "joint"},
+        {"workers", Json::array({
+            {{"node_name", "group-a"}, {"gpu_ids", Json::array({"0", "1"})}},
+            {{"node_name", "group-b"}, {"gpu_ids", Json::array({"0"})}},
+            {{"node_name", "group-c"}, {"gpu_ids", Json::array({"0"})}}
+        })}
+    };
+    Json request = {
+        {"id", "three-workers"}, {"method", "sft_lora"},
+        {"base_model_path", "/models/base"}, {"dataset_source", "/data/train.jsonl"},
+        {"output_root", "/runs/three-workers"},
+        {"training_config", {{"training_placement", placement}, {"max_runtime_seconds", 15}}}
+    };
+    request["training_config"]["lora_peer_node"] = "group-b";
+    check(service.CreateJob(caller, path, temporary.root.string(), request).outcome ==
+              ServiceOutcome::Unprocessable,
+          "the controller combined two incompatible group placement contracts");
+    request["training_config"].erase("lora_peer_node");
+    request["method"] = "sft_evaluate";
+    check(service.CreateJob(caller, path, temporary.root.string(), request).outcome ==
+              ServiceOutcome::Unprocessable,
+          "a group accepted a non-training method");
+    request["method"] = "sft_lora";
+    const auto created = service.CreateJob(caller, path, temporary.root.string(), request);
+    check(created.outcome == ServiceOutcome::Accepted &&
+              created.payload.at("job").at("node_name") == "group-a",
+          "the controller could not create a four-GPU training group");
+    const auto assignments =
+        store.LoadHostAssignments(std::nullopt, std::nullopt, "training:three-workers");
+    check(assignments.size() == 3, "the group lost an assignment");
+    TrainingBudgetLedger ledger(path);
+    int offset = 0;
+    for (std::size_t index = 0; index < assignments.size(); ++index) {
+      const auto payload = Json::parse(assignments[index].desired_state_json);
+      const auto &group = payload.at("training_group");
+      const auto &config = payload.at("training_config");
+      const auto lease = ledger.Lease(config.at("gpu_lease_id"));
+      check(group.at("world_size") == 4 && group.at("node_index") == index &&
+                group.at("rank_offset") == offset &&
+                group.at("workers") == placement.at("workers") &&
+                lease.at("node_name") == assignments[index].node_name &&
+                lease.at("gpu_count") == config.at("gpu_ids").size(),
+            "a member lost its training rank offset or GPU lease");
+      offset += static_cast<int>(config.at("gpu_ids").size());
+    }
+    store.UpdateHostAssignmentStatus(assignments[0].id,
+                                     naim::HostAssignmentStatus::Applied, "done");
+    const auto read = [&] {
+      return service.GetJob(caller, path, "three-workers", false).payload.at("job");
+    };
+    check(read().at("status") == "queued" && read().at("training_workers").size() == 3,
+          "one worker was allowed to complete the group");
+    check(service.UpdateJobStatus(caller, path, "three-workers", "stopping",
+                                 "stopping").outcome == ServiceOutcome::Ok,
+          "group stop was refused");
+    const auto commands = store.LoadHostAssignments(
+        std::nullopt, std::nullopt, "training-control:three-workers");
+    check(commands.size() == 3, "a group stop skipped a worker");
+    for (std::size_t index = 0; index < assignments.size(); ++index) {
+      store.UpdateHostAssignmentStatus(assignments[index].id,
+                                       naim::HostAssignmentStatus::Claimed, "finishing");
+      const auto step = [](int number, bool resumable) {
+        return Json{{"path", "checkpoint-" + std::to_string(number)},
+                    {"resumable", resumable}};
+      };
+      check(store.UpdateHostAssignmentProgress(
+                assignments[index].id,
+                Json{{"report", {{"status", "stopped"}, {"checkpoints", Json::array({
+                    step(3, true), step(12, index != 2), step(24 + static_cast<int>(index), true)
+                })}}}}.dump()),
+            "the checkpoint report was not saved");
+      store.UpdateHostAssignmentStatus(assignments[index].id,
+                                       naim::HostAssignmentStatus::Applied, "stopped");
+    }
+    check(read().at("status") == "stopped", "the group did not acknowledge a stop");
+    const auto saved = *store.LoadModelTrainingJob("three-workers");
+    auto selection = *ReadTrainingPlacement(Json::parse(saved.training_config_json));
+    const auto common = SelectTrainingGroupCheckpoint(store, saved, selection);
+    check(common && common->joint_step == 3,
+          "joint recovery did not choose the latest resumable common step");
+    selection.mode = "independent";
+    const auto separate = SelectTrainingGroupCheckpoint(store, saved, selection);
+    check(separate && !separate->joint_step,
+          "independent recovery forced all workers to use one checkpoint step");
   }
   const auto image = "example.invalid/check@sha256:" + std::string(64, 'a');
   const Json operation = {

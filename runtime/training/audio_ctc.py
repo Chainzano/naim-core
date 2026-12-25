@@ -1,4 +1,5 @@
 """Portable CTC training with a pretrained audio tower and two reader types."""
+from group_optimizer import rank_seed
 import hashlib
 import itertools
 import json
@@ -360,7 +361,7 @@ def build_training_arguments(config, root, device, has_validation):
         lr_scheduler_type=config.get("lr_scheduler_type", "linear"), lr_scheduler_kwargs=config.get("lr_scheduler_kwargs", {}),
         report_to=[], remove_unused_columns=False, ddp_find_unused_parameters=False,
         ddp_broadcast_buffers=False,
-        seed=int(config.get("seed", 42)))
+        seed=int(config.get("seed", 42)), data_seed=rank_seed(config.get("seed", 42)))
 
 
 def initialize_selection(trainer, config, selection, constraints, progress, *, selection_path=None):
@@ -674,7 +675,7 @@ def train(job, progress=None, recovery=None):
 
         def _get_train_sampler(self, train_dataset=None):
             if sample_weights is not None:
-                return EpochWeightedSampler(sample_weights, arguments.seed)
+                return EpochWeightedSampler(sample_weights, rank_seed(arguments.seed))
             return super()._get_train_sampler(train_dataset)
 
         def _determine_best_metric(self, metrics, trial):

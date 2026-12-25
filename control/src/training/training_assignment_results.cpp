@@ -5,6 +5,7 @@
 #include "naim/control/host/host_assignment_job.h"
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/control/training/training_lora_pair.h"
+#include "naim/control/training/training_placement.h"
 #include "naim/control/training/training_progress_store.h"
 
 namespace naim::controller {
@@ -21,7 +22,8 @@ void TrainingAssignmentResults::RecordProgress(const naim::HostAssignment& assig
     return;
   }
   const auto phase = progress.value("phase", std::string{});
-  const bool paired = !LoraPeer(json::parse(job->training_config_json)).empty();
+  const auto config = json::parse(job->training_config_json);
+  const bool paired = ReadTrainingPlacement(config).has_value() || !LoraPeer(config).empty();
   const bool ended = phase == "stopped" || phase == "failed";
   if (job->status != "stopping" || (ended && !paired)) {
     job->status = phase == "stopped" && !paired ? "stopped" : "running";
@@ -47,6 +49,11 @@ void TrainingAssignmentResults::Finish(const naim::HostAssignment& assignment,
                                        const std::string& status,
                                        const std::string& message) const {
   const auto payload = json::parse(assignment.desired_state_json);
+  if (payload.contains("training_group")) {
+    if (auto job = store_.LoadModelTrainingJob(HostAssignmentJob::Id(assignment));
+        job && ReconcileTrainingGroup(store_, *job))
+      return;
+  }
   if (payload.contains("lora_group")) {
     if (auto pair = store_.LoadModelTrainingJob(HostAssignmentJob::Id(assignment));
         pair && ReconcileLoraTrainingJob(store_, *pair))
@@ -67,7 +74,8 @@ void TrainingAssignmentResults::Finish(const naim::HostAssignment& assignment,
 std::optional<naim::ModelTrainingJobRecord> TrainingAssignmentResults::CurrentJob(
     const naim::HostAssignment& assignment) const {
   const auto payload = json::parse(assignment.desired_state_json);
-  if (LoraPeerAssignment(payload))
+  if (LoraPeerAssignment(payload) ||
+      payload.value("training_group", json::object()).value("node_index", 0) != 0)
     return std::nullopt;
   const auto job_id = HostAssignmentJob::Id(assignment);
   if (job_id.empty()) {

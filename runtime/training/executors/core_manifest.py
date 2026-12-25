@@ -18,7 +18,8 @@ def operation(name, label, description, inputs, outputs, properties=None, requir
             "entrypoint": entrypoint or ["python3", "-m", "executors.core"],
             "inputs": inputs, "outputs": outputs,
             "parameters": {"type": "object", "properties": properties or {}, "required": required or [], "additionalProperties": False},
-            "resources": {"gpu": gpu, "min_gpu_memory_mb": 1024 if gpu else 0, "min_host_memory_mb": 1024, "min_disk_mb": 1024, "disk_usage": disk},
+            "resources": {"gpu": gpu, **({"training_group": True} if gpu and category == "train" else {}),
+                           "min_gpu_memory_mb": 1024 if gpu else 0, "min_host_memory_mb": 1024, "min_disk_mb": 1024, "disk_usage": disk},
             "category": category}
 
 

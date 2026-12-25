@@ -1,4 +1,5 @@
 """SpeechT5 updates with checked X-vector conditioning and a saved vocoder."""
+from group_optimizer import rank_seed
 import json
 from pathlib import Path
 import shutil
@@ -99,7 +100,7 @@ def main():
         return batch
     arguments = {"output_dir": str(root / "checkpoints"), "per_device_train_batch_size": params["batch_size"],
                  "per_device_eval_batch_size": params["batch_size"], "report_to": [], "use_cpu": False,
-                 "remove_unused_columns": False, "logging_steps": 1, "seed": params["seed"],
+                 "remove_unused_columns": False, "logging_steps": 1, "seed": params["seed"], "data_seed": rank_seed(params["seed"]),
                  # SpeechT5 derives optional stop labels inside its forward pass.
                  "label_names": ["labels"], "prediction_loss_only": True}
     if value["operation"] == "train":

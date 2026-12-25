@@ -3,6 +3,7 @@
 
 #include "naim/host/app/hostd_kfd_topology.h"
 #include "naim/host/app/hostd_mount_roots.h"
+#include "naim/host/app/hostd_training_group_support.h"
 #include "naim/host/state_apply/hostd_training_paths.h"
 #include "naim/security/crypto_utils.h"
 #include <algorithm>
@@ -293,6 +294,8 @@ std::vector<unsigned int> HostdTrainingRuntimeCommandSupport::AdmitRocmDevices(
 
 std::string HostdTrainingRuntimeCommandSupport::ResolveTrainingImage(
     const nlohmann::json &payload) {
+  if (payload.contains("training_group"))
+    return ResolveTrainingGroupImage(payload);
   if (payload.contains("lora_group")) {
     if (!LoraPairEnabled())
       throw std::runtime_error("Configure NAIM_LORA_PROFILES and NAIM_TRAINING_IMAGE.");
@@ -430,7 +433,9 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
           " --gpus " + command_support.ShellQuote("\"device=" + list + "\"");
     }
   }
-  if (!cpu_only && payload.contains("lora_group"))
+  if (!cpu_only && payload.contains("training_group"))
+    command += TrainingGroupDockerOptions(command_support, payload, image);
+  else if (!cpu_only && payload.contains("lora_group"))
     command += PairOptions(command_support, payload, image);
   const auto credentials =
       cpu_only ? std::string{}
@@ -551,7 +556,8 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
         !config.value("input_preparation", false) &&
             (!config.contains("dataset_artifact") || cache_ready),
         mounted);
-  if (payload.contains("lora_group") && config.contains("resume_from_checkpoint") &&
+  if ((payload.contains("training_group") ||
+       (payload.contains("lora_group") && config.contains("resume_from_checkpoint"))) &&
       config.contains("previous_output_root")) {
     const auto previous = config.at("previous_output_root").get<std::string>();
     if (!std::filesystem::is_directory(previous))
@@ -620,7 +626,8 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
     command += " timeout --signal=TERM --kill-after=5s " +
                std::to_string(seconds) + "s";
   }
-  command += !executor && devices.size() > 1 && !config.value("dry_run", false)
+  command += !executor && !payload.contains("training_group") && devices.size() > 1 &&
+                     !config.value("dry_run", false)
                  ? " torchrun --standalone --nproc_per_node=" +
                        std::to_string(devices.size()) +
                        " /runtime/training/runner.py --job-file "

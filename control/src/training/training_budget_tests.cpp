@@ -111,6 +111,25 @@ int training_budget_tests() {
                                        "pair-job", "gpu-a", "gpu-b", 16000) == pair,
             "a pair did not reserve both workers exactly once");
     }
+    {
+      const auto grouped = ledger.Create("Three-worker allowance", 0.02, 3, 42).at("id");
+      const std::vector<std::pair<std::string, int>> members{
+          {"gpu-a", 2}, {"gpu-b", 1}, {"gpu-c", 1}};
+      rejects([&] {
+        ledger.ReserveGroup(grouped, "failed-group", "run-g", "job-g", members, 20000);
+      }, "a training group exceeded the total allowance");
+      check(!ledger.FindReservation("failed-group") &&
+                !ledger.FindReservation("failed-group/member/1"),
+            "an over-budget group committed partial reservations");
+      const auto leases = ledger.ReserveGroup(
+          grouped, "group", "run-g", "job-g", members, 16000);
+      check(leases.size() == 3 && leases[0].at("gpu_count") == 2 &&
+                leases[0].at("maximum_gpu_ms") == 32000 &&
+                leases[2].at("maximum_gpu_ms") == 16000 &&
+                ledger.Read(grouped).at("remaining_gpu_ms") == 8000 &&
+                ledger.ReserveGroup(grouped, "group", "run-g", "job-g", members, 16000) == leases,
+            "group reservations did not account for all GPU devices");
+    }
     auto lease = ledger.Reserve(id, "controller/run/action/0", "run", "action",
                                 "buildhost", 1, 40000);
     const std::string lease_id = lease.at("id");

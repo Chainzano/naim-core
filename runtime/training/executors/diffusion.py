@@ -1,4 +1,5 @@
 """Stable Diffusion updates through pinned public Diffusers training scripts."""
+from group_optimizer import rank_seed
 import json
 from pathlib import Path
 import sys
@@ -65,7 +66,7 @@ def main():
         command = [sys.executable, "/opt/naim/frameworks/diffusers/" + script,
                    "--pretrained_model_name_or_path", source["path"], "--train_data_dir", str(folder),
                    "--output_dir", str(trained), "--image_column", "image", "--caption_column", "text",
-                   "--resolution", str(params["resolution"]), "--center_crop", "--seed", str(params["seed"]),
+                   "--resolution", str(params["resolution"]), "--center_crop", "--seed", str(rank_seed(params["seed"])),
                    "--train_batch_size", str(params["batch_size"]), "--max_train_steps", str(params["max_steps"]),
                    "--learning_rate", str(params["learning_rate"]), "--mixed_precision", "bf16",
                    "--gradient_accumulation_steps", str(params["gradient_accumulation_steps"]),

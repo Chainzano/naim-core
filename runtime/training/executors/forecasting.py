@@ -1,4 +1,5 @@
 """CUDA Chronos-2 updates and full chronological rolling-origin checks."""
+from group_optimizer import rank_seed
 import json
 from pathlib import Path
 
@@ -70,7 +71,7 @@ def main():
                   save_strategy="steps", save_steps=params["checkpoint_steps"],
                   eval_steps=params["checkpoint_steps"], save_total_limit=2, use_cpu=False,
                   save_only_model=False, load_best_model_at_end=False, metric_for_best_model=None,
-                  ignore_data_skip=True, seed=params["seed"],
+                  ignore_data_skip=True, seed=rank_seed(params["seed"]),
                   resume_from_checkpoint=recovery.resume_path,
                   trainer_class=trainer_class, dataset_class=dataset_class)
         checkpoint = recovery.output(recovery.trainer)

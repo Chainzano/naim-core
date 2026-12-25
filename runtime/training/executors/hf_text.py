@@ -1,4 +1,5 @@
 """CUDA causal-language training with Transformers, PEFT and TRL."""
+from group_optimizer import rank_seed
 import gc
 import json
 import math
@@ -198,7 +199,7 @@ def main():
         train = dataset(data, "train", params, tokenizer, max_tokens, preference)
         validation = dataset(data, "validation", params, tokenizer, max_tokens, preference)
         arguments = {"output_dir": str(root / "checkpoints"), "max_steps": params["max_steps"],
-                     "learning_rate": params["learning_rate"], "seed": params["seed"],
+                     "learning_rate": params["learning_rate"], "seed": params["seed"], "data_seed": rank_seed(params["seed"]),
                      "per_device_train_batch_size": params["batch_size"], "per_device_eval_batch_size": params["batch_size"],
                      "gradient_accumulation_steps": params["gradient_accumulation_steps"],
                      "save_steps": params["checkpoint_steps"], "save_total_limit": 2,
