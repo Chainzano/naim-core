@@ -50,8 +50,9 @@ class Updates:
 
         def flush():
             flat = torch.cat(pieces).to(dtype=torch.float32, device="cpu").numpy()
-            result = self.channel.mean(layout, flat.tobytes())
-            source = torch.frombuffer(bytearray(result), dtype=torch.float32).to(pieces[0].device)
+            # Both mean results own a writable buffer for torch.frombuffer.
+            result = self.channel.mean(layout, memoryview(flat).cast("B"))
+            source = torch.frombuffer(result, dtype=torch.float32).to(pieces[0].device)
             for dst, src in zip(pieces, source.split([x.numel() for x in pieces])):
                 dst.copy_(src)
 
@@ -98,10 +99,14 @@ class Updates:
         if length > 2 ** 31:
             raise ValueError("boosting model exceeds supported package size")
         result = bytearray()
+        source = None
+        if selected == self.channel.rank:
+            # Only the primary retains its last reply. Give it a chunk-sized backing buffer.
+            source = payload if self.channel.rank == 0 else memoryview(payload)
         for start in range(0, length, self.channel.chunk_bytes):
             size = min(self.channel.chunk_bytes, length - start)
-            data = payload[start:start + size] if selected == self.channel.rank else bytes(size)
-            result.extend(self.channel.reduce("tree", data, lambda values: values[selected]))
+            data = source[start:start + size] if source is not None else b""
+            result.extend(self.channel.broadcast("tree", selected, size, data))
         self.rounds += 1
         return result
 

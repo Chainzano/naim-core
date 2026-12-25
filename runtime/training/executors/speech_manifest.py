@@ -109,7 +109,7 @@ def build(image, catalogue):
          port("candidate", "report", "Candidate check", "Complete speech evaluation on the same data.")],
         [port("report", "report", "Measured quality change", "Per-language relative WER reduction and absolute WER change as fractions.")],
         category="evaluate", entrypoint=["python3", "-m", "speech_quality"])
-    manifest = {"schema_version": 1, "id": "naim-speech", "version": "56", "label": "Gemma audio readers",
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "57", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
                 "image": image, "families": ["stt"], "operations": [train, check, cache, calibration, comparison]}
     from executors.framework_plans import build as plan

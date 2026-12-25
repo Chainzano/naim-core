@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 
-from progress import atomic_json
+from progress import atomic_json, worker_report_path
 
 
 def validate(job):
@@ -104,6 +104,15 @@ def identity(job):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
+def workers_running(processes):
+    # Poll every rank. The primary can be waiting for a worker that has exited.
+    codes = [process.poll() for process in processes]
+    for index, code in enumerate(codes):
+        if code:
+            raise RuntimeError(f"local training worker {index} failed with status {code}")
+    return None in codes
+
+
 def launch(job, progress):
     validate(job)
     group = job["training_group"]
@@ -131,16 +140,12 @@ def launch(job, progress):
                 processes.append(subprocess.Popen(
                     [sys.executable, "-B", str(Path(__file__).with_name("runner.py")), "--job-file", str(target)],
                     env=env))
-            while any(p.poll() is None for p in processes):
-                if any(p.returncode for p in processes):
-                    raise RuntimeError("local training worker failed")
+            while workers_running(processes):
                 if progress.should_stop():
                     for root in paths[1:]:
                         atomic_json(root / "control.json", {"action": "stop", "assignment_id": job["assignment_id"],
                                                             "reason": progress.stop_reason})
                 time.sleep(.2)
-            if any(p.returncode for p in processes):
-                raise RuntimeError("training worker failed")
         finally:
             for process in processes:
                 if process.poll() is None:
@@ -155,7 +160,8 @@ def launch(job, progress):
             for local in range(len(devices)):
                 if not (Path(directory) / f"{group['rank_offset'] + local}.finished").exists():
                     raise RuntimeError("training method did not complete group synchronization")
-    reports = [json.loads((root / "training-report.json").read_text()) for root in paths]
+    assignment = job["assignment_id"]
+    reports = [json.loads(worker_report_path(root, assignment).read_text()) for root in paths]
     if any(r["status"] not in ("completed", "stopped", "finalizing") for r in reports):
         raise RuntimeError("a local rank did not produce a valid result")
     report = reports[0]

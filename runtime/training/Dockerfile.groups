@@ -1,0 +1,26 @@
+ARG TRAINING_BASE
+FROM ${TRAINING_BASE}
+# For a prebuilt framework pack, leave STACK empty to update only the runner.
+ARG STACK=""
+RUN set -eu; case "$STACK" in \
+      cu130) vision=0.26.0; extra="decord2==3.4.0 cupy-cuda13x==14.2.0 xgboost==3.4.1" ;; \
+      rocm7.1) vision=0.25.0; extra="decord==0.6.0" ;; \
+      "") exit 0 ;; \
+      *) exit 1 ;; \
+    esac; \
+    python3 -m pip install --break-system-packages --no-cache-dir --no-deps \
+      --index-url "https://download.pytorch.org/whl/$STACK" "torchvision==$vision+$STACK"; \
+    python3 -m pip freeze | grep -Ei '^(torch|torchaudio|torchvision|transformers|trl|accelerate|datasets|peft|bitsandbytes)==' > /tmp/stack-pins; \
+    python3 -m pip install --break-system-packages --no-cache-dir -c /tmp/stack-pins \
+      optuna==5.0.0 s3fs==2026.6.0 sentence-transformers==6.1.0 pillow==13.0.0 \
+      stable-baselines3==2.9.0 chronos-forecasting==2.3.2 torchdata==0.11.0 \
+      diffusers==0.41.0 tensorboard==2.21.0 ftfy==6.3.1 imageio==2.37.2 imageio-ffmpeg==0.6.0 $extra; \
+    python3 -m pip check
+COPY runtime/training/ /runtime/training/
+RUN if [ -n "$STACK" ]; then \
+      for pack in forecasting diffusion video; do \
+        python3 /runtime/training/framework_sources.py --pack "$pack" || exit 1; \
+      done; \
+    fi
+ARG SOURCE_REVISION
+LABEL org.opencontainers.image.revision=${SOURCE_REVISION}

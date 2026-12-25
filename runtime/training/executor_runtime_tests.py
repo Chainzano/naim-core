@@ -27,6 +27,76 @@ def manifest(command):
 
 
 class ExecutorRuntimeTests(unittest.TestCase):
+    def test_group_publishes_finalizing_only_after_all_local_workers_report(self):
+        from group_launcher import launch
+        from progress import worker_report_path
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            executor = manifest([sys.executable, "-m", "executors.speech"])
+            executor["operations"][0].update(category="train")
+            executor["operations"][0]["resources"].update(gpu=True, training_group=True)
+            devices = ["2", "5"]
+            job = {
+                "job_id": "group", "assignment_id": 1, "node_name": "first",
+                "output_root": str(root), "runner_profile": "naim-executor",
+                "training_group": {"id": "group:1", "mode": "independent", "world_size": 2,
+                                   "node_index": 0, "rank_offset": 0,
+                                   "workers": [{"node_name": "first", "gpu_ids": devices}]},
+                "training_config": {"executor_manifest": executor, "executor_operation": "prepare",
+                                    "executor_parameters": {}, "gpu_ids": devices},
+            }
+
+            def worker(command, env):
+                rank = int(env["NAIM_GROUP_RANK"])
+                item = json.loads(Path(command[-1]).read_text())
+                Progress(item, group_worker=True).report("completed" if rank else "finalizing")
+                self.assertFalse((root / "training-report.json").exists())
+                return SimpleNamespace(poll=lambda: 0, wait=lambda _timeout: 0, returncode=0)
+
+            with patch("group_launcher.subprocess.Popen", side_effect=worker):
+                launch(job, Progress(job))
+            report = json.loads((root / "training-report.json").read_text())
+            self.assertEqual(report["status"], "finalizing")
+            self.assertEqual(report["gpu_count"], 2)
+            self.assertEqual([item["status"] for item in report["training_workers"]],
+                             ["finalizing", "completed"])
+            for index in range(2):
+                worker_root = root if index == 0 else root / "workers" / str(index)
+                self.assertTrue(worker_report_path(worker_root, 1).is_file())
+
+    def test_joint_fp16_skips_the_same_update_on_every_rank(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("requires torch")
+        from group_entry import GroupGradScaler
+
+        for local_overflow in (False, True):
+            with self.subTest(local_overflow=local_overflow):
+                weight = torch.nn.Parameter(torch.tensor([1.0]))
+                optimizer = torch.optim.AdamW([weight], lr=.1, weight_decay=0)
+                scaler = GroupGradScaler("cpu", init_scale=8.0)
+                channel = SimpleNamespace(reduce=lambda label, value, combine: combine([value, bytes([1])]))
+                with patch("group_entry.current", return_value=SimpleNamespace(channel=channel)):
+                    multiplier = float("inf") if local_overflow else 1.0
+                    scaler.scale((weight * multiplier).sum()).backward()
+                    scaler.unscale_(optimizer)
+                    scaler.step(optimizer)
+                    scaler.update()
+                torch.testing.assert_close(weight.detach(), torch.tensor([1.0]))
+                self.assertEqual(scaler.get_scale(), 4.0)
+                self.assertFalse(optimizer.state)
+
+                optimizer.zero_grad()
+                channel.reduce = lambda label, value, combine: combine([value, bytes([0])])
+                with patch("group_entry.current", return_value=SimpleNamespace(channel=channel)):
+                    scaler.scale(weight.sum()).backward()
+                    scaler.step(optimizer)
+                    scaler.update()
+                torch.testing.assert_close(weight.detach(), torch.tensor([.9]))
+                self.assertEqual(scaler.get_scale(), 4.0)
+
     def test_completion_work_has_no_clock_limit_but_obeys_stop_and_gpu_budget(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

@@ -8,7 +8,7 @@ from executors.framework_support import FrameworkProgress
 
 PROGRESS_FIELDS = {"job_id", "attempt", "ts", "step", "phase", "elapsed_seconds"}
 
-def run(value, command, log_root):
+def run(value, command, log_root, *, fp16=False):
     from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
     progress = FrameworkProgress(value)
     readers, seen = {}, {}
@@ -25,7 +25,10 @@ def run(value, command, log_root):
                     key = "framework_" + tag if tag in PROGRESS_FIELDS else tag
                     progress.emit("metrics", phase="framework-training", step=scalar.step, **{key: scalar.value})
     from group_optimizer import worker_command
-    process = subprocess.Popen(worker_command(command), env={**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"})
+    environment = {**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
+    if fp16 and os.environ.get("NAIM_GROUP_DIGEST"):
+        environment["NAIM_GROUP_ACCELERATE_FP16"] = "1"
+    process = subprocess.Popen(worker_command(command), env=environment)
     try:
         while process.poll() is None:
             # The pinned entrypoints read the assignment control file. A second
