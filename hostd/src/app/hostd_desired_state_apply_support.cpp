@@ -2,7 +2,6 @@
 
 #include "naim/host/app/hostd_mount_roots.h"
 
-#include <netdb.h>
 #include <sodium.h>
 
 #include <algorithm>
@@ -236,7 +235,7 @@ naim::platform::SocketHandle ConnectPeerSocket(const PeerEndpoint& target) {
       continue;
     }
     ApplyPeerSocketTimeouts(fd);
-    if (connect(fd, candidate->ai_addr, candidate->ai_addrlen) == 0) {
+    if (connect(fd, candidate->ai_addr, static_cast<socklen_t>(candidate->ai_addrlen)) == 0) {
       break;
     }
     naim::platform::CloseSocket(fd);
@@ -410,7 +409,7 @@ PeerHttpResponse SendPeerHttpRawRequest(
       continue;
     }
     ApplyPeerSocketTimeouts(fd);
-    if (connect(fd, candidate->ai_addr, candidate->ai_addrlen) == 0) {
+    if (connect(fd, candidate->ai_addr, static_cast<socklen_t>(candidate->ai_addrlen)) == 0) {
       break;
     }
     naim::platform::CloseSocket(fd);

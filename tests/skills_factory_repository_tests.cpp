@@ -1,7 +1,14 @@
 #include <rocksdb/db.h>
+
+#if defined(_WIN32)
+#include <reproc++/reproc.hpp>
+
+#include "naim/core/windows_private_directory.h"
+#include "naim/security/crypto_utils.h"
+#else
 #include <spawn.h>
-#include <sys/stat.h>
 #include <sys/wait.h>
+#endif
 
 #include <boost/interprocess/sync/file_lock.hpp>
 #include <chrono>
@@ -20,7 +27,9 @@
 #include "naim/state/sqlite_store.h"
 #include "naim/state/sqlite_store_support.h"
 
+#if !defined(_WIN32)
 extern char** environ;
+#endif
 namespace fs = std::filesystem;
 
 namespace {
@@ -49,7 +58,7 @@ void ExpectFailure(Function function, const std::string& message) {
 class Sql final {
  public:
   explicit Sql(const fs::path& path) {
-    Expect(sqlite3_open(path.c_str(), &db_) == SQLITE_OK, "open test SQLite");
+    Expect(sqlite3_open(path.string().c_str(), &db_) == SQLITE_OK, "open test SQLite");
     sqlite3_busy_timeout(db_, 10000);
   }
   ~Sql() { sqlite3_close(db_); }
@@ -67,9 +76,15 @@ class Sql final {
 class Temp final {
  public:
   Temp() {
+#if defined(_WIN32)
+    const auto suffix = naim::ComputeSha256Hex(naim::RandomTokenBase64(16)).substr(0, 32);
+    path = fs::temp_directory_path() / ("canonical-skills-tests-" + suffix);
+    naim::CreateWindowsPrivateDirectory(path);
+#else
     auto pattern = (fs::temp_directory_path() / "canonical-skills-tests-XXXXXX").string();
     Expect(::mkdtemp(pattern.data()) != nullptr, "create test directory");
     path = pattern;
+#endif
   }
   ~Temp() {
     std::error_code error;
@@ -417,7 +432,29 @@ void TestMemory() {
   EqualSkill(*first.LoadSkillsFactorySkill("private"), Skill("private"));
 }
 
-pid_t Spawn(const std::string& executable, const std::string& mode, const fs::path& path,
+#if defined(_WIN32)
+using ChildProcess = reproc::process;
+
+ChildProcess Spawn(const std::string& executable, const std::string& mode, const fs::path& path,
+                   const std::string& index) {
+  const std::vector<std::string> arguments{executable, mode, path.string(), index};
+  reproc::options options;
+  options.redirect.parent = true;
+  options.stop.first = {reproc::stop::kill, std::chrono::seconds(3)};
+  ChildProcess process;
+  const auto error = process.start(arguments, options);
+  Expect(!error, "spawn storage process: " + error.message());
+  return process;
+}
+
+void Wait(ChildProcess& process) {
+  const auto [status, error] = process.wait(std::chrono::seconds(40));
+  Expect(!error && status == 0, "storage child succeeds");
+}
+#else
+using ChildProcess = pid_t;
+
+ChildProcess Spawn(const std::string& executable, const std::string& mode, const fs::path& path,
             const std::string& index) {
   std::vector<std::string> arguments{executable, mode, path.string(), index};
   std::vector<char*> raw;
@@ -434,6 +471,7 @@ void Wait(pid_t pid) {
   Expect(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0,
          "storage child succeeds");
 }
+#endif
 
 void AwaitFile(const fs::path& path) {
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
@@ -508,13 +546,13 @@ void TestProcesses(const fs::path& root, const std::string& executable) {
     ControllerStore store(path.string());
     store.Initialize();
   }
-  std::vector<pid_t> children;
+  std::vector<ChildProcess> children;
   for (int i = 0; i < 3; ++i)
     children.push_back(Spawn(executable, "--worker", path, std::to_string(i)));
   {
     std::ofstream barrier(path.string() + ".start");
   }
-  for (const auto pid : children) Wait(pid);
+  for (auto& child : children) Wait(child);
   ControllerStore store(path.string());
   store.Initialize();
   Expect(store.LoadSkillsFactorySkills().size() == 18,
@@ -529,7 +567,7 @@ void TestProcesses(const fs::path& root, const std::string& executable) {
                "cross-process update is durable");
     }
   }
-  const auto locker = Spawn(executable, "--lock", path, "0");
+  auto locker = Spawn(executable, "--lock", path, "0");
   AwaitFile(path.string() + ".locked");
   const auto start = std::chrono::steady_clock::now();
   ExpectFailure([&] { store.LoadSkillsFactorySkills(); }, "store lock has a bounded wait");

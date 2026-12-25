@@ -1,10 +1,11 @@
 #include "naim/host/app/hostd_training_workspace_release.h"
-#include "naim/host/state_apply/hostd_training_paths.h"
-#include "naim/runtime/training_workspace_policy.h"
-#include "naim/security/crypto_utils.h"
-#include "naim/state/sqlite_statement.h"
-#include "naim/state/sqlite_store_support.h"
 
+#include <sstream>
+#include <stdexcept>
+
+#include "naim/runtime/training_workspace_policy.h"
+
+#if !defined(_WIN32)
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
@@ -14,17 +15,29 @@
 #include <memory>
 #include <set>
 #include <sqlite3.h>
-#include <sstream>
-#include <stdexcept>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#include "naim/host/state_apply/hostd_training_paths.h"
+#include "naim/security/crypto_utils.h"
+#include "naim/state/sqlite_statement.h"
+#include "naim/state/sqlite_store_support.h"
+#endif
 
 namespace naim::hostd {
 namespace {
 using Json = nlohmann::json;
 namespace fs = std::filesystem;
 
+bool Digest(const std::string &value) {
+  return value.size() == 64 &&
+         std::all_of(value.begin(), value.end(), [](char c) {
+           return (c >= 'a' && c <= 'f') || (c >= '0' && c <= '9');
+         });
+}
+
+#if !defined(_WIN32)
 bool Within(const fs::path &path, const fs::path &root) {
   const auto relative = path.lexically_normal().lexically_relative(root);
   return !relative.empty() && !relative.is_absolute() &&
@@ -36,13 +49,6 @@ bool Identifier(const std::string &value) {
            return std::isalnum(c) || c == '-' || c == '_';
          });
 }
-bool Digest(const std::string &value) {
-  return value.size() == 64 &&
-         std::all_of(value.begin(), value.end(), [](char c) {
-           return (c >= 'a' && c <= 'f') || (c >= '0' && c <= '9');
-         });
-}
-
 bool RecordFile(const fs::path &path) {
   static const std::set<std::string> extensions{".json", ".jsonl", ".log",
                                                 ".txt"};
@@ -282,6 +288,7 @@ std::vector<std::string> CheckContainers(const Json &containers,
   }
   return removable;
 }
+#endif
 } // namespace
 
 std::string TrainingSupervisorContainerId(std::istream &mountinfo) {
@@ -307,6 +314,23 @@ std::string TrainingSupervisorContainerId(std::istream &mountinfo) {
                                                          : std::string{};
 }
 
+#if defined(_WIN32)
+Json TrainingWorkspaceInventory(const fs::path &, const Json &) {
+  throw std::runtime_error("Training workspace inspection requires a POSIX host.");
+}
+
+Json InspectTrainingWorkspace(const Json &) {
+  throw std::runtime_error("Training workspace inspection requires a POSIX host.");
+}
+
+Json ReleaseTrainingWorkspace(const Json &, const TrainingFileReleaseIO &) {
+  throw std::runtime_error("Training workspace release requires a POSIX host.");
+}
+
+Json CleanupTrainingArtifactFiles(const Json &, const TrainingFileReleaseIO &) {
+  throw std::runtime_error("Training artifact cleanup requires a POSIX host.");
+}
+#else
 Json TrainingWorkspaceInventory(const fs::path &root, const Json &copies) {
   const auto published_files = PublishedFiles(root, copies);
   std::set<std::pair<dev_t, ino_t>> published;
@@ -404,6 +428,8 @@ Json InspectTrainingWorkspace(const Json &payload) {
       {"inventory", TrainingWorkspaceInventory(root, payload.at("copies"))}};
 }
 
+#endif
+
 Json TrainingWorkspacePublicationReport(const Json &job, const Json &plan,
                                         const Json &report) {
   if (report.contains("outputs"))
@@ -423,6 +449,7 @@ Json TrainingWorkspacePublicationReport(const Json &job, const Json &plan,
   return publication;
 }
 
+#if !defined(_WIN32)
 Json ReleaseTrainingWorkspace(const Json &payload,
                               const TrainingFileReleaseIO &io) {
   if (!io.supervisor_container_id.empty() &&
@@ -745,4 +772,5 @@ Json CleanupTrainingArtifactFiles(const Json &payload,
           {"complete", true},
           {"targets", results}};
 }
+#endif
 } // namespace naim::hostd

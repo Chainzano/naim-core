@@ -5,6 +5,58 @@
 #include <stdexcept>
 #include <vector>
 
+#ifdef _WIN32
+#include <reproc++/run.hpp>
+
+#include "naim/core/platform_compat.h"
+
+namespace naim::browsing {
+
+CommandResult RunCommandCapture(const CommandRequest& request) {
+  if (request.args.empty()) {
+    throw std::invalid_argument("command args must not be empty");
+  }
+  auto args = request.args;
+  // Resolve the system tool without searching the working directory or PATH.
+  if (args.front() == "/usr/bin/curl") {
+    std::array<char, MAX_PATH> system{};
+    const auto size = GetSystemDirectoryA(system.data(), static_cast<UINT>(system.size()));
+    if (size == 0 || size >= system.size()) {
+      throw std::runtime_error("Cannot locate the Windows system directory");
+    }
+    args.front() = std::string(system.data(), size) + "\\curl.exe";
+    for (std::size_t i = 1; i < args.size(); ++i) {
+      if (args[i - 1] == "-o" && args[i] == "/dev/null") {
+        args[i] = "NUL";
+      }
+    }
+  } else if (args.front() == "/usr/bin/timeout") {
+    // The optional search helper runs in the Linux web gateway image.
+    return {127, {}};
+  }
+  reproc::options options;
+  options.env.behavior = request.clear_environment ? reproc::env::empty : reproc::env::extend;
+  options.env.extra = request.environment;
+  options.redirect.in.type = reproc::redirect::discard;
+  options.redirect.err.type = request.merge_stderr_into_stdout
+                                  ? reproc::redirect::stdout_
+                                  : reproc::redirect::discard;
+  const auto directory = request.working_directory.value_or(std::filesystem::path{}).string();
+  if (request.working_directory) {
+    options.working_directory = directory.c_str();
+  }
+  CommandResult result;
+  const auto [code, error] = reproc::run(args, options, reproc::sink::string(result.output),
+                                         reproc::sink::null);
+  if (error) {
+    throw std::system_error(error, "Cannot run the browsing command");
+  }
+  result.exit_code = code;
+  return result;
+}
+
+}  // namespace naim::browsing
+#else
 #include <fcntl.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -110,3 +162,4 @@ CommandResult RunCommandCapture(const CommandRequest& request) {
 }
 
 }  // namespace naim::browsing
+#endif

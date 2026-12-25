@@ -8,6 +8,25 @@ NAIM Core is the C++ library behind NAIM. The controller schedules workloads, pl
 
 Start with the [Linux SDK](#build-the-linux-sdk) to build the CLI. To deploy a model, [choose a plane example](https://github.com/Chainzano/naim-core/wiki/Select-a-plane-example). A plane describes a group of services and the resources they need.
 
+## Build the Windows x64 SDK
+
+Use an x64 MSVC developer shell with PowerShell 7, CMake, Git and Ninja.
+Set `VCPKG_ROOT` to a bootstrapped vcpkg checkout at the revision below.
+Use the same compiler for Core and the CLI. For a CLI build, check out
+the Core revision from the CLI file `library.lock.json` first.
+
+```powershell
+cmake --preset windows-x64
+cmake --build --preset windows-x64 --parallel 8
+ctest --test-dir build/windows/x64 --output-on-failure --no-tests=error
+./scripts/release/pack-library.ps1 build/windows/x64 build/windows/sdk
+```
+
+The last command requires a new output directory. It installs the Release
+libraries, headers, CMake files, dependency packages and `library.json`.
+This CPU profile excludes llama.cpp, CEF and the voice module. Use a Linux
+worker for managed training. The Windows client can submit jobs to that worker.
+
 ## Build the Linux SDK
 
 Use a Linux x64 build host with GCC 13, CMake 3.22 or later, Ninja, Git, and Python 3. Use a bootstrapped vcpkg checkout and set `VCPKG_ROOT` to its path. The reference vcpkg revision is `58950f88544e4637524dbd6a01d0317cf4cb77fc`.

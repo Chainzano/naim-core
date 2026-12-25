@@ -3,6 +3,8 @@
   "version-string": "0.1.0",
   "dependencies": [
     "libsodium",
+    "openssl",
+    { "name": "reproc", "platform": "windows" },
     { "name": "libarchive", "default-features": false },
     "nlohmann-json",
     {

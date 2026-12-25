@@ -58,10 +58,10 @@ class ControllerFixture:
         self._command(*self.init_command, "--db", str(self.database))
         self._seed_accounts()
         self.log = self.log_path.open("w")
-        # setpriv: a test that is killed leaves no server.
+        # setpriv: a test that is killed leaves no server on Linux.
+        prefix = [] if os.name == "nt" else ["setpriv", "--pdeathsig", "KILL"]
         self.process = subprocess.Popen(
-            ["setpriv", "--pdeathsig", "KILL",
-             str(self.binary), "serve", "--db", str(self.database),
+            [*prefix, str(self.binary), "serve", "--db", str(self.database),
              "--artifacts-root", str(self.work / "artifacts"),
              "--listen-host", "127.0.0.1", "--listen-port", str(self.port)],
             cwd=self.work, env=self._environment(), stdout=self.log, stderr=self.log)
@@ -87,9 +87,12 @@ class ControllerFixture:
     def _environment(self):
         # No NAIM_* value, home folder or token of the test host may change an
         # answer.
-        return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.work),
-                "TMPDIR": str(self.work), "LANG": "C.UTF-8",
-                "LD_LIBRARY_PATH": os.environ.get("LD_LIBRARY_PATH", "")}
+        env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": str(self.work),
+               "TMPDIR": str(self.work), "LANG": "C.UTF-8",
+               "LD_LIBRARY_PATH": os.environ.get("LD_LIBRARY_PATH", "")}
+        if os.name == "nt":
+            env.update(SystemRoot=os.environ["SystemRoot"], TEMP=str(self.work), TMP=str(self.work))
+        return env
 
     def _command(self, *arguments):
         result = subprocess.run([str(self.binary), *arguments], cwd=self.work,

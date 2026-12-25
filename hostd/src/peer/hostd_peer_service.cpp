@@ -474,7 +474,15 @@ void HostdPeerService::Stop() {
 std::string HostdPeerService::CurrentTimestamp() const {
   const std::time_t now = std::time(nullptr);
   std::tm tm{};
-  localtime_r(&now, &tm);
+#if defined(_WIN32)
+  if (localtime_s(&tm, &now) != 0) {
+    return {};
+  }
+#else
+  if (localtime_r(&now, &tm) == nullptr) {
+    return {};
+  }
+#endif
   char buffer[32];
   if (std::strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M:%S", &tm) == 0) {
     return {};

@@ -1,4 +1,30 @@
 #include "naim/host/app/hostd_training_file_cache.h"
+
+#if defined(_WIN32)
+#include <stdexcept>
+
+namespace naim::hostd {
+
+void AcquireTrainingCachedFiles(
+    const nlohmann::json &, const std::string &,
+    const std::vector<naim::storage::BatchFile> &,
+    const TrainingFileAcquirer &, const TrainingBatchAcquirer &,
+    const std::function<bool()> &,
+    const std::function<void(std::uintmax_t, std::uintmax_t)> &) {
+  throw std::runtime_error("Training file cache requires a POSIX host.");
+}
+
+nlohmann::json TrimTrainingFileCache(const nlohmann::json &,
+                                     const std::function<bool()> &) {
+  throw std::runtime_error("Training file cache requires a POSIX host.");
+}
+
+nlohmann::json TrainingFileCacheUsage(const std::string &) {
+  return nlohmann::json::object();
+}
+
+} // namespace naim::hostd
+#else
 #include "naim/host/state_apply/hostd_training_paths.h"
 #include "naim/host/state_apply/hostd_training_storage.h"
 #include "naim/security/crypto_utils.h"
@@ -496,3 +522,4 @@ Json TrainingFileCacheUsage(const std::string &storage) {
   return result;
 }
 } // namespace naim::hostd
+#endif

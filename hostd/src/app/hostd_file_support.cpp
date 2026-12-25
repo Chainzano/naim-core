@@ -99,6 +99,8 @@ void HostdFileSupport::WriteStateSnapshot(
   }
   if (::fsync(dir) != 0) throw std::runtime_error("Cannot sync the snapshot directory.");
 #else
+  static_cast<void>(path);
+  static_cast<void>(contents);
   throw std::runtime_error("Shared state snapshots require POSIX file operations.");
 #endif
 }

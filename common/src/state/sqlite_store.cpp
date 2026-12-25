@@ -50,6 +50,7 @@ using sqlite_store_support::EnsureColumn;
 using sqlite_store_support::Exec;
 using sqlite_store_support::ToColumnText;
 
+// Keep each string literal below the MSVC size limit.
 constexpr const char *kBootstrapSql = R"SQL(
 PRAGMA journal_mode=WAL;
 PRAGMA foreign_keys=ON;
@@ -344,6 +345,7 @@ CREATE TABLE IF NOT EXISTS model_library_download_jobs (
     transport TEXT NOT NULL DEFAULT 'xet'
 );
 
+)SQL" R"SQL(
 CREATE TABLE IF NOT EXISTS model_training_runs (
     id TEXT PRIMARY KEY,
     payload_json TEXT NOT NULL
@@ -603,6 +605,7 @@ CREATE TABLE IF NOT EXISTS node_gpus (
     FOREIGN KEY (node_name) REFERENCES nodes(name) ON DELETE CASCADE
 );
 
+)SQL" R"SQL(
 CREATE TABLE IF NOT EXISTS virtual_disks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,

@@ -27,7 +27,7 @@ target_link_libraries(
     Threads::Threads
 )
 if(WIN32)
-  target_link_libraries(naim-common PRIVATE ws2_32)
+  target_link_libraries(naim-common PRIVATE ws2_32 advapi32)
 endif()
 naim_enable_strict_warnings(naim-common)
 naim_package_library(naim-common Common)

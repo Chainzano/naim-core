@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <thread>
 
+#include "naim/core/platform_compat.h"
 #include "naim/host/app/hostd_model_status_admission.h"
 #include "naim/state/state_json.h"
 
@@ -31,7 +32,9 @@ constexpr std::size_t kMaxFailureDetail = 2000;
 std::string UtcNowIso() {
   const std::time_t time = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
   std::tm tm{};
-  gmtime_r(&time, &tm);
+  if (!naim::platform::GmTime(&time, &tm)) {
+    return {};
+  }
   std::ostringstream out;
   out << std::put_time(&tm, "%Y-%m-%dT%H:%M:%SZ");
   return out.str();

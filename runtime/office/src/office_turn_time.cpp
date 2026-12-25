@@ -1,5 +1,7 @@
 #include "naim/runtime/office/office_turn_time.h"
 
+#include "naim/core/platform_compat.h"
+
 #include <chrono>
 #include <ctime>
 
@@ -14,7 +16,7 @@ std::string OfficeTurnTime::Line() {
 std::string OfficeTurnTime::Line(std::int64_t epoch_ms) {
   const auto seconds = static_cast<std::time_t>(epoch_ms / 1000);
   std::tm utc{};
-  if (gmtime_r(&seconds, &utc) == nullptr) {
+  if (!naim::platform::GmTime(&seconds, &utc)) {
     return "Current time: unknown.";
   }
   char text[48];

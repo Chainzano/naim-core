@@ -152,7 +152,7 @@ bool PlaneInteractionHttpService::HasServiceScope(naim::ControllerStore& store,
   if (!account.has_value()) return false;
   const auto scopes = json::parse(account->scopes_json, nullptr, false);
   return scopes.is_array() &&
-         std::find(scopes.begin(), scopes.end(), required_scope) != scopes.end();
+         std::find(scopes.begin(), scopes.end(), json(required_scope)) != scopes.end();
 }
 
 HttpResponse PlaneInteractionHttpService::StandaloneError(

@@ -3,12 +3,6 @@
 #include "naim/host/app/hostd_training_group_support.h"
 #include "naim/security/host_session_protocol.h"
 
-#include <arpa/inet.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
 #include <chrono>
 #include <cstdlib>
 #include <ctime>
@@ -17,6 +11,7 @@
 #include <thread>
 
 #include "naim/core/host_protocol_limits.h"
+#include "naim/core/platform_compat.h"
 #include "naim/security/crypto_utils.h"
 
 namespace naim::hostd {
@@ -58,6 +53,7 @@ std::string HostLinkAddress(const std::string &controller_url) {
     host = authority.substr(0, colon);
     port = authority.substr(colon + 1);
   }
+  naim::platform::EnsureSocketsInitialized();
   addrinfo hints{};
   hints.ai_socktype = SOCK_DGRAM;
   addrinfo *result = nullptr;
@@ -67,10 +63,18 @@ std::string HostLinkAddress(const std::string &controller_url) {
   }
   std::string address;
   // A UDP connect only selects the route; it sends no packet.
-  const int fd = socket(result->ai_family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+#if defined(_WIN32)
+  const auto fd = WSASocketW(result->ai_family, SOCK_DGRAM, 0, nullptr, 0,
+                            WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+#elif defined(SOCK_CLOEXEC)
+  const auto fd = socket(result->ai_family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+#else
+  const auto fd = socket(result->ai_family, SOCK_DGRAM, 0);
+#endif
   sockaddr_storage local{};
   socklen_t local_size = sizeof(local);
-  if (fd >= 0 && connect(fd, result->ai_addr, result->ai_addrlen) == 0 &&
+  if (naim::platform::IsSocketValid(fd) &&
+      connect(fd, result->ai_addr, static_cast<socklen_t>(result->ai_addrlen)) == 0 &&
       getsockname(fd, reinterpret_cast<sockaddr *>(&local), &local_size) == 0) {
     char text[INET6_ADDRSTRLEN] = {};
     const void *raw =
@@ -83,7 +87,9 @@ std::string HostLinkAddress(const std::string &controller_url) {
       address = text;
     }
   }
-  if (fd >= 0) close(fd);
+  if (naim::platform::IsSocketValid(fd)) {
+    naim::platform::CloseSocket(fd);
+  }
   freeaddrinfo(result);
   if (address.starts_with("127.") || address == "::1") return {};
   return address;

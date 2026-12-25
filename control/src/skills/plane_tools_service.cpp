@@ -1,5 +1,7 @@
 #include "naim/control/skills/plane_tools_service.h"
 
+#include "naim/core/platform_compat.h"
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -87,7 +89,7 @@ std::optional<std::time_t> ParseStoreTime(const std::string& text) {
   std::istringstream input(text);
   input >> std::get_time(&parts, "%Y-%m-%d %H:%M:%S");
   if (input.fail()) return std::nullopt;
-  return timegm(&parts);
+  return platform::TimeGm(&parts);
 }
 
 

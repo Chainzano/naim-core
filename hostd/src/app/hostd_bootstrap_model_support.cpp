@@ -24,7 +24,6 @@
 #include <thread>
 #include <vector>
 
-#include <netdb.h>
 #include <sodium.h>
 
 #include "naim/core/platform_compat.h"
@@ -217,7 +216,7 @@ naim::platform::SocketHandle ConnectPeerSocket(const PeerEndpoint& target) {
       continue;
     }
     ApplyPeerSocketTimeouts(fd);
-    if (connect(fd, candidate->ai_addr, candidate->ai_addrlen) == 0) {
+    if (connect(fd, candidate->ai_addr, static_cast<socklen_t>(candidate->ai_addrlen)) == 0) {
       break;
     }
     naim::platform::CloseSocket(fd);
@@ -410,7 +409,7 @@ PeerHttpResponse SendPeerHttpRawRequest(
       continue;
     }
     ApplyPeerSocketTimeouts(fd);
-    if (connect(fd, candidate->ai_addr, candidate->ai_addrlen) == 0) {
+    if (connect(fd, candidate->ai_addr, static_cast<socklen_t>(candidate->ai_addrlen)) == 0) {
       break;
     }
     naim::platform::CloseSocket(fd);

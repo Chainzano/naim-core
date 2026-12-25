@@ -9,7 +9,7 @@
 #include <iostream>
 #include <sstream>
 
-#include <sys/stat.h>
+#include "naim/core/platform_compat.h"
 
 namespace naim::hostd {
 
@@ -55,11 +55,9 @@ bool HostdHostStateRestoreSupport::SourceUsesMountPoint(
 bool HostdHostStateRestoreSupport::PathsShowDifferentDirectories(
     const std::string& host_path,
     const std::string& container_path) {
-  struct stat host_view {};
-  struct stat container_view {};
-  return ::stat(host_path.c_str(), &host_view) == 0 &&
-         ::stat(container_path.c_str(), &container_view) == 0 &&
-         (host_view.st_dev != container_view.st_dev || host_view.st_ino != container_view.st_ino);
+  std::error_code error;
+  const bool same = std::filesystem::equivalent(host_path, container_path, error);
+  return !error && !same;
 }
 
 std::filesystem::path HostdHostStateRestoreSupport::ReportPendingMarker(
@@ -71,7 +69,9 @@ std::filesystem::path HostdHostStateRestoreSupport::ReportPendingMarker(
 std::string HostdHostStateRestoreSupport::RestoreStamp() {
   const std::time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
   std::tm utc{};
-  gmtime_r(&now, &utc);
+  if (!naim::platform::GmTime(&now, &utc)) {
+    return {};
+  }
   char buffer[32];
   std::strftime(buffer, sizeof(buffer), "%Y%m%dT%H%M%SZ", &utc);
   return buffer;

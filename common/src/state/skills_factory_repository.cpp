@@ -1,14 +1,22 @@
 #include "naim/state/skills_factory_repository.h"
 
+#if defined(_WIN32)
+#include "../platform/windows_private_path_security.h"
+#include "naim/core/windows_private_directory.h"
+#include "naim/security/crypto_utils.h"
+#else
 #include <fcntl.h>
-#include <rocksdb/db.h>
-#include <rocksdb/table.h>
-#include <rocksdb/write_batch.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include <algorithm>
 #include <boost/interprocess/sync/file_lock.hpp>
+#endif
+
+#include <rocksdb/db.h>
+#include <rocksdb/table.h>
+#include <rocksdb/write_batch.h>
+
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -19,6 +27,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
 
 #include "naim/state/skill_record_codec.h"
@@ -43,8 +52,8 @@ constexpr const char* kFormat = "2";
 // must not contain it, so the key order groups the versions of one skill.
 constexpr char kKeySeparator = '\x1f';
 
-// POSIX file locks are process-wide. Also serialize threads and separate
-// connections in this process; one mutex avoids an unbounded registry of paths.
+// Serialize threads and separate connections in this process. A single mutex
+// avoids an unbounded registry of paths.
 std::timed_mutex repository_mutex;
 
 // Every controller store of a path runs Initialize, and each HTTP request
@@ -62,6 +71,47 @@ void RememberInitialized(const std::filesystem::path& path) {
   InitializedStores().insert(path.string());
 }
 
+#if defined(_WIN32)
+using WindowsHandle = std::unique_ptr<void, decltype(&CloseHandle)>;
+
+WindowsHandle OpenPrivateStorePath(const std::filesystem::path& path, bool directory,
+                                   bool create) {
+  const auto error = [&path](const char* action, DWORD status) {
+    return std::system_error(static_cast<int>(status), std::system_category(),
+                             action + std::string(": ") + path.string());
+  };
+  detail::WindowsPrivatePathSecurity security(directory);
+  if (directory && create && !CreateDirectoryW(path.c_str(), security.attributes())) {
+    const auto status = GetLastError();
+    if (status != ERROR_ALREADY_EXISTS) {
+      throw error("cannot create canonical skills directory", status);
+    }
+  }
+  const DWORD access = directory ? FILE_READ_ATTRIBUTES | WRITE_DAC
+                                 : GENERIC_READ | GENERIC_WRITE | WRITE_DAC;
+  const DWORD flags = FILE_FLAG_OPEN_REPARSE_POINT |
+                      (directory ? FILE_FLAG_BACKUP_SEMANTICS : FILE_ATTRIBUTE_NORMAL);
+  HANDLE raw = CreateFileW(path.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           security.attributes(), !directory && create ? OPEN_ALWAYS : OPEN_EXISTING,
+                           flags, nullptr);
+  if (raw == INVALID_HANDLE_VALUE) {
+    throw error("cannot open canonical skills path", GetLastError());
+  }
+  WindowsHandle opened(raw, CloseHandle);
+  BY_HANDLE_FILE_INFORMATION metadata{};
+  if (!GetFileInformationByHandle(opened.get(), &metadata)) {
+    throw error("cannot inspect canonical skills path", GetLastError());
+  }
+  const bool is_directory = (metadata.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+  if ((metadata.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+      is_directory != directory || (!directory && metadata.nNumberOfLinks != 1)) {
+    throw std::runtime_error("invalid canonical skills path: " + path.string());
+  }
+  security.Apply(opened.get());
+  return opened;
+}
+#endif
+
 class StoreLock final {
  public:
   explicit StoreLock(const std::filesystem::path& path)
@@ -70,6 +120,11 @@ class StoreLock final {
     if (!thread_lock_.try_lock_until(deadline)) {
       throw std::runtime_error("timed out waiting for canonical skills thread lock");
     }
+#if defined(_WIN32)
+    auto lock_path = path;
+    lock_path += ".lock";
+    handle_ = OpenPrivateStorePath(lock_path, false, true);
+#else
     const auto lock_path = path.string() + ".lock";
     // Never truncate or unlink this file: all processes must lock the same
     // inode.
@@ -83,25 +138,52 @@ class StoreLock final {
       throw std::runtime_error("cannot protect canonical skills lock: " + lock_path);
     }
     lock_ = std::make_unique<boost::interprocess::file_lock>(lock_path.c_str());
-    while (!lock_->try_lock()) {
+#endif
+    while (!TryLock()) {
       if (std::chrono::steady_clock::now() >= deadline) {
         throw std::runtime_error("timed out waiting for canonical skills file lock");
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
+#if !defined(_WIN32)
     locked_ = true;
+#endif
   }
 
   ~StoreLock() {
+#if !defined(_WIN32)
     if (locked_) {
       lock_->unlock();
     }
+#endif
   }
 
  private:
+  bool TryLock() {
+#if defined(_WIN32)
+    OVERLAPPED range{};
+    if (LockFileEx(handle_.get(), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                   0, MAXDWORD, MAXDWORD, &range)) {
+      return true;
+    }
+    const DWORD status = GetLastError();
+    if (status == ERROR_LOCK_VIOLATION) {
+      return false;
+    }
+    throw std::system_error(static_cast<int>(status), std::system_category(),
+                            "cannot acquire canonical skills file lock");
+#else
+    return lock_->try_lock();
+#endif
+  }
+
   std::unique_lock<std::timed_mutex> thread_lock_;
+#if defined(_WIN32)
+  WindowsHandle handle_{nullptr, CloseHandle};
+#else
   std::unique_ptr<boost::interprocess::file_lock> lock_;
   bool locked_ = false;
+#endif
 };
 
 void Check(const rocksdb::Status& status) {
@@ -117,6 +199,9 @@ rocksdb::WriteOptions DurableWrite() {
 }
 
 std::unique_ptr<rocksdb::DB> OpenStore(const std::filesystem::path& path, bool create) {
+#if defined(_WIN32)
+  const auto directory = OpenPrivateStorePath(path, true, create);
+#else
   if (create && ::mkdir(path.c_str(), 0700) != 0 && errno != EEXIST) {
     throw std::runtime_error("cannot create canonical skills directory: " + path.string());
   }
@@ -125,6 +210,7 @@ std::unique_ptr<rocksdb::DB> OpenStore(const std::filesystem::path& path, bool c
       ::chmod(path.c_str(), 0700) != 0) {
     throw std::runtime_error("cannot access private canonical skills directory: " + path.string());
   }
+#endif
   rocksdb::Options options;
   options.create_if_missing = create;
   options.paranoid_checks = true;
@@ -413,11 +499,17 @@ SkillsFactoryRepository::SkillsFactoryRepository(sqlite3* db) : db_(db) {
   if (filename != nullptr && *filename != '\0') {
     store_path_ = std::filesystem::canonical(filename).string() + ".skills.rocksdb";
   } else {
+#if defined(_WIN32)
+    const auto suffix = naim::ComputeSha256Hex(naim::RandomTokenBase64(16)).substr(0, 32);
+    temporary_root_ = std::filesystem::temp_directory_path() / ("naim-skills-" + suffix);
+    CreateWindowsPrivateDirectory(temporary_root_);
+#else
     auto pattern = (std::filesystem::temp_directory_path() / "naim-skills-XXXXXX").string();
     if (::mkdtemp(pattern.data()) == nullptr) {
       throw std::runtime_error("cannot create temporary canonical skills directory");
     }
     temporary_root_ = pattern;
+#endif
     store_path_ = temporary_root_ / "skills.rocksdb";
   }
 }

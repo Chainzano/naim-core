@@ -55,9 +55,7 @@ int node_lock_tests() {
 #endif
   }
 
-  const auto after_release =
-      naim::hostd::NodeLock::TryAcquire(lock_path);
-  Expect(after_release.has_value(),
+  Expect(naim::hostd::NodeLock::TryAcquire(lock_path).has_value(),
          "runtime lock should be available after owner exit");
 
   std::error_code error;

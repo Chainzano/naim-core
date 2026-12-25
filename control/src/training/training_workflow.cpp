@@ -1242,7 +1242,11 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
 
 Json TrainingWorkflowCatalog(const Json &executors) {
   static const Json catalog = Json::parse(
+#ifdef _MSC_VER
+#include "msvc/training_workflow_catalog.inc"
+#else
 #include "training_workflow_catalog.inc"
+#endif
   );
   auto result = catalog;
   for (auto &block : result["blocks"]) {

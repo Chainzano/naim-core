@@ -264,6 +264,14 @@ inline bool GmTime(const std::time_t* time_value, std::tm* output) {
 }
 #endif
 
+inline std::time_t TimeGm(std::tm* time_value) {
+#if defined(_WIN32)
+  return _mkgmtime(time_value);
+#else
+  return timegm(time_value);
+#endif
+}
+
 // A connection to a closed local port in the ephemeral port range can get the
 // same source port. TCP then connects the socket to itself, and a read waits for
 // a peer that does not exist.

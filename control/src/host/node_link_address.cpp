@@ -1,9 +1,8 @@
 #include "naim/control/host/node_link_address.h"
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-
 #include <nlohmann/json.hpp>
+
+#include "naim/core/platform_compat.h"
 
 namespace naim::controller {
 
