@@ -47,7 +47,22 @@ class Sampler:
         return self.order[start:start + self.batch]
 
 
-def checkpoint(root, model, optimizer, step, identity, tokenizer):
+def step_rate(schedule, rate, step, steps, warmup):
+    if not 0 <= warmup <= steps:
+        raise ValueError("warm-up must be within the LoRA training plan")
+    if step < warmup:
+        return rate * step / warmup
+    fraction = (step - warmup) / max(1, steps - warmup)
+    if schedule == "linear":
+        return rate * (1 - fraction)
+    if schedule == "cosine":
+        return rate * 0.5 * (1 + math.cos(math.pi * fraction))
+    if schedule in ("constant", "reduce_lr_on_plateau"):
+        return rate
+    raise ValueError("unknown LoRA learning rate schedule")
+
+
+def checkpoint(root, model, optimizer, step, identity, tokenizer, plateau):
     from safetensors.torch import save_file
 
     path = root / f"checkpoint-{step}"
@@ -57,7 +72,11 @@ def checkpoint(root, model, optimizer, step, identity, tokenizer):
     state = optimizer.state_dict()
     save_file({f"{index}.{key}": tensor for index, values in state["state"].items()
                for key, tensor in values.items()}, temporary / "optimizer.safetensors")
-    atomic_json(temporary / "trainer_state.json", {"global_step": step, "identity": identity})
+    state = {"global_step": step, "identity": identity}
+    if plateau is not None:
+        state["plateau"] = plateau.state_dict()
+        state["rate"] = optimizer.param_groups[0]["lr"]
+    atomic_json(temporary / "trainer_state.json", state)
     atomic_json(temporary / "lora-state.json",
                 {name: fingerprint(temporary / name) for name in
                  ("trainer_state.json", "optimizer.safetensors", "adapter_model.safetensors")})
@@ -78,7 +97,7 @@ def resolve_checkpoint(root, config):
     raise ValueError("select a LoRA checkpoint")
 
 
-def restore(path, model, optimizer, identity):
+def restore(path, model, optimizer, identity, plateau):
     from peft import get_peft_model_state_dict, set_peft_model_state_dict
     from safetensors.torch import load_file
 
@@ -99,6 +118,9 @@ def restore(path, model, optimizer, identity):
         current["state"][index] = {key: saved[f"{index}.{key}"]
                                    for key in ("step", "exp_avg", "exp_avg_sq")}
     optimizer.load_state_dict(current)
+    if plateau is not None:
+        plateau.load_state_dict(state["plateau"])
+        optimizer.param_groups[0]["lr"] = state["rate"]
     return int(state["global_step"])
 
 
@@ -127,6 +149,9 @@ def train(job, progress, model, tokenizer, dataset, text_field, lora):
         steps = math.ceil(float(config.get("num_train_epochs", 1)) * sampler.steps)
     if steps < 1:
         raise ValueError("LoRA needs at least one optimizer step")
+    schedule = config.get("lr_scheduler_type", "linear")
+    warmup = int(config.get("warmup_steps", 0))
+    step_rate(schedule, rate, 0, steps, warmup)
     torch.manual_seed(seed)
     model = get_peft_model(model, lora)
     model.config.use_cache = False
@@ -140,9 +165,9 @@ def train(job, progress, model, tokenizer, dataset, text_field, lora):
     identity = [fingerprint(job["base_model_path"]), fingerprint(job["dataset_source"]),
                 [[name, list(p.shape)] for name, p in named], seed, micro, accumulation,
                 length, rate, bf16, world, lora.r, lora.lora_alpha, lora.lora_dropout,
-                text_field, len(dataset)]
+                text_field, len(dataset), schedule, warmup, steps]
     root = progress.root
-    channel = Channel(group, [identity, steps], size, progress) if group else None
+    channel = Channel(group, identity, size, progress) if group else None
 
     def stop():
         if progress.should_stop():
@@ -192,10 +217,12 @@ def train(job, progress, model, tokenizer, dataset, text_field, lora):
                             reconnects=channel.retries)
             return
         optimizer = torch.optim.AdamW(params, lr=rate, weight_decay=0.0, foreach=False)
+        plateau = (torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer)
+                   if schedule == "reduce_lr_on_plateau" else None)
         start = 0
         resume = config.get("resume_from_checkpoint")
         if resume:
-            start = restore(resolve_checkpoint(root, config), model, optimizer, identity)
+            start = restore(resolve_checkpoint(root, config), model, optimizer, identity, plateau)
             if not 0 < start <= steps:
                 raise ValueError("checkpoint is outside the training plan")
         interval = int(config.get("save_steps", 100))
@@ -218,16 +245,22 @@ def train(job, progress, model, tokenizer, dataset, text_field, lora):
             for p, values in zip(params, flat.split([p.numel() for p in params])):
                 p.grad.copy_(values.view_as(p))
             torch.nn.utils.clip_grad_norm_(params, 1.0, error_if_nonfinite=True)
+            if plateau is None or step <= warmup:
+                optimizer.param_groups[0]["lr"] = step_rate(schedule, rate, step, steps, warmup)
+            actual_rate = optimizer.param_groups[0]["lr"]
             optimizer.step()
+            if plateau is not None and step >= warmup:
+                plateau.step(loss / count)
             progress.emit("metrics", step=step + 1, loss=loss / count, tokens=count,
+                          learning_rate=actual_rate,
                           world_size=world, reconnects=channel.retries if channel else 0)
             if interval > 0 and (step + 1) % interval == 0:
-                checkpoint(root, model, optimizer, step + 1, identity, tokenizer)
+                checkpoint(root, model, optimizer, step + 1, identity, tokenizer, plateau)
         if channel:
             # Commit the weights before the peer can exit. If the last receipt
             # is lost a new attempt can finalize without another optimizer step.
             if start < steps and (interval <= 0 or steps % interval):
-                checkpoint(root, model, optimizer, steps, identity, tokenizer)
+                checkpoint(root, model, optimizer, steps, identity, tokenizer, plateau)
             channel.request(-1, b"")
 
     adapter = Path(job.get("adapter_artifact_path") or root / "adapter")

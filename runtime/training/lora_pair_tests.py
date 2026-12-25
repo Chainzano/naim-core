@@ -7,10 +7,19 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from lora_channel import Channel, HEADER, MAX_BYTES, read_exact
-from synchronous_lora import Sampler, resolve_checkpoint
+from synchronous_lora import Sampler, resolve_checkpoint, step_rate
 
 
 class PairTests(unittest.TestCase):
+    def test_schedule_at_resume(self):
+        for schedule in ("linear", "constant", "cosine"):
+            rates = [step_rate(schedule, 1, step, 10, 2) for step in range(10)]
+            self.assertEqual(rates[:3], [0, 0.5, 1])
+            self.assertEqual(step_rate(schedule, 1, 6, 10, 2), rates[6])
+            self.assertAlmostEqual(rates[6], 1 if schedule == "constant" else 0.5)
+        with self.assertRaises(ValueError):
+            step_rate("unknown", 1, 0, 10, 0)
+
     def test_partition(self):
         for step in range(8):
             solo = Sampler(32, 45, 8, 1)

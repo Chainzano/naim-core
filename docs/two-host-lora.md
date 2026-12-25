@@ -19,7 +19,7 @@ naim-cli training draft place DRAFT TRAIN --node gx10 --gpu 0 --peer ms-395-0 --
 naim-cli training validate DRAFT --revision REVISION
 ```
 
-Use the registered names and device IDs. Use `--solo` to remove the second worker. The global batch size is twice the local microbatch size times the number of accumulation steps. The sampler uses full global batches from a seeded permutation. Set the run budget for two GPUs. The transfer limit is 512 MiB of FP32 trainable parameters per direction per optimizer step. With `training_config.lora_sync=true` on one GPU, the same optimization loop is available for comparison.
+Use the registered names and device IDs. Use `--solo` to remove the second worker. The primary applies warm-up and the selected schedule. Linear decay is the default. The plateau scheduler uses the combined training loss at each update. The global batch size is twice the local microbatch size times the number of accumulation steps. The sampler uses full global batches from a seeded permutation. Set the run budget for two GPUs. The transfer limit is 512 MiB of FP32 trainable parameters per direction per optimizer step. With `training_config.lora_sync=true` on one GPU, the same optimization loop is available for comparison.
 
 ## Recovery
 
