@@ -4,6 +4,7 @@
 
 #include "naim/control/host/host_assignment_job.h"
 #include "naim/control/infra/controller_time_support.h"
+#include "naim/control/training/training_lora_pair.h"
 #include "naim/control/training/training_progress_store.h"
 
 namespace naim::controller {
@@ -20,9 +21,10 @@ void TrainingAssignmentResults::RecordProgress(const naim::HostAssignment& assig
     return;
   }
   const auto phase = progress.value("phase", std::string{});
+  const bool paired = !LoraPeer(json::parse(job->training_config_json)).empty();
   const bool ended = phase == "stopped" || phase == "failed";
-  if (job->status != "stopping" || ended) {
-    job->status = phase == "stopped" ? "stopped" : "running";
+  if (job->status != "stopping" || (ended && !paired)) {
+    job->status = phase == "stopped" && !paired ? "stopped" : "running";
     job->phase = progress.value("phase", std::string("running"));
     job->error_message.clear();
     job->updated_at = ControllerTimeSupport::UtcNowSqlTimestamp();
@@ -44,6 +46,12 @@ void TrainingAssignmentResults::Fail(const naim::HostAssignment& assignment,
 void TrainingAssignmentResults::Finish(const naim::HostAssignment& assignment,
                                        const std::string& status,
                                        const std::string& message) const {
+  const auto payload = json::parse(assignment.desired_state_json);
+  if (payload.contains("lora_group")) {
+    if (auto pair = store_.LoadModelTrainingJob(HostAssignmentJob::Id(assignment));
+        pair && ReconcileLoraTrainingJob(store_, *pair))
+      return;
+  }
   auto job = CurrentJob(assignment);
   if (!job.has_value()) {
     return;
@@ -58,6 +66,9 @@ void TrainingAssignmentResults::Finish(const naim::HostAssignment& assignment,
 
 std::optional<naim::ModelTrainingJobRecord> TrainingAssignmentResults::CurrentJob(
     const naim::HostAssignment& assignment) const {
+  const auto payload = json::parse(assignment.desired_state_json);
+  if (LoraPeerAssignment(payload))
+    return std::nullopt;
   const auto job_id = HostAssignmentJob::Id(assignment);
   if (job_id.empty()) {
     return std::nullopt;

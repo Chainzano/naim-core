@@ -93,6 +93,24 @@ int training_budget_tests() {
     check(ledger.List(99, false).empty() && ledger.List(3, false).size() == 1 &&
               ledger.List(42, false).size() == 1,
           "a budget lost its owner and creator visibility");
+    {
+      const auto pair_budget = ledger.Create("Paired LoRA", 0.01, 3, 42).at("id");
+      rejects([&] {
+        ledger.ReserveLoraPair(pair_budget, "pair/too-large", "pair-run",
+                               "pair-job", "gpu-a", "gpu-b", 20000);
+      }, "a pair was allowed to exceed the budget");
+      check(!ledger.FindReservation("pair/too-large") &&
+                !ledger.FindReservation("pair/too-large/peer"),
+            "partial pair reservation was committed");
+      const auto pair = ledger.ReserveLoraPair(pair_budget, "pair", "pair-run",
+                                              "pair-job", "gpu-a", "gpu-b", 16000);
+      check(pair.size() == 2 && pair[0].at("node_name") == "gpu-a" &&
+                pair[1].at("node_name") == "gpu-b" &&
+                ledger.Read(pair_budget).at("remaining_gpu_ms") == 4000 &&
+                ledger.ReserveLoraPair(pair_budget, "pair", "pair-run",
+                                       "pair-job", "gpu-a", "gpu-b", 16000) == pair,
+            "a pair did not reserve both workers exactly once");
+    }
     auto lease = ledger.Reserve(id, "controller/run/action/0", "run", "action",
                                 "buildhost", 1, 40000);
     const std::string lease_id = lease.at("id");

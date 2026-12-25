@@ -110,7 +110,7 @@ void TestInputSchema() {
          "the path arguments and the body must be required");
   Expect(recover.at("properties").at("body").at("required") == nlohmann::json::array({"action"}),
          "only the action is a required field");
-  Expect(recover.at("properties").at("body").at("properties").at("action").at("enum").size() == 4,
+  Expect(recover.at("properties").at("body").at("properties").at("action").at("enum").size() == 5,
          "the action must have its values");
   const auto update = OperationInputSchema::Of(*OperationRegistry::Find("models.update"));
   const auto& fields = update.at("properties").at("body").at("properties");

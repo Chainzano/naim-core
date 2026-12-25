@@ -136,6 +136,38 @@ void TestTrainingJob() {
          "the node cannot repeat the report of completed training");
 }
 
+void TestPairedTrainingFinalization() {
+  Fixture fixture("paired-training");
+  naim::ModelTrainingJobRecord job;
+  job.id = "pair";
+  job.node_name = "worker-a";
+  job.status = "stopping";
+  job.training_config_json = json{{"lora_peer_node", "worker-b"}}.dump();
+  fixture.store.UpsertModelTrainingJob(job);
+  json payload{{"job_id", job.id},
+               {"lora_group", {{"id", "pair:1"}, {"rank", 0}, {"world_size", 2},
+                               {"primary_node", "worker-a"}, {"peer_node", "worker-b"}}}};
+  const auto primary = fixture.Claim("model-training-run", "training:pair", payload,
+                                     "worker-a", 1);
+  payload["lora_group"]["rank"] = 1;
+  const auto peer = fixture.Claim("model-training-run", "training:pair", payload,
+                                  "worker-b", 1);
+  const auto allows = [&](const naim::HostAssignment &member, bool saving) {
+    return fixture.reports.Progress(
+        member, {{"control_poll", true}, {"saving_completed_work", saving}})
+        .at("continue").get<bool>();
+  };
+  Expect(!allows(primary, false) && !allows(peer, false) &&
+             allows(primary, true) && allows(peer, true),
+         "a stop prevented one LoRA worker from settling its GPU lease");
+  fixture.reports.Failed(peer, "peer stopped", false);
+  Expect(!allows(primary, false) && allows(primary, true),
+         "a failed peer prevented the primary from settling its GPU lease");
+  fixture.reports.Failed(primary, "primary stopped", false);
+  Expect(fixture.store.LoadModelTrainingJob(job.id)->status == "stopped",
+         "two terminal LoRA assignments did not acknowledge a stop");
+}
+
 void TestModelDownload() {
   Fixture fixture("download");
   naim::ModelLibraryDownloadJobRecord job;
@@ -168,6 +200,7 @@ int host_assignment_tests() {
   TestClaimAndReturn();
   TestAppliedGeneration();
   TestTrainingJob();
+  TestPairedTrainingFinalization();
   TestModelDownload();
   std::cout << "host assignment tests passed\n";
   return 0;

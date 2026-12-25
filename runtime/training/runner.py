@@ -199,6 +199,9 @@ def run_trl_sft(job: dict, progress=None) -> None:
     if not dataset_source:
         raise ValueError("training job is missing dataset_source")
 
+    synchronous = bool(job.get("lora_group") or config.get("lora_peer_node") or config.get("lora_sync"))
+    if synchronous and (trust_remote_code_enabled(config) or job["method"] != "sft_lora"):
+        raise ValueError("synchronous LoRA requires a local model without remote code")
     dataset_format = resolve_dataset_format(
         job.get("dataset_format") or config.get("dataset_format") or "json"
     )
@@ -212,10 +215,10 @@ def run_trl_sft(job: dict, progress=None) -> None:
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
     dataset, dataset_text_field = normalize_chat_dataset_if_needed(dataset, job, config, tokenizer)
-    model = AutoModelForCausalLM.from_pretrained(
-        base_model_path,
-        **build_model_load_kwargs(job, config, BitsAndBytesConfig),
-    )
+    options = build_model_load_kwargs(job, config, BitsAndBytesConfig)
+    if synchronous:
+        options.update(local_files_only=True, use_safetensors=True)
+    model = AutoModelForCausalLM.from_pretrained(base_model_path, **options)
     peft_config = LoraConfig(
         r=int(config.get("lora_r", 16)),
         lora_alpha=int(config.get("lora_alpha", 32)),
@@ -223,6 +226,10 @@ def run_trl_sft(job: dict, progress=None) -> None:
         bias="none",
         task_type="CAUSAL_LM",
     )
+    if synchronous:
+        from synchronous_lora import train
+        train(job, progress, model, tokenizer, dataset, dataset_text_field, peft_config)
+        return
     training_arg_values = {
         "output_dir": str(output_root),
         "per_device_train_batch_size": int(config.get("per_device_train_batch_size", 1)),

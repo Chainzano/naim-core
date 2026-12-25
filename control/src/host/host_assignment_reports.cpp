@@ -10,6 +10,7 @@
 #include "naim/control/model/model_library_service.h"
 #include "naim/control/training/training_assignment_results.h"
 #include "naim/control/training/training_budget.h"
+#include "naim/control/training/training_lora_pair.h"
 #include "naim/control/training/training_controller_checks.h"
 #include "naim/runtime/training_publication_control.h"
 
@@ -123,9 +124,32 @@ bool HostAssignmentReports::MayContinue(const naim::HostAssignment& assignment,
   if (assignment.assignment_type == kTrainingRun) {
     const auto payload = json::parse(assignment.desired_state_json);
     const auto job = store_.LoadModelTrainingJob(payload.at("job_id"));
-    return job.has_value() &&
-           naim::MaySaveTrainingResults(assignment, *job,
-                                        report.value("saving_completed_work", false)) &&
+    if (!job)
+      return false;
+    const auto group = payload.value("lora_group", json::object());
+    if (!group.empty()) {
+      const auto rank = group.at("rank").get<int>();
+      const auto other_node =
+          group.at(rank == 0 ? "peer_node" : "primary_node").get<std::string>();
+      const auto other = LatestTrainingAssignment(store_, other_node, job->id);
+      const auto config = json::parse(job->training_config_json);
+      const auto expected_node = rank == 0 ? job->node_name : LoraPeer(config);
+      if (assignment.node_name != expected_node || !other ||
+          other->desired_generation != assignment.desired_generation)
+        return false;
+      // A stopped or failed rank still has to settle its lease and report
+      // its exit. Hostd checks its terminal receipt before publication.
+      if (report.value("saving_completed_work", false))
+        return store_.RenewHostAssignmentLease(assignment.id);
+      if (other->status == HostAssignmentStatus::Failed ||
+          other->status == HostAssignmentStatus::Superseded)
+        return false;
+      if (rank == 1)
+        return (job->status == "queued" || job->status == "running") &&
+               store_.RenewHostAssignmentLease(assignment.id);
+    }
+    return naim::MaySaveTrainingResults(
+               assignment, *job, report.value("saving_completed_work", false)) &&
            store_.RenewHostAssignmentLease(assignment.id);
   }
   return assignment.assignment_type == kModelDownload &&

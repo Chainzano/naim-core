@@ -99,6 +99,59 @@ int hostd_training_runtime_command_support_tests() {
   };
   const naim::hostd::HostdCommandSupport command_support;
   const std::string image = "registry.example/naim/training-runtime:test";
+#if defined(__linux__)
+  {
+    const auto profiles = root / "profiles";
+    const auto profile = profiles / "peer";
+    fs::create_directories(profile);
+    for (const auto *name : {"identity.pem", "key.pem", "peer.pem"})
+      std::ofstream(profile / name) << "fixture";
+    fs::permissions(profile / "key.pem", fs::perms::owner_read);
+    std::ofstream(profile / "endpoint.json") << R"({"host":"192.0.2.3"})";
+    setenv("NAIM_LORA_PROFILES", profiles.c_str(), 1);
+    setenv("NAIM_TRAINING_IMAGE", image.c_str(), 1);
+    auto pair = payload;
+    pair["method"] = "sft_lora";
+    pair["runner_profile"] = "hf-trl-sft";
+    pair["node_name"] = "primary";
+    pair["training_config"] = {{"gpu_ids", json::array({"0"})}};
+    pair["training_image"] = "untrusted";
+    pair["lora_group"] = {{"id", "train-test:1"}, {"rank", 0}, {"world_size", 2},
+                           {"primary_node", "primary"}, {"peer_node", "peer"}};
+    const auto launch = [&] {
+      return HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+          command_support, pair, output_root / "job.json",
+          HostdTrainingRuntimeCommandSupport::ResolveTrainingImage(pair));
+    };
+    const auto cmd = launch();
+    Expect(Contains(cmd, "192.0.2.3:39546:39546/tcp") &&
+               Contains(cmd, "/run/naim/lora/key.pem:ro") && Contains(cmd, image) &&
+               !Contains(cmd, "untrusted") && !Contains(cmd, "torchrun"),
+           "primary must use one trusted image and an explicit LAN endpoint");
+    auto rejected = [&] {
+      try {
+        (void)launch();
+        return false;
+      } catch (const std::runtime_error &) {
+        return true;
+      }
+    };
+    fs::permissions(profile / "key.pem", fs::perms::group_read, fs::perm_options::add);
+    Expect(rejected(), "a shared private key must be rejected");
+    fs::permissions(profile / "key.pem", fs::perms::owner_read);
+    pair["lora_group"]["peer_node"] = "../peer";
+    Expect(rejected(), "profile selection must use a single node name");
+    pair["lora_group"]["peer_node"] = "peer";
+    pair["lora_group"]["rank"] = 1;
+    Expect(rejected(), "a peer must run on its assigned node");
+    pair["node_name"] = "peer";
+    fs::rename(profile, profiles / "primary");
+    Expect(!Contains(launch(), "--publish"), "a peer must not expose a server port");
+    unsetenv("NAIM_LORA_PROFILES");
+    unsetenv("NAIM_TRAINING_IMAGE");
+    Expect(rejected(), "missing profile must fail closed");
+  }
+#endif
   Expect(
       naim::hostd::HostdTrainingRuntimeCommandSupport::ResolveTrainingImage(
           json{{"training_image", image}}) == image,

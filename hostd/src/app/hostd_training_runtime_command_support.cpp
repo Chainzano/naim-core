@@ -1,4 +1,5 @@
 #include "naim/host/app/hostd_training_runtime_command_support.h"
+#include "naim/host/app/hostd_lora_profile.h"
 
 #include "naim/host/app/hostd_kfd_topology.h"
 #include "naim/host/app/hostd_mount_roots.h"
@@ -85,6 +86,57 @@ void CheckVolumePath(const std::string& path) {
       std::any_of(path.begin(), path.end(), [](unsigned char ch) { return ch < 32 || ch == 127; })) {
     throw std::runtime_error("Training bind mount path contains an unsupported character.");
   }
+}
+
+std::string PairOptions(const HostdCommandSupport &support,
+                        const nlohmann::json &job, const std::string &image) {
+  namespace fs = std::filesystem;
+  if (!LoraPairEnabled() || image != std::getenv("NAIM_TRAINING_IMAGE"))
+    throw std::runtime_error("Configure trusted local LoRA profiles and image.");
+  const auto &group = job.at("lora_group");
+  const auto &config = job.at("training_config");
+  const int rank = group.at("rank");
+  const std::string primary = group.at("primary_node");
+  const std::string peer = group.at("peer_node");
+  if (group.at("world_size") != 2 || (rank != 0 && rank != 1) ||
+      group.at("id").get<std::string>().empty() || primary == peer ||
+      job.at("node_name") != (rank == 0 ? primary : peer) ||
+      job.at("method") != "sft_lora" || job.at("runner_profile") != "hf-trl-sft" ||
+      config.at("gpu_ids").size() != 1 || config.value("dry_run", false) ||
+      config.value("trust_remote_code", false) || config.contains("executor_manifest") ||
+      config.contains("input_preparation") || config.contains("checkpoint_export") ||
+      config.contains("inspection_only") || (rank && config.contains("storage_publication")))
+    throw std::runtime_error("Invalid two-node LoRA assignment.");
+  const std::string &other = rank == 0 ? peer : primary;
+  if (other.empty() || other.front() == '.' ||
+      !std::all_of(other.begin(), other.end(), [](unsigned char ch) {
+        return std::isalnum(ch) || ch == '-' || ch == '_' || ch == '.';
+      }))
+    throw std::runtime_error("Invalid LoRA profile name.");
+  const auto profile = fs::path(std::getenv("NAIM_LORA_PROFILES")) / other;
+  CheckVolumePath(profile.string());
+  if (!fs::is_directory(fs::symlink_status(profile)))
+    throw std::runtime_error("Missing LoRA peer profile.");
+  std::string options;
+  for (const std::string name : {"identity.pem", "key.pem", "peer.pem", "endpoint.json"}) {
+    const auto file = profile / name;
+    const auto status = fs::symlink_status(file);
+    if (!fs::is_regular_file(status) ||
+        (name == "key.pem" && (status.permissions() &
+         (fs::perms::group_all | fs::perms::others_all)) != fs::perms::none))
+      throw std::runtime_error("Missing or insecure LoRA profile file: " + name);
+    options += " -v " + support.ShellQuote(file.string() + ":/run/naim/lora/" + name + ":ro");
+  }
+  if (rank == 0) {
+    std::ifstream input(profile / "endpoint.json");
+    nlohmann::json endpoint;
+    input >> endpoint;
+    const auto ip = endpoint.at("host").get<std::string>();
+    if (ip.empty() || ip == "0.0.0.0" || ip.find_first_not_of("0123456789.") != std::string::npos)
+      throw std::runtime_error("Select the primary LAN address for LoRA.");
+    options += " --publish " + support.ShellQuote(ip + ":39546:39546/tcp");
+  }
+  return options;
 }
 
 std::string MountParent(const HostdCommandSupport &command_support,
@@ -241,6 +293,11 @@ std::vector<unsigned int> HostdTrainingRuntimeCommandSupport::AdmitRocmDevices(
 
 std::string HostdTrainingRuntimeCommandSupport::ResolveTrainingImage(
     const nlohmann::json &payload) {
+  if (payload.contains("lora_group")) {
+    if (!LoraPairEnabled())
+      throw std::runtime_error("Configure NAIM_LORA_PROFILES and NAIM_TRAINING_IMAGE.");
+    return std::getenv("NAIM_TRAINING_IMAGE");
+  }
   std::string image = payload.value("training_image", std::string{});
   if (image.empty())
     image = payload.value("training_config", nlohmann::json::object())
@@ -373,6 +430,8 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
           " --gpus " + command_support.ShellQuote("\"device=" + list + "\"");
     }
   }
+  if (!cpu_only && payload.contains("lora_group"))
+    command += PairOptions(command_support, payload, image);
   const auto credentials =
       cpu_only ? std::string{}
                : payload.value("training_credentials_file", std::string{});
@@ -492,6 +551,13 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
         !config.value("input_preparation", false) &&
             (!config.contains("dataset_artifact") || cache_ready),
         mounted);
+  if (payload.contains("lora_group") && config.contains("resume_from_checkpoint") &&
+      config.contains("previous_output_root")) {
+    const auto previous = config.at("previous_output_root").get<std::string>();
+    if (!std::filesystem::is_directory(previous))
+      throw std::runtime_error("LoRA checkpoint workspace is unavailable.");
+    command += mount_parent(command_support, previous, true, mounted);
+  }
   const auto initial_reader =
       config.value("initial_reader_path", std::string{});
   if (!initial_reader.empty())

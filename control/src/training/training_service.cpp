@@ -6,6 +6,7 @@
 #include "naim/control/training/training_controller_checks.h"
 #include "naim/control/training/training_credentials.h"
 #include "naim/control/training/training_executor_contract.h"
+#include "naim/control/training/training_lora_pair.h"
 #include "naim/control/training/training_native_artifacts.h"
 #include "naim/control/training/training_ownership.h"
 #include "naim/control/training/training_recovery.h"
@@ -179,11 +180,11 @@ int NextTrainingGeneration(ControllerStore &store,
 
 void ReconcileTrainingJob(ControllerStore& store, ModelTrainingJobRecord& job) {
   if (!ActiveTrainingStatus(job.status)) return;
-  std::optional<HostAssignment> latest;
-  for (const auto& assignment : store.LoadHostAssignments(job.node_name, std::nullopt, "training:" + job.id)) {
-    if (assignment.assignment_type == "model-training-run" && (!latest.has_value() || assignment.id > latest->id)) latest = assignment;
-  }
-  if (!latest.has_value()) return;
+  if (ReconcileLoraTrainingJob(store, job))
+    return;
+  const auto latest = LatestTrainingAssignment(store, job.node_name, job.id);
+  if (!latest)
+    return;
   if (latest->status == HostAssignmentStatus::Failed || latest->status == HostAssignmentStatus::Superseded) {
     job.status = job.phase = "failed";
     job.error_message = latest->status_message;
@@ -212,8 +213,47 @@ void QueueTrainingRun(ControllerStore &store, const ModelTrainingJobRecord &job,
     desired["controller_workflow_inputs"] = true;
   assignment.desired_state_json = desired.dump();
   assignment.artifacts_root = artifacts_root;
-  if (job.id.starts_with("wf-")) store.EnsureHostAssignment(assignment);
-  else store.EnqueueHostAssignments({assignment}, "queue training job");
+  const auto config = json::parse(job.training_config_json);
+  const auto peer = LoraPeer(config);
+  if (peer.empty()) {
+    if (job.id.starts_with("wf-"))
+      store.EnsureHostAssignment(assignment);
+    else
+      store.EnqueueHostAssignments({assignment}, "queue training job");
+    return;
+  }
+
+  json group{{"id", job.id + ":" + std::to_string(assignment.desired_generation)},
+             {"rank", 0}, {"world_size", 2},
+             {"primary_node", job.node_name}, {"peer_node", peer}};
+  desired["lora_group"] = group;
+  assignment.desired_state_json = desired.dump();
+
+  auto peer_job = job;
+  peer_job.node_name = peer;
+  peer_job.output_root = LoraPeerWorkspace(store, peer, job.id);
+  peer_job.adapter_artifact_path =
+      (std::filesystem::path(peer_job.output_root) / "adapter").string();
+  auto peer_config = config;
+  peer_config["gpu_ids"] = json::array({config.value("lora_peer_gpu", std::string("0"))});
+  for (const auto *key : {"training_image", "storage_publication",
+                          "previous_output_root", "resume_from_checkpoint",
+                          "recovery_input", "resume_checkpoint_path",
+                          "checkpoint_path", "gpu_lease_id", "dataset_artifact",
+                          "dataset_sources", "dataset_recipe", "executor_archives",
+                          "gpu_budget_path", "gpu_budget_hours"})
+    peer_config.erase(key);
+  if (config.contains("lora_peer_gpu_lease_id"))
+    peer_config["gpu_lease_id"] = config.at("lora_peer_gpu_lease_id");
+  peer_config.erase("lora_peer_gpu_lease_id");
+  peer_job.training_config_json = peer_config.dump();
+  auto remote = assignment;
+  remote.node_name = peer;
+  group["rank"] = 1;
+  auto remote_payload = TrainingAssignmentPayload(store, peer_job);
+  remote_payload["lora_group"] = std::move(group);
+  remote.desired_state_json = remote_payload.dump();
+  store.EnqueueHostAssignments({assignment, remote}, "queue paired LoRA job");
 }
 
 bool IsSupportedDatasetFormat(const std::string& format) {
@@ -1641,6 +1681,14 @@ ServiceResult TrainingService::SaveRun(ControllerStore& store,
   return Result(ServiceOutcome::Ok, json{{"run", BuildRunPayload(store, record)}});
 }
 
+void TrainingService::EnsureWorkflowAssignment(
+    ControllerStore &store, const ModelTrainingJobRecord &job,
+    const std::string &artifacts_root) {
+  if (!LatestTrainingAssignment(store, job.node_name, job.id))
+    QueueTrainingRun(store, job, artifacts_root, HostAssignmentStatus::Pending,
+                     true);
+}
+
 json TrainingService::BuildJobPayload(const ModelTrainingJobRecord& job, bool summary) const {
   if (summary) {
     json result = {{"id", job.id}, {"status", job.status}, {"phase", job.phase},
@@ -1923,6 +1971,12 @@ ServiceResult TrainingService::CreateJob(const TrainingCaller& caller,
     // Only the workflow resolves remote inputs. Never accept this flag from a request.
     configuration.erase("controller_workflow_inputs");
     configuration.erase("training_gpu_backend");
+    configuration.erase("lora_group");
+    if (caller.component() != "training.workflow")
+      configuration.erase("lora_peer_gpu_lease_id");
+    ValidateLoraPair(configuration, job.node_name, job.method);
+    if (!LoraPeer(configuration).empty())
+      configuration.erase("training_image");
     if (initial_status != HostAssignmentStatus::Held) {
       configuration.erase("controller_budget_source");
       configuration.erase("controller_source_request");
@@ -2023,6 +2077,18 @@ ServiceResult TrainingService::CreateJob(const TrainingCaller& caller,
       return Result(ServiceOutcome::Unprocessable, json{{"message", "speech training requires speech_jsonl"}});
     }
     ControllerStore duplicate_store(db_path);
+    const auto lora_peer = LoraPeer(configuration);
+    if (!lora_peer.empty()) {
+      if (initial_status != HostAssignmentStatus::Pending ||
+          !std::filesystem::path(job.base_model_path).is_absolute() ||
+          !std::filesystem::path(job.dataset_source).is_absolute() ||
+          configuration.value("input_preparation", false) ||
+          configuration.contains("executor_inputs"))
+        throw std::invalid_argument(
+            "Use identical prepared model and dataset paths on both LoRA workers.");
+      (void)LoraHostCapabilities(duplicate_store, job.node_name);
+      (void)LoraPeerWorkspace(duplicate_store, lora_peer, job.id);
+    }
     if (const auto run = TrainingOwnership::OwningRun(duplicate_store, job.id)) {
       const auto parent = json::parse(run->payload_json);
       if (parent.value("control", "running") != "running" ||
@@ -2046,6 +2112,21 @@ ServiceResult TrainingService::CreateJob(const TrainingCaller& caller,
                 parent.at("experiment_budget_id").get<std::string>())
           return Result(ServiceOutcome::Conflict, {{"message",
                      "The GPU reservation does not match this graph block."}});
+        if (!lora_peer.empty()) {
+          if (!configuration.contains("lora_peer_gpu_lease_id"))
+            return Result(ServiceOutcome::Conflict,
+                          {{"message", "Reserve GPU time for both LoRA workers."}});
+          const auto peer_lease = TrainingBudgetLedger(db_path).Lease(
+              configuration.at("lora_peer_gpu_lease_id"));
+          if (peer_lease.at("state") != "queued" ||
+              peer_lease.at("job_id") != job.id ||
+              peer_lease.at("run_id") != parent.at("id") ||
+              peer_lease.at("node_name") != lora_peer ||
+              peer_lease.at("gpu_count") != 1 ||
+              peer_lease.at("budget_id") != parent.at("experiment_budget_id"))
+            return Result(ServiceOutcome::Conflict,
+                          {{"message", "The GPU reservation does not match the second LoRA worker."}});
+        }
       }
     }
     if (duplicate_store.LoadModelTrainingJob(job.id).has_value() ||
@@ -2143,6 +2224,17 @@ ServiceResult TrainingService::GetJob(const TrainingCaller& caller,
     if (!latest_run.has_value() || assignment.id > latest_run->id)
       latest_run = assignment;
   }
+  const auto peer = LoraPeer(json::parse(job->training_config_json));
+  if (!peer.empty()) {
+    payload["lora_nodes"] = json::array();
+    const auto second = LatestTrainingAssignment(store, peer, job_id);
+    for (const auto &[node, member] : {
+             std::pair{job->node_name, latest_run}, std::pair{peer, second}}) {
+      payload["lora_nodes"].push_back(
+          {{"node_name", node},
+           {"status", member ? ToString(member->status) : "unassigned"}});
+    }
+  }
   if (latest_run.has_value()) {
     const auto progress = json::parse(latest_run->progress_json, nullptr, false);
     if (ActiveTrainingStatus(job->status) && progress.is_object())
@@ -2218,6 +2310,17 @@ ServiceResult TrainingService::UpdateJobStatus(const TrainingCaller& caller,
       return Result(ServiceOutcome::Ok, json{{"job", BuildJobPayload(*job)}});
     }
     auto config = json::parse(job->training_config_json);
+    const auto peer = LoraPeer(config);
+    if (!peer.empty()) {
+      for (const auto &node : {job->node_name, peer}) {
+        const auto member = LatestTrainingAssignment(store, node, job_id);
+        if (!member || TrainingAssignmentActive(member->status))
+          return Result(ServiceOutcome::Conflict,
+                        {{"message", "Wait for both original LoRA workers to finish."}});
+      }
+      (void)LoraHostCapabilities(store, job->node_name);
+      (void)LoraPeerWorkspace(store, peer, job_id);
+    }
     if (config.contains("gpu_lease_id"))
       return Result(ServiceOutcome::Conflict,
                        {{"message", "Use the block recovery menu to create a "
@@ -2265,24 +2368,27 @@ ServiceResult TrainingService::UpdateJobStatus(const TrainingCaller& caller,
     if (job->status == "stopping")
       return Result(ServiceOutcome::Ok,
                        json{{"status", "ok"}, {"job", BuildJobPayload(*job)}});
-    int current_id = 0;
-    for (const auto &assignment : store.LoadHostAssignments(
-             job->node_name, std::nullopt, "training:" + job->id)) {
-      if (assignment.assignment_type == "model-training-run")
-        current_id = std::max(current_id, assignment.id);
+    const auto peer = LoraPeer(json::parse(job->training_config_json));
+    std::vector<std::string> workers{job->node_name};
+    if (!peer.empty())
+      workers.push_back(peer);
+    std::vector<HostAssignment> commands;
+    for (const auto &node : workers) {
+      const auto member = LatestTrainingAssignment(store, node, job_id);
+      HostAssignment command;
+      command.node_name = node;
+      command.plane_name = "training-control:" + job->id;
+      command.desired_generation = NextTrainingGeneration(store, *job);
+      command.assignment_type = "model-training-control";
+      command.desired_state_json = json{
+          {"job_id", job->id},
+          {"output_root", member ? json::parse(member->desired_state_json).at("output_root")
+                                 : json(job->output_root)},
+          {"action", "stop"},
+          {"assignment_id", member ? member->id : 0}}.dump();
+      commands.push_back(std::move(command));
     }
-    HostAssignment command;
-    command.node_name = job->node_name;
-    command.plane_name = "training-control:" + job->id;
-    command.desired_generation = NextTrainingGeneration(store, *job);
-    command.assignment_type = "model-training-control";
-    command.desired_state_json = json{
-        {"job_id", job->id},
-        {"output_root", job->output_root},
-        {"action", "stop"},
-        {"assignment_id",
-         current_id}}.dump();
-    store.EnqueueHostAssignments({command}, "stop training job");
+    store.EnqueueHostAssignments(commands, "stop training job");
   }
   job->status = status;
   job->phase = phase;

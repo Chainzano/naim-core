@@ -5,6 +5,7 @@
 #include "naim/control/training/training_artifact_cleanup.h"
 #include "naim/control/training/training_artifacts.h"
 #include "naim/control/training/training_budget.h"
+#include "naim/control/training/training_lora_pair.h"
 #include "naim/control/training/training_controller_checks.h"
 #include "naim/control/training/training_credentials.h"
 #include "naim/control/training/training_executor_contract.h"
@@ -82,37 +83,37 @@ void RenewPendingReservations(
       if (stage.at("job_ids").empty())
         continue;
       const auto job = store.LoadModelTrainingJob(stage.at("job_ids").back());
-      if (!job || job->status != "queued")
+      if (!job || (job->status != "queued" && job->status != "running"))
         continue;
       const auto config = Json::parse(job->training_config_json);
       if (!config.contains("gpu_lease_id") ||
           config.contains("controller_budget_source"))
         continue;
-      const auto lease = ledger.Lease(config.at("gpu_lease_id"));
-      const auto deadline = lease.at("start_before_ms").get<std::int64_t>();
-      if (lease.at("state") != "queued" || deadline <= now ||
-          deadline > now + 60000 || lease.at("run_id") != record.id ||
-          lease.at("budget_id") != run.at("experiment_budget_id"))
-        continue;
       if (run.contains("mcp_key_id") &&
           !McpKeys(store.db_path()).CanTrainRun(record.id))
         continue;
-      for (const auto &assignment : store.LoadHostAssignments(
-               job->node_name, HostAssignmentStatus::Pending,
-               "training:" + job->id)) {
-        if (assignment.assignment_type != "model-training-run" ||
+      const auto renew = [&](const std::string &node, const Json &lease_id) {
+        const auto lease = ledger.Lease(lease_id);
+        const auto deadline = lease.at("start_before_ms").get<std::int64_t>();
+        if (lease.at("state") != "queued" || deadline <= now ||
+            deadline > now + 60000 || lease.at("run_id") != record.id ||
+            lease.at("budget_id") != run.at("experiment_budget_id"))
+          return;
+        const auto assignment = LatestTrainingAssignment(store, node, job->id);
+        if (!assignment || assignment->status != HostAssignmentStatus::Pending ||
             (lease.at("assignment_id") != 0 &&
-             lease.at("assignment_id") != assignment.id))
-          continue;
-        const auto payload = Json::parse(assignment.desired_state_json);
-        if (payload.value("job_id", Json()) != job->id ||
+             lease.at("assignment_id") != assignment->id))
+          return;
+        const auto payload = Json::parse(assignment->desired_state_json);
+        if (payload.value("job_id", Json()) == job->id &&
             payload.value("training_config", Json::object())
-                    .value("gpu_lease_id", Json()) != config.at("gpu_lease_id"))
-          continue;
-        ledger.RenewQueued(config.at("gpu_lease_id"), assignment.id,
-                           job->node_name, job->id);
-        break;
-      }
+                    .value("gpu_lease_id", Json()) == lease_id)
+          ledger.RenewQueued(lease_id, assignment->id, node, job->id);
+      };
+      if (job->status == "queued")
+        renew(job->node_name, config.at("gpu_lease_id"));
+      if (config.contains("lora_peer_gpu_lease_id"))
+        renew(LoraPeer(config), config.at("lora_peer_gpu_lease_id"));
     }
   }
 }
@@ -685,7 +686,7 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
   }
   for (const auto *k : {"node_name", "max_minutes", "method"})
     config.erase(k);
-  if (run.contains("training_image"))
+  if (run.contains("training_image") && LoraPeer(config).empty())
     config["training_image"] = run.at("training_image");
   Json job{
       {"id", id},
@@ -1307,7 +1308,9 @@ Json TrainingWorkflowEstimate(const Json &graph, const Json &executors,
     const bool timed = definition.value("category", std::string{}) == "train";
     const auto minutes = reuse || !timed ? 0.0 : settings.value("max_minutes", 0.0);
     const auto gpus = settings.value("gpu_ids", Json::array());
-    const double hours = minutes * (reuse ? 0 : gpus.size()) / 60;
+    const auto peer = LoraPeer(settings);
+    const auto gpu_count = gpus.size() + (peer.empty() ? 0 : 1);
+    const double hours = minutes * (reuse ? 0 : gpu_count) / 60;
     Json resources = Json::object();
     if (type.starts_with("runtime."))
       resources = TrainingExecutorOperation(executors, type)
@@ -1363,6 +1366,17 @@ Json TrainingWorkflowEstimate(const Json &graph, const Json &executors,
          {"max_steps", steps},
          {"resource_minimums", resources},
          {"measurement_status", "not_profiled"}});
+    if (!peer.empty()) {
+      actions.back()["lora_peer_node"] = peer;
+      actions.back()["lora_peer_gpu"] = settings.value("lora_peer_gpu", std::string("0"));
+      for (const auto &sha : inputs[block.at("id")])
+        if (node_inputs[peer].insert(sha).second)
+          storage[peer]["known_input_bytes"] =
+              storage[peer].value("known_input_bytes", std::uint64_t{0}) +
+              artifacts.at(sha).at("size_bytes").get<std::uint64_t>();
+      storage[peer]["complete"] = false;
+      disk_complete = false;
+    }
     gpu_hours += hours;
     wall_minutes += minutes;
   }
@@ -1525,6 +1539,14 @@ Json ValidateTrainingWorkflow(const Json &graph, const Json &executors,
           error(id, "Blank bias candidates: include 0 to check the original "
                     "decoder.");
       }
+      try {
+        if (!LoraPeer(settings).empty() && b.at("type") != "train")
+          throw std::invalid_argument("Paired LoRA requires a Train model block.");
+        ValidateLoraPair(settings, settings.value("node_name", std::string{}),
+                         settings.value("method", std::string{}));
+      } catch (const std::exception &exception) {
+        error(id, exception.what());
+      }
       if (b.at("type") == "audit" &&
           settings.value("audit_sources", Json::array()).empty())
         error(id, "Select training sources for the label audit.");
@@ -1582,7 +1604,8 @@ Json ValidateTrainingWorkflow(const Json &graph, const Json &executors,
               error(id, "Select distinct GPU identifiers.");
         }
         if ((t == "node" || t == "dataset") &&
-            (!v.is_string() || v.get<std::string>().empty()))
+            (!v.is_string() ||
+             (v.get_ref<const std::string &>().empty() && !f.value("optional", false))))
           error(id, "Select " + f.at("label").get<std::string>() + ".");
         if (t == "split" && (!v.is_string() || !ValidId(v.get<std::string>())))
           error(id, "Select a valid dataset split name.");
@@ -2258,8 +2281,24 @@ ServiceResult TrainingService::CheckDraft(const AuthCredentials& caller,
         const auto settings = Settings(block, executors);
         has_gpu_actions |=
             !settings.value("gpu_ids", Json::array()).empty();
+        const auto peer = LoraPeer(settings);
+        if (!peer.empty()) {
+          try {
+            for (const auto &node : {settings.at("node_name").get<std::string>(), peer})
+              if (LoraHostCapabilities(store, node).at("runtime_capabilities")
+                      .value("training_budget", 0) != 1)
+                throw std::invalid_argument(
+                    "Update both LoRA workers to enforce shared GPU leases.");
+            (void)LoraPeerWorkspace(store, peer, "validation");
+          } catch (const std::exception &error) {
+            check["ok"] = false;
+            check["errors"].push_back(
+                {{"block_id", block.at("id")}, {"message", error.what()}});
+          }
+        }
         if (settings.contains("gpu_ids") && settings.contains("max_minutes"))
-          planned_gpu_hours += settings.at("max_minutes").get<double>() * settings.at("gpu_ids").size() / 60;
+          planned_gpu_hours += settings.at("max_minutes").get<double>() *
+                               (settings.at("gpu_ids").size() + (peer.empty() ? 0 : 1)) / 60;
         if (block.at("type") == "calibrate" && settings.value("checkpoint_mode", std::string{}) == "all_saved") {
           const auto host = store.LoadRegisteredHost(settings.value("node_name", std::string{}));
           if (!host || Json::parse(host->capabilities_json).value("runtime_capabilities", Json::object()).value("reader_checkpoint_comparison", 0) != 1) {
@@ -2571,6 +2610,17 @@ ServiceResult TrainingService::DescribeRun(const AuthCredentials& caller,
         auto job = response.payload.value("job", Json::object());
         stage["job"] = job;
         stage["recovery_options"] = TrainingRecoveryOptions(store, stage, job);
+        if (!LoraPeer(job.value("training_config", Json::object())).empty()) {
+          const auto state = job.at("status").get<std::string>();
+          const auto checkpoints = job.value("result", Json::object())
+                                       .value("checkpoints", Json::array());
+          stage["lora_checkpoint_available"] =
+              (state == "failed" || state == "stopped") &&
+              TrainingArtifacts(store).WorkspaceReleaseState(job.at("id")).empty() &&
+              std::any_of(checkpoints.begin(), checkpoints.end(), [](const Json &checkpoint) {
+                return checkpoint.value("resumable", false);
+              });
+        }
         stage["executor_versions"] = TrainingExecutorRecoveryVersions(
             registered_executors,
             job.value("training_config", Json::object()));
@@ -2649,8 +2699,10 @@ ServiceResult TrainingService::RecoverBlock(const AuthCredentials& caller,
     if (!changes.is_object())
       throw std::invalid_argument("Use named settings for the next attempt.");
     const bool change_budget = recovery.contains("gpu_budget_hours");
-    if ((!changes.empty() || change_budget) && requested != "new_attempt")
-      throw std::invalid_argument("Settings and budget changes require a new attempt.");
+    if (!changes.empty() && requested != "new_attempt")
+      throw std::invalid_argument("Settings changes require a new attempt.");
+    if (change_budget && requested != "new_attempt" && requested != "resume_checkpoint")
+      throw std::invalid_argument("Budget changes require a new attempt or checkpoint continuation.");
     std::optional<std::string> recovery_image;
     if (recovery.value("use_current_runtime", false)) {
       if (requested != "new_attempt")
@@ -2666,7 +2718,8 @@ ServiceResult TrainingService::RecoverBlock(const AuthCredentials& caller,
                            [&](const Json &v) { return v.at("key") == key; });
     if (it == raw["stages"].end())
       return Result(ServiceOutcome::NotFound, {{"message", "Block not found."}});
-    if (requested == "new_attempt" && raw.value("control", std::string{}) == "running" &&
+    if ((requested == "new_attempt" || requested == "resume_checkpoint") &&
+        raw.value("control", std::string{}) == "running" &&
         it->value("recovery_pending", false)) {
       if (it->value("recovery_request_hash", std::string{}) != naim::ComputeSha256Hex(recovery.dump()))
         throw Conflict("The next attempt is queued. Wait for dispatch before "
@@ -2744,7 +2797,13 @@ ServiceResult TrainingService::RecoverBlock(const AuthCredentials& caller,
       const auto detail =
           GetJob(TrainingCaller::Component("training.workflow"), db_path, job_id)
               .payload.at("job");
+      const auto &detail_config = detail.at("training_config");
+      const auto lora_peer = LoraPeer(detail_config);
+      if (recovery_image && !lora_peer.empty())
+        throw std::invalid_argument("Set the approved runtime on both LoRA workers.");
       if (requested == "reconcile") {
+        if (!lora_peer.empty())
+          throw Conflict("Restore both LoRA workers to report their execution state.");
         const auto assignments = store.LoadHostAssignments(
             detail.at("node_name").get<std::string>(), std::nullopt,
             "training:" + job_id);
@@ -2901,10 +2960,22 @@ ServiceResult TrainingService::RecoverBlock(const AuthCredentials& caller,
         store.UpsertModelTrainingJob(job);
         (*it)["manual_status"] = "pending";
         (*it)["error_message"] = "";
+      } else if (requested == "resume_checkpoint" && !lora_peer.empty()) {
+        const auto checkpoints = report.value("checkpoints", Json::array());
+        if (std::none_of(checkpoints.begin(), checkpoints.end(), [](const Json &checkpoint) {
+              return checkpoint.value("resumable", false);
+            }) || !TrainingArtifacts(store).WorkspaceReleaseState(job_id).empty())
+          throw Conflict("The primary LoRA worker has no retained checkpoint.");
+        (*it)["resume_lora_job_id"] = job_id;
+        (*it)["manual_status"] = "pending";
+        (*it)["attempt"] = it->value("attempt", 0) + 1;
+        (*it)["error_message"] = "";
+        requested = "new_attempt";
       } else if (requested == "resume_checkpoint") {
         throw Conflict("Select a verified native state and start a new "
                        "attempt. A finished assignment cannot run again.");
       } else if (requested == "new_attempt") {
+        it->erase("resume_lora_job_id");
         const auto probe = detail.value("reconciliation", Json::object())
                                .value("result", Json::object());
         if (report.empty() &&
@@ -3320,12 +3391,28 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
         auto job = store.LoadModelTrainingJob(jid);
         if (job) {
           if (Active(job->status)) {
-            const auto host = store.LoadRegisteredHost(job->node_name);
-            if (host && host->session_state != "connected")
-              db.Event(
-                  raw, "offline:" + job->id, "action_required", "warning",
-                  "The selected worker is disconnected. Restore its connection "
-                  "or reconcile the original execution before retrying.");
+            const auto peer = LoraPeer(Json::parse(job->training_config_json));
+            std::vector<std::string> workers{job->node_name};
+            if (!peer.empty())
+              workers.push_back(peer);
+            for (const auto &node : workers) {
+              const auto host = store.LoadRegisteredHost(node);
+              if (host && host->session_state != "connected")
+                db.Event(raw, "offline:" + job->id + ":" + node,
+                         "action_required", "warning",
+                         "The selected worker " + node +
+                             " is disconnected. Restore its connection or "
+                             "reconcile the original execution before retrying.");
+            }
+            if (job->status == "queued" &&
+                !LatestTrainingAssignment(store, job->node_name, job->id)) {
+              try {
+                EnsureWorkflowAssignment(store, *job, artifacts_root);
+              } catch (const std::exception &error) {
+                stage["resource_wait"] = {{"type", "worker_connection"},
+                                          {"message", error.what()}};
+              }
+            }
             continue;
           }
           if (job->status != "completed") {
@@ -3862,18 +3949,25 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
           // A node cannot run two Training jobs on the same GPU. Keep the
           // dependent block pending instead of failing it inside hostd.
           const auto selected_gpus = settings.value("gpu_ids", Json::array());
+          const auto primary = settings.value("node_name", std::string{});
+          const auto peer = LoraPeer(settings);
           const auto active_jobs = ActiveTrainingJobs(store);
           bool busy = false;
           for (const auto &active_job : active_jobs) {
-            if (active_job.id == jid || !Active(active_job.status) ||
-                active_job.node_name !=
-                    settings.value("node_name", std::string{}))
+            if (active_job.id == jid || !Active(active_job.status))
               continue;
-            const auto devices = Json::parse(active_job.training_config_json)
-                                     .value("gpu_ids", Json::array());
-            for (const auto &gpu : selected_gpus)
-              busy |= std::find(devices.begin(), devices.end(), gpu) !=
-                      devices.end();
+            const auto running = Json::parse(active_job.training_config_json);
+            const auto running_peer = LoraPeer(running);
+            if (!peer.empty() && (active_job.node_name == peer ||
+                                 running_peer == primary || running_peer == peer))
+              busy = true;
+            if (!running_peer.empty() && running_peer == primary)
+              busy = true;
+            if (active_job.node_name == primary) {
+              const auto devices = running.value("gpu_ids", Json::array());
+              for (const auto &gpu : selected_gpus)
+                busy |= std::find(devices.begin(), devices.end(), gpu) != devices.end();
+            }
           }
           if (busy) {
             stage["resource_wait"] = {
@@ -3882,6 +3976,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                 {"gpu_ids", selected_gpus},
                 {"message", "Waiting for the requested GPUs on " +
                                 settings.at("node_name").get<std::string>() +
+                                (peer.empty() ? "" : " or " + peer) +
                                 ". This action will continue automatically."}};
             db.Event(raw, "gpu:" + jid, "resource_wait", "info",
                      stage.at("resource_wait").at("message"));
@@ -3906,13 +4001,21 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                     .WorkspaceReleaseState(prior->id)
                     .empty()) {
               config["previous_output_root"] = prior->output_root;
+              if (!peer.empty() && stage.value("resume_lora_job_id", std::string{}) == prior->id)
+                config["resume_from_checkpoint"] = true;
               if (type == "calibrate")
                 config["calibration_resume_root"] = prior->output_root;
             }
           }
-          if (stage.contains("training_image"))
+          if (stage.contains("resume_lora_job_id") &&
+              !config.value("resume_from_checkpoint", false))
+            throw std::invalid_argument("Keep the primary LoRA worker and its retained checkpoint.");
+          if (stage.contains("training_image") && peer.empty())
             config["training_image"] = stage.at("training_image");
-          const auto count = config.value("gpu_ids", Json::array()).size();
+          const auto count = config.value("gpu_ids", Json::array()).size() +
+                             (peer.empty() ? 0 : 1);
+          if (!peer.empty() && raw.value("execution_contract_version", 0) != 2)
+            throw std::invalid_argument("Start a new run to reserve both LoRA workers.");
           const bool timed = config.at("completion_policy") == "training_limit";
           double allowance =
               timed
@@ -3942,8 +4045,8 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                   "The previous GPU reservation cannot dispatch again. Create "
                   "a new block attempt.");
             allowance =
-                previous_reservation->at("maximum_gpu_ms").get<double>() /
-                3600000;
+                previous_reservation->at("maximum_gpu_ms").get<double>() *
+                (peer.empty() ? 1 : 2) / 3600000;
           }
           if (count) {
             double left = budget["remaining_hours"].get<double>();
@@ -3986,17 +4089,31 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                   "Update the selected worker to enforce shared GPU leases.");
             const auto group =
                 raw.at("experiment_budget_id").get<std::string>();
-            const auto lease = ledger.Reserve(
-                group, reservation_key, raw.at("id"), jid, job.at("node_name"),
-                count,
-                previous_reservation
-                    ? previous_reservation->at("maximum_gpu_ms")
-                          .get<std::int64_t>()
-                    : std::min(static_cast<std::int64_t>(
-                                   std::ceil(allowance * 3600000)),
-                               available_gpu_ms));
+            const auto limit = std::min(static_cast<std::int64_t>(
+                                            std::ceil(allowance * 3600000)),
+                                        available_gpu_ms);
+            const auto maximum = previous_reservation
+                                     ? previous_reservation->at("maximum_gpu_ms").get<std::int64_t>()
+                                     : limit / (peer.empty() ? 1 : 2);
+            if (peer.empty()) {
+              const auto lease = ledger.Reserve(
+                  group, reservation_key, raw.at("id"), jid, job.at("node_name"),
+                  count, maximum);
+              config["gpu_lease_id"] = lease.at("id");
+            } else {
+              if (LoraHostCapabilities(store, peer).at("runtime_capabilities")
+                      .value("training_budget", 0) != 1)
+                throw std::invalid_argument("Update the second worker to enforce shared GPU leases.");
+              const auto leases = ledger.ReserveLoraPair(
+                  group, reservation_key, raw.at("id"), jid, job.at("node_name"),
+                  peer, maximum);
+              if (leases[0].at("state") != "queued" || leases[1].at("state") != "queued")
+                throw TrainingBudgetConflict(
+                    "The paired reservations cannot dispatch again. Create a new block attempt.");
+              config["gpu_lease_id"] = leases[0].at("id");
+              config["lora_peer_gpu_lease_id"] = leases[1].at("id");
+            }
             config["experiment_budget_id"] = group;
-            config["gpu_lease_id"] = lease.at("id");
             config["execution_contract_version"] = 2;
           }
           stage.erase("budget_wait");
@@ -4028,28 +4145,11 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                   FailureMessage(response, "Unable to dispatch training block."));
             }
           } else {
-            const auto existing = *store.LoadModelTrainingJob(jid);
-            HostAssignment a;
-            a.node_name = existing.node_name;
-            a.plane_name = "training:" + jid;
-            a.assignment_type = "model-training-run";
-            a.desired_generation = 1;
-            a.artifacts_root = artifacts_root;
-            a.desired_state_json =
-                Json{{"job_id", jid},
-                     {"method", existing.method},
-                     {"runner_profile", existing.runner_profile},
-                     {"base_model_path", existing.base_model_path},
-                     {"dataset_source", existing.dataset_source},
-                     {"dataset_format", existing.dataset_format},
-                     {"output_root", existing.output_root},
-                     {"adapter_artifact_path", existing.adapter_artifact_path},
-                     {"training_config",
-                      Json::parse(existing.training_config_json)}}
-                    .dump();
-            store.EnsureHostAssignment(a);
+            EnsureWorkflowAssignment(store, *store.LoadModelTrainingJob(jid),
+                                     artifacts_root);
           }
           stage.erase("recovery_pending");
+          stage.erase("resume_lora_job_id");
           continue;
         }
         stage["result"] = result;
