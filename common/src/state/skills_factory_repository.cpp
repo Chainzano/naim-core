@@ -87,8 +87,10 @@ WindowsHandle OpenPrivateStorePath(const std::filesystem::path& path, bool direc
       throw error("cannot create canonical skills directory", status);
     }
   }
-  const DWORD access = directory ? FILE_READ_ATTRIBUTES | WRITE_DAC
-                                 : GENERIC_READ | GENERIC_WRITE | WRITE_DAC;
+  // The directory handle must read its ACL and list children for ACL propagation.
+  const DWORD access = directory
+      ? FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY | READ_CONTROL | WRITE_DAC
+      : GENERIC_READ | GENERIC_WRITE | READ_CONTROL | WRITE_DAC;
   const DWORD flags = FILE_FLAG_OPEN_REPARSE_POINT |
                       (directory ? FILE_FLAG_BACKUP_SEMANTICS : FILE_ATTRIBUTE_NORMAL);
   HANDLE raw = CreateFileW(path.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE,

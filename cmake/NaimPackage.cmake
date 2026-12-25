@@ -84,6 +84,9 @@ endfunction()
 # after every module is added.
 function(naim_install_package)
   add_dependencies(naim-package naim_execution_runtime naim_execution_vterm)
+  if(TARGET naim-skill-sandbox)
+    add_dependencies(naim-package naim-skill-sandbox)
+  endif()
   _naim_install_package_files()
   configure_package_config_file(
     "${PROJECT_SOURCE_DIR}/cmake/NaimConfig.cmake.in"

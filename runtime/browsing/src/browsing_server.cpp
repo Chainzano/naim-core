@@ -3448,7 +3448,11 @@ nlohmann::json BrowsingServer::ExecuteReleasedOperation(
   }
   const auto response = outbound_transport_(CommandRequest{
       .args = {"/usr/bin/curl", "--disable", "--silent", "--show-error", "--fail-with-body",
-               "--noproxy", "*", "--proxy", "", "--proto", "=http", "--max-redirs", "0",
+               "--noproxy", "*",
+#ifndef _WIN32
+               "--proxy", "",
+#endif
+               "--proto", "=http", "--max-redirs", "0",
                "--connect-timeout", "2", "--max-time", "25", "--max-filesize", "8388608",
                "--write-out", "\n%{http_code}",
                "--header", "Content-Type: application/json", "--data-binary", "@" + request_path.string(),

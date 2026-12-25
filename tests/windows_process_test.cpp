@@ -4,10 +4,10 @@
 #include <iostream>
 #include <string_view>
 
-int main(int argc, char** argv) {
-  if (argc == 3) {
-    if (std::getenv("NAIM_PARENT_TEST") || !std::getenv("NAIM_CHILD_TEST") ||
-        std::string_view(argv[1]) != "space & quote\"" || *argv[2] != '\0') {
+int main(int argc, char** argv) try {
+  if (argc != 1) {
+    if (argc != 3 || std::getenv("NAIM_PARENT_TEST") || !std::getenv("NAIM_CHILD_TEST") ||
+        std::string_view(argv[1]) != "space & quote\"" || std::string_view(argv[2]) != "tail") {
       return 2;
     }
     std::cout << "captured" << std::flush;
@@ -18,7 +18,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   naim::browsing::CommandRequest request;
-  request.args = {std::filesystem::absolute(argv[0]).string(), "space & quote\"", ""};
+  request.args = {std::filesystem::absolute(argv[0]).string(), "space & quote\"", "tail"};
   request.clear_environment = true;
   request.environment = {{"NAIM_CHILD_TEST", "ok"}};
   for (const bool merge : {false, true}) {
@@ -30,5 +30,14 @@ int main(int argc, char** argv) {
       return 1;
     }
   }
-  return 0;
+  request.args.back().clear();
+  try {
+    naim::browsing::RunCommandCapture(request);
+  } catch (const std::invalid_argument&) {
+    return 0;
+  }
+  return 1;
+} catch (const std::exception& error) {
+  std::cerr << error.what() << '\n';
+  return 1;
 }

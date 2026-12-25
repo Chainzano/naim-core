@@ -78,6 +78,10 @@ std::optional<std::uintmax_t> HostdBootstrapTransferSupport::FileSizeIfExists(
 
 std::optional<std::uintmax_t> HostdBootstrapTransferSupport::ProbeContentLength(
     const std::string& source_url) const {
+#if defined(_WIN32)
+  static_cast<void>(source_url);
+  return std::nullopt;
+#else
   // A gated or private repository answers 401 to a request without the token.
   const auto auth_header =
       naim::IsHuggingFaceResolveUrl(source_url)
@@ -120,6 +124,7 @@ std::optional<std::uintmax_t> HostdBootstrapTransferSupport::ProbeContentLength(
     }
   }
   return content_length;
+#endif
 }
 
 bool HostdBootstrapTransferSupport::CheckFileSha256Hex(

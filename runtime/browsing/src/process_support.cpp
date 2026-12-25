@@ -34,6 +34,12 @@ CommandResult RunCommandCapture(const CommandRequest& request) {
     // The optional search helper runs in the Linux web gateway image.
     return {127, {}};
   }
+  // reproc 14 drops empty arguments on Windows. Do not shift option values.
+  for (const auto& argument : args) {
+    if (argument.empty() || argument.find('\0') != std::string::npos) {
+      throw std::invalid_argument("Invalid Windows command argument");
+    }
+  }
   reproc::options options;
   options.env.behavior = request.clear_environment ? reproc::env::empty : reproc::env::extend;
   options.env.extra = request.environment;
