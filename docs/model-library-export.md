@@ -41,8 +41,9 @@ overhead when setting the client response limit.
 
 One advisory lock serializes changes within each cache. On a miss, the
 client checks the quota and writes a private staging file. It checks every
-response, the total size and SHA-256 before atomic publication. Failed
-transfers restart from byte zero. A later call removes interrupted staging
+response, the total size and SHA-256 before atomic publication. For HTTP 500, 502, 503 or 504,
+the client retries the same offset up to three times within the deadline.
+After a failed transfer, the next request starts from byte zero. A later call removes interrupted staging
 data. Final files are read-only to support read-only container mounts.
 Keep the directory private. The quota counts GGUF files. The cache does
 not remove valid entries to free space. Retire unused files only after

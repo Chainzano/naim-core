@@ -202,13 +202,21 @@ void Download(const Client &client, int fd, const std::string &model_id, const s
   Sha256 digest;
   std::uint64_t offset = 0;
   while (offset < size) {
-    RequireTime(deadline);
-    const auto timeout = std::min<std::chrono::milliseconds>(
-        kRequestTimeout, std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()));
-    const auto response =
-        client.Call({.operation = "models.export",
-                     .query = {{"model_id", model_id}, {"offset", std::to_string(offset)}},
-                     .timeout = std::max(1ms, timeout)});
+    const auto response = [&] {
+      for (int attempt = 0;; ++attempt) {
+        RequireTime(deadline);
+        const auto timeout = std::min<std::chrono::milliseconds>(
+            kRequestTimeout, std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()));
+        auto result = client.Call(
+            {.operation = "models.export",
+             .query = {{"model_id", model_id}, {"offset", std::to_string(offset)}},
+             .timeout = std::max(1ms, timeout)});
+        if (result.status < 500 || result.status > 504 || result.status == 501 || attempt >= 3) {
+          return result;
+        }
+        std::this_thread::sleep_for(200ms * (1 << attempt));
+      }
+    }();
     if (!response.Succeeded() || response.body.size() > kEncodedChunkBytes + 1024) {
       throw ClientTransportError("Cannot download a model chunk from the controller.");
     }
