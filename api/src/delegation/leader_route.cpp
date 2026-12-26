@@ -183,16 +183,10 @@ std::optional<HttpResponse> DelegationLeaderRouteHandler::TryHandle(
                              : std::string{};
     if (!IsOperation(operation) || !IsFingerprint(fingerprint))
       return Reply(422, {{"error", "invalid_request"}});
-    {
-      std::lock_guard lock(mutex_);
-      if (OutstandingForRequesterLocked(fingerprint) >=
-          policy_.max_proposals_per_requester) {
-        std::cerr << "delegation leader_target rejected "
-                     "reason=requester_quota requester="
-                  << fingerprint.substr(0, 16) << "\n";
-        return Reply(429, {{"error", "requester_quota_exceeded"}});
-      }
-    }
+    if (!requester.contains("endpoint") || !requester.at("endpoint").is_string() ||
+        requester.at("endpoint").get_ref<const std::string&>().empty())
+      return Reply(422, {{"error", "invalid_request"}});
+    const auto& endpoint = requester.at("endpoint").get_ref<const std::string&>();
     const auto requirements =
         body.contains("requirements") ? body.at("requirements") : Json();
     naim::DelegationRequirements parsed;
@@ -211,38 +205,41 @@ std::optional<HttpResponse> DelegationLeaderRouteHandler::TryHandle(
             ? requirements.value("memory_bytes", std::int64_t{0})
             : std::int64_t{0};
 
-    // Soft reservation: a target that already carries the configured
-    // max_outstanding_per_target live proposals is skipped, so concurrent
-    // proposals cannot pile onto the same controller while its gossiped load
-    // is still stale.
-    std::vector<naim::NodeState> states;
-    {
-      std::lock_guard lock(mutex_);
-      const auto captured = source_->CurrentNodeStates(clock_());
-      for (auto& state : captured) {
-        if (OutstandingForTargetLocked(state.load.node_name) <
-            policy_.max_outstanding_per_target)
-          states.push_back(state);
-      }
-    }
+    // Read telemetry before locking the journal. Both quotas and the new
+    // reservation must use one critical section, even for simultaneous calls.
+    auto states = source_->CurrentNodeStates(clock_());
+    const auto view = gossip_->View();
+    std::lock_guard lock(mutex_);
+    if (!leader_->IsLocalLeader())
+      return Reply(409, {{"error", "not_leader"},
+                         {"leader", leader_->CurrentLeader().value_or("")}});
+    if (OutstandingForRequesterLocked(fingerprint) >=
+        policy_.max_proposals_per_requester)
+      return Reply(429, {{"error", "requester_quota_exceeded"}});
+
+    // PlanningChannel binds the requester endpoint to the authenticated peer.
+    // Exclude it as well as the leader, so the next eligible peer can win.
+    std::erase_if(states, [&](const naim::NodeState& state) {
+      const auto& name = state.load.node_name;
+      const auto peer = view.find(name);
+      return peer == view.end() || peer->second.controller_url.empty() ||
+             peer->second.controller_url == endpoint ||
+             OutstandingForTargetLocked(name) >= policy_.max_outstanding_per_target;
+    });
     const auto selection = naim::SelectDelegationTarget(
         states, leader_->ControllerName(), parsed);
     if (!selection.controller.has_value())
       return Reply(409, {{"error", "no_delegation_target"},
                          {"reason", selection.reason}});
-    const auto view = gossip_->View();
     const auto found = view.find(*selection.controller);
-    if (found == view.end() || found->second.controller_url.empty())
+    if (found == view.end())
       return Reply(409, {{"error", "target_unreachable"}});
-    {
-      std::lock_guard lock(mutex_);
-      RecordProposalLocked(
-          Proposal{fingerprint, *selection.controller, operation,
-                   clock_() + policy_.proposal_ttl_ms});
-      std::cerr << "delegation leader_proposal recorded requester="
-                << fingerprint.substr(0, 16) << " target="
-                << *selection.controller << " operation=" << operation << "\n";
-    }
+    RecordProposalLocked(
+        Proposal{fingerprint, *selection.controller, operation,
+                 clock_() + policy_.proposal_ttl_ms});
+    std::cerr << "delegation leader_proposal recorded requester="
+              << fingerprint.substr(0, 16) << " target="
+              << *selection.controller << " operation=" << operation << "\n";
     return Reply(200,
                  {{"controller_name", *selection.controller},
                   {"endpoint", found->second.controller_url},

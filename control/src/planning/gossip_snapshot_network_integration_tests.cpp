@@ -12,12 +12,8 @@
 //      direct-connection count and GPU count are uniform, so the ranking
 //      reduces to load).
 //
-// The only field canonicalised for comparison is load.observed_at_ms: each
-// controller stamps its own self-report at its own wall-clock instant, so
-// that timestamp legitimately differs by milliseconds between a controller's
-// own view and the gossiped echo its peers hold. Everything else (node set,
-// cpu/gpu/disk/min/max, stale, availability, controller_name) must match
-// exactly — that is the "all controllers see the same network" invariant.
+// The comparison ignores the heartbeat timestamp and checks that every
+// controller sees the same nodes, load, freshness, and availability.
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -59,13 +55,8 @@ using naim::controller::GossipService;
 using naim::controller::NetworkLeaderState;
 using naim::controller::kNetworkLeaderSettingKey;
 
-// A deliberately large freshness window (vs the live 60s) so that every
-// controller stays "fresh" for the entire accelerated run no matter how long
-// the real-clock simulation takes: the test isolates the convergence property
-// (identical views -> identical snapshots -> same leader) from freshness.
-// Each controller still stamps its self-report at its own wall-clock instant
-// (canonicalised below); keeping stale uniformly false makes the cross-node
-// identity check deterministic.
+// The convergence test evaluates each controller at the same fixed time,
+// when all seeded host observations are fresh.
 constexpr std::int64_t kMaxAgeMs = 600000;
 constexpr double kOverloadThreshold = 0.5;
 
@@ -75,8 +66,8 @@ void Expect(bool condition, const std::string& message) {
   }
 }
 
-std::string SqlTimestampAgo(long long seconds) {
-  const std::time_t stamp = std::time(nullptr) - seconds;
+std::string SqlTimestamp(std::int64_t time_ms) {
+  const auto stamp = static_cast<std::time_t>(time_ms / 1000);
   std::tm tm{};
   if (!naim::platform::GmTime(&stamp, &tm)) {
     throw std::runtime_error("failed to format the test timestamp");
@@ -149,9 +140,10 @@ void RewindHeartbeat(const std::string& db_path, const std::string& node_name,
 }
 
 // Seed one host so the controller's aggregate self-load has the given
-// dominant cpu (gpu/disk are 0) and a fresh heartbeat (age ~0).
+// dominant cpu (gpu/disk are 0) and the given heartbeat.
 void SeedControllerLoad(const std::string& db_path, naim::ControllerStore& store,
-                        const std::string& name, double cpu) {
+                        const std::string& name, double cpu,
+                        std::int64_t heartbeat_ms) {
   naim::HostObservation observation;
   observation.node_name = name;
   observation.plane_name = "sim-plane";
@@ -163,8 +155,44 @@ void SeedControllerLoad(const std::string& db_path, naim::ControllerStore& store
   observation.disk_telemetry_json =
       naim::SerializeDiskTelemetryJson(MakeDisk({{1000, 0}}));
   store.UpsertHostObservation(observation);
-  RewindHeartbeat(db_path, name, SqlTimestampAgo(0));
+  RewindHeartbeat(db_path, name, SqlTimestamp(heartbeat_ms));
 }
+
+void TestControllerCapacityExcludesStaleHosts() {
+  constexpr std::int64_t kNow = 1700000000000;
+  constexpr std::int64_t kFreshHeartbeat = kNow - kMaxAgeMs;
+  const auto db_path = MakeTempDbPath("stale-hosts");
+  std::filesystem::remove(db_path);
+  {
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    SeedControllerLoad(db_path, store, "fresh", 0.25, kFreshHeartbeat);
+    SeedControllerLoad(db_path, store, "stale", 0.90, kFreshHeartbeat - 1000);
+
+    const auto mixed = BuildLocalControllerSelfState(
+        store, "controller", kNow, kMaxAgeMs, kOverloadThreshold);
+    Expect(!mixed.load.stale && mixed.load.observed_at_ms == kFreshHeartbeat,
+           "the fresh host determines the report timestamp");
+    Expect(mixed.load.cpu == 0.25 &&
+               mixed.availability == naim::NodeSelectionAvailability::kAvailable,
+           "the stale host does not change the aggregate load or availability");
+    Expect(mixed.machine_count == 1 && mixed.idle_machine_count == 1 &&
+               mixed.gpu_count == 1 && mixed.memory_bytes == 1000,
+           "only the fresh host contributes capacity");
+
+    const auto expired = BuildLocalControllerSelfState(
+        store, "controller", kNow + 1, kMaxAgeMs, kOverloadThreshold);
+    Expect(expired.load.stale && expired.load.observed_at_ms == kFreshHeartbeat,
+           "the stale report retains the last heartbeat");
+    Expect(expired.load.max == 0.0 && expired.machine_count == 0 &&
+               expired.idle_machine_count == 0 && expired.gpu_count == 0 &&
+               expired.memory_bytes == 0,
+           "a fleet with only stale observations has no reported capacity");
+  }
+  std::filesystem::remove(db_path);
+  std::cout << "ok: gossip-controller-capacity-excludes-stale-hosts\n";
+}
+
 // A large, sparsely connected random graph: N nodes at random 2-D positions,
 // each joined to its K nearest neighbours (avg degree ~K); random cross-
 // component edges are then added until the graph is connected, so gossip can
@@ -277,10 +305,8 @@ struct SimNode {
           const naim::GossipView& seed)
       : name(name), db_path(path), store(path) {
     store.Initialize();
-    SeedControllerLoad(db_path, store, name, cpu);
-    // Fixed telemetry -> a constant self-load; compute it once. (The self
-    // rebuilt at capture time may carry a slightly newer wall-clock stamp, but
-    // with kMaxAgeMs both stay fresh, so stale stays uniform.)
+    SeedControllerLoad(db_path, store, name, cpu, t_now);
+    // Cache the fixed telemetry so each gossip round can reuse the self-load.
     self_state =
         BuildLocalControllerSelfState(store, name, t_now, kMaxAgeMs,
                                       kOverloadThreshold);
@@ -580,6 +606,7 @@ void TestSparseNetworkConvergence() {
 }  // namespace
 
 int gossip_snapshot_network_integration_tests() {
+  TestControllerCapacityExcludesStaleHosts();
   TestLeaderPersistence();
   TestSparseNetworkConvergence();
   return 0;
