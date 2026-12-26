@@ -114,6 +114,9 @@ std::string ReadRequest(int fd) {
     if (headers_end == std::string::npos) continue;
     const auto parsed = naim::infer::runtime_support::ParseHttpRequest(text);
     const auto length = parsed.headers.find("content-length");
+    if (parsed.method == "GET" && parsed.path == "/props" &&
+        length == parsed.headers.end() && text.size() == headers_end + 4)
+      return text;
     Check(length != parsed.headers.end(), "forwarded request needs Content-Length");
     const auto expected = headers_end + 4 + std::stoul(length->second);
     if (text.size() >= expected) {
