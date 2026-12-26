@@ -23,6 +23,23 @@ constexpr std::chrono::seconds kCloseTimeout{5};
 // CheckProgress has the same types without the header of libcurl.
 static_assert(sizeof(curl_off_t) == sizeof(std::int64_t));
 
+ClientTransportFailure Failure(CURLcode result, int status) {
+  if (status == 0) {
+    switch (result) {
+      case CURLE_COULDNT_RESOLVE_HOST:
+      case CURLE_COULDNT_CONNECT:
+      case CURLE_OPERATION_TIMEDOUT:
+      case CURLE_GOT_NOTHING:
+      case CURLE_RECV_ERROR:
+      case CURLE_SEND_ERROR:
+        return ClientTransportFailure::Unavailable;
+      default:
+        break;
+    }
+  }
+  return ClientTransportFailure::Other;
+}
+
 }  // namespace
 
 HttpTransport::HttpTransport(ControllerAddress address, ClientOptions options)
@@ -142,7 +159,8 @@ ClientResponse HttpTransport::Perform(const HttpCall& call, const ClientCredenti
   }
   if (result != CURLE_OK && !transfer.ended && !Complete(transfer)) {
     throw ClientTransportError(std::string("The controller gave no complete answer: ") +
-                               curl_easy_strerror(result) + ".");
+                               curl_easy_strerror(result) + ".",
+                               Failure(result, transfer.response.status));
   }
   if (transfer.events && !transfer.ended && !Complete(transfer)) {
     throw ClientTransportError("The stream of the controller ended before its last event.");
@@ -245,7 +263,8 @@ int HttpTransport::CheckProgress(void* data, std::int64_t, std::int64_t, std::in
         transfer.uploaded = uploaded;
       }
       if (transfer.idle_timeout.count() > 0 && start - transfer.last_byte >= transfer.idle_timeout) {
-        throw ClientTransportError("The controller transfer timed out.");
+        throw ClientTransportError("The controller transfer timed out.",
+                                   Failure(CURLE_OPERATION_TIMEDOUT, transfer.response.status));
       }
       return 0;
     }
