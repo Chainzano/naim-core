@@ -424,6 +424,80 @@ void TestModelCacheEviction() {
          "quota cleanup did not evict the least recently used model");
 }
 
+void TestModelBundleCache() {
+  namespace fs = std::filesystem;
+  using naim::client::AcquireCachedModel;
+  using naim::client::AcquireCachedModelBundle;
+  using naim::client::HasCachedModelBundle;
+  using naim::client::Sha256;
+
+  const Folder folder;
+  fs::permissions(folder.path, fs::perms::owner_all);
+  const std::map<std::string, std::string> files{
+      {"config.json", "{}"},
+      {"model-00001.safetensors", "file one"},
+      {"model-00002.safetensors", "file two"},
+      {"model.safetensors.index.json",
+       R"({"weight_map":{"a":"model-00001.safetensors","b":"model-00002.safetensors"}})"}};
+  auto records = json::array();
+  std::uint64_t size = 0;
+  std::vector<std::string> content;
+  for (const auto& [name, bytes] : files) {
+    records.push_back(
+        {{"name", name}, {"sha256", Sha256::Of(bytes)}, {"size_bytes", bytes.size()}});
+    content.push_back(bytes);
+    size += bytes.size();
+  }
+  const auto manifest = json{{"files", records}, {"version", 1}}.dump();
+  const auto pin = Sha256::Of(manifest);
+  const auto gguf = Sha256::Of("GGUF");
+  std::ofstream(folder.path / (gguf + ".gguf")) << "GGUF";
+  Server server([&](const httplib::Request& request, httplib::Response& response) {
+    if (request.path.ends_with("/bundle-manifest")) {
+      response.set_content(manifest, "application/json");
+    } else if (request.path.ends_with("/bundle-chunk")) {
+      const auto i = std::stoul(request.get_param_value("file"));
+      response.set_content(content.at(i), "application/octet-stream");
+    } else {
+      response.set_content(
+          json{{"model_id", "gguf"}, {"offset", 0}, {"size_bytes", 4}, {"data_base64", "R0dVRg=="}}
+              .dump(),
+          "application/json");
+    }
+  });
+  const Client client(server.Address(), ClientCredentials::AccessKey(kSecret));
+  Expect(!HasCachedModelBundle(pin, size, folder.path), "bundle cache should start empty");
+  auto lease = AcquireCachedModelBundle(&client, "bundle", pin, size, folder.path, size);
+  Expect(lease.downloaded && lease.evicted == 1, "bundle did not share quota with GGUF");
+  Expect(HasCachedModelBundle(pin, size, folder.path), "complete bundle not published");
+  const auto directory = folder.path / ("bundle-" + pin);
+  Expect(fs::exists(directory / "model-00001.safetensors"), "bundle file name not preserved");
+  Expect(static_cast<bool>(AcquireCachedModelBundle(nullptr, "", pin, size, folder.path, size)),
+         "offline bundle is unavailable");
+  const auto refused = [&](const std::function<std::vector<std::string>()>& protected_digests) {
+    try {
+      AcquireCachedModel(&client, "gguf", gguf, 4, folder.path, size, protected_digests);
+      return false;
+    } catch (const ClientRequestError&) {
+      return true;
+    }
+  };
+  Expect(refused({}), "active bundle was evicted");
+  lease.pin.reset();
+  Expect(refused([&] { return std::vector<std::string>{"bundle-" + pin}; }),
+         "mounted bundle was evicted");
+  fs::permissions(directory / "config.json", fs::perms::owner_all, fs::perm_options::add);
+  std::ofstream(directory / "config.json") << "[]";
+  Expect(!AcquireCachedModelBundle(nullptr, "", pin, size, folder.path, size),
+         "offline bundle allowed damaged configuration");
+  auto repaired = AcquireCachedModelBundle(&client, "bundle", pin, size, folder.path, size);
+  Expect(repaired.downloaded, "online bundle did not repair damaged configuration");
+  repaired.pin.reset();
+  const auto single = AcquireCachedModel(&client, "gguf", gguf, 4, folder.path, size);
+  Expect(single.downloaded && single.evicted == 1 && !fs::exists(directory),
+         "GGUF admission did not evict an unused bundle");
+}
+
 void TestOfflineCacheRejectsCorruptData() {
   namespace fs = std::filesystem;
   using naim::client::AcquireCachedModel;
@@ -451,6 +525,7 @@ int client_tests() {
   TestCertificateIsChecked();
 #ifdef __linux__
   TestModelCacheEviction();
+  TestModelBundleCache();
   TestOfflineCacheRejectsCorruptData();
 #endif
   return 0;

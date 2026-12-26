@@ -8045,6 +8045,28 @@
    "path": "/api/v1/model-library"
   },
   {
+   "method": "GET",
+   "operations": [
+    "models.bundle_chunk"
+   ],
+   "path": "/api/v1/model-library/bundle-chunk",
+   "query": [
+    "sha256",
+    "file",
+    "offset"
+   ]
+  },
+  {
+   "method": "GET",
+   "operations": [
+    "models.bundle_manifest"
+   ],
+   "path": "/api/v1/model-library/bundle-manifest",
+   "query": [
+    "model_id"
+   ]
+  },
+  {
    "method": "POST",
    "operations": [
     "models.deletion.status"

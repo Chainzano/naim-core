@@ -60,3 +60,59 @@ an empty lease without a download or eviction. A verified hit updates the
 last-use time and holds a lease. `HasCachedModel` checks for the cache file
 by type, owner and size. Verify its SHA-256 through `AcquireCachedModel`
 before use.
+
+## Export a vLLM model directory
+
+Use an owner-controlled local directory for approved bundles. Set
+`NAIM_MODEL_BUNDLE_EXPORT_ROOT` to the canonical path of that directory.
+Register the same path in `NAIM_NODE_MODEL_LIBRARY_ROOTS`. This option is
+separate from `NAIM_MODEL_EXPORT_ROOT` for GGUF.
+
+1. For each model, put its files in one direct child directory of the bundle
+   export root. Keep the files immutable during service. A bundle has a
+   `config.json`, safetensors weights and the tokenizer files for this model.
+   The export refuses symbolic links and paths inside a child directory.
+2. Run `python3 scripts/prepare-model-bundle.py /absolute/path/to/model`.
+   Use `--file NAME` for each selected file when the source has extra assets.
+   The script writes `.naim-bundle.json` and prints its SHA-256. Pin that digest
+   in the miner configuration. Verify the source model before preparing it.
+3. For sharded weights, include `model.safetensors.index.json`. Its
+   `weight_map` must reference exactly the selected safetensors weights.
+   Every reference uses a file name. The bundle format covers data files
+   and excludes Python code, pickle weights and nested paths.
+4. Call `models.list`. Select the `model-directory` row with
+   `compute_export=true`. Copy its library ID, confirm `bundle_sha256` and
+   record the sum `size_bytes`. The library ID describes the catalog entry.
+   The bundle digest pins the manifest and every file digest.
+
+Every caller with `controller:read` can read all prepared bundles in this
+root. Set the option only on an instance that can expose these files to
+its readers. Revoke a bundle by removing its manifest. This stops further
+export. It cannot revoke a file already downloaded to an offline miner.
+Use a dedicated controller on the storage host for an isolated test.
+
+### Read a bundle
+
+`models.bundle_manifest` uses `GET /api/v1/model-library/bundle-manifest`
+with `model_id`. It returns the exact canonical manifest bytes.
+
+`models.bundle_chunk` uses `GET /api/v1/model-library/bundle-chunk` with
+`sha256`, `file` and `offset`. The digest identifies the prepared manifest.
+The file index starts at zero. The offset is a decimal byte count. The
+response contains up to 8 MiB of raw file bytes. The controller does not
+accept a file path from the caller. Chunk requests read only the dedicated
+export root. They avoid a broader catalog scan or a database write.
+
+`AcquireCachedModelBundle` verifies the manifest, each file and the shard
+index. It publishes the flat directory at `bundle-<manifest SHA-256>` only
+after verification. Mount this directory read-only in the inference
+container. A shared lease protects it until execution completes.
+`HasCachedModelBundle` checks the manifest, file types and sizes.
+An offline acquisition still checks every file digest.
+
+Bundles and GGUF share one quota and cleanup policy. Use the same quota
+and directory for all devices on a miner. Report digests of resident bind
+mounts through the protection callback. A cache miss holds the quota lock
+until the download ends or times out. Prefetch large models before admitting
+timed jobs. After an interrupted transfer the next admission discards the
+staging directory and begins the download again.

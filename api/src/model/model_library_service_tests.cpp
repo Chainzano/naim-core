@@ -5,13 +5,13 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <memory>
+#include <nlohmann/json.hpp>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
-
-#include <nlohmann/json.hpp>
 
 #include "naim/api/model/model_library_http_service.h"
 #include "naim/control/infra/controller_request_support.h"
@@ -377,6 +377,96 @@ void CheckModelExport(const fs::path& test_root) {
              export_model("../valid.gguf", "0").status_code == 400,
          "model export must refuse an invalid identifier or offset");
 }
+
+void CheckModelBundleExport(const fs::path& test_root) {
+  const auto root = fs::canonical(test_root) / "bundle-root";
+  const auto model = root / "example";
+  const auto db_path = (test_root / "bundle.sqlite").string();
+  fs::create_directories(model);
+  const std::string data = std::string(8 * 1024 * 1024, 'x') + std::string("\0y", 2);
+  const std::map<std::string, std::string> files{
+      {"config.json", "{}"},
+      {"model-00001.safetensors", data},
+      {"model-00002.safetensors", "second"},
+      {"model.safetensors.index.json",
+       R"({"weight_map":{"a":"model-00001.safetensors","b":"model-00002.safetensors"}})"}};
+  auto records = nlohmann::json::array();
+  std::uint64_t total = 0;
+  for (const auto& [name, bytes] : files) {
+    std::ofstream(model / name, std::ios::binary) << bytes;
+    records.push_back(
+        {{"name", name}, {"sha256", naim::ComputeSha256Hex(bytes)}, {"size_bytes", bytes.size()}});
+    total += bytes.size();
+  }
+  const auto manifest = nlohmann::json{{"files", records}, {"version", 1}}.dump();
+  const auto sha256 = naim::ComputeSha256Hex(manifest);
+  std::ofstream(model / ".naim-bundle.json", std::ios::binary) << manifest;
+
+  constexpr char setting[] = "NAIM_MODEL_BUNDLE_EXPORT_ROOT";
+  const char* configured = std::getenv(setting);
+  struct Restore {
+    std::optional<std::string> previous;
+    ~Restore() {
+      if (previous) {
+        setenv("NAIM_MODEL_BUNDLE_EXPORT_ROOT", previous->c_str(), 1);
+      } else {
+        unsetenv("NAIM_MODEL_BUNDLE_EXPORT_ROOT");
+      }
+    }
+  } restore{configured ? std::optional<std::string>(configured) : std::nullopt};
+  setenv(setting, root.c_str(), 1);
+  naim::controller::ControllerRequestSupport support;
+  naim::controller::ModelToolSettings models;
+  models.library_roots = {root.string()};
+  ModelLibraryService service{ModelLibrarySupport(support), std::move(models), {}};
+  const auto list = [&] {
+    return nlohmann::json::parse(
+               CallHttp(service, db_path, JsonRequest("GET", "/api/v1/model-library", {})).body)
+        .at("items")
+        .at(0);
+  };
+  const auto row = list();
+  Expect(row.value("compute_export", false) && row.at("part_count") == files.size() &&
+             row.at("size_bytes") == total && row.at("bundle_sha256") == sha256,
+         "valid bundle not marked for export");
+  auto request = JsonRequest("GET", "/api/v1/model-library/bundle-manifest", {});
+  request.query_params = {{"model_id", row.at("id").get<std::string>()}};
+  const auto result = CallHttp(service, db_path, request);
+  Expect(result.status_code == 200 && result.body == manifest, "manifest bytes changed in transit");
+
+  const auto chunk = [&](std::string index, std::size_t offset) {
+    auto part = JsonRequest("GET", "/api/v1/model-library/bundle-chunk", {});
+    part.query_params = {{"sha256", sha256}, {"file", index}, {"offset", std::to_string(offset)}};
+    return CallHttp(service, db_path, part);
+  };
+  const auto first = chunk("1", 0);
+  Expect(first.status_code == 200 && first.content_type == "application/octet-stream" &&
+             first.body == data.substr(0, 8 * 1024 * 1024),
+         "bundle chunk is incorrect");
+  const auto last = chunk("1", first.body.size());
+  Expect(last.status_code == 200 && last.body == data.substr(first.body.size()),
+         "binary bytes were lost");
+  Expect(chunk("../config.json", 0).status_code == 400 && chunk("7", 0).status_code == 404 &&
+             chunk("1", data.size() + 1).status_code == 416,
+         "bad bundle arguments were accepted");
+
+  const auto original = model / "model-00001.safetensors";
+  const auto renamed = test_root / "outside.safetensors";
+  fs::rename(original, renamed);
+  fs::create_symlink(renamed, original);
+  Expect(chunk("1", 0).status_code == 409 && !list().value("compute_export", false),
+         "symbolic link escaped the bundle root");
+  fs::remove(original);
+  fs::rename(renamed, original);
+
+  const std::string unsafe = R"({"weight_map":{"a":"../outside.safetensors"}})";
+  std::ofstream(model / "model.safetensors.index.json") << unsafe;
+  records.back()["sha256"] = naim::ComputeSha256Hex(unsafe);
+  records.back()["size_bytes"] = unsafe.size();
+  std::ofstream(model / ".naim-bundle.json")
+      << nlohmann::json{{"files", records}, {"version", 1}}.dump();
+  Expect(!list().value("compute_export", false), "bundle index accepted a path outside the model");
+}
 #endif
 
 } // namespace
@@ -413,6 +503,7 @@ int model_library_service_tests() {
   fs::create_directories(storage_root);
 #if defined(__linux__)
   CheckModelExport(temp_root);
+  CheckModelBundleExport(temp_root);
 #endif
   {
     std::ofstream out(source_path);

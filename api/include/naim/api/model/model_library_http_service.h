@@ -30,6 +30,8 @@ class ModelLibraryHttpService {
 
   HttpResponse List(const std::string& db_path, const HttpRequest& request) const;
   HttpResponse Export(const std::string& db_path, const HttpRequest& request) const;
+  HttpResponse BundleManifest(const std::string& db_path, const HttpRequest& request) const;
+  HttpResponse BundleChunk(const std::string& db_path, const HttpRequest& request) const;
   HttpResponse Update(const std::string& db_path, const HttpRequest& request) const;
   // The model of the body field "model_id" or "path", else of the query field
   // "path".

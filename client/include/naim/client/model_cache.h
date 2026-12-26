@@ -33,4 +33,13 @@ ModelCacheLease AcquireCachedModel(
     std::uint64_t size_bytes, const std::filesystem::path &directory, std::uint64_t max_cache_bytes,
     const std::function<std::vector<std::string>()> &protected_digests = {});
 
+// Bundles use the same quota and protection callback as single files.
+// The mounted directory is bundle-<sha256> under the cache directory.
+bool HasCachedModelBundle(const std::string &sha256, std::uint64_t size_bytes,
+                          const std::filesystem::path &directory);
+ModelCacheLease AcquireCachedModelBundle(
+    const Client *client, const std::string &model_id, const std::string &sha256,
+    std::uint64_t size_bytes, const std::filesystem::path &directory, std::uint64_t max_cache_bytes,
+    const std::function<std::vector<std::string>()> &protected_digests = {});
+
 }  // namespace naim::client

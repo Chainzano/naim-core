@@ -154,6 +154,8 @@
 {"method":"DELETE","path":"/api/v1/model-library","operations":["models.delete"]},
 {"method":"GET","path":"/api/v1/model-library","operations":["models.list"]},
 {"method":"PATCH","path":"/api/v1/model-library","operations":["models.update"]},
+{"method":"GET","path":"/api/v1/model-library/bundle-chunk","operations":["models.bundle_chunk"],"query":["sha256","file","offset"]},
+{"method":"GET","path":"/api/v1/model-library/bundle-manifest","operations":["models.bundle_manifest"],"query":["model_id"]},
 {"method":"POST","path":"/api/v1/model-library/deletion-status","operations":["models.deletion.status"]},
 {"method":"POST","path":"/api/v1/model-library/download","operations":["models.download"]},
 {"method":"GET","path":"/api/v1/model-library/export","operations":["models.export"],"query":["model_id","offset"]},

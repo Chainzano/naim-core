@@ -547,6 +547,8 @@ void TestControllerRouteScopeMatrix() {
       {"POST", "/api/v1/planes/p/office-policy/allow", "planes:write"},
       {"PUT", "/api/v1/planes/p/office-workorder", "planes:write"},
       {"GET", "/api/v1/model-library/export", "controller:read"},
+      {"GET", "/api/v1/model-library/bundle-chunk", "controller:read"},
+      {"GET", "/api/v1/model-library/bundle-manifest", "controller:read"},
       {"POST", "/api/v1/model-library/download", "model-library:write"},
       {"POST", "/api/v1/model-library/inspection", "model-library:write"},
       {"POST", "/api/v1/training/jobs", "training:write"},
