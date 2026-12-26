@@ -4,8 +4,11 @@
 #include "naim/planning/controller_gossip.h"
 #include "naim/state/sqlite_store.h"
 
+#include <cstddef>
 #include <filesystem>
+#include <future>
 #include <iostream>
+#include <latch>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -232,6 +235,17 @@ void TestLeaderSelectsTarget() {
   std::cout << "ok: leader-route-target-selection\n";
 }
 
+void TestRequesterIsNotItsOwnCpuTarget() {
+  Harness harness("leader-a", 'a');
+  auto request = TargetRequest("worker.run", "cpu", 'c');
+  request["requester"]["endpoint"] = "http://target-c";
+  const auto target = harness.Post(kTargetPath, request);
+  Expect(target.value("controller_name", std::string{}) == "target-b" &&
+             target.value("endpoint", std::string{}) == "http://target-b",
+         "a CPU request from target-c must go to the next eligible controller");
+  std::cout << "ok: leader-route-excludes-requester\n";
+}
+
 // The leader's proposal journal answers the target's confirmation.
 void TestConfirmJournal() {
   Harness harness("leader-a", 'a');
@@ -340,6 +354,52 @@ void TestTargetReservation() {
   std::cout << "ok: leader-route-target-reservation\n";
 }
 
+void TestConcurrentProposalLimits() {
+  naim::LeaderPairingPolicyConfig policy;
+  policy.max_outstanding_per_target = 1;
+  policy.max_proposals_per_requester = 1;
+  const auto check_burst = [&](const std::string& backend,
+                               const std::string& requesters, int refused_status) {
+    Harness harness("leader-a", 'a', policy);
+    std::latch ready(static_cast<std::ptrdiff_t>(requesters.size()));
+    std::promise<void> start;
+    const auto release = start.get_future().share();
+    std::vector<std::future<int>> replies;
+    replies.reserve(requesters.size());
+    for (std::size_t index = 0; index < requesters.size(); ++index) {
+      auto body = TargetRequest("op" + std::to_string(index), backend, requesters[index]);
+      replies.push_back(std::async(std::launch::async, [&, body = std::move(body)] {
+        ready.count_down();
+        release.wait();
+        return harness.Status(kTargetPath, body);
+      }));
+    }
+    ready.wait();
+    start.set_value();
+    int accepted = 0;
+    for (auto& reply : replies) {
+      const auto status = reply.get();
+      Expect(status == 200 || status == refused_status,
+             "proposal must succeed or return its expected limit status");
+      if (status == 200) ++accepted;
+    }
+    Expect(accepted == 1, "the concurrent burst must record exactly one proposal");
+    const auto state = harness.Get("/api/v1/leader/state");
+    Expect(state.first == 200 && state.second.value("journal_entries", 0) == 1,
+           "the journal must contain exactly one entry after the burst");
+    if (backend == "cuda") {
+      Expect(state.second.at("outstanding_per_target").value("target-b", 0) == 1,
+             "the only CUDA controller must have one reservation");
+    }
+  };
+
+  // Different requesters contend for the only CUDA target. One requester
+  // contends for its own quota when multiple CPU targets are available.
+  check_burst("cuda", "abcdef01", 409);
+  check_burst("cpu", "aaaaaaaa", 429);
+  std::cout << "ok: leader-route-concurrent-proposal-limits\n";
+}
+
 // Fencing: a deposed leader must not confirm from its stale journal.
 void TestDeposedLeaderConfirmRefused() {
   Harness harness("leader-a", 'a');
@@ -404,11 +464,13 @@ void TestPolicyConfigurable() {
 int leader_route_tests() {
   TestNotLeaderRefuses();
   TestLeaderSelectsTarget();
+  TestRequesterIsNotItsOwnCpuTarget();
   TestConfirmJournal();
   TestNetworkPairApproves();
   TestNetworkPairRefused();
   TestRequesterQuota();
   TestTargetReservation();
+  TestConcurrentProposalLimits();
   TestDeposedLeaderConfirmRefused();
   TestLeaderStateInspection();
   TestPolicyConfigurable();
