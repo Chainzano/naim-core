@@ -20,6 +20,8 @@
 #include "naim/client/client.h"
 #include "naim/client/client_request_error.h"
 #include "naim/client/client_transport_error.h"
+#include "naim/client/model_cache.h"
+#include "naim/client/sha256.h"
 #include "naim/operations/operation_input_schema.h"
 #include "naim/operations/operation_registry.h"
 
@@ -356,6 +358,86 @@ void TestCertificateIsChecked() {
   Expect(server.Requests() == 1, "a server that is not trusted gets the credential");
 }
 
+#ifdef __linux__
+void TestModelCacheEviction() {
+  namespace fs = std::filesystem;
+  using naim::client::AcquireCachedModel;
+  using naim::client::HasCachedModel;
+  using naim::client::Sha256;
+
+  const Folder folder;
+  fs::permissions(folder.path, fs::perms::owner_all);
+  const auto populate = [&](std::string_view contents, std::chrono::hours age) {
+    const auto digest = Sha256::Of(contents);
+    const auto path = folder.path / (digest + ".gguf");
+    std::ofstream(path, std::ios::binary) << contents;
+    fs::last_write_time(path, fs::file_time_type::clock::now() - age);
+    return digest;
+  };
+  using namespace std::chrono_literals;
+  const auto locked = populate("GGUA", 3h);
+  const auto resident = populate("GGUB", 2h);
+  const auto unused = populate("GGUC", 1h);
+  const auto extra = folder.path / "manual.gguf";
+  std::ofstream(extra) << "Leave this file in place.";
+
+  const auto active = AcquireCachedModel(nullptr, "", locked, 4, folder.path, 12);
+  Expect(static_cast<bool>(active), "offline cache verification failed");
+  const auto download = Sha256::Of("GGUF");
+  Expect(!AcquireCachedModel(nullptr, "", download, 4, folder.path, 12),
+         "offline cache miss accepted");
+
+  Server server([](const httplib::Request& request, httplib::Response& response) {
+    response.set_content(
+        json{{"model_id", request.get_param_value("model_id")}, {"offset", 0}, {"size_bytes", 4},
+             {"data_base64", request.get_param_value("model_id") == "other" ? "R0dVQw==" : "R0dVRg=="}}.dump(),
+        "application/json");
+  });
+  const Client client(server.Address(), ClientCredentials::AccessKey(kSecret));
+  const auto protected_digests = [&] { return std::vector<std::string>{resident}; };
+  bool insufficient = false;
+  try {
+    AcquireCachedModel(&client, "export", download, 4, folder.path, 8, protected_digests);
+  } catch (const ClientRequestError& error) {
+    insufficient = std::string_view(error.what()).contains("quota");
+  }
+  Expect(insufficient && server.Requests().empty(), "download started with insufficient space");
+  Expect(HasCachedModel(unused, 4, folder.path), "failed preflight evicted a valid file");
+
+  // Give the active and resident files the oldest timestamps to exercise both guards.
+  fs::last_write_time(folder.path / (locked + ".gguf"), fs::file_time_type::clock::now() - 3h);
+  const auto fetched = AcquireCachedModel(&client, "export", download, 4, folder.path, 12,
+                                          protected_digests);
+  Expect(fetched.downloaded && fetched.evicted == 1, "quota cleanup did not evict one file");
+  Expect(!HasCachedModel(unused, 4, folder.path), "unused file was not evicted");
+  Expect(HasCachedModel(locked, 4, folder.path) && HasCachedModel(resident, 4, folder.path),
+         "cleanup removed an active file");
+  Expect(fs::exists(extra), "cleanup touched an unrelated file");
+
+  // Make both disposable files eligible and verify that the oldest is selected.
+  const auto oldest = populate("GGUD", 5h);
+  const auto newer = populate("GGUE", 4h);
+  const auto second = AcquireCachedModel(&client, "other", unused, 4, folder.path, 20,
+                                         protected_digests);
+  Expect(second.downloaded && second.evicted == 1, "quota cleanup removed the wrong count");
+  Expect(!HasCachedModel(oldest, 4, folder.path) && HasCachedModel(newer, 4, folder.path),
+         "quota cleanup did not evict the least recently used model");
+}
+
+void TestOfflineCacheRejectsCorruptData() {
+  namespace fs = std::filesystem;
+  using naim::client::AcquireCachedModel;
+  const Folder folder;
+  fs::permissions(folder.path, fs::perms::owner_all);
+  const auto digest = naim::client::Sha256::Of("GGUF");
+  const auto path = folder.path / (digest + ".gguf");
+  std::ofstream(path) << "GGUX";
+  Expect(!AcquireCachedModel(nullptr, "", digest, 4, folder.path, 4),
+         "offline cache accepted a file with the wrong digest");
+  Expect(fs::exists(path), "offline cache changed the model file");
+}
+#endif
+
 }  // namespace
 
 int client_tests() {
@@ -367,5 +449,9 @@ int client_tests() {
   TestWrongCredentials();
   TestCredentialsOfTheEnvironment();
   TestCertificateIsChecked();
+#ifdef __linux__
+  TestModelCacheEviction();
+  TestOfflineCacheRejectsCorruptData();
+#endif
   return 0;
 }

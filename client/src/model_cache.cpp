@@ -18,10 +18,13 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
+#include <limits>
 #include <memory>
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <tuple>
+#include <utility>
 #endif
 
 namespace naim::client {
@@ -46,6 +49,7 @@ class File final {
       close(fd_);
     }
   }
+  File(File &&other) noexcept : fd_(std::exchange(other.fd_, -1)) {}
   File(const File &) = delete;
   File &operator=(const File &) = delete;
   int Get() const { return fd_; }
@@ -128,7 +132,69 @@ struct DirectoryCloser {
   void operator()(DIR *value) const { closedir(value); }
 };
 
-void CheckQuota(int directory, std::uint64_t max_bytes, std::uint64_t size) {
+bool IsDigest(std::string_view value) {
+  return value.size() == 64 && value.find_first_not_of("0123456789abcdef") == value.npos;
+}
+
+int OpenCacheDirectory(const std::filesystem::path &directory) {
+  if (!directory.is_absolute()) {
+    throw ClientRequestError("Use an absolute path for the model cache directory.");
+  }
+  auto path = directory.lexically_normal();
+  if (!path.has_filename() && path.has_relative_path()) {
+    path = path.parent_path();
+  }
+  const int fd = open(path.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  RequireIo(fd >= 0, "Cannot open the model cache directory.");
+  try {
+    const auto status = Status(fd);
+    if (status.st_uid != geteuid() || (status.st_mode & 0077) != 0) {
+      throw ClientRequestError(
+          "The model cache directory must be private and owned by the current user.");
+    }
+  } catch (...) {
+    close(fd);
+    throw;
+  }
+  return fd;
+}
+
+std::shared_ptr<File> OpenModel(int directory, const std::string &name) {
+  File file(openat(directory, name.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW));
+  if (file.Get() < 0) {
+    RequireIo(errno == ENOENT, "Cannot open the cached model.");
+    return {};
+  }
+  RequirePrivateFile(Status(file.Get()));
+  return std::make_shared<File>(std::move(file));
+}
+
+bool TryExclusiveLock(int fd) {
+  while (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+    if (errno == EWOULDBLOCK) {
+      return false;
+    }
+    RequireIo(errno == EINTR, "Cannot lock a cached model.");
+  }
+  return true;
+}
+
+ModelCacheLease Lease(const std::shared_ptr<File> &file, bool downloaded, std::size_t evicted) {
+  RequireIo(flock(file->Get(), LOCK_SH | LOCK_NB) == 0, "Cannot pin the cached model.");
+  const timespec touch[] = {{.tv_sec = 0, .tv_nsec = UTIME_OMIT},
+                            {.tv_sec = 0, .tv_nsec = UTIME_NOW}};
+  RequireIo(futimens(file->Get(), touch) == 0, "Cannot update the last use of the cached model.");
+  return {.pin = file, .downloaded = downloaded, .evicted = evicted};
+}
+
+using DigestProvider = std::function<std::vector<std::string>()>;
+
+bool IsProtected(const std::vector<std::string> &digests, std::string_view filename) {
+  return std::ranges::find(digests, filename.substr(0, 64)) != digests.end();
+}
+
+std::size_t MakeSpace(int directory, std::uint64_t max_bytes, std::uint64_t size,
+                      const DigestProvider &protected_digests) {
   const int reader = openat(directory, ".", O_DIRECTORY | O_RDONLY | O_CLOEXEC);
   RequireIo(reader >= 0, "Cannot open the model cache for listing.");
   const std::unique_ptr<DIR, DirectoryCloser> listing(fdopendir(reader));
@@ -138,15 +204,22 @@ void CheckQuota(int directory, std::uint64_t max_bytes, std::uint64_t size) {
     throw std::system_error(error, std::generic_category(), "Cannot list the model cache.");
   }
 
-  std::uint64_t remaining = max_bytes - size;
+  struct Entry {
+    std::string name;
+    std::uint64_t bytes;
+    timespec last_used;
+  };
+  std::vector<Entry> entries;
+  std::uint64_t used = 0;
   while (true) {
     errno = 0;
     const auto *entry = readdir(listing.get());
     if (!entry) {
       RequireIo(errno == 0, "Cannot list the model cache.");
-      return;
+      break;
     }
-    if (!std::string_view(entry->d_name).ends_with(".gguf")) {
+    const std::string_view name(entry->d_name);
+    if (name.size() != 69 || !name.ends_with(".gguf") || !IsDigest(name.substr(0, 64))) {
       continue;
     }
     struct stat status{};
@@ -154,11 +227,45 @@ void CheckQuota(int directory, std::uint64_t max_bytes, std::uint64_t size) {
               "Cannot inspect the model cache entry.");
     RequirePrivateFile(status);
     const auto bytes = static_cast<std::uint64_t>(status.st_size);
-    if (bytes > remaining) {
-      throw ClientRequestError("The model download would exceed the cache quota.");
+    if (bytes > std::numeric_limits<std::uint64_t>::max() - used) {
+      throw ClientRequestError("The total size of the model cache is too large.");
     }
-    remaining -= bytes;
+    used += bytes;
+    entries.push_back({std::string(name), bytes, status.st_mtim});
   }
+
+  const auto available_for_entries = max_bytes - size;
+  if (used <= available_for_entries) {
+    return 0;
+  }
+
+  const auto protected_files = protected_digests ? protected_digests() : std::vector<std::string>{};
+  std::ranges::sort(entries, [](const auto &left, const auto &right) {
+    return std::tie(left.last_used.tv_sec, left.last_used.tv_nsec, left.name) <
+           std::tie(right.last_used.tv_sec, right.last_used.tv_nsec, right.name);
+  });
+  std::vector<std::pair<std::string, std::shared_ptr<File>>> eviction;
+  for (const auto &entry : entries) {
+    if (IsProtected(protected_files, entry.name)) {
+      continue;
+    }
+    auto file = OpenModel(directory, entry.name);
+    if (!file || !TryExclusiveLock(file->Get())) {
+      continue;
+    }
+    eviction.emplace_back(entry.name, std::move(file));
+    used -= entry.bytes;
+    if (used <= available_for_entries) {
+      break;
+    }
+  }
+  if (used > available_for_entries) {
+    throw ClientRequestError("The model download would exceed the cache quota with active models.");
+  }
+  for (const auto &[name, file] : eviction) {
+    RequireIo(unlinkat(directory, name.c_str(), 0) == 0, "Cannot evict the cached model.");
+  }
+  return eviction.size();
 }
 
 std::string Decode(std::string_view encoded, std::uint64_t remaining) {
@@ -207,10 +314,10 @@ void Download(const Client &client, int fd, const std::string &model_id, const s
         RequireTime(deadline);
         const auto timeout = std::min<std::chrono::milliseconds>(
             kRequestTimeout, std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()));
-        auto result = client.Call(
-            {.operation = "models.export",
-             .query = {{"model_id", model_id}, {"offset", std::to_string(offset)}},
-             .timeout = std::max(1ms, timeout)});
+        auto result =
+            client.Call({.operation = "models.export",
+                         .query = {{"model_id", model_id}, {"offset", std::to_string(offset)}},
+                         .timeout = std::max(1ms, timeout)});
         if (result.status < 500 || result.status > 504 || result.status == 501 || attempt >= 3) {
           return result;
         }
@@ -241,31 +348,31 @@ void Download(const Client &client, int fd, const std::string &model_id, const s
 
 }  // namespace
 
-bool EnsureModelCached(const Client &client, const std::string &model_id, const std::string &sha256,
-                       std::uint64_t size_bytes, const std::filesystem::path &directory,
-                       std::uint64_t max_cache_bytes) {
-  if (sha256.size() != 64 || sha256.find_first_not_of("0123456789abcdef") != sha256.npos) {
+bool HasCachedModel(const std::string &sha256, std::uint64_t size_bytes,
+                    const std::filesystem::path &directory) {
+  if (!IsDigest(sha256) || !size_bytes) {
+    throw ClientRequestError("The cached model identity or size is invalid.");
+  }
+  const File root(OpenCacheDirectory(directory));
+  const auto cached = OpenModel(root.Get(), sha256 + ".gguf");
+  return cached && static_cast<std::uint64_t>(Status(cached->Get()).st_size) == size_bytes;
+}
+
+ModelCacheLease AcquireCachedModel(const Client *client, const std::string &model_id,
+                                   const std::string &sha256, std::uint64_t size_bytes,
+                                   const std::filesystem::path &directory,
+                                   std::uint64_t max_cache_bytes,
+                                   const DigestProvider &protected_digests) {
+  if (!IsDigest(sha256)) {
     throw ClientRequestError("Use a lowercase SHA-256 for the model file.");
   }
-  if (!directory.is_absolute() || model_id.empty() || model_id.size() > 128 || !size_bytes ||
+  if ((client && (model_id.empty() || model_id.size() > 128)) || !size_bytes ||
       size_bytes > max_cache_bytes) {
     throw ClientRequestError("The model cache parameters are invalid or exceed the cache quota.");
   }
 
   const auto deadline = Clock::now() + kCacheTimeout;
-  auto path = directory.lexically_normal();
-  if (!path.has_filename() && path.has_relative_path()) {
-    path = path.parent_path();
-  }
-  const File root(open(path.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
-  RequireIo(root.Get() >= 0, "Cannot open the model cache directory.");
-  const auto status = Status(root.Get());
-  if (status.st_uid != geteuid() || (status.st_mode & 0077) != 0) {
-    throw ClientRequestError(
-        "The model cache directory must be private and "
-        "owned by the current user.");
-  }
-
+  const File root(OpenCacheDirectory(directory));
   const File lock(openat(root.Get(), ".naim-model.lock",
                          O_RDWR | O_CREAT | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW, 0600));
   RequireIo(lock.Get() >= 0, "Cannot open the model cache lock.");
@@ -274,44 +381,54 @@ bool EnsureModelCached(const Client &client, const std::string &model_id, const 
   RemoveInterruptedDownload(root.Get());
 
   const auto name = sha256 + ".gguf";
-  {
-    const File cached(
-        openat(root.Get(), name.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW));
-    if (cached.Get() < 0) {
-      RequireIo(errno == ENOENT, "Cannot open the cached model.");
-    } else {
-      if (IsVerified(cached.Get(), sha256, size_bytes, deadline)) {
-        return false;
-      }
-      RequireIo(unlinkat(root.Get(), name.c_str(), 0) == 0,
-                "Cannot remove the invalid cached model.");
+  auto cached = OpenModel(root.Get(), name);
+  if (cached && IsVerified(cached->Get(), sha256, size_bytes, deadline)) {
+    return Lease(cached, false, 0);
+  }
+  if (!client) {
+    return {};
+  }
+  if (cached) {
+    if (!TryExclusiveLock(cached->Get()) ||
+        (protected_digests && IsProtected(protected_digests(), name))) {
+      throw ClientRequestError("Cannot replace an invalid cached model while it is in use.");
     }
+    RequireIo(unlinkat(root.Get(), name.c_str(), 0) == 0,
+              "Cannot remove the invalid cached model.");
+    cached.reset();
   }
 
-  CheckQuota(root.Get(), max_cache_bytes, size_bytes);
-  const File output(
+  const auto evicted = MakeSpace(root.Get(), max_cache_bytes, size_bytes, protected_digests);
+  File staging(
       openat(root.Get(), kStaging, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
-  RequireIo(output.Get() >= 0, "Cannot create a file for the model download.");
+  RequireIo(staging.Get() >= 0, "Cannot create a file for the model download.");
   try {
-    Download(client, output.Get(), model_id, sha256, size_bytes, deadline);
+    const auto output = std::make_shared<File>(std::move(staging));
+    Download(*client, output->Get(), model_id, sha256, size_bytes, deadline);
     // The inference container can use a different UID. The private directory
     // controls access on the host. Docker mounts the final file read-only.
-    RequireIo(fchmod(output.Get(), 0444) == 0, "Cannot set permissions on the cached model.");
-    RequireIo(fsync(output.Get()) == 0, "Cannot flush the cached model.");
+    RequireIo(fchmod(output->Get(), 0444) == 0, "Cannot set permissions on the cached model.");
+    auto lease = Lease(output, true, evicted);
+    RequireIo(fsync(output->Get()) == 0, "Cannot flush the cached model.");
     RequireIo(renameat(root.Get(), kStaging, root.Get(), name.c_str()) == 0,
               "Cannot publish the cached model.");
     RequireIo(fsync(root.Get()) == 0, "Cannot flush the model cache directory.");
+    return lease;
   } catch (...) {
     unlinkat(root.Get(), kStaging, 0);
     throw;
   }
-  return true;
 }
 
 #else
 
-bool EnsureModelCached(const Client &, const std::string &, const std::string &, std::uint64_t,
-                       const std::filesystem::path &, std::uint64_t) {
+bool HasCachedModel(const std::string &, std::uint64_t, const std::filesystem::path &) {
+  throw ClientRequestError("The local model cache requires Linux.");
+}
+
+ModelCacheLease AcquireCachedModel(const Client *, const std::string &, const std::string &,
+                                   std::uint64_t, const std::filesystem::path &, std::uint64_t,
+                                   const std::function<std::vector<std::string>()> &) {
   throw ClientRequestError("The local model cache requires Linux.");
 }
 

@@ -33,18 +33,30 @@ an empty block. An offset past the end returns 416.
 
 ## Client cache
 
-Use `naim::client::EnsureModelCached` in `naim/client/model_cache.h`.
-Pass an authenticated client, the library ID, pinned SHA-256, size in bytes,
-an owner-only cache directory and a byte quota. The function returns true
-for a download and false for a verified hit. Allow for Base64 and JSON
-overhead when setting the client response limit.
+Use `naim::client::AcquireCachedModel` in `naim/client/model_cache.h`.
+Pass the authenticated client, library ID, pinned SHA-256, size in bytes,
+an owner-only cache directory and a byte quota. Hold the returned lease
+while the consumer uses the file. The result also reports whether it
+downloaded the file and how many entries it removed. Allow for Base64 and
+JSON overhead in the client response limit.
 
 One advisory lock serializes changes within each cache. On a miss, the
-client checks the quota and writes a private staging file. It checks every
-response, the total size and SHA-256 before atomic publication. For HTTP 500, 502, 503 or 504,
-the client retries the same offset up to three times within the deadline.
-After a failed transfer, the next request starts from byte zero. A later call removes interrupted staging
-data. Final files are read-only to support read-only container mounts.
-Keep the directory private. The quota counts GGUF files. The cache does
-not remove valid entries to free space. Retire unused files only after
-the associated workloads stop.
+client evicts the least recently used files in the cache until the new
+file fits. It skips files with an active lease and any additional digests
+that the caller marks as in use. The CLI uses this callback to protect
+models mounted in NAIM containers after the CLI process exits. If the
+cache cannot reclaim enough space, the request fails before eviction.
+Only files named as a lowercase SHA-256 followed by `.gguf` count against
+the cache quota. Keep unrelated files elsewhere.
+
+The client checks every response and verifies the total size and SHA-256
+before it publishes the staging file. For HTTP 500, 502, 503 or 504, it
+retries the same offset up to three times within the deadline. After a
+failed transfer, the next request starts from byte zero. Final files are
+read-only for container mounts.
+
+Pass a null client for cache-only use. A missing or corrupt file returns
+an empty lease without a download or eviction. A verified hit updates the
+last-use time and holds a lease. `HasCachedModel` checks for the cache file
+by type, owner and size. Verify its SHA-256 through `AcquireCachedModel`
+before use.
