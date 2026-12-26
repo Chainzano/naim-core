@@ -1,25 +1,31 @@
 #include "naim/control/planning/controller_self_state.h"
 
 #include <algorithm>
+#include <ctime>
+#include <iomanip>
+#include <sstream>
 #include <utility>
+#include <vector>
 
 #include "naim/control/infra/controller_runtime_support_service.h"
+#include "naim/control/telemetry/node_workload.h"
+#include "naim/core/platform_compat.h"
 #include "naim/planning/node_freshness.h"
 #include "naim/planning/node_load.h"
 #include "naim/planning/node_selection_config.h"
 #include "naim/runtime/runtime_status.h"
-#include "naim/control/telemetry/node_workload.h"
 
 namespace naim::controller {
 
 naim::NodeState BuildLocalControllerSelfState(
     naim::ControllerStore& store, const std::string& controller_name,
     std::int64_t now_ms, std::int64_t max_age_ms, double overload_threshold) {
-  // One telemetry frame per host observation; missing or unparseable
-  // dimensions are skipped by the accumulator (they never count as zero
-  // load).
+  // Aggregate only fresh host observations. Missing telemetry dimensions
+  // do not contribute to the load.
   std::vector<naim::HostTelemetryFrame> frames;
   std::int64_t observed_at_ms = 0;
+  std::int64_t last_stale_heartbeat_ms = 0;
+  const naim::NodeFreshnessPolicy freshness{max_age_ms};
   // Total GPU devices across the fleet (0 = a pure CPU node): the leader
   // election prefers CPU-only controllers.
   int machine_count = 0;
@@ -32,6 +38,21 @@ naim::NodeState BuildLocalControllerSelfState(
     if (observation.node_name.empty()) {
       continue;
     }
+    std::tm heartbeat{};
+    std::istringstream input(observation.heartbeat_at);
+    if (!(input >> std::get_time(&heartbeat, "%Y-%m-%d %H:%M:%S")) ||
+        input.peek() != std::char_traits<char>::eof()) {
+      continue;
+    }
+    const auto heartbeat_ms =
+        static_cast<std::int64_t>(naim::platform::TimeGm(&heartbeat)) * 1000;
+    if (heartbeat_ms > now_ms) continue;
+    if (naim::ClassifySnapshot(heartbeat_ms, now_ms, freshness) !=
+        naim::NodeSnapshotState::kFresh) {
+      last_stale_heartbeat_ms = std::max(last_stale_heartbeat_ms, heartbeat_ms);
+      continue;
+    }
+
     naim::HostTelemetryFrame frame;
     frame.node_name = observation.node_name;
     bool has_telemetry = false;
@@ -59,32 +80,21 @@ naim::NodeState BuildLocalControllerSelfState(
     // Machine-granular headroom: a host counts as idle when its own dominant
     // load stays below the shared overload threshold.
     const auto host_load = naim::ToNodeLoadSnapshot(
-        AggregateFleetWorkload({frame}), observation.node_name,
-        observed_at_ms);
+        AggregateFleetWorkload({frame}), observation.node_name, heartbeat_ms);
     if (!naim::IsNodeOverloaded(host_load, overload_threshold))
       ++idle_machine_count;
     frames.push_back(std::move(frame));
-
-    // The aggregate is built from the latest frame of every host, so its
-    // freshness is that of the freshest parseable heartbeat.
-    if (const auto age_seconds =
-            runtime_support.HeartbeatAgeSeconds(observation.heartbeat_at);
-        age_seconds.has_value()) {
-      observed_at_ms = std::max(
-          observed_at_ms,
-          now_ms - static_cast<std::int64_t>(*age_seconds) * 1000);
-    }
+    observed_at_ms = std::max(observed_at_ms, heartbeat_ms);
   }
 
   const auto aggregate = AggregateFleetWorkload(frames);
   naim::NodeState state;
-  state.load = naim::ToNodeLoadSnapshot(aggregate, controller_name,
-                                        observed_at_ms);
-  naim::NodeFreshnessPolicy freshness;
-  freshness.max_age_ms = max_age_ms;
-  state.load.stale =
-      naim::ClassifySnapshot(observed_at_ms, now_ms, freshness) !=
-      naim::NodeSnapshotState::kFresh;
+  // Retain the last heartbeat when all observations have expired so peers
+  // can receive the zero-capacity report and classify it as stale.
+  state.load = naim::ToNodeLoadSnapshot(
+      aggregate, controller_name,
+      frames.empty() ? last_stale_heartbeat_ms : observed_at_ms);
+  state.load.stale = frames.empty();
   state.availability =
       naim::IsNodeOverloaded(state.load, overload_threshold)
           ? naim::NodeSelectionAvailability::kOverloaded
