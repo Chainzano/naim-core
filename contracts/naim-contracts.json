@@ -8061,6 +8061,17 @@
   {
    "method": "GET",
    "operations": [
+    "models.export"
+   ],
+   "path": "/api/v1/model-library/export",
+   "query": [
+    "model_id",
+    "offset"
+   ]
+  },
+  {
+   "method": "GET",
+   "operations": [
     "models.huggingface.status"
    ],
    "path": "/api/v1/model-library/huggingface-auth"

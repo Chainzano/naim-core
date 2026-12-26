@@ -1,9 +1,25 @@
 #include "naim/api/model/model_library_http_service.h"
 
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <charconv>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
+
+#if defined(__linux__)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #include "naim/api/auth/auth_request_credentials.h"
 #include "naim/api/http/route_actions.h"
@@ -13,10 +29,97 @@
 #include "naim/control/model/model_entry_deletion.h"
 #include "naim/control/training/training_artifact_cleanup.h"
 #include "naim/http/http_message_support.h"
+#include "naim/platform/posix_file_descriptor.h"
+#include "naim/security/crypto_utils.h"
 
 namespace naim::controller {
 
 using nlohmann::json;
+
+#if defined(__linux__)
+namespace {
+
+namespace fs = std::filesystem;
+using naim::platform::PosixFileDescriptor;
+
+fs::path ExportDirectory(const fs::path& path) {
+  const auto normalized = path.lexically_normal();
+  return normalized.filename().empty() ? normalized.parent_path() : normalized;
+}
+
+std::optional<fs::path> ModelExportRoot() {
+  const char* configured_root = std::getenv("NAIM_MODEL_EXPORT_ROOT");
+  if (configured_root == nullptr || *configured_root == '\0') {
+    return std::nullopt;
+  }
+  std::error_code canonical_error;
+  const fs::path root(ExportDirectory(configured_root));
+  if (!root.is_absolute() || root == root.root_path() ||
+      fs::canonical(root, canonical_error) != root || canonical_error) {
+    return std::nullopt;
+  }
+  return root;
+}
+
+bool OpenExportModel(int directory, const fs::path& root, const json& model,
+                     PosixFileDescriptor& output, std::uint64_t& size) {
+  if (model.value("kind", std::string{}) != "file" ||
+      model.value("format", std::string{}) != "gguf" || model.value("part_count", 0) != 1) {
+    return false;
+  }
+  const fs::path listed_root(ExportDirectory(model.at("root").get<std::string>()));
+  const fs::path path = model.at("path").get<std::string>();
+  if (listed_root != root || path.parent_path() != root || path.extension() != ".gguf" ||
+      !model.contains("paths") || model.at("paths") != json::array({path.string()})) {
+    return false;
+  }
+  PosixFileDescriptor artifact(openat(
+      directory, path.filename().c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+  struct stat status {};
+  if (artifact.Get() < 0 || fstat(artifact.Get(), &status) != 0 ||
+      !S_ISREG(status.st_mode) || status.st_size < 4) {
+    return false;
+  }
+  size = static_cast<std::uint64_t>(status.st_size);
+  if (size != model.value("size_bytes", std::uint64_t{})) {
+    return false;
+  }
+  std::array<char, 4> magic{};
+  if (pread(artifact.Get(), magic.data(), magic.size(), 0) != 4 ||
+      std::string_view(magic.data(), magic.size()) != "GGUF") {
+    return false;
+  }
+  artifact.Swap(output);
+  return true;
+}
+
+void MarkExportableModels(json& library) {
+  const auto root = ModelExportRoot();
+  if (!root) {
+    return;
+  }
+  const PosixFileDescriptor directory(
+      open(root->c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+  if (directory.Get() < 0) {
+    return;
+  }
+  auto& models = library.at("items");
+  std::map<std::string, std::size_t> counts;
+  for (const auto& model : models) {
+    ++counts[model.at("id").get<std::string>()];
+  }
+  for (auto& model : models) {
+    std::uint64_t size{};
+    PosixFileDescriptor artifact(-1);
+    if (counts.at(model.at("id").get<std::string>()) == 1 &&
+        OpenExportModel(directory.Get(), *root, model, artifact, size)) {
+      model["compute_export"] = true;
+    }
+  }
+}
+
+}  // namespace
+#endif
 
 ModelLibraryHttpService::ModelLibraryHttpService(ModelLibraryHttpSupport support,
                                                  naim::controller::HuggingFaceHub hub)
@@ -52,6 +155,7 @@ std::optional<HttpResponse> ModelLibraryHttpService::HandleRequest(
     const naim::controller::RoutedRequest& request) const {
   static const naim::controller::RouteActions<Action> actions{
       {"models.list", &ModelLibraryHttpService::List},
+      {"models.export", &ModelLibraryHttpService::Export},
       {"models.update", &ModelLibraryHttpService::Update},
       {"models.delete", &ModelLibraryHttpService::Delete},
       {"models.huggingface.status", &ModelLibraryHttpService::HuggingFaceStatus},
@@ -82,8 +186,82 @@ std::optional<HttpResponse> ModelLibraryHttpService::HandleRequest(
 
 HttpResponse ModelLibraryHttpService::List(const std::string& db_path,
                                            const HttpRequest&) const {
+  auto library = support_.model_library_service().BuildPayload(db_path);
+#if defined(__linux__)
+  MarkExportableModels(library);
+#endif
+  return support_.build_json_response(200, library, {});
+}
+
+HttpResponse ModelLibraryHttpService::Export(const std::string& db_path,
+                                             const HttpRequest& request) const {
+  const auto error = [&](int status, const char* message) {
+    return support_.build_json_response(status, json{{"message", message}}, {});
+  };
+#if defined(__linux__)
+  constexpr std::size_t kChunkBytes = 1024U * 1024U;
+  const auto root = ModelExportRoot();
+  if (!root) {
+    return error(404, "Model export directory is unavailable.");
+  }
+
+  const auto model_id = HttpMessageSupport::FindQueryString(request, "model_id").value_or("");
+  const auto offset_text = HttpMessageSupport::FindQueryString(request, "offset").value_or("");
+  std::uint64_t offset{};
+  const auto end = offset_text.data() + offset_text.size();
+  const auto parsed = std::from_chars(offset_text.data(), end, offset);
+  if (!model_id.starts_with("model-") || model_id.size() != 70 ||
+      model_id.find_first_not_of("0123456789abcdef", 6) != std::string::npos ||
+      parsed.ec != std::errc{} || parsed.ptr != end) {
+    return error(400, "Specify a model ID and a decimal byte offset.");
+  }
+
+  const auto library = support_.model_library_service().BuildPayload(db_path);
+  const json* model = nullptr;
+  for (const auto& item : library.at("items")) {
+    if (item.value("id", std::string{}) == model_id) {
+      if (model != nullptr) {
+        return error(409, "Model export matches more than one artifact.");
+      }
+      model = &item;
+    }
+  }
+  const PosixFileDescriptor directory(
+      open(root->c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+  PosixFileDescriptor artifact(-1);
+  std::uint64_t size{};
+  if (model == nullptr || directory.Get() < 0 ||
+      !OpenExportModel(directory.Get(), *root, *model, artifact, size)) {
+    return error(404, "A single-file GGUF model is unavailable for export.");
+  }
+  if (offset > size) {
+    return error(416, "Model export offset is beyond the end of the file.");
+  }
+
+  std::vector<unsigned char> data(static_cast<std::size_t>(std::min<std::uint64_t>(
+      size - offset, kChunkBytes)));
+  std::size_t bytes_read = 0;
+  while (bytes_read < data.size()) {
+    const auto count = pread(artifact.Get(), data.data() + bytes_read, data.size() - bytes_read,
+                             static_cast<off_t>(offset + bytes_read));
+    if (count < 0 && errno == EINTR) {
+      continue;
+    }
+    if (count <= 0) {
+      return error(409, "Model changed during export.");
+    }
+    bytes_read += static_cast<std::size_t>(count);
+  }
   return support_.build_json_response(
-      200, support_.model_library_service().BuildPayload(db_path), {});
+      200,
+      json{{"model_id", model_id}, {"offset", offset}, {"size_bytes", size},
+           {"data_base64", naim::EncodeBytesBase64(data)}},
+      {{"Cache-Control", "no-store"}});
+#else
+  static_cast<void>(db_path);
+  static_cast<void>(request);
+  return error(404, "Model export requires Linux.");
+#endif
 }
 
 HttpResponse ModelLibraryHttpService::Update(const std::string& db_path,

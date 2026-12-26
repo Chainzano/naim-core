@@ -8,6 +8,8 @@ NAIM Core is the C++ library behind NAIM. The controller schedules workloads, pl
 
 Start with the [Linux SDK](#build-the-linux-sdk) to build the CLI. To deploy a model, [choose a plane example](https://github.com/Chainzano/naim-core/wiki/Select-a-plane-example). A plane describes a group of services and the resources they need.
 
+See [model library export](docs/model-library-export.md) for controlled GGUF downloads and the client cache.
+
 ## Build the Windows x64 SDK
 
 Use an x64 MSVC developer shell with PowerShell 7, CMake, Git and Ninja.

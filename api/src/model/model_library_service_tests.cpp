@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -296,6 +297,88 @@ void CheckDownloadTransportMigration() {
   Expect(store.LoadModelLibraryDownloadJob("mdl-old")->transport == "http",
          "the store did not keep the http transport");
 }
+#if defined(__linux__)
+void CheckModelExport(const fs::path& test_root) {
+  constexpr std::size_t kChunkBytes = 1024U * 1024U;
+  const auto root = fs::canonical(test_root) / "export";
+  const auto db_path = (test_root / "export.sqlite").string();
+  fs::create_directories(root / "nested");
+  const auto valid = root / "valid.gguf";
+  const auto nested = root / "nested" / "nested.gguf";
+  const auto link = root / "link.gguf";
+  const std::string contents = "GGUF" + std::string(kChunkBytes, 'x');
+  std::ofstream(valid, std::ios::binary) << contents;
+  std::ofstream(nested, std::ios::binary) << contents;
+  fs::create_symlink(nested, link);
+
+  const char* configured = std::getenv("NAIM_MODEL_EXPORT_ROOT");
+  struct RestoreExportRoot {
+    std::optional<std::string> value;
+    ~RestoreExportRoot() {
+      if (value) {
+        setenv("NAIM_MODEL_EXPORT_ROOT", value->c_str(), 1);
+      } else {
+        unsetenv("NAIM_MODEL_EXPORT_ROOT");
+      }
+    }
+  } restore{configured ? std::optional<std::string>(configured) : std::nullopt};
+  unsetenv("NAIM_MODEL_EXPORT_ROOT");
+
+  naim::controller::ControllerRequestSupport support;
+  naim::controller::ModelToolSettings models;
+  models.library_roots = {root.string()};
+  ModelLibraryService service{ModelLibrarySupport(support), std::move(models), {}};
+  const auto list = [&] {
+    return nlohmann::json::parse(
+        CallHttp(service, db_path, JsonRequest("GET", "/api/v1/model-library", {})).body)
+        .at("items");
+  };
+  const auto export_model = [&](const std::string& id, const std::string& offset) {
+    auto request = JsonRequest("GET", "/api/v1/model-library/export", {});
+    request.query_params = {{"model_id", id}, {"offset", offset}};
+    return CallHttp(service, db_path, request);
+  };
+
+  std::string id;
+  for (const auto& model : list()) {
+    Expect(!model.contains("compute_export"), "exports require explicit enablement");
+    if (model.at("path") == valid.string()) {
+      id = model.at("id").get<std::string>();
+    }
+  }
+  Expect(!id.empty() && export_model(id, "0").status_code == 404,
+         "a disabled export must refuse a registered model");
+  setenv("NAIM_MODEL_EXPORT_ROOT", root.c_str(), 1);
+  for (const auto& model : list()) {
+    const bool exported = model.at("path") == valid.string();
+    Expect(model.value("compute_export", false) == exported,
+           "only direct regular GGUF files can be exported");
+    if (!exported) {
+      Expect(export_model(model.at("id").get<std::string>(), "0").status_code == 404,
+             "nested or linked models must be refused");
+    }
+  }
+
+  const auto check_chunk = [&](std::size_t offset, std::size_t expected) {
+    const auto response = export_model(id, std::to_string(offset));
+    Expect(response.status_code == 200, "an enabled model must export");
+    const auto body = nlohmann::json::parse(response.body);
+    const auto bytes = naim::DecodeBytesBase64(body.at("data_base64").get<std::string>());
+    Expect(body.at("offset") == offset && body.at("model_id") == id &&
+               body.at("size_bytes") == contents.size() && bytes.size() == expected &&
+               std::equal(bytes.begin(), bytes.end(), contents.begin() + offset),
+           "model export bytes and offsets must match the source");
+  };
+  check_chunk(0, kChunkBytes);
+  check_chunk(kChunkBytes, 4);
+  check_chunk(contents.size(), 0);
+  Expect(export_model(id, "-1").status_code == 400 &&
+             export_model(id, std::to_string(contents.size() + 1U)).status_code == 416 &&
+             export_model("../valid.gguf", "0").status_code == 400,
+         "model export must refuse an invalid identifier or offset");
+}
+#endif
+
 } // namespace
 
 int model_library_service_tests() {
@@ -328,6 +411,9 @@ int model_library_service_tests() {
   fs::create_directories(src_root);
   fs::create_directories(dst_root);
   fs::create_directories(storage_root);
+#if defined(__linux__)
+  CheckModelExport(temp_root);
+#endif
   {
     std::ofstream out(source_path);
     out << "persistent-model-library-job";
