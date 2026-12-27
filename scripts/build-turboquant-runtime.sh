@@ -40,6 +40,8 @@ fi
 export NAIM_BUILD_ROOT="${build_root}"
 export NAIM_LLAMA_CPP_SOURCE_DIR="${source_dir}"
 export NAIM_CMAKE_ARGS="${NAIM_CMAKE_ARGS:-} -DNAIM_LLAMA_CPP_SOURCE_DIR=${source_dir}"
+# This fork cannot use the b13710 scheduler, even if a previous configure enabled it.
+export NAIM_CMAKE_ARGS="${NAIM_CMAKE_ARGS} -DNAIM_LLAMA_CPP_ADAPTIVE_SCHEDULING=OFF"
 turboquant_build_dir="${build_root}/${TARGET_OS}/${TARGET_ARCH}"
 
 "${script_dir}/configure-build.sh" "${TARGET_OS}" "${TARGET_ARCH}" "${BUILD_TYPE}" >/dev/null
