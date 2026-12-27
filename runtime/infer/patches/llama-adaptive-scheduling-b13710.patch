@@ -1173,7 +1173,12 @@
          GGML_ASSERT(t_start == 0);
 --- a/tools/server/server-queue.cpp
 +++ b/tools/server/server-queue.cpp
-@@ -5,6 +5,8 @@
+@@ -1,10 +1,13 @@
+ #include "server-task.h"
+ #include "server-queue.h"
++#include "server-adaptive-scheduling.h"
+ 
+ #include "log.h"
  
  #include <algorithm>
  #include <chrono>
@@ -1182,10 +1187,60 @@
  #include <iterator>
  #include <thread>
  
-@@ -26,6 +28,19 @@
+@@ -26,6 +29,69 @@ static bool task_resets_idle_timer(server_task_type type) {
      return type != SERVER_TASK_TYPE_METRICS;
  }
  
++// A slot and cache permission are scheduling hints, not proof of a KV hit.
++static server_queue_work naim_queue_work(const std::deque<server_task> & tasks) {
++    auto work = server_queue_work::pinned;
++    for (const auto & task : tasks) {
++        if (task.type != SERVER_TASK_TYPE_COMPLETION) {
++            return server_queue_work::control;
++        }
++        if (task.id_slot < 0 || !task.params.cache_prompt) {
++            work = server_queue_work::unpinned;
++        }
++    }
++    return work;
++}
++
++// The caller holds the queue lock. Recheck the live queue after every wake.
++static void naim_collect_idle_batch(const std::deque<server_task> & tasks,
++                                    std::unique_lock<std::mutex> & lock,
++                                    std::condition_variable & changed, const bool & running,
++                                    server_burst_history & history) {
++    using clock = std::chrono::steady_clock;
++    using ms = std::chrono::milliseconds;
++    const auto now_ms = ggml_time_ms();
++    static const bool predict = [] {
++        const auto * value = std::getenv("NAIM_LLAMA_PREDICT_BURST");
++        return value && std::string_view(value) == "1";
++    }();
++    const auto forecast = predict ? std::optional<std::size_t>(history.expected(now_ms)) : std::nullopt;
++    server_idle_batch batch(tasks.size(), history.recent(now_ms), forecast, history.arrival_ms());
++    const auto start = clock::now();
++    while (running && !tasks.empty()) {
++        const auto work = naim_queue_work(tasks);
++        const auto elapsed = std::chrono::duration_cast<ms>(clock::now() - start);
++        const auto deadline = start + ms(batch.update(tasks.size(), work, elapsed.count()));
++        if (clock::now() >= deadline || changed.wait_until(lock, deadline) == std::cv_status::timeout) {
++            break;
++        }
++    }
++    if (!tasks.empty() && tasks.front().t_naim_enqueued > 0) {
++        const auto elapsed = std::chrono::duration_cast<ms>(clock::now() - start);
++        QUE_INF("NAIM collection wave: count=%zu pinned=%d control=%d recent=%d expected=%zu arrival_ms=%lld elapsed_ms=%lld\n",
++                tasks.size(), int(naim_queue_work(tasks) == server_queue_work::pinned),
++                int(naim_queue_work(tasks) == server_queue_work::control), int(history.recent(now_ms)),
++                forecast.value_or(0), static_cast<long long>(batch.arrival_ms()), static_cast<long long>(elapsed.count()));
++    }
++    // A task can arrive as the wait expires. Use the final queue contents.
++    if (tasks.size() > 1) {
++        history.observe(tasks.size(), naim_queue_work(tasks), ggml_time_ms(), batch.arrival_ms(), predict);
++    }
++}
++
 +static void naim_mark_enqueued(server_task & task) {
 +    static const bool enabled = [] {
 +        const auto * value = std::getenv("NAIM_LLAMA_PHASE_TIMINGS");
@@ -1202,7 +1257,7 @@
  int server_queue::post(server_task && task, bool front) {
      std::unique_lock<std::mutex> lock(mutex_tasks);
      GGML_ASSERT(task.id != -1);
-@@ -36,6 +51,7 @@
+@@ -36,6 +102,7 @@ int server_queue::post(server_task && task, bool front) {
      const int  task_id     = task.id;
      const bool reset_timer = task_resets_idle_timer(task.type);
      QUE_DBG("new task, id = %d, front = %d\n", task_id, front);
@@ -1210,7 +1265,7 @@
      if (front) {
          queue_tasks.push_front(std::move(task));
      } else {
-@@ -61,6 +77,7 @@
+@@ -61,6 +128,7 @@ int server_queue::post(std::vector<server_task> && tasks, bool front) {
          }
          reset_timer |= task_resets_idle_timer(task.type);
          QUE_DBG("new task, id = %d/%d, front = %d\n", task.id, (int) tasks.size(), front);
@@ -1218,7 +1273,15 @@
          if (front) {
              queue_tasks.push_front(std::move(task));
          } else {
-@@ -351,10 +368,30 @@
+@@ -286,6 +354,7 @@ void server_queue::start_loop(int64_t idle_sleep_ms) {
+     worker.yielding = false;
+     worker.thread = std::thread([this]() { worker_loop(); });
+ 
++    server_burst_history burst_history;
+     constexpr auto max_wait_time = std::chrono::seconds(1);
+     auto should_sleep = [&]() -> bool {
+         // caller must hold mutex_tasks
+@@ -351,10 +420,19 @@ void server_queue::start_loop(int64_t idle_sleep_ms) {
                  break; // process new tasks
              } else {
                  // wait for new tasks or timeout for checking sleeping condition
@@ -1232,19 +1295,8 @@
 +                        const char * value = std::getenv("NAIM_LLAMA_COORDINATED_ADMISSION");
 +                        return value && std::string_view(value) == "1";
 +                    }();
-+                    if (coordinated && was_idle && running && queue_tasks.size() == 1 &&
-+                            queue_tasks.front().type == SERVER_TASK_TYPE_COMPLETION) {
-+                        condition_tasks.wait_for(lock, std::chrono::milliseconds(4), [&] {
-+                            if (!running || queue_tasks.empty()) {
-+                                return true;
-+                            }
-+                            for (const auto & task : queue_tasks) {
-+                                if (task.type != SERVER_TASK_TYPE_COMPLETION) {
-+                                    return true;
-+                                }
-+                            }
-+                            return false;
-+                        });
++                    if (coordinated && was_idle && running && !queue_tasks.empty()) {
++                        naim_collect_idle_batch(queue_tasks, lock, condition_tasks, running, burst_history);
 +                    }
                      break; // new task arrived or terminate
                  }
@@ -1272,14 +1324,114 @@
  llama_build_and_test(test-chat-template.cpp  LABEL behavior)
 --- /dev/null
 +++ b/tools/server/server-adaptive-scheduling.h
-@@ -0,0 +1,430 @@
+@@ -0,0 +1,530 @@
 +#pragma once
 +
 +#include <algorithm>
 +#include <array>
 +#include <cstddef>
 +#include <cstdint>
++#include <optional>
 +#include <vector>
++
++enum class server_queue_work { control, unpinned, pinned };
++
++// A group of completions refreshes the window, even if it includes unpinned
++// work. Every pinned arrival in this interval can wait for peers.
++class server_burst_history {
++public:
++    bool recent(int64_t now_ms) const {
++        return now_ms < expires_ms;
++    }
++
++    // Only repeated pinned groups predict the next width. Never retain slot IDs.
++    std::size_t expected(int64_t now_ms) const {
++        return recent(now_ms) && repeated ? width : 0;
++    }
++
++    int64_t arrival_ms() const { return spread_ms; }
++
++    void observe(std::size_t count, server_queue_work work, int64_t now_ms, int64_t span_ms = 0, bool predict = false) {
++        if (count > 1 && work != server_queue_work::control) {
++            repeated = recent(now_ms) && work == server_queue_work::pinned && width == count;
++            spread_ms = repeated ? (spread_ms + span_ms) / 2 : span_ms;
++            width = work == server_queue_work::pinned ? count : 0;
++            // A slow group or a pause between requests can outlast the
++            // short handoff history. Retain only aggregate arrival data.
++            expires_ms = now_ms + (predict ? prediction_history_ms : history_ms);
++        }
++    }
++
++private:
++    static constexpr int64_t history_ms = 15000;
++    static constexpr int64_t prediction_history_ms = 60000;
++    int64_t expires_ms = 0;
++    std::size_t width = 0;
++    bool repeated = false;
++    int64_t spread_ms = 0;
++};
++
++// One collection window per idle wake. All deadlines use that wake as origin.
++class server_idle_batch {
++public:
++    // No forecast keeps the fixed collection policy. Zero means learning.
++    server_idle_batch(std::size_t initial_count, bool recent_burst,
++                      std::optional<std::size_t> forecast = std::nullopt, int64_t span_ms = 0)
++        : started_with_one_task(initial_count == 1), recent_burst(recent_burst), forecast(forecast), span_ms(span_ms) {}
++
++    int64_t arrival_ms() const { return last_change_ms; }
++
++    // Zero means dispatch immediately. A wake without a size change cannot
++    // restart the quiet period. A control task always interrupts collection.
++    int64_t update(std::size_t count, server_queue_work work, int64_t elapsed_ms) {
++        if (count == 0 || work == server_queue_work::control) {
++            return 0;
++        }
++        const bool pinned = work == server_queue_work::pinned;
++        // Cold prompts released together can reach the queue on different threads.
++        // Allow one handoff from the first wake, never one per arrival.
++        if (!pinned && !started_with_one_task) {
++            return 0;
++        }
++        if (count != previous_count) {
++            last_change_ms = elapsed_ms;
++            previous_count = count;
++            const bool collect = pinned && (count > 1 || recent_burst);
++            deadline_ms = collect ? collection_deadline(count, elapsed_ms) : handoff_ms;
++        }
++        return deadline_ms;
++    }
++
++private:
++    static constexpr int64_t handoff_ms = 4;
++    static constexpr int64_t quiet_ms = 24;
++    static constexpr int64_t limit_ms = 64;
++
++    int64_t collection_deadline(std::size_t count, int64_t elapsed_ms) const {
++        if (!forecast) {
++            return std::min(limit_ms, elapsed_ms + quiet_ms);
++        }
++        const bool full = *forecast > 0 && count >= *forecast;
++        // The first pinned group has no width estimate. A second arrival
++        // confirms a burst. Allow a second cluster to cross the old deadline.
++        const bool burst = count > 1;
++        const auto limit = burst ? 2 * limit_ms : limit_ms;
++        if (full) {
++            return std::min(limit, elapsed_ms + handoff_ms);
++        }
++        const auto grace = *forecast ? std::clamp(span_ms, quiet_ms / 2, limit_ms - quiet_ms)
++                                     : (burst ? quiet_ms : 0);
++        return std::min(limit, elapsed_ms + quiet_ms + grace);
++    }
++
++    const bool started_with_one_task;
++    const bool recent_burst;
++    const std::optional<std::size_t> forecast;
++    const int64_t span_ms;
++    int64_t last_change_ms = 0;
++    std::size_t previous_count = 0;
++    int64_t deadline_ms = 0;
++};
 +
 +inline int32_t server_prefill_budget(int32_t n_batch, int32_t n_ubatch, std::size_t n_generating) {
 +    if (n_generating == 0) {
@@ -1705,7 +1857,7 @@
 +};
 --- /dev/null
 +++ b/tests/test-server-adaptive-scheduling.cpp
-@@ -0,0 +1,259 @@
+@@ -0,0 +1,343 @@
 +#include "../tools/server/server-adaptive-scheduling.h"
 +
 +#undef NDEBUG
@@ -1734,7 +1886,91 @@
 +    return draft.start(maximum, now);
 +}
 +
++static void test_idle_batch() {
++    using work = server_queue_work;
++    server_idle_batch isolated(1, false);
++    assert(isolated.update(1, work::pinned, 0) == 4);
++    assert(isolated.update(2, work::unpinned, 1) == 4);
++    server_idle_batch mixed(2, true);
++    assert(mixed.update(2, work::unpinned, 0) == 0);
++    server_idle_batch learning(2, true, 0);
++    assert(learning.update(2, work::unpinned, 0) == 0);
++    assert(learning.update(4, work::unpinned, 3) == 0);
++    server_idle_batch first_wave(1, true, 0);
++    assert(first_wave.update(1, work::pinned, 0) == 24);
++    assert(first_wave.update(2, work::pinned, 8) == 56);
++    assert(first_wave.update(5, work::pinned, 29) == 77);
++    assert(first_wave.update(8, work::pinned, 36) == 84);
++    assert(first_wave.update(8, work::pinned, 60) == 84);
++    assert(first_wave.update(12, work::pinned, 73) == 121);
++    assert(first_wave.update(13, work::pinned, 110) == 128);
++    assert(first_wave.update(13, work::control, 111) == 0);
++    server_idle_batch learned(1, true, 12, 73);
++    assert(learned.update(1, work::pinned, 0) == 64);
++    assert(learned.update(8, work::pinned, 36) == 100);
++    assert(learned.update(12, work::pinned, 73) == 77);
++    server_idle_batch alone(1, false, 0);
++    assert(alone.update(1, work::pinned, 0) == 4);
++    server_idle_batch slow(1, true, 6, 21);
++    assert(slow.update(1, work::pinned, 0) == 45);
++    assert(slow.update(3, work::pinned, 16) == 61);
++    assert(slow.update(3, work::pinned, 20) == 61 && slow.arrival_ms() == 16);
++    assert(slow.update(6, work::pinned, 23) == 27);
++    server_idle_batch fresh(2, false);
++    assert(fresh.update(2, work::unpinned, 0) == 0);
++    server_idle_batch predicted(1, true, 5);
++    assert(predicted.update(1, work::pinned, 0) == 36);
++    assert(predicted.update(1, work::pinned, 9) == 36);
++    assert(predicted.update(3, work::pinned, 32) == 68);
++    assert(predicted.update(5, work::pinned, 43) == 47);
++    assert(predicted.update(6, work::pinned, 62) == 66);
++    assert(predicted.update(6, work::control, 63) == 0);
++
++    server_idle_batch burst(1, true);
++    assert(burst.update(1, work::pinned, 0) == 24);
++    assert(burst.update(2, work::pinned, 3) == 27);
++    assert(burst.update(2, work::pinned, 20) == 27);
++    assert(burst.update(5, work::pinned, 25) == 49);
++    assert(burst.update(6, work::pinned, 42) == 64);
++    assert(burst.update(7, work::pinned, 60) == 64);
++    assert(burst.update(7, work::control, 61) == 0);
++
++    server_idle_batch cold(1, true);
++    assert(cold.update(1, work::unpinned, 0) == 4);
++    assert(cold.update(0, work::pinned, 1) == 0);
++}
++
++static void test_burst_history() {
++    using work = server_queue_work;
++    server_burst_history history;
++    history.observe(1, work::pinned, 1);
++    history.observe(2, work::control, 2);
++    assert(!history.recent(3));
++    history.observe(2, work::unpinned, 100);
++    assert(history.recent(101));
++    history.observe(1, work::pinned, 200);
++    assert(history.recent(15099));
++    assert(!history.recent(15100));
++    history.observe(3, work::pinned, 16000);
++    assert(history.recent(16001));
++    assert(history.expected(16001) == 0);
++    history.observe(3, work::pinned, 17000);
++    assert(history.expected(17001) == 3);
++    assert(history.expected(32000) == 0);
++    history.observe(3, work::pinned, 33000);
++    assert(history.expected(33001) == 0);
++    history.observe(3, work::unpinned, 34000);
++    assert(history.expected(34001) == 0);
++    history.observe(6, work::pinned, 35000, 12, true);
++    history.observe(6, work::pinned, 65000, 20, true);
++    assert(history.arrival_ms() == 16);
++    assert(history.expected(124999) == 6);
++    assert(!history.recent(125000));
++}
++
 +int main() {
++    test_idle_batch();
++    test_burst_history();
 +    {
 +        server_prefill_window window;
 +        window.include(true);

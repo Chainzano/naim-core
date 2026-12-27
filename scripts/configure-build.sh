@@ -360,6 +360,14 @@ cmake_args=(
 if [[ "${TARGET_OS}" == "linux" ]]; then
   cmake_args+=("-DNAIM_ENABLE_CEF_BROWSING=${NAIM_ENABLE_CEF_BROWSING:-ON}")
 fi
+# Only the pinned Linux CUDA runtime uses the b13710 scheduler by default.
+# Preserve explicit flags in extra_cmake_args and skip alternative backends.
+if [[ "$TARGET_OS" == linux && "$NAIM_ENABLE_CUDA" == ON &&
+      "$NAIM_ENABLE_VULKAN" != ON && "$NAIM_ENABLE_ROCM" != ON &&
+      "${NAIM_CMAKE_ARGS:-}" != *NAIM_LLAMA_CPP_GIT_* &&
+      "${NAIM_CMAKE_ARGS:-}" != *NAIM_ENABLE_LLAMA_RUNTIME=OFF* ]]; then
+  cmake_args+=("-DNAIM_LLAMA_CPP_ADAPTIVE_SCHEDULING=ON")
+fi
 cmake_args+=("-DNAIM_ENABLE_CUDA=${NAIM_ENABLE_CUDA}")
 cmake_args+=("-DNAIM_BACKEND_AUTO_DETECT=${NAIM_BACKEND_AUTO_DETECT}")
 cmake_args+=("-DNAIM_ENABLE_VULKAN=${NAIM_ENABLE_VULKAN}")
