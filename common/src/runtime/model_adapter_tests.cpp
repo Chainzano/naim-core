@@ -23,6 +23,17 @@ ModelIdentity Id(std::string model_id = {}, std::string served_model_name = {}) 
   return identity;
 }
 
+void TestPlaneContextWins() {
+  const auto identity = ModelAdapter::IdentityFromActiveModelJson(json{
+      {"llama_args", {"--jinja", "--ctx-size", "16384", "-c", "8192",
+                      "--ctx-size=4096", "-c=2048", "--cache-type-k", "f16"}}});
+  std::vector<std::string> args{"--ctx-size", "131072", "--parallel", "4"};
+  ModelAdapter::AdaptLaunchArgs(&args, identity);
+  const std::vector<std::string> expected{
+      "--ctx-size", "131072", "--parallel", "4", "--jinja", "--cache-type-k", "f16"};
+  Expect(args == expected, "saved model flags must preserve the plane context");
+}
+
 void TestFamilyDetection() {
   Expect(
       ModelAdapter::DetectFamily(Id("google/gemma-4-31B-it")) == ModelFamily::Gemma4,
@@ -231,6 +242,7 @@ void TestSpeculativeLaunchArgs() {
 
 int model_adapter_tests() {
   TestFamilyDetection();
+  TestPlaneContextWins();
   TestGemmaLaunchArgs();
   TestQwen4LaunchArgs();
   TestSpeculativeLaunchArgs();

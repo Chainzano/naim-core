@@ -254,9 +254,8 @@ int ResolveParallelSlots(const RuntimeConfig& config) {
 }
 
 int ResolveServerCtxSize(const RuntimeConfig& config) {
-  const int per_slot_ctx = std::max(1, std::max(config.llama_ctx_size, config.max_model_len));
   const int parallel_slots = ResolveParallelSlots(config);
-  return per_slot_ctx * parallel_slots;
+  return config.ContextPerSlot() * parallel_slots;
 }
 
 }  // namespace

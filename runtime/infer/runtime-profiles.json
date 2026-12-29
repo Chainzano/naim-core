@@ -3,7 +3,6 @@
   "profiles": {
     "generic": {
       "llama_args": [],
-      "ctx_size": 8192,
       "batch_size": 512,
       "gpu_layers": 99
     },
@@ -12,17 +11,13 @@
         "--load-mode",
         "none"
       ],
-      "ctx_size": 8192,
       "batch_size": 256,
       "gpu_layers": 48
     },
     "qwen3_5": {
       "llama_args": [
-        "--jinja",
-        "--ctx-size",
-        "16384"
+        "--jinja"
       ],
-      "ctx_size": 16384,
       "batch_size": 1024,
       "gpu_layers": 99
     },
@@ -32,7 +27,6 @@
         "--chat-template-file",
         "/runtime/infer/templates/google-gemma-4.jinja"
       ],
-      "ctx_size": 8192,
       "batch_size": 512,
       "gpu_layers": 99
     }

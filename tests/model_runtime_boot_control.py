@@ -33,14 +33,39 @@ with tempfile.TemporaryDirectory(prefix="naim-model-boot-") as directory:
     profiles.write_text(json.dumps({"profiles": {"synthetic": {"llama_args": ["--ctx-size", "32768"]}}}))
     env = {"PATH": "/usr/bin:/bin", "HOME": str(data), "HF_HUB_OFFLINE": "1",
            "HF_HUB_DISABLE_TELEMETRY": "1", "DO_NOT_TRACK": "1"}
+    bundled = Path(__file__).resolve().parents[1] / "runtime/infer/runtime-profiles.json"
+    listing = [binary, "list-profiles", "--profiles", str(bundled)]
+    count = len(json.loads(bundled.read_text())["profiles"])
+    standalone = subprocess.check_output(listing, env=env, text=True, timeout=5)
+    assert standalone.count("ctx_size_per_slot=from-plane") == count
+    assert "--ctx-size" not in standalone and "--jinja" in standalone
+    for engine, maximum, expected in (("llama.cpp", 8192, 32768), ("llama.cpp", 65536, 65536),
+                                      ("vllm", 8192, 8192)):
+        settings = dict(config["inference"], runtime_engine=engine, max_model_len=maximum,
+                        max_num_seqs=4)
+        sample = root / "context.json"
+        sample.write_text(json.dumps({"inference": settings}))
+        output = subprocess.check_output(listing + ["--config", str(sample)], env=env,
+                                         text=True, timeout=5)
+        assert output.count(f"ctx_size_per_slot={expected}\n") == count, output
+    implicit_env = dict(env, NAIM_INFER_RUNTIME_CONFIG=str(config_path))
+    output = subprocess.check_output(listing, env=implicit_env, text=True, timeout=5)
+    assert output.count("ctx_size_per_slot=32768\n") == count
+    sample.write_text(json.dumps(dict(config, inference=dict(config["inference"], max_model_len=65536))))
+    plan = subprocess.check_output([binary, "plan-launch", "--config", str(sample),
+                                    "--profiles", str(profiles)], env=env, text=True, timeout=5)
+    assert "ctx_size_per_slot:65536 " in plan, plan
     for command in ("prepare-runtime", "prepare-runtime", "bootstrap-runtime"):
         result = subprocess.run([binary, command, "--config", str(config_path), "--profiles", str(profiles),
                                  "--profile", "synthetic", "--apply"],
                                 env=env, capture_output=True, timeout=5)
         assert result.returncode == 0, (command, result.stderr.decode(errors="replace"))
+    assert "ctx_size_per_slot=32768" in result.stdout.decode()
+    assert "--ctx-size" not in result.stdout.decode()
     for name in ("models_root", "model_cache_dir", "gguf_cache_dir", "infer_log_dir"):
         assert Path(config["inference"][name]).is_dir(), name
     assets = json.loads((control / "runtime-assets.json").read_text())
+    assert assets["llama_args"] == []
     assert assets["plane_name"] == "synthetic" and assets["runtime_profile"] == "synthetic"
     assert json.loads((control / "active-model.json").read_text()) == active
     assert config_path.read_bytes() == config_bytes
