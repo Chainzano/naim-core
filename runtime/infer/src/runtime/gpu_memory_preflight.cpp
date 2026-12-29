@@ -273,9 +273,10 @@ std::vector<std::string> GpuMemoryPreflight::FitArguments(
       "--parallel", "-np", "--override-tensor", "-ot", "--cache-type-k", "-ctk",
       "--cache-type-v", "-ctv", "--batch-size", "-b", "--ubatch-size", "-ub",
       "--flash-attn", "-fa", "--split-mode", "-sm", "--tensor-split", "-ts",
-      "--main-gpu", "-mg", "--n-cpu-moe", "-ncmoe"};
+      "--main-gpu", "-mg", "--n-cpu-moe", "-ncmoe", "--load-mode", "-lm"};
   static const std::set<std::string> kFlags = {
-      "--no-kv-offload", "-nkvo", "--swa-full", "--kv-unified", "-kvu", "--cpu-moe", "-cmoe"};
+      "--no-kv-offload", "-nkvo", "--swa-full", "--kv-unified", "-kvu", "--cpu-moe", "-cmoe",
+      "--moe-cache-fit"};
   static const std::set<std::string> kCacheTypes = {
       "--cache-type-k", "-ctk", "--cache-type-v", "-ctv"};
   std::vector<std::string> result;

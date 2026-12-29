@@ -283,6 +283,9 @@ int LlamaServerRuntime::Run() {
   if (model_identity.cached_runtime_model_path.empty()) {
     model_identity.cached_runtime_model_path = model_path;
   }
+  // The vendored TurboQuant fork predates --moe-cache-fit. Keep its explicit
+  // thread setting instead of giving it an unsupported argument.
+  const bool moe_cache_fit = config_.runtime_flavor != "turboquant";
   std::vector<std::string> args = {
       ResolveLlamaServerPath(config_),
       "--host",
@@ -293,8 +296,11 @@ int LlamaServerRuntime::Run() {
       model_path,
       "--ctx-size",
       std::to_string(ResolveServerCtxSize(config_)),
-      "--threads",
-      std::to_string(std::max(1, config_.llama_threads)),
+  };
+  if (!moe_cache_fit) {
+    args.insert(args.end(), {"--threads", std::to_string(std::max(1, config_.llama_threads))});
+  }
+  args.insert(args.end(), {
       "--gpu-layers",
       std::to_string(std::max(0, config_.llama_gpu_layers)),
       "--parallel",
@@ -302,10 +308,10 @@ int LlamaServerRuntime::Run() {
       "--cont-batching",
       "--fit",
       "off",
-  };
+  });
   const auto prompt_cache_args = LlamaPromptCachePolicy{}.LaunchArgs(config_);
   args.insert(args.end(), prompt_cache_args.begin(), prompt_cache_args.end());
-  naim::runtime::ModelAdapter::AdaptLaunchArgs(&args, model_identity);
+  naim::runtime::ModelAdapter::AdaptLaunchArgs(&args, model_identity, moe_cache_fit);
   naim::runtime::ModelAdapter::AppendSpeculativeLaunchArgs(&args, config_.speculative_config);
   ValidateDflash2Launch(config_.speculative_config, model_path, args);
   // llama-server writes this message before its end-of-thinking tag when a

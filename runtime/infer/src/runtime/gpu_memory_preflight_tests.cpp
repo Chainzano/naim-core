@@ -74,12 +74,14 @@ int gpu_memory_preflight_tests() {
       {"/runtime/bin/llama-server", "--host", "127.0.0.1", "--model", "/m.gguf", "--ctx-size",
        "32768", "--gpu-layers", "99", "--parallel", "1", "--cont-batching", "--jinja",
        "--override-tensor", "per_layer_token_embd=CPU", "--spec-type", "draft-mtp",
-       "--no-kv-offload", "--cache-type-k", "turbo4", "-ctv", "q8_0"});
+       "--no-kv-offload", "--cache-type-k", "turbo4", "-ctv", "q8_0", "--moe-cache-fit",
+       "--load-mode", "none"});
   Expect(fit_args == std::vector<std::string>({"--model", "/m.gguf", "--ctx-size", "32768",
                                                "--gpu-layers", "99", "--parallel", "1",
                                                "--override-tensor", "per_layer_token_embd=CPU",
                                                "--no-kv-offload", "--cache-type-k", "q4_0",
-                                               "-ctv", "q8_0"}),
+                                               "-ctv", "q8_0", "--moe-cache-fit", "--load-mode",
+                                               "none"}),
          "fit arguments");
   std::cout << "ok: fit arguments\n";
   return 0;
