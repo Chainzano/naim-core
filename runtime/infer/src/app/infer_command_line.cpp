@@ -42,7 +42,7 @@ std::string InferCommandLine::DefaultProfilesPath() const {
 void InferCommandLine::PrintUsage() const {
   std::cout
       << "Usage:\n"
-      << "  naim-inferctl list-profiles [--profiles <path>]\n"
+      << "  naim-inferctl list-profiles [--config <path>] [--profiles <path>]\n"
       << "  naim-inferctl show-config [--config <path>]\n"
       << "  naim-inferctl show-active-model [--config <path>]\n"
       << "  naim-inferctl validate-config [--config <path>]\n"
@@ -108,6 +108,7 @@ InferCommandLineOptions InferCommandLine::Parse(int argc, char** argv) const {
 
     if (option == "--config") {
       options.config_path = need_value("--config");
+      options.explicit_config = true;
     } else if (option == "--profiles") {
       options.profiles_path = need_value("--profiles");
     } else if (option == "--profile" || option == "--runtime-profile") {

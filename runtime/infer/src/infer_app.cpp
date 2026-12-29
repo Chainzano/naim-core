@@ -469,6 +469,13 @@ T Require(const json& object, const char* key, const char* context) {
   }
 }
 
+void LoadContextSettings(const json& inference, RuntimeConfig& config) {
+  config.runtime_engine =
+      inference.value("runtime_engine", config.runtime_engine);
+  config.max_model_len = inference.value("max_model_len", config.max_model_len);
+  config.llama_ctx_size = inference.value("llama_ctx_size", config.llama_ctx_size);
+}
+
 RuntimeConfig LoadRuntimeConfig(const std::string& path_str) {
   const fs::path path(path_str);
   if (!fs::exists(path)) {
@@ -491,8 +498,7 @@ RuntimeConfig LoadRuntimeConfig(const std::string& path_str) {
   config.primary_infer_node =
       Require<std::string>(inference, "primary_infer_node", "inference");
   config.gpu_backend = inference.value("gpu_backend", config.gpu_backend);
-  config.runtime_engine =
-      inference.value("runtime_engine", config.runtime_engine);
+  LoadContextSettings(inference, config);
   config.runtime_flavor =
       inference.value("runtime_flavor", config.runtime_flavor);
   config.distributed_backend =
@@ -514,7 +520,6 @@ RuntimeConfig LoadRuntimeConfig(const std::string& path_str) {
   config.infer_log_dir = ExpandUserPath(Require<std::string>(inference, "infer_log_dir", "inference"));
   config.api_port = inference.value("api_port", config.api_port);
   config.llama_port = Require<int>(inference, "llama_port", "inference");
-  config.max_model_len = inference.value("max_model_len", config.max_model_len);
   config.tensor_parallel_size =
       inference.value("tensor_parallel_size", config.tensor_parallel_size);
   config.pipeline_parallel_size =
@@ -588,7 +593,6 @@ RuntimeConfig LoadRuntimeConfig(const std::string& path_str) {
       inference.value("enable_auto_tool_choice", config.enable_auto_tool_choice);
   config.language_model_only =
       inference.value("language_model_only", config.language_model_only);
-  config.llama_ctx_size = inference.value("llama_ctx_size", config.llama_ctx_size);
   config.llama_threads = inference.value("llama_threads", config.llama_threads);
   config.llama_gpu_layers = inference.value("llama_gpu_layers", config.llama_gpu_layers);
   config.gateway_listen_host = Require<std::string>(gateway, "listen_host", "gateway");
@@ -2481,7 +2485,15 @@ int InferApp::Run() {
     }
 
     if (args.command == "list-profiles") {
-      cli_output_support::PrintListProfiles(LoadProfiles(args.profiles_path));
+      std::optional<int> context;
+      if (args.explicit_config || fs::exists(args.config_path)) {
+        // Listing profiles must not initialize protected KV slots or load model assets.
+        const json root = LoadJsonFile(args.config_path);
+        RuntimeConfig config;
+        LoadContextSettings(Require<json>(root, "inference", "root"), config);
+        context = config.ContextPerSlot();
+      }
+      cli_output_support::PrintListProfiles(LoadProfiles(args.profiles_path), context);
       return 0;
     }
     if (args.command == "vllm-worker") {

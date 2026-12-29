@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -82,7 +83,7 @@ void PrintPrepareRuntime(const RuntimeConfig& config, bool apply) {
   }
 }
 
-void PrintListProfiles(const json& profiles_json) {
+void PrintListProfiles(const json& profiles_json, std::optional<int> context) {
   std::cout << "runtime profiles:\n";
   const json profiles = Require<json>(profiles_json, "profiles", "root");
   std::vector<std::string> names;
@@ -96,9 +97,8 @@ void PrintListProfiles(const json& profiles_json) {
     std::cout << "    llama_args="
               << (profile.llama_args.empty() ? "(empty)" : Join(profile.llama_args, ","))
               << "\n";
-    if (profile.ctx_size.has_value()) {
-      std::cout << "    ctx_size=" << *profile.ctx_size << "\n";
-    }
+    std::cout << "    ctx_size_per_slot="
+              << (context ? std::to_string(*context) : "from-plane") << "\n";
     if (profile.batch_size.has_value()) {
       std::cout << "    batch_size=" << *profile.batch_size << "\n";
     }
@@ -122,9 +122,7 @@ void BootstrapRuntime(
   std::cout << "  llama_args="
             << (profile.llama_args.empty() ? "(empty)" : Join(profile.llama_args, ","))
             << "\n";
-  if (profile.ctx_size.has_value()) {
-    std::cout << "  ctx_size=" << *profile.ctx_size << "\n";
-  }
+  std::cout << "  ctx_size_per_slot=" << config.ContextPerSlot() << "\n";
   if (profile.batch_size.has_value()) {
     std::cout << "  batch_size=" << *profile.batch_size << "\n";
   }
@@ -173,7 +171,7 @@ void PrintLaunchPlan(const RuntimeConfig& config) {
   std::cout << "  runtime_engine=" << config.runtime_engine << "\n";
   std::cout << "  primary-infer=node:" << config.primary_infer_node
             << " api_port:" << config.api_port
-            << " ctx_size:" << config.llama_ctx_size
+            << " ctx_size_per_slot:" << config.ContextPerSlot()
             << " threads:" << config.llama_threads
             << " gpu_layers:" << config.llama_gpu_layers
             << " net_if:" << config.net_if << "\n";

@@ -327,13 +327,30 @@ void ModelAdapter::AdaptInteractionPayload(
   }
 }
 
+// The plane owns the context budget. Older active models can still contain
+// a second context flag copied from a profile during model selection.
+std::vector<std::string> ModelAdapter::WithoutContextArgs(const std::vector<std::string>& args) {
+  std::vector<std::string> result;
+  for (std::size_t i = 0; i < args.size(); ++i) {
+    const auto& arg = args[i];
+    if (arg == "--ctx-size" || arg == "-c") {
+      if (i + 1 < args.size() && !args[i + 1].starts_with("-")) {
+        ++i;
+      }
+    } else if (!arg.starts_with("--ctx-size=") && !arg.starts_with("-c=")) {
+      result.push_back(arg);
+    }
+  }
+  return result;
+}
+
 void ModelAdapter::AdaptLaunchArgs(
     std::vector<std::string>* args,
     const ModelIdentity& identity) {
   if (args == nullptr) {
     return;
   }
-  for (const auto& value : identity.llama_args) {
+  for (const auto& value : WithoutContextArgs(identity.llama_args)) {
     args->push_back(value);
   }
   if (DetectFamily(identity) == ModelFamily::MuseGlimmer) {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <vector>
@@ -81,6 +82,11 @@ struct RuntimeConfig {
   std::vector<std::string> replica_upstreams;
   nlohmann::json gpu_nodes = nlohmann::json::array();
   nlohmann::json serving_workers = nlohmann::json::array();
+
+  int ContextPerSlot() const {
+    return runtime_engine == "vllm" ? std::max(1, max_model_len)
+                                    : std::max({1, llama_ctx_size, max_model_len});
+  }
 };
 
 }  // namespace naim::infer

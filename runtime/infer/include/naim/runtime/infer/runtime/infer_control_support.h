@@ -17,7 +17,6 @@ using nlohmann::json;
 struct RuntimeProfile {
   std::string name;
   std::vector<std::string> llama_args;
-  std::optional<int> ctx_size;
   std::optional<int> batch_size;
   std::optional<int> gpu_layers;
 };

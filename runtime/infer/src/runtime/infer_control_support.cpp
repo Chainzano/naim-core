@@ -1,5 +1,7 @@
 #include "naim/runtime/infer/runtime/infer_control_support.h"
 
+#include "naim/runtime/model_adapter.h"
+
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -55,9 +57,7 @@ RuntimeProfile ResolveProfile(const json& profiles_json, const std::string& name
   RuntimeProfile profile;
   profile.name = name;
   profile.llama_args = profile_json.value("llama_args", std::vector<std::string>{});
-  if (profile_json.contains("ctx_size")) {
-    profile.ctx_size = profile_json.at("ctx_size").get<int>();
-  }
+  profile.llama_args = naim::runtime::ModelAdapter::WithoutContextArgs(profile.llama_args);
   if (profile_json.contains("batch_size")) {
     profile.batch_size = profile_json.at("batch_size").get<int>();
   }

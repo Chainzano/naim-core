@@ -7,6 +7,7 @@ namespace naim::infer {
 struct InferCommandLineOptions {
   std::string command;
   std::string config_path;
+  bool explicit_config = false;
   std::string profiles_path;
   std::string profile = "generic";
   std::string checks = "config,topology,filesystem,tools,gateway";
