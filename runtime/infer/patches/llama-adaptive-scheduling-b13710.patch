@@ -182,7 +182,7 @@
 +        }
 +        const int tokens = server_checkpoint_tail_tokens(value);
 +        if (!tokens) {
-+            SRV_WRN("%s\n", "invalid NAIM_LLAMA_CHECKPOINT_TAIL, expected 64, 128 or 256");
++            SRV_WRN("%s\n", "invalid NAIM_LLAMA_CHECKPOINT_TAIL, expected auto, 64, 128 or 256");
 +        }
 +        return tokens;
 +    }
@@ -294,7 +294,7 @@
          load_progress_data load_progress_text  (this, "text_model");
          load_progress_data load_progress_mmproj(this, "mmproj_model");
          load_progress_data load_progress_spec  (this, "spec_model");
-@@ -1766,6 +1998,14 @@
+@@ -1766,6 +1998,16 @@
              }
          }
  
@@ -302,14 +302,16 @@
 +            SRV_INF("NAIM phased prefill: rows=%d, prefill steps=%u, decode steps=%u, minimum prompt rows=%d\n",
 +                    phased_prefill_tokens, phased_prefill_steps, phased_decode_steps, phased_min_prompt_tokens);
 +        }
-+        if (checkpoint_tail_tokens > 0) {
++        if (checkpoint_tail_tokens == server_checkpoint_tail_auto) {
++            SRV_INF("%s\n", "NAIM prompt checkpoint tail: auto (last user boundary)");
++        } else if (checkpoint_tail_tokens > 0) {
 +            SRV_INF("NAIM prompt checkpoint tail: %d tokens before the terminal split\n", checkpoint_tail_tokens);
 +        }
 +
          // the update_slots() logic will always submit a maximum of n_batch or n_parallel tokens
          // note that n_batch can be > n_ctx (e.g. for non-causal attention models such as BERT where the KV cache is not used)
          {
-@@ -2204,6 +2444,9 @@
+@@ -2204,6 +2446,9 @@
      }
  
      bool launch_slot_with_task(server_slot & slot, server_task && task) {
@@ -319,7 +321,7 @@
          auto task_loras = get_task_lora(task);
  
          // the state can come from the prompt cache, so it is compared with its own lora config, not with the one of the last task
-@@ -2732,6 +2975,11 @@
+@@ -2732,6 +2977,11 @@
  
          res->generation_params = slot.task->params; // copy the parameters
  
@@ -331,7 +333,7 @@
          queue_results.send(std::move(res));
      }
  
-@@ -3744,9 +3992,10 @@
+@@ -3744,9 +3994,10 @@
          return true;
      }
  
@@ -344,7 +346,7 @@
                  const bool is_child = slot.is_processing() && slot.task->is_child();
                  if (is_child != (pass == 1)) {
                      continue;
-@@ -3908,6 +4157,8 @@
+@@ -3908,6 +4159,8 @@
                  SRV_TRC("%s", "all slots are idle\n");
  
                  metrics_flush_idle();
@@ -353,7 +355,7 @@
  
                  return; // skip further processing
  
-@@ -3968,6 +4219,7 @@
+@@ -3968,6 +4221,7 @@
              llama_set_embeddings(ctx_tgt, slot_batched->need_embd());
          }
  
@@ -361,7 +363,7 @@
          int32_t off_next = 0;
          int32_t n_batch = llama_n_batch(ctx_tgt);
          for (int32_t off = 0; off < batch.size(); off = off_next) {
-@@ -4001,12 +4253,79 @@
+@@ -4001,12 +4255,79 @@
              try {
                  scoped_timer t(t_post_decode, n_post_decode);
                  post_decode(n_tokens, off);
@@ -441,7 +443,7 @@
      }
  
      // realtime conversations (SERVER_TASK_TYPE_REALTIME) drive their own decode loop, see server_realtime_slot
-@@ -4099,6 +4418,142 @@
+@@ -4099,6 +4420,142 @@
          });
      }
  
@@ -584,7 +586,7 @@
      void pre_decode() {
          start_waiting_slots();
          // the recomputed tokens of a paused request are decoded by now, it goes on where it was
-@@ -4186,6 +4641,22 @@
+@@ -4186,6 +4643,22 @@
              }
          });
  
@@ -607,7 +609,7 @@
          // start populating the batch for this iteration
          batch.clear();
  
-@@ -4197,7 +4668,8 @@
+@@ -4197,7 +4670,8 @@
  
          // determine which slots are generating and drafting
          iterate(slots, [&](server_slot & slot) {
@@ -617,7 +619,7 @@
                  return;
              }
  
-@@ -4220,7 +4692,13 @@
+@@ -4220,7 +4694,13 @@
                  const bool use_ckpt_tgt = ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
                  const bool use_ckpt_dft = ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
  
@@ -632,7 +634,7 @@
  
                  if (n_draft_max > 0) {
                      GGML_ASSERT(slot.can_speculate());
-@@ -4270,6 +4748,7 @@
+@@ -4270,6 +4750,7 @@
          // generate the actual drafts (if any)
          if (!drafting.empty()) {
              queue_tasks.yield_to_queue([&]() {
@@ -640,7 +642,7 @@
                  common_speculative_draft(spec.get());
              });
          }
-@@ -4279,6 +4758,28 @@
+@@ -4279,6 +4760,28 @@
              auto & draft = slot.spec_draft;
              auto & ckpt  = slot.spec_ckpt;
  
@@ -669,7 +671,7 @@
              slot.stats.n_draft_tokens += draft.size();
  
              // TODO: avoid restoring the draft context and re-evaluating the drafted tokens when not needed [TAG_SPEC_AVOID_DRAFT_REEVAL]
-@@ -4335,9 +4836,129 @@
+@@ -4335,9 +4838,129 @@
          auto & alora_disabled_id = batch.alora_disabled_id;
  
          // next, batch any pending prompts without exceeding n_batch
@@ -800,7 +802,7 @@
              iterate(slots, [&](server_slot & slot) {
                  if (!add_ok || batch.size() >= n_batch) {
                      return; // batch is full, skip remaining slots
-@@ -4388,6 +5009,27 @@
+@@ -4388,6 +5011,27 @@
                  // this slot still has a prompt to be processed
                  if (slot.state == SLOT_STATE_PROCESSING_PROMPT || slot.state == SLOT_STATE_STARTED) {
                      const auto & input_tokens = slot.task->tokens;
@@ -828,7 +830,7 @@
  
                      // used to determine the number of tokens added to the batch for the current slot
                      const auto n_tokens_prev = batch.size();
-@@ -4740,6 +5382,18 @@
+@@ -4740,6 +5384,18 @@
                          }
                      }
  
@@ -847,12 +849,12 @@
                      // If using an alora, there may be uncached tokens that come
                      // before the invocation sequence. When this happens, the
                      // tokens before the invocation sequence need to be
-@@ -4825,10 +5479,20 @@
+@@ -4825,10 +5481,20 @@
                      const auto & spans = slot.task->params.message_spans;
                      const auto last_user_pos = spans.last_user_message_pos();
  
 +                    const auto one_pass = plan_one_pass_prefill(slot, do_checkpoint, batch_limit - batch.size(), last_user_pos);
-+                    const bool allow_checkpoint_tail = checkpoint_tail_tokens > 0 && do_checkpoint && allow_chunk &&
++                    const bool allow_checkpoint_tail = checkpoint_tail_tokens != 0 && do_checkpoint && allow_chunk &&
 +                        !one_pass_prefill_enabled && !slot.can_speculate() && !mctx && !is_enc_dec && !use_mixed_batch() &&
 +                        !slot.task->is_parent() && !slot.task->is_child() && slot.n_tokens_split < 0 &&
 +                        !slot.shares_cells && !lora_all_alora(slot.lora);
@@ -869,7 +871,7 @@
                          // get next token to process
                          llama_token cur_tok = input_tokens[slot.prompt.n_tokens()];
                          if (cur_tok == LLAMA_TOKEN_NULL) {
-@@ -4879,23 +5543,14 @@
+@@ -4879,23 +5545,14 @@
                              }
                          }
  
@@ -899,7 +901,7 @@
                                  break;
                              }
                          }
-@@ -4903,10 +5558,19 @@
+@@ -4903,10 +5560,19 @@
  
                      // the number of tokens added to the batch for the current slot
                      const auto n_tokens_cur = batch.size() - n_tokens_prev;
@@ -920,7 +922,7 @@
  
                      const bool is_user_start = spans.is_user_start(n_tokens_start);
                      const bool is_last_user_message = n_tokens_start == last_user_pos;
-@@ -4937,36 +5601,39 @@
+@@ -4937,36 +5603,39 @@
                          }
                      }
  
@@ -981,7 +983,7 @@
          }
      }
  
-@@ -5128,21 +5795,72 @@
+@@ -5128,21 +5797,72 @@
              }
          }
  
@@ -1055,7 +1057,7 @@
          if (ret != 0) {
              // a failing batch is retried in halves, so with a single token the one at `off` is the one that cannot
              // get a cell and no smaller batch can fit: make room by pausing a request.
-@@ -5341,6 +6059,7 @@
+@@ -5341,6 +6061,7 @@
  
              // here we have synchronized the llama_context (due to the sampling above), so we can do time measurement
              const int64_t t_now = ggml_time_us();
@@ -1063,7 +1065,7 @@
  
              slot.stats.n_gen += 1;
  
-@@ -5388,9 +6107,15 @@
+@@ -5388,9 +6109,15 @@
              // batch indices of the draft tokens, used to get the token probabilities below
              auto spec_i_batch = std::move(slot.spec_i_batch);
  
@@ -1081,7 +1083,7 @@
  
                  GGML_ASSERT(spec_i_batch.size() == n_draft + 1);
                  GGML_ASSERT(slot.spec_draft_q.empty() || (slot.spec_draft_q.size() == slot.spec_draft.size()));
-@@ -5414,17 +6139,28 @@
+@@ -5414,17 +6141,28 @@
                  }
  
                  GGML_ASSERT(accepted.size() >= 1);
@@ -1117,7 +1119,7 @@
                          if (trace > 0) {
                              SLT_INF(slot, "accepted %2zu/%2zu draft tokens (restore checkpoint)\n", accepted.size() - 1, slot.spec_draft.size());
                          }
-@@ -5462,6 +6198,9 @@
+@@ -5462,6 +6200,9 @@
              }
  
              const auto ids = std::move(slot.spec_draft);
@@ -1127,7 +1129,7 @@
  
              size_t n_accepted = ids.size() - 1;
              if (slot.spec_is_replay && n_accepted > 0) {
-@@ -5490,7 +6229,14 @@
+@@ -5490,7 +6231,14 @@
              slot.sampled = ids.back(); // last accepted token
              SLT_DBG(slot, "add accepted tokens: sampled=%d, ids.size=%zu, n_draft=%zu\n", slot.sampled, ids.size(), n_draft);
  
@@ -1143,7 +1145,7 @@
  
              for (size_t i = 0; i < ids.size(); ++i) {
                  completion_token_output result;
-@@ -5553,6 +6299,9 @@
+@@ -5553,6 +6301,9 @@
          if (n_prompt_queued == 0) {
              t_prompt_start = t_decode_start;
          }
@@ -1153,7 +1155,7 @@
          n_prompt_queued += n_tokens;
      }
  
-@@ -5561,7 +6310,12 @@
+@@ -5561,7 +6312,12 @@
          if (n_prompt_queued == 0) {
              return;
          }
@@ -1362,7 +1364,7 @@
  llama_build_and_test(test-chat-template.cpp  LABEL behavior)
 --- /dev/null
 +++ b/tools/server/server-adaptive-scheduling.h
-@@ -0,0 +1,569 @@
+@@ -0,0 +1,580 @@
 +#pragma once
 +
 +#include <algorithm>
@@ -1596,7 +1598,12 @@
 +    unsigned steps_ = 0;
 +};
 +
++constexpr int32_t server_checkpoint_tail_auto = -1;
++
 +inline int32_t server_checkpoint_tail_tokens(std::string_view value) {
++    if (value == "auto") {
++        return server_checkpoint_tail_auto;
++    }
 +    if (value == "64") {
 +        return 64;
 +    }
@@ -1627,6 +1634,12 @@
 +        return {terminal, terminal, false};
 +    }
 +    const int32_t legacy = std::min(n_batch, 4 + n_ubatch);
++    if (requested == server_checkpoint_tail_auto) {
++        // Use the existing last-user checkpoint in place of the early tail checkpoint.
++        // Keep the legacy plan if there is no user boundary inside the uncached tail.
++        const bool compact = uncached > legacy && terminal < after_last_user && after_last_user < legacy;
++        return {compact ? after_last_user : legacy, terminal, compact};
++    }
 +    const int32_t early = std::min(n_batch, 4 + std::min(n_ubatch, requested));
 +    // Move an existing cut. Keep it in place if it would pass the last user boundary.
 +    const bool crosses_user = after_last_user <= legacy && after_last_user > early;
@@ -1934,17 +1947,18 @@
 +};
 --- /dev/null
 +++ b/tests/test-server-adaptive-scheduling.cpp
-@@ -0,0 +1,380 @@
+@@ -0,0 +1,409 @@
 +#include "../tools/server/server-adaptive-scheduling.h"
 +
 +#undef NDEBUG
 +#include <cassert>
 +
 +static void test_checkpoint_tail() {
++    assert(server_checkpoint_tail_tokens("auto") == server_checkpoint_tail_auto);
 +    assert(server_checkpoint_tail_tokens("64") == 64);
 +    assert(server_checkpoint_tail_tokens("128") == 128);
 +    assert(server_checkpoint_tail_tokens("256") == 256);
-+    for (const auto invalid : {"", "0", "32", "064", "64 ", "512", "-64"}) {
++    for (const auto invalid : {"", "0", "32", "064", "64 ", "512", "-64", "AUTO", "auto "}) {
 +        assert(server_checkpoint_tail_tokens(invalid) == 0);
 +    }
 +
@@ -1973,6 +1987,33 @@
 +    const auto crosses_user = server_plan_checkpoint_tail(2048, 512, 128, 1800, 200, false);
 +    assert(!crosses_user.compact && crosses_user.early == 516);
 +    const auto burst = server_plan_checkpoint_tail(2048, 512, 128, 1800, 1500, true);
++    assert(!burst.compact && burst.early == 4 && burst.terminal == 4);
++}
++
++static void test_auto_checkpoint_tail() {
++    const auto plan = [](int32_t uncached, int32_t after_last_user, bool burst = false) {
++        return server_plan_checkpoint_tail(2048, 512, server_checkpoint_tail_auto, uncached, after_last_user, burst);
++    };
++
++    for (const int after_last_user : {5, 37, 127, 515}) {
++        const auto automatic = plan(1800, after_last_user);
++        assert(automatic.compact && automatic.early == after_last_user && automatic.terminal == 4);
++        assert(!automatic.at_boundary(516) && automatic.at_boundary(after_last_user) && automatic.at_boundary(4));
++        assert(!automatic.near_end(516, after_last_user, 512));
++        assert(automatic.near_end(after_last_user, 4, 512));
++        assert(automatic.near_end(4, 0, 512));
++    }
++
++    // Missing span, a long last turn, and a user start at or beyond either existing cut.
++    for (const int after_last_user : {1801, 1500, 516, 4, 3}) {
++        const auto fallback = plan(1800, after_last_user);
++        assert(!fallback.compact && fallback.early == 516 && fallback.terminal == 4);
++    }
++
++    // Keep the existing plan when cached input reaches or passes the early cut.
++    assert(!plan(516, 37).compact);
++    assert(!plan(300, 37).compact);
++    const auto burst = plan(1800, 37, true);
 +    assert(!burst.compact && burst.early == 4 && burst.terminal == 4);
 +}
 +
@@ -2083,6 +2124,7 @@
 +
 +int main() {
 +    test_checkpoint_tail();
++    test_auto_checkpoint_tail();
 +    test_idle_batch();
 +    test_burst_history();
 +    {
