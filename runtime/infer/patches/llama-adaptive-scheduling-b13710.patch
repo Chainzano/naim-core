@@ -144,7 +144,7 @@
  struct server_context_impl {
      friend struct server_context;
  
-@@ -1219,6 +1315,122 @@
+@@ -1219,6 +1315,136 @@
  
      int n_empty_consecutive = 0;
  
@@ -174,6 +174,20 @@
 +    const bool one_pass_prefill_enabled = env_enabled("NAIM_LLAMA_ONE_PASS_PREFILL");
 +    const bool lazy_spec_snapshot_enabled = env_enabled("NAIM_LLAMA_LAZY_SPEC_SNAPSHOT");
 +    const bool phased_prefill_enabled = env_enabled("NAIM_LLAMA_PHASED_PREFILL");
++
++    static int checkpoint_tail_from_env() {
++        const char * value = std::getenv("NAIM_LLAMA_CHECKPOINT_TAIL");
++        if (!value) {
++            return 0;
++        }
++        const int tokens = server_checkpoint_tail_tokens(value);
++        if (!tokens) {
++            SRV_WRN("%s\n", "invalid NAIM_LLAMA_CHECKPOINT_TAIL, expected 64, 128 or 256");
++        }
++        return tokens;
++    }
++
++    const int checkpoint_tail_tokens = checkpoint_tail_from_env();
 +
 +    static int env_quota(const char * name, int fallback, int maximum) {
 +        const auto * env = std::getenv(name);
@@ -267,7 +281,7 @@
      // KV preemption: number of released slots, a paused request retries only after this changes
      uint64_t n_slot_release = 0;
  
-@@ -1330,6 +1542,12 @@
+@@ -1330,6 +1556,12 @@
      // load the model and initialize llama_context
      // this may also be called to resume from sleeping state
      bool load_model(common_params & params) {
@@ -280,7 +294,7 @@
          load_progress_data load_progress_text  (this, "text_model");
          load_progress_data load_progress_mmproj(this, "mmproj_model");
          load_progress_data load_progress_spec  (this, "spec_model");
-@@ -1766,6 +1984,11 @@
+@@ -1766,6 +1998,14 @@
              }
          }
  
@@ -288,11 +302,14 @@
 +            SRV_INF("NAIM phased prefill: rows=%d, prefill steps=%u, decode steps=%u, minimum prompt rows=%d\n",
 +                    phased_prefill_tokens, phased_prefill_steps, phased_decode_steps, phased_min_prompt_tokens);
 +        }
++        if (checkpoint_tail_tokens > 0) {
++            SRV_INF("NAIM prompt checkpoint tail: %d tokens before the terminal split\n", checkpoint_tail_tokens);
++        }
 +
          // the update_slots() logic will always submit a maximum of n_batch or n_parallel tokens
          // note that n_batch can be > n_ctx (e.g. for non-causal attention models such as BERT where the KV cache is not used)
          {
-@@ -2204,6 +2427,9 @@
+@@ -2204,6 +2444,9 @@
      }
  
      bool launch_slot_with_task(server_slot & slot, server_task && task) {
@@ -302,7 +319,7 @@
          auto task_loras = get_task_lora(task);
  
          // the state can come from the prompt cache, so it is compared with its own lora config, not with the one of the last task
-@@ -2732,6 +2958,11 @@
+@@ -2732,6 +2975,11 @@
  
          res->generation_params = slot.task->params; // copy the parameters
  
@@ -314,7 +331,7 @@
          queue_results.send(std::move(res));
      }
  
-@@ -3744,9 +3975,10 @@
+@@ -3744,9 +3992,10 @@
          return true;
      }
  
@@ -327,7 +344,7 @@
                  const bool is_child = slot.is_processing() && slot.task->is_child();
                  if (is_child != (pass == 1)) {
                      continue;
-@@ -3908,6 +4140,8 @@
+@@ -3908,6 +4157,8 @@
                  SRV_TRC("%s", "all slots are idle\n");
  
                  metrics_flush_idle();
@@ -336,7 +353,7 @@
  
                  return; // skip further processing
  
-@@ -3968,6 +4202,7 @@
+@@ -3968,6 +4219,7 @@
              llama_set_embeddings(ctx_tgt, slot_batched->need_embd());
          }
  
@@ -344,7 +361,7 @@
          int32_t off_next = 0;
          int32_t n_batch = llama_n_batch(ctx_tgt);
          for (int32_t off = 0; off < batch.size(); off = off_next) {
-@@ -4001,12 +4236,79 @@
+@@ -4001,12 +4253,79 @@
              try {
                  scoped_timer t(t_post_decode, n_post_decode);
                  post_decode(n_tokens, off);
@@ -424,7 +441,7 @@
      }
  
      // realtime conversations (SERVER_TASK_TYPE_REALTIME) drive their own decode loop, see server_realtime_slot
-@@ -4099,6 +4401,142 @@
+@@ -4099,6 +4418,142 @@
          });
      }
  
@@ -567,7 +584,7 @@
      void pre_decode() {
          start_waiting_slots();
          // the recomputed tokens of a paused request are decoded by now, it goes on where it was
-@@ -4186,6 +4624,22 @@
+@@ -4186,6 +4641,22 @@
              }
          });
  
@@ -590,7 +607,7 @@
          // start populating the batch for this iteration
          batch.clear();
  
-@@ -4197,7 +4651,8 @@
+@@ -4197,7 +4668,8 @@
  
          // determine which slots are generating and drafting
          iterate(slots, [&](server_slot & slot) {
@@ -600,7 +617,7 @@
                  return;
              }
  
-@@ -4220,7 +4675,13 @@
+@@ -4220,7 +4692,13 @@
                  const bool use_ckpt_tgt = ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
                  const bool use_ckpt_dft = ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
  
@@ -615,7 +632,7 @@
  
                  if (n_draft_max > 0) {
                      GGML_ASSERT(slot.can_speculate());
-@@ -4270,6 +4731,7 @@
+@@ -4270,6 +4748,7 @@
          // generate the actual drafts (if any)
          if (!drafting.empty()) {
              queue_tasks.yield_to_queue([&]() {
@@ -623,7 +640,7 @@
                  common_speculative_draft(spec.get());
              });
          }
-@@ -4279,6 +4741,28 @@
+@@ -4279,6 +4758,28 @@
              auto & draft = slot.spec_draft;
              auto & ckpt  = slot.spec_ckpt;
  
@@ -652,7 +669,7 @@
              slot.stats.n_draft_tokens += draft.size();
  
              // TODO: avoid restoring the draft context and re-evaluating the drafted tokens when not needed [TAG_SPEC_AVOID_DRAFT_REEVAL]
-@@ -4335,9 +4819,129 @@
+@@ -4335,9 +4836,129 @@
          auto & alora_disabled_id = batch.alora_disabled_id;
  
          // next, batch any pending prompts without exceeding n_batch
@@ -783,7 +800,7 @@
              iterate(slots, [&](server_slot & slot) {
                  if (!add_ok || batch.size() >= n_batch) {
                      return; // batch is full, skip remaining slots
-@@ -4388,6 +4992,27 @@
+@@ -4388,6 +5009,27 @@
                  // this slot still has a prompt to be processed
                  if (slot.state == SLOT_STATE_PROCESSING_PROMPT || slot.state == SLOT_STATE_STARTED) {
                      const auto & input_tokens = slot.task->tokens;
@@ -811,7 +828,7 @@
  
                      // used to determine the number of tokens added to the batch for the current slot
                      const auto n_tokens_prev = batch.size();
-@@ -4740,6 +5365,18 @@
+@@ -4740,6 +5382,18 @@
                          }
                      }
  
@@ -830,11 +847,19 @@
                      // If using an alora, there may be uncached tokens that come
                      // before the invocation sequence. When this happens, the
                      // tokens before the invocation sequence need to be
-@@ -4825,10 +5462,12 @@
+@@ -4825,10 +5479,20 @@
                      const auto & spans = slot.task->params.message_spans;
                      const auto last_user_pos = spans.last_user_message_pos();
  
 +                    const auto one_pass = plan_one_pass_prefill(slot, do_checkpoint, batch_limit - batch.size(), last_user_pos);
++                    const bool allow_checkpoint_tail = checkpoint_tail_tokens > 0 && do_checkpoint && allow_chunk &&
++                        !one_pass_prefill_enabled && !slot.can_speculate() && !mctx && !is_enc_dec && !use_mixed_batch() &&
++                        !slot.task->is_parent() && !slot.task->is_child() && slot.n_tokens_split < 0 &&
++                        !slot.shares_cells && !lora_all_alora(slot.lora);
++                    const int32_t n_prompt = slot.task->n_tokens();
++                    const auto checkpoint_tail = server_plan_checkpoint_tail(n_batch, n_ubatch,
++                        allow_checkpoint_tail ? checkpoint_tail_tokens : 0,
++                        n_prompt - static_cast<int32_t>(slot.stats.n_prompt_cached), n_prompt - last_user_pos, burst_prefill);
 +
                      const int32_t n_decision_first = slot.task->type == SERVER_TASK_TYPE_DECISION ? slot.task->decision.pos_first() : -1;
  
@@ -844,31 +869,37 @@
                          // get next token to process
                          llama_token cur_tok = input_tokens[slot.prompt.n_tokens()];
                          if (cur_tok == LLAMA_TOKEN_NULL) {
-@@ -4885,12 +5524,22 @@
-                         //  - 4
-                         // ref: https://github.com/ggml-org/llama.cpp/pull/20288
-                         if (do_checkpoint) {
--                            static const int checkpoint_offsets[] = {4 + n_ubatch, 4};
-+                            const int checkpoint_offsets[] = {4 + n_ubatch, 4};
+@@ -4879,23 +5543,14 @@
+                             }
+                         }
  
-                             bool should_break = false;
-                             for (int offset : checkpoint_offsets) {
-+                                // Keep the terminal checkpoint without forcing a second tail batch.
-+                                if (burst_prefill && offset != 4) {
-+                                    continue;
-+                                }
-                                 const int n_last = std::min(n_batch, offset);
-                                 if (slot.task->n_tokens() == slot.prompt.n_tokens() + n_last) {
-+                                    if (one_pass.compact || (one_pass.user_ahead && slot.prompt.n_tokens() < last_user_pos)) {
-+                                        if (phase_timings_enabled) {
-+                                            ++one_pass_wave.skipped_tail_cuts;
-+                                        }
-+                                        continue;
-+                                    }
-                                     should_break = true;
-                                     break;
+-                        // process the last few tokens of the prompt separately in order to allow for a checkpoint to be created.
+-                        // create checkpoints that many tokens before the end of the prompt:
+-                        //  - 4 + n_ubatch
+-                        //  - 4
++                        // Process the tail in separate batches so that each split can be checkpointed.
+                         // ref: https://github.com/ggml-org/llama.cpp/pull/20288
+-                        if (do_checkpoint) {
+-                            static const int checkpoint_offsets[] = {4 + n_ubatch, 4};
+-
+-                            bool should_break = false;
+-                            for (int offset : checkpoint_offsets) {
+-                                const int n_last = std::min(n_batch, offset);
+-                                if (slot.task->n_tokens() == slot.prompt.n_tokens() + n_last) {
+-                                    should_break = true;
+-                                    break;
++                        if (do_checkpoint && checkpoint_tail.at_boundary(n_prompt - slot.prompt.n_tokens())) {
++                            if (one_pass.compact || (one_pass.user_ahead && slot.prompt.n_tokens() < last_user_pos)) {
++                                if (phase_timings_enabled) {
++                                    ++one_pass_wave.skipped_tail_cuts;
                                  }
-@@ -4903,6 +5552,12 @@
+-                            }
+-                            if (should_break) {
++                            } else {
+                                 break;
+                             }
+                         }
+@@ -4903,10 +5558,19 @@
  
                      // the number of tokens added to the batch for the current slot
                      const auto n_tokens_cur = batch.size() - n_tokens_prev;
@@ -881,7 +912,15 @@
  
                      const auto n_tokens_start = slot.prompt.n_tokens() - n_tokens_cur;
  
-@@ -4937,36 +5592,40 @@
+-                    const bool near_prompt_end = slot.task->n_tokens() < slot.prompt.n_tokens() + n_ubatch;
++                    // The saved state is at the start of this fragment, before its rows are decoded.
++                    const int32_t before = n_prompt - n_tokens_start;
++                    const int32_t after = n_prompt - slot.prompt.n_tokens();
++                    const bool near_prompt_end = checkpoint_tail.near_end(before, after, n_ubatch);
+ 
+                     const bool is_user_start = spans.is_user_start(n_tokens_start);
+                     const bool is_last_user_message = n_tokens_start == last_user_pos;
+@@ -4937,36 +5601,39 @@
                          }
                      }
  
@@ -901,8 +940,7 @@
 -                    do_checkpoint = do_checkpoint && (
 -                            slot.prompt.checkpoints.empty() ||
 -                            is_last_user_message || near_prompt_end ||
-+                    const bool terminal_checkpoint =
-+                        n_tokens_start == slot.task->n_tokens() - std::min<int32_t>(4, n_batch);
++                    const bool terminal_checkpoint = before == checkpoint_tail.terminal;
 +                    // Preserve the last user and terminal boundaries. Skip nearby incidental fragments.
 +                    do_checkpoint = do_checkpoint && !has_mtmd && (!burst_prefill || n_tokens_cur > 0) && (
 +                            slot.prompt.checkpoints.empty() || is_last_user_message ||
@@ -943,7 +981,7 @@
          }
      }
  
-@@ -5128,21 +5787,72 @@
+@@ -5128,21 +5795,72 @@
              }
          }
  
@@ -1017,7 +1055,7 @@
          if (ret != 0) {
              // a failing batch is retried in halves, so with a single token the one at `off` is the one that cannot
              // get a cell and no smaller batch can fit: make room by pausing a request.
-@@ -5341,6 +6051,7 @@
+@@ -5341,6 +6059,7 @@
  
              // here we have synchronized the llama_context (due to the sampling above), so we can do time measurement
              const int64_t t_now = ggml_time_us();
@@ -1025,7 +1063,7 @@
  
              slot.stats.n_gen += 1;
  
-@@ -5388,9 +6099,15 @@
+@@ -5388,9 +6107,15 @@
              // batch indices of the draft tokens, used to get the token probabilities below
              auto spec_i_batch = std::move(slot.spec_i_batch);
  
@@ -1043,7 +1081,7 @@
  
                  GGML_ASSERT(spec_i_batch.size() == n_draft + 1);
                  GGML_ASSERT(slot.spec_draft_q.empty() || (slot.spec_draft_q.size() == slot.spec_draft.size()));
-@@ -5414,17 +6131,28 @@
+@@ -5414,17 +6139,28 @@
                  }
  
                  GGML_ASSERT(accepted.size() >= 1);
@@ -1079,7 +1117,7 @@
                          if (trace > 0) {
                              SLT_INF(slot, "accepted %2zu/%2zu draft tokens (restore checkpoint)\n", accepted.size() - 1, slot.spec_draft.size());
                          }
-@@ -5462,6 +6190,9 @@
+@@ -5462,6 +6198,9 @@
              }
  
              const auto ids = std::move(slot.spec_draft);
@@ -1089,7 +1127,7 @@
  
              size_t n_accepted = ids.size() - 1;
              if (slot.spec_is_replay && n_accepted > 0) {
-@@ -5490,7 +6221,14 @@
+@@ -5490,7 +6229,14 @@
              slot.sampled = ids.back(); // last accepted token
              SLT_DBG(slot, "add accepted tokens: sampled=%d, ids.size=%zu, n_draft=%zu\n", slot.sampled, ids.size(), n_draft);
  
@@ -1105,7 +1143,7 @@
  
              for (size_t i = 0; i < ids.size(); ++i) {
                  completion_token_output result;
-@@ -5553,6 +6291,9 @@
+@@ -5553,6 +6299,9 @@
          if (n_prompt_queued == 0) {
              t_prompt_start = t_decode_start;
          }
@@ -1115,7 +1153,7 @@
          n_prompt_queued += n_tokens;
      }
  
-@@ -5561,7 +6302,12 @@
+@@ -5561,7 +6310,12 @@
          if (n_prompt_queued == 0) {
              return;
          }
@@ -1324,7 +1362,7 @@
  llama_build_and_test(test-chat-template.cpp  LABEL behavior)
 --- /dev/null
 +++ b/tools/server/server-adaptive-scheduling.h
-@@ -0,0 +1,530 @@
+@@ -0,0 +1,569 @@
 +#pragma once
 +
 +#include <algorithm>
@@ -1332,6 +1370,7 @@
 +#include <cstddef>
 +#include <cstdint>
 +#include <optional>
++#include <string_view>
 +#include <vector>
 +
 +enum class server_queue_work { control, unpinned, pinned };
@@ -1556,6 +1595,44 @@
 +    server_batch_phase phase_ = server_batch_phase::prefill;
 +    unsigned steps_ = 0;
 +};
++
++inline int32_t server_checkpoint_tail_tokens(std::string_view value) {
++    if (value == "64") {
++        return 64;
++    }
++    if (value == "128") {
++        return 128;
++    }
++    return value == "256" ? 256 : 0;
++}
++
++struct server_checkpoint_tail_plan {
++    int32_t early;
++    int32_t terminal;
++    bool compact;
++
++    bool at_boundary(int32_t remaining) const {
++        return remaining == early || remaining == terminal;
++    }
++
++    bool near_end(int32_t before, int32_t after, int32_t n_ubatch) const {
++        return compact ? after < before && at_boundary(before) : after < n_ubatch;
++    }
++};
++
++inline server_checkpoint_tail_plan server_plan_checkpoint_tail(int32_t n_batch, int32_t n_ubatch,
++        int32_t requested, int32_t uncached, int32_t after_last_user, bool burst) {
++    const int32_t terminal = std::min<int32_t>(4, n_batch);
++    if (burst) {
++        return {terminal, terminal, false};
++    }
++    const int32_t legacy = std::min(n_batch, 4 + n_ubatch);
++    const int32_t early = std::min(n_batch, 4 + std::min(n_ubatch, requested));
++    // Move an existing cut. Keep it in place if it would pass the last user boundary.
++    const bool crosses_user = after_last_user <= legacy && after_last_user > early;
++    const bool compact = requested > 0 && early < legacy && early > terminal && uncached > legacy && !crosses_user;
++    return {compact ? early : legacy, terminal, compact};
++}
 +
 +enum class server_prompt_anchor { ready, missing, position, window, count };
 +
@@ -1857,11 +1934,47 @@
 +};
 --- /dev/null
 +++ b/tests/test-server-adaptive-scheduling.cpp
-@@ -0,0 +1,343 @@
+@@ -0,0 +1,380 @@
 +#include "../tools/server/server-adaptive-scheduling.h"
 +
 +#undef NDEBUG
 +#include <cassert>
++
++static void test_checkpoint_tail() {
++    assert(server_checkpoint_tail_tokens("64") == 64);
++    assert(server_checkpoint_tail_tokens("128") == 128);
++    assert(server_checkpoint_tail_tokens("256") == 256);
++    for (const auto invalid : {"", "0", "32", "064", "64 ", "512", "-64"}) {
++        assert(server_checkpoint_tail_tokens(invalid) == 0);
++    }
++
++    const auto legacy = server_plan_checkpoint_tail(2048, 512, 0, 1800, 1500, false);
++    assert(!legacy.compact && legacy.early == 516 && legacy.terminal == 4);
++    assert(legacy.at_boundary(516) && legacy.at_boundary(4));
++    assert(!legacy.near_end(517, 512, 512) && legacy.near_end(516, 511, 512));
++
++    for (const int tokens : {64, 128, 256}) {
++        const auto plan = server_plan_checkpoint_tail(2048, 512, tokens, 1800, 1500, false);
++        assert(plan.compact && plan.early == tokens + 4 && plan.terminal == 4);
++        assert(!plan.at_boundary(516) && plan.at_boundary(tokens + 4) && plan.at_boundary(4));
++        assert(!plan.near_end(516, plan.early, 512)); // The preceding batch has no tail checkpoint.
++        assert(plan.near_end(plan.early, plan.early - 1, 512)); // One row of room in the shared batch.
++        assert(!plan.near_end(plan.early, plan.early, 512)); // No rows from this slot.
++        assert(!plan.near_end(plan.early - 1, 4, 512)); // No extra checkpoint after a partial fragment.
++        assert(plan.near_end(4, 0, 512));
++    }
++
++    const auto clamped = server_plan_checkpoint_tail(2048, 192, 256, 1800, 1500, false);
++    assert(!clamped.compact && clamped.early == 196 && clamped.terminal == 4);
++    const auto limited = server_plan_checkpoint_tail(256, 256, 128, 1800, 1500, false);
++    assert(limited.compact && limited.early == 132 && limited.terminal == 4);
++    const auto short_tail = server_plan_checkpoint_tail(2048, 512, 128, 516, 1500, false);
++    assert(!short_tail.compact && short_tail.early == 516);
++    const auto crosses_user = server_plan_checkpoint_tail(2048, 512, 128, 1800, 200, false);
++    assert(!crosses_user.compact && crosses_user.early == 516);
++    const auto burst = server_plan_checkpoint_tail(2048, 512, 128, 1800, 1500, true);
++    assert(!burst.compact && burst.early == 4 && burst.terminal == 4);
++}
 +
 +static void warmup(server_adaptive_draft & draft, int maximum) {
 +    for (int i = 0; i < 32; ++i) {
@@ -1969,6 +2082,7 @@
 +}
 +
 +int main() {
++    test_checkpoint_tail();
 +    test_idle_batch();
 +    test_burst_history();
 +    {
