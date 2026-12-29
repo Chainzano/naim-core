@@ -1,8 +1,10 @@
 #include "naim/runtime/infer/runtime/replica_affinity_router.h"
 
 #include <algorithm>
+#include <charconv>
 #include <functional>
 #include <limits>
+#include <string_view>
 
 #include <nlohmann/json.hpp>
 
@@ -132,38 +134,51 @@ ReplicaAffinityRouter::PrefixPoints(const std::string& body) const {
 
 std::vector<ReplicaAffinityRouter::PrefixPoint>
 ReplicaAffinityRouter::PrefixPointsFromJson(const nlohmann::ordered_json& request) const {
-  if (!request.is_object() || !request.contains("messages") ||
-      !request.at("messages").is_array()) {
-    return {};
-  }
-  // The chat template puts the tools before the messages.
-  const std::hash<std::string> hash;
+  if (!request.is_object()) return {};
+  const auto messages = request.find("messages");
+  if (messages == request.end() || !messages->is_array()) return {};
+
   // These are routing hints only. The server verifies the token prefix.
-  // Preserve schema order and distinguish templates that render different tokens.
+  const std::hash<std::string> hash;
   std::uint64_t chain = 0;
-  for (const auto* key : {"__naim_kv_scope", "model", "chat_template", "chat_template_kwargs",
-                          "tools", "tool_choice", "add_generation_prompt", "continue_final_message"}) {
-    if (request.contains(key)) {
-      chain = hash(std::to_string(chain) + key + request.at(key).dump());
-    }
+  std::string input;
+  // Keep the decimal chain and reuse the hash input allocation.
+  const auto extend_chain = [&](std::string_view key, std::string_view text) {
+    char decimal[std::numeric_limits<std::uint64_t>::digits10 + 1];
+    const auto end = std::to_chars(decimal, decimal + sizeof(decimal), chain).ptr;
+    input.assign(decimal, end);
+    input.append(key);
+    input.append(text);
+    chain = hash(input);
+  };
+  // The chat template puts the tools before the messages. Preserve schema
+  // order and distinguish templates that render different tokens.
+  std::size_t bytes = 0;
+  constexpr std::string_view keys[] = {
+      "__naim_kv_scope", "model", "chat_template", "chat_template_kwargs",
+      "tools", "tool_choice", "add_generation_prompt", "continue_final_message"};
+  for (const auto key : keys) {
+    const auto value = request.find(key);
+    if (value == request.end()) continue;
+    const auto text = value->dump();
+    if (key == "tools") bytes = text.size();
+    extend_chain(key, text);
   }
-  std::size_t bytes = request.contains("tools") ? request.at("tools").dump().size() : 0;
   std::vector<PrefixPoint> points;
-  points.reserve(request.at("messages").size());
-  for (const auto& message : request.at("messages")) {
+  points.reserve(messages->size());
+  for (const auto& message : *messages) {
     const auto text = message.dump();
-    // Long system messages often end with changing session data. Keep
-    // intermediate points without retaining prompt text or hashing it twice.
+    // Long system messages can end with changing session data. Keep points
+    // within the message so an earlier prefix can still match.
     constexpr std::size_t block = 4096;
     std::size_t offset = 0;
-    while (text.size() - offset > block) {
-      chain = hash(std::to_string(chain) + text.substr(offset, block));
-      offset += block;
+    do {
+      const auto count = std::min(block, text.size() - offset);
+      extend_chain({}, std::string_view(text).substr(offset, count));
+      offset += count;
       points.push_back(PrefixPoint{chain, bytes + offset});
-    }
-    chain = hash(std::to_string(chain) + text.substr(offset));
+    } while (offset < text.size());
     bytes += text.size();
-    points.push_back(PrefixPoint{chain, bytes});
   }
   return points;
 }
