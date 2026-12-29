@@ -1526,6 +1526,8 @@ int desired_state_v2_validator_tests() {
              "llama-ctx-runtime: runtime max_model_len mismatch");
       Expect(runtime_json.at("inference").at("llama_ctx_size").get<int>() == 4096,
              "llama-ctx-runtime: runtime llama_ctx_size mismatch");
+      Expect(runtime_json.at("inference").at("llama_threads").get<int>() == 0,
+             "llama-ctx-runtime: runtime thread count should default to auto");
       std::cout << "ok: llama-ctx-runtime" << '\n';
     }
 

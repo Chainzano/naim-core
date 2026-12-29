@@ -1,0 +1,74 @@
+diff --git a/tools/fit-params/fit-params.cpp b/tools/fit-params/fit-params.cpp
+--- a/tools/fit-params/fit-params.cpp
++++ b/tools/fit-params/fit-params.cpp
+@@ -4,8 +4,11 @@
+ #include "common.h"
+ #include "fit.h"
+ #include "log.h"
++#include "speculative.h"
+ 
++#include <algorithm>
+ #include <cinttypes>
++#include <cstring>
+ 
+ #if defined(_MSC_VER)
+ #pragma warning(disable: 4244 4267) // possible loss of data
+@@ -17,14 +20,43 @@
+ int llama_fit_params(int argc, char ** argv) {
+     common_params params;
+ 
++    // The server parser accepts the speculative options that influence expert placement.
++    const bool server_preflight = argc > 1 && std::strcmp(argv[1], "--naim-moe-cache-preflight") == 0;
++    if (server_preflight) {
++        argv[1] = argv[0];
++        ++argv;
++        --argc;
++    }
++
+     common_init();
+ 
+-    if (!common_params_parse(argc, argv, params, LLAMA_EXAMPLE_FIT_PARAMS)) {
++    if (!common_params_parse(argc, argv, params, server_preflight ? LLAMA_EXAMPLE_SERVER : LLAMA_EXAMPLE_FIT_PARAMS)) {
+         return 1;
+     }
+ 
+     llama_backend_init();
+     llama_numa_init(params.numa);
++
++    if (server_preflight) {
++        params.fit_params_print = true;
++        params.speculative.draft.ctx_paired = true;
++
++        // Match server_output_limits for a text model before sizing its graph.
++        if (params.embedding ||
++                (params.pooling_type != LLAMA_POOLING_TYPE_UNSPECIFIED && params.pooling_type != LLAMA_POOLING_TYPE_NONE)) {
++            params.n_outputs_max = params.n_batch;
++            params.n_outputs_max_per_seq = 1;
++        } else {
++            const auto limits = common_speculative_get_output_limits(
++                    params.n_batch, params.n_parallel, common_speculative_n_max(&params.speculative));
++            params.n_outputs_max = std::max<int32_t>(1, limits.total);
++            params.n_outputs_max_per_seq = std::max<int32_t>(1, limits.per_seq);
++        }
++    }
++    const bool fit_moe = params.fit_params_print && params.moe_cache_fit;
++    if (fit_moe) {
++        common_moe_cache_fit(params);
++    }
+ 
+     auto mparams = common_model_params_to_llama(params);
+     auto cparams = common_context_params_to_llama(params);
+@@ -70,7 +102,13 @@
+         LOG_INF("%s: printing estimated memory in MiB to stdout (device, model, context, compute) ...\n", __func__);
+         common_log_flush(common_log_main());
+ 
++        if (fit_moe) {
++            common_fit_apply(params, mparams, cparams);
++        }
+         common_fit_print(params.model.get_paths(), &mparams, &cparams);
++        if (fit_moe) {
++            puts("NAIM_MOE_CACHE_FIT");
++        }
+     }
+ 
+     return 0;

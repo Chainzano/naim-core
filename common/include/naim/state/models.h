@@ -285,7 +285,8 @@ struct InferenceRuntimeSettings {
   std::string infer_log_dir = "/naim/shared/logs/infer";
   int llama_port = 8000;
   int llama_ctx_size = 8192;
-  int llama_threads = 8;
+  // Zero uses the thread default for the selected backend.
+  int llama_threads = 0;
   int llama_gpu_layers = 99;
   int inference_healthcheck_retries = 300;
   int inference_healthcheck_interval_sec = 5;

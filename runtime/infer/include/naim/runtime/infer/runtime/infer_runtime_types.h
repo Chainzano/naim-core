@@ -69,7 +69,7 @@ struct RuntimeConfig {
   bool flashinfer_autotune = true;
   bool trust_remote_code = false;
   int llama_ctx_size = 8192;
-  int llama_threads = 8;
+  int llama_threads = 0;
   int llama_gpu_layers = 99;
   std::string gateway_listen_host;
   int gateway_listen_port = 80;
@@ -82,6 +82,10 @@ struct RuntimeConfig {
   std::vector<std::string> replica_upstreams;
   nlohmann::json gpu_nodes = nlohmann::json::array();
   nlohmann::json serving_workers = nlohmann::json::array();
+
+  int LlamaThreadsOrDefault() const {
+    return llama_threads == 0 ? 8 : std::max(1, llama_threads);
+  }
 
   int ContextPerSlot() const {
     return runtime_engine == "vllm" ? std::max(1, max_model_len)

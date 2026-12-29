@@ -369,9 +369,11 @@ void ModelAdapter::AdaptLaunchArgs(
   if (args == nullptr) {
     return;
   }
-  for (const auto& value : WithoutContextArgs(identity.llama_args)) {
-    args->push_back(value);
+  auto saved_args = WithoutContextArgs(identity.llama_args);
+  if (!enable_moe_cache_fit) {
+    std::erase(saved_args, "--moe-cache-fit");
   }
+  args->insert(args->end(), saved_args.begin(), saved_args.end());
   if (DetectFamily(identity) == ModelFamily::MuseGlimmer) {
     if (!HasArgument(*args, "--jinja") && !HasArgument(*args, "--no-jinja")) {
       args->push_back("--jinja");

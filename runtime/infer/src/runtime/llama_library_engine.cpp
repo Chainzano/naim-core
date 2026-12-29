@@ -95,8 +95,8 @@ LlamaLibraryEngine::GenerationResult LlamaLibraryEngine::GenerateTextStream(
           config_.llama_ctx_size,
           static_cast<int>(prompt_tokens.size()) + bounded_max_tokens + 16));
   ctx_params.n_batch = static_cast<uint32_t>(std::min<std::size_t>(prompt_tokens.size(), 512));
-  ctx_params.n_threads = static_cast<uint32_t>(std::max(1, config_.llama_threads));
-  ctx_params.n_threads_batch = static_cast<uint32_t>(std::max(1, config_.llama_threads));
+  ctx_params.n_threads = static_cast<uint32_t>(config_.LlamaThreadsOrDefault());
+  ctx_params.n_threads_batch = ctx_params.n_threads;
   ctx_params.no_perf = true;
 
   llama_context_ptr ctx(llama_init_from_model(model_.get(), ctx_params));

@@ -273,16 +273,24 @@ std::vector<std::string> GpuMemoryPreflight::FitArguments(
       "--parallel", "-np", "--override-tensor", "-ot", "--cache-type-k", "-ctk",
       "--cache-type-v", "-ctv", "--batch-size", "-b", "--ubatch-size", "-ub",
       "--flash-attn", "-fa", "--split-mode", "-sm", "--tensor-split", "-ts",
-      "--main-gpu", "-mg", "--n-cpu-moe", "-ncmoe", "--load-mode", "-lm"};
+      "--main-gpu", "-mg", "--n-cpu-moe", "-ncmoe", "--load-mode", "-lm",
+      "--lazy-mode", "-lzm", "--fit", "-fit", "--fit-target", "-fitt", "--fit-ctx", "-fitc",
+      "--threads", "-t", "--threads-batch", "-tb", "--moe-cache-mib", "--moe-cache-cpu-share"};
+  static const std::set<std::string> kSpeculativeOptions = {
+      "--spec-type", "--spec-draft-model", "-md", "--model-draft", "--spec-draft-ngl",
+      "-ngld", "--n-gpu-layers-draft", "--gpu-layers-draft", "--spec-draft-n-max"};
   static const std::set<std::string> kFlags = {
       "--no-kv-offload", "-nkvo", "--swa-full", "--kv-unified", "-kvu", "--cpu-moe", "-cmoe",
       "--moe-cache-fit"};
   static const std::set<std::string> kCacheTypes = {
       "--cache-type-k", "-ctk", "--cache-type-v", "-ctv"};
+  const bool fit_moe =
+      std::find(server_args.begin(), server_args.end(), "--moe-cache-fit") != server_args.end();
   std::vector<std::string> result;
   for (std::size_t index = 0; index < server_args.size(); ++index) {
     const auto& arg = server_args[index];
-    if (kWithValue.contains(arg) && index + 1 < server_args.size()) {
+    if ((kWithValue.contains(arg) || (fit_moe && kSpeculativeOptions.contains(arg))) &&
+        index + 1 < server_args.size()) {
       result.push_back(arg);
       std::string value = server_args[++index];
       // The default llama.cpp does not know the TurboQuant cache types. q4_0
@@ -304,22 +312,39 @@ std::optional<std::string> GpuMemoryPreflight::CheckLlamaServer(
   const std::string override_path = EnvOrEmpty("NAIM_LLAMA_FIT_PARAMS_BIN");
   const std::string fit_path =
       override_path.empty() ? std::string{"/runtime/bin/llama-fit-params"} : override_path;
-  if (!fs::exists(fit_path)) {
-    Note("skipped, " + fit_path + " is not in the image");
-    return std::nullopt;
-  }
+  const auto fit_args = FitArguments(server_args);
+  const bool fit_moe =
+      std::find(fit_args.begin(), fit_args.end(), "--moe-cache-fit") != fit_args.end();
   const auto devices = LoadDevices(config);
   if (!devices.has_value()) {
     return std::nullopt;
   }
+  if (!fs::exists(fit_path)) {
+    if (fit_moe) {
+      throw std::runtime_error("MoE cache preflight requires " + fit_path);
+    }
+    Note("skipped, " + fit_path + " is not in the image");
+    return std::nullopt;
+  }
   // The device order of llama.cpp must be the PCI order of nvidia-smi.
   std::string command = "CUDA_DEVICE_ORDER=PCI_BUS_ID " + ShellQuote(fit_path);
-  for (const auto& arg : FitArguments(server_args)) {
+  if (fit_moe) {
+    command += " --naim-moe-cache-preflight";
+  }
+  for (const auto& arg : fit_args) {
     command += " " + ShellQuote(arg);
   }
-  command += " --fit-print on 2>/dev/null";
+  if (!fit_moe) {
+    command += " --fit-print on";
+  }
+  command += " 2>/dev/null";
   const auto fit = RunCommand(command);
   auto need = ParseFitPrint(fit.output);
+  if (fit_moe && (fit.exit_code != 0 || need.size() != devices->size() ||
+                  !fit.output.ends_with("NAIM_MOE_CACHE_FIT\n"))) {
+    throw std::runtime_error("llama-fit-params gave no MoE cache estimate (exit " +
+                             std::to_string(fit.exit_code) + ")");
+  }
   if (fit.exit_code != 0 || need.empty()) {
     Note("skipped, llama-fit-params gave no estimate (exit " +
          std::to_string(fit.exit_code) + ")");
