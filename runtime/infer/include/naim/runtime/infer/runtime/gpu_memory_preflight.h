@@ -50,8 +50,8 @@ class GpuMemoryPreflight final {
   // cache types become q4_0, which the default llama.cpp knows.
   static std::vector<std::string> FitArguments(const std::vector<std::string>& server_args);
 
-  // The checks of the engines. They return the shortage text. When a tool is
-  // not available, they write a note and return nothing.
+  // The checks of the engines return the shortage text. A MoE cache launch on
+  // NVIDIA requires an estimate from a helper that ran the MoE cache fitter.
   static std::optional<std::string> CheckLlamaServer(
       const RuntimeConfig& config,
       const std::vector<std::string>& server_args);

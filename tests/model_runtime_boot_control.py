@@ -1,10 +1,11 @@
-"""Exercise the real pre-model container boot writes without starting a model."""
+"""Exercise pre-model boot writes and llama-server arguments without starting a model."""
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 binary = str(Path(sys.argv[1]).resolve())
 with tempfile.TemporaryDirectory(prefix="naim-model-boot-") as directory:
@@ -69,5 +70,59 @@ with tempfile.TemporaryDirectory(prefix="naim-model-boot-") as directory:
     assert assets["plane_name"] == "synthetic" and assets["runtime_profile"] == "synthetic"
     assert json.loads((control / "active-model.json").read_text()) == active
     assert config_path.read_bytes() == config_bytes
+    model = root / "synthetic.gguf"
+    model.touch()
+    fake_server = root / "llama-server"
+    fake_server.write_text(
+        '#!/bin/sh\nprintf "%s\\n" "$@" > "$NAIM_TEST_SERVER_ARGV"\n'
+        ': > "$NAIM_TEST_SERVER_DONE"\n'
+    )
+    fake_server.chmod(0o700)
+    argv_path = root / "server-argv.txt"
+    done_path = root / "server-argv.done"
+    launch_env = dict(env, PATH=str(root), NAIM_LLAMA_SERVER_BIN=str(fake_server),
+                      NAIM_TEST_SERVER_ARGV=str(argv_path), NAIM_TEST_SERVER_DONE=str(done_path))
+    (control / "active-model.json").write_text(json.dumps(dict(
+        active, runtime_model_path=str(model),
+        llama_args=["--moe-cache-fit", "--reasoning", "off"],
+    )))
+    # Stop inferctl after the fake server records its arguments.
+    for flavor, threads, expected in (
+        ("default", None, None), ("default", 0, None),
+        ("default", 3, 3), ("default", 8, 8),
+        ("turboquant", None, 8), ("turboquant", 3, 3),
+    ):
+        settings = dict(config["inference"], runtime_flavor=flavor,
+                        llama_port=0)
+        if threads is None:
+            del settings["llama_threads"]
+        else:
+            settings["llama_threads"] = threads
+        sample.write_text(json.dumps(dict(config, inference=settings)))
+        done_path.unlink(missing_ok=True)
+        command = [binary, "launch-runtime", "--config", str(sample),
+                   "--profiles", str(profiles), "--backend", "llama-server"]
+        with subprocess.Popen(command, env=launch_env, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.PIPE, text=True) as process:
+            try:
+                deadline = time.monotonic() + 5
+                while not done_path.exists() and process.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.025)
+                process.terminate()
+                _, stderr = process.communicate(timeout=5)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+        assert process.returncode == 1 and done_path.exists(), stderr
+        argv = argv_path.read_text().splitlines()
+        expected_fit_count = 0 if flavor == "turboquant" else 1
+        assert argv.count("--moe-cache-fit") == expected_fit_count, argv
+        assert argv[argv.index("--reasoning") + 1] == "off", argv
+        if expected is None:
+            assert "--threads" not in argv, argv
+        else:
+            assert argv.count("--threads") == 1, argv
+            assert argv[argv.index("--threads") + 1] == str(expected), argv
     print(json.dumps({"passed": True, "processUid": os.getuid(), "models": 0,
-                      "controlWrite": True, "cacheWrite": True, "selectedModelUnchanged": True}))
+                      "controlWrite": True, "cacheWrite": True,
+                      "selectedModelUnchanged": True, "launchArgsChecked": True}))

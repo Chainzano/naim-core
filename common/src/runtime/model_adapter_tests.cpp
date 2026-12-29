@@ -30,7 +30,8 @@ void TestPlaneContextWins() {
   std::vector<std::string> args{"--ctx-size", "131072", "--parallel", "4"};
   ModelAdapter::AdaptLaunchArgs(&args, identity);
   const std::vector<std::string> expected{
-      "--ctx-size", "131072", "--parallel", "4", "--jinja", "--cache-type-k", "f16"};
+      "--ctx-size", "131072", "--parallel", "4", "--jinja", "--cache-type-k", "f16",
+      "--moe-cache-fit"};
   Expect(args == expected, "saved model flags must preserve the plane context");
 }
 
@@ -61,6 +62,9 @@ void TestGemmaLaunchArgs() {
   Expect(
       std::find(args.begin(), args.end(), "--threads") != args.end(),
       "expected active-model llama args");
+  Expect(
+      std::count(args.begin(), args.end(), "--moe-cache-fit") == 1,
+      "expected gemma to use the MoE cache fitter");
 }
 
 void TestQwen4LaunchArgs() {
@@ -73,18 +77,51 @@ void TestQwen4LaunchArgs() {
   ModelAdapter::AdaptLaunchArgs(&args, identity);
   const std::vector<std::string> expected = {
       "--ctx-size", "32768", "--reasoning", "off", "--jinja", "--lazy-mode", "on",
-      "--override-tensor", "per_layer_token_embd=CPU"};
+      "--moe-cache-fit"};
   Expect(args == expected, "expected qwen4 launch args after the active-model args");
 
   std::vector<std::string> own = {"-ot", "blk.0=CPU", "--lazy-mode", "off", "--no-jinja"};
   ModelAdapter::AdaptLaunchArgs(&own, Id({}, "Qwen4-35B-A3B"));
-  Expect(own.size() == 5 && count(own, "--override-tensor") == 0 &&
-             count(own, "--jinja") == 0 && count(own, "on") == 0,
+  Expect(own.size() == 6 && count(own, "--override-tensor") == 0 &&
+             count(own, "--jinja") == 0 && count(own, "on") == 0 &&
+             count(own, "--moe-cache-fit") == 1,
          "qwen4 launch args must not replace operator args");
 
   std::vector<std::string> qwen3 = {"--ctx-size", "4096"};
   ModelAdapter::AdaptLaunchArgs(&qwen3, Id("orcarouter/Qwen3.8-27B-Uncensored-FP8"));
-  Expect(qwen3.size() == 2, "qwen3 launch args must not change");
+  Expect(qwen3 == std::vector<std::string>({"--ctx-size", "4096", "--moe-cache-fit"}),
+         "qwen3 launch args only gain the MoE cache fitter");
+}
+
+void TestMoeCacheFitLaunchArgs() {
+  const auto count = [](const std::vector<std::string>& args, const std::string& value) {
+    return std::count(args.begin(), args.end(), value);
+  };
+  for (const auto* model : {"generic-model", "Qwen4-35B-A3B", "gemma-4", "Muse-Glimmer"}) {
+    std::vector<std::string> args = {"--ctx-size", "4096"};
+    ModelAdapter::AdaptLaunchArgs(&args, Id(model));
+    ModelAdapter::AdaptLaunchArgs(&args, Id(model));
+    Expect(count(args, "--moe-cache-fit") == 1,
+           "every model family must get --moe-cache-fit exactly once");
+  }
+
+  std::vector<std::string> explicit_fit = {
+      "--moe-cache-fit", "--threads", "4", "--load-mode", "none"};
+  ModelAdapter::AdaptLaunchArgs(&explicit_fit, Id("generic-model"));
+  Expect(count(explicit_fit, "--moe-cache-fit") == 1 &&
+             count(explicit_fit, "--threads") == 1 &&
+             count(explicit_fit, "--load-mode") == 1,
+         "an existing MoE cache fit flag and operator settings must be preserved");
+
+  std::vector<std::string> turboquant = {"--ctx-size", "4096"};
+  ModelIdentity saved_model = Id("Qwen4-35B-A3B");
+  saved_model.llama_args = {"--moe-cache-fit", "--cache-type-k", "turbo4", "--moe-cache-fit"};
+  ModelAdapter::AdaptLaunchArgs(&turboquant, saved_model, false);
+  const std::vector<std::string> expected_turboquant = {
+      "--ctx-size", "4096", "--cache-type-k", "turbo4", "--jinja",
+      "--lazy-mode", "on", "--override-tensor", "per_layer_token_embd=CPU"};
+  Expect(turboquant == expected_turboquant,
+         "TurboQuant must drop saved MoE cache fit flags and keep the Qwen4 placement override");
 }
 
 void TestInteractionPayloadAdaptation() {
@@ -139,10 +176,12 @@ void TestMuseGlimmer() {
   std::vector<std::string> args;
   ModelAdapter::AdaptLaunchArgs(&args, model);
   ModelAdapter::AdaptLaunchArgs(&args, model);
-  Expect(args == std::vector<std::string>{"--jinja"}, "Muse needs one Jinja flag");
+  Expect(args == std::vector<std::string>({"--jinja", "--moe-cache-fit"}),
+         "Muse needs one Jinja flag");
   args = {"--no-jinja"};
   ModelAdapter::AdaptLaunchArgs(&args, model);
-  Expect(args.size() == 1, "respect explicit launch arguments");
+  Expect(args == std::vector<std::string>({"--no-jinja", "--moe-cache-fit"}),
+         "respect explicit launch arguments");
 }
 
 void TestPromptBuilder() {
@@ -245,6 +284,7 @@ int model_adapter_tests() {
   TestPlaneContextWins();
   TestGemmaLaunchArgs();
   TestQwen4LaunchArgs();
+  TestMoeCacheFitLaunchArgs();
   TestSpeculativeLaunchArgs();
   TestInteractionPayloadAdaptation();
   TestMuseGlimmer();
