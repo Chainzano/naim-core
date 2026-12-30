@@ -74,7 +74,7 @@ class QueuedRequest {
               entered_.set_value();
             }
             return canceled_.load();
-          }, &queue_ms_, &preference_distance_);
+          }, &queue_ms_, &preference_distance_, &burst_extension_);
         })) {}
 
   ~QueuedRequest() {
@@ -97,6 +97,7 @@ class QueuedRequest {
 
   double QueueMs() const { return queue_ms_; }
   std::size_t PreferenceDistance() const { return preference_distance_; }
+  bool BurstExtension() const { return burst_extension_; }
 
   Json payload;
 
@@ -106,6 +107,7 @@ class QueuedRequest {
   std::future<void> queued_;
   double queue_ms_ = -1;
   std::size_t preference_distance_ = 0;
+  bool burst_extension_ = false;
   std::future<std::unique_ptr<Pool::Lease>> work_;
 };
 
@@ -233,6 +235,70 @@ void PreferenceCannotPassAnOlderPromptWithoutEnoughSavings() {
   auto lease = admitted->Take();
   Expect(lease && admitted->PreferenceDistance() == 0,
          "savings against the oldest alone do not justify a preference");
+}
+
+enum class ShortBurstCase { normal, aged, canceled_successor };
+
+void AdjacentShortPromptsCanShareOneBoundedExtension(ShortBurstCase scenario) {
+  Pool pool(1, kTestKey);
+  auto existing = Chat('a', false);
+  auto held = pool.Acquire(existing);
+  QueuedRequest head(pool, LongInteractive('b'));
+  head.WaitUntilQueued();
+  QueuedRequest first(pool, Chat('c', true));
+  first.WaitUntilQueued();
+  QueuedRequest second(pool, Chat('d', true));
+  second.WaitUntilQueued();
+  QueuedRequest third(pool, Chat('e', true));
+  third.WaitUntilQueued();
+
+  held.reset();
+  auto lease = first.Take();
+  Expect(lease && first.PreferenceDistance() == 1 && !first.BurstExtension(),
+         "only the first short grant can establish a burst extension");
+  if (scenario == ShortBurstCase::aged) std::this_thread::sleep_for(1050ms);
+  if (scenario == ShortBurstCase::canceled_successor) {
+    second.Cancel();
+    Expect(!second.Take(), "canceling the adjacent waiter does not consume the extension");
+  }
+  lease.reset();
+  if (scenario != ShortBurstCase::aged) {
+    auto& successor = scenario == ShortBurstCase::normal ? second : third;
+    lease = successor.Take();
+    Expect(lease && successor.PreferenceDistance() == 1 && successor.BurstExtension(),
+           "the adjacent short request uses the one available extension");
+    lease.reset();
+  }
+  lease = head.Take();
+  Expect(lease && head.PreferenceDistance() == 0 && !head.BurstExtension(),
+         "the head receives the next slot after the extension is used or expires");
+  lease.reset();
+  if (scenario == ShortBurstCase::normal) {
+    Expect(third.Take() != nullptr && !third.BurstExtension(),
+           "a third short request cannot extend the burst again");
+  }
+}
+
+void InterveningLongPromptPreventsShortBurstExtension() {
+  Pool pool(1, kTestKey);
+  auto existing = Chat('a', false);
+  auto held = pool.Acquire(existing);
+  QueuedRequest head(pool, LongInteractive('b'));
+  head.WaitUntilQueued();
+  QueuedRequest first(pool, Chat('c', true));
+  first.WaitUntilQueued();
+  QueuedRequest block(pool, LongInteractive('d'));
+  block.WaitUntilQueued();
+  QueuedRequest last(pool, Chat('e', true));
+  last.WaitUntilQueued();
+
+  held.reset();
+  auto lease = first.Take();
+  Expect(lease && first.PreferenceDistance() == 1, "the first short request can take its turn");
+  lease.reset();
+  lease = head.Take();
+  Expect(lease && head.PreferenceDistance() == 0,
+         "an intervening long request prevents a second short turn");
 }
 
 void SimilarInteractivePromptsUseNormalAdmission() {
@@ -605,6 +671,10 @@ void SingleReservationCannotBeBorrowed() {
 int user_kv_reservation_demand_tests() {
   MeasuresOnlySlotWait();
   ShortInteractiveCanPassHeadOnlyOnce();
+  AdjacentShortPromptsCanShareOneBoundedExtension(ShortBurstCase::normal);
+  AdjacentShortPromptsCanShareOneBoundedExtension(ShortBurstCase::aged);
+  AdjacentShortPromptsCanShareOneBoundedExtension(ShortBurstCase::canceled_successor);
+  InterveningLongPromptPreventsShortBurstExtension();
   ShortPreferenceCanPassThreeLongWaiters();
   CancelingProtectedHeadPreservesOtherTurns();
   PreferenceCannotPassAnOlderPromptWithoutEnoughSavings();
