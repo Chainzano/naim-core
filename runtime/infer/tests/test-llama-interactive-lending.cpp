@@ -320,6 +320,47 @@ void FoldOnlyTailBoundariesThatKeepNativeMicrobatchesSeparate() {
   }
 }
 
+void QueueBudgetUsesObservedDecoderCadenceAndPrefillCost() {
+  using Budget = server_naim_queue_budget;
+  using Action = Budget::action;
+  Budget budget;
+  if (Budget::decode_slack(101000, 100000, 0, true) != 23000 ||
+      Budget::decode_slack(170000, 100000, 50000, true) != 5000 ||
+      Budget::decode_slack(101000, 100000, 0, false) != 44000) {
+    throw std::runtime_error("decoder slack uses the last output and the observed interval, including the first step");
+  }
+  if (budget.choose(512, 100000, 0, 0, false, false).next != Action::native) {
+    throw std::runtime_error("a prefill that fits the remaining decode budget can proceed");
+  }
+  budget.observe_prefill(512, 153600);
+  const auto pressured = budget.choose(512, 100000, 0, 0, false, false);
+  if (pressured.next != Action::decode_turn || !pressured.pressure) {
+    throw std::runtime_error("measured prefill cost can make the same decoder slack insufficient");
+  }
+}
+
+void QueueBudgetTurnsOverAtTheExactWaitLimit() {
+  using Budget = server_naim_queue_budget;
+  using Action = Budget::action;
+  const Budget budget;
+  // 512 * 180 us service; the prefill limit is twice the service plus 40 ms.
+  constexpr int64_t limit = 224320;
+  const auto before = budget.choose(512, 0, 319, 224, false, false);
+  const auto enough = budget.choose(512, 0, 320, 224, false, false);
+  const auto engine_only = budget.choose(512, 0, limit, 0, false, false);
+  const auto already_yielded = budget.choose(512, 0, 320, 224, true, false);
+  if (before.next != Action::decode_turn ||
+      enough.next != Action::aged_prefill || !enough.worker_aged ||
+      engine_only.next != Action::aged_prefill || engine_only.worker_aged ||
+      already_yielded.next != Action::aged_prefill || already_yielded.worker_aged) {
+    throw std::runtime_error("worker and engine time turn the budget at the exact limit with counterfactual attribution");
+  }
+  if (budget.choose(512, 100000, 0, 0, true, true).next != Action::repay_prefill ||
+      budget.choose(512, 0, 1, 0, true, false).next != Action::native) {
+    throw std::runtime_error("one decode turn is followed by prefill progress and cannot repeat for the same task");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -339,6 +380,8 @@ int main() {
     LongPrefillAlignmentKeepsTheOriginalLogicalCapacity();
     AlignedLongSpansPreserveAbsoluteOutputRows();
     FoldOnlyTailBoundariesThatKeepNativeMicrobatchesSeparate();
+    QueueBudgetUsesObservedDecoderCadenceAndPrefillCost();
+    QueueBudgetTurnsOverAtTheExactWaitLimit();
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;

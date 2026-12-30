@@ -1,5 +1,5 @@
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 0be126f..2aae67d 100644
+index 0be126f..c40cc08 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -7,4 +7,5 @@
@@ -16,34 +16,45 @@ index 0be126f..2aae67d 100644
 +#include <string_view>
  
  // fix problem with std::min and std::max
-@@ -418,4 +422,8 @@ struct server_slot {
+@@ -418,4 +422,11 @@ struct server_slot {
  
      server_prompt prompt;
 +    server_naim_decode_guard naim_decode_guard;
 +    server_naim_prefill_task naim_prefill;
 +    bool naim_long_aligned = false;
 +    bool naim_long_alignment_counted = false;
++    int64_t naim_decode_step_us = 0;
++    bool naim_budget_yielded = false;
++    bool naim_budget_debt = false;
  
      // the slot waits for the task of another slot to process the start of the prompt, then copies it
-@@ -560,4 +568,8 @@ struct server_slot {
+@@ -560,4 +571,11 @@ struct server_slot {
          // note: callback_on_reset() must have run before this, see release()
          stats = {};
 +        naim_decode_guard = {};
 +        naim_prefill = {};
 +        naim_long_aligned = false;
 +        naim_long_alignment_counted = false;
++        naim_decode_step_us = 0;
++        naim_budget_yielded = false;
++        naim_budget_debt = false;
          n_accepted_per_pos.clear();
  
-@@ -1140,4 +1152,8 @@ public:
+@@ -1140,4 +1158,13 @@ public:
      }
  
 +    bool accepts_naim_lending_flags() const {
 +        return naim_interactive_lending;
 +    }
 +
++    bool accepts_naim_queue_budget() const {
++        return naim_interactive_lending && naim_use_queue_budget && naim_long_prefill_alignment &&
++            !naim_interactive_decode_guard && !naim_short_prefill && !naim_long_prefill_fold_tails;
++    }
++
      server_decision_context decision;
  
-@@ -1214,4 +1230,42 @@ private:
+@@ -1214,4 +1241,57 @@ private:
      std::vector<server_slot> slots;
  
 +    const bool naim_interactive_lending = [] {
@@ -68,8 +79,18 @@ index 0be126f..2aae67d 100644
 +        const auto * env = std::getenv("NAIM_LLAMA_LONG_PREFILL_FOLD_TAILS");
 +        return env && std::string_view(env) == "1";
 +    }();
++    const bool naim_use_queue_budget = [] {
++        const auto * env = std::getenv("NAIM_LLAMA_QUEUE_BUDGET");
++        return env && std::string_view(env) == "1";
++    }();
 +    server_naim_lending_window naim_lending;
 +    server_naim_prefill_spans naim_long_prefill_spans;
++    server_naim_queue_budget naim_queue_budget;
++    int naim_budget_decode_slot = -1;
++    int naim_budget_decode_task = -1;
++    int naim_budget_grant_slot = -1;
++    int naim_budget_grant_task = -1;
++    server_naim_queue_budget::decision naim_budget_grant;
 +    unsigned naim_interactive_paused_batches = 0;
 +    unsigned naim_fairness_batches = 0;
 +    unsigned naim_pending_prefill_batches = 0;
@@ -83,14 +104,22 @@ index 0be126f..2aae67d 100644
 +    unsigned naim_aligned_long_requests = 0;
 +    unsigned naim_aligned_long_submissions = 0;
 +    unsigned naim_folded_tail_submissions = 0;
++    unsigned naim_budget_pressure = 0;
++    unsigned naim_budget_decode_turns = 0;
++    unsigned naim_budget_aged_prefills = 0;
++    unsigned naim_budget_worker_aged = 0;
++    unsigned naim_budget_repaid_prefills = 0;
 +
      int trace = 0;        // env: LLAMA_TRACE
      int slots_debug = 0;  // env: LLAMA_SERVER_SLOTS_DEBUG
-@@ -1846,4 +1900,25 @@ private:
+@@ -1846,4 +1926,28 @@ private:
          GGML_ASSERT(!sleeping);
  
 +        if (naim_interactive_lending) {
 +            SRV_INF("%s", "NAIM interactive lending enabled\n");
++            if (accepts_naim_queue_budget()) {
++                SRV_INF("%s", "NAIM queue budget enabled\n");
++            }
 +            if (naim_interactive_decode_guard) {
 +                SRV_INF("%s", "NAIM interactive decode guard enabled\n");
 +            }
@@ -112,7 +141,7 @@ index 0be126f..2aae67d 100644
 +
          // wiring up server queues
          queue_tasks.on_new_task([this](server_task && task, bool is_yielding) {
-@@ -3906,4 +3981,37 @@ private:
+@@ -3906,4 +4010,48 @@ private:
  
              if (all_idle) {
 +                naim_log_lending_wave();
@@ -148,9 +177,20 @@ index 0be126f..2aae67d 100644
 +                    SRV_INF("NAIM long prefill tail folding: submissions=%u\n", naim_folded_tail_submissions);
 +                    naim_folded_tail_submissions = 0;
 +                }
++                if (naim_budget_pressure || naim_budget_decode_turns || naim_budget_aged_prefills ||
++                        naim_budget_repaid_prefills) {
++                    SRV_INF("NAIM queue budget: pressure=%u decode_turns=%u aged_prefills=%u worker_aged_prefills=%u repaid_prefills=%u\n",
++                            naim_budget_pressure, naim_budget_decode_turns, naim_budget_aged_prefills,
++                            naim_budget_worker_aged, naim_budget_repaid_prefills);
++                    naim_budget_pressure = 0;
++                    naim_budget_decode_turns = 0;
++                    naim_budget_aged_prefills = 0;
++                    naim_budget_worker_aged = 0;
++                    naim_budget_repaid_prefills = 0;
++                }
                  SRV_TRC("%s", "all slots are idle\n");
  
-@@ -3971,6 +4079,20 @@ private:
+@@ -3971,6 +4119,20 @@ private:
          int32_t off_next = 0;
          int32_t n_batch = llama_n_batch(ctx_tgt);
 +        if (naim_long_prefill_fold_tails && naim_long_prefill_alignment &&
@@ -172,9 +212,18 @@ index 0be126f..2aae67d 100644
 +                    off, std::min(n_batch, batch.size() - off));
              try {
                  scoped_timer t(t_decode, n_decode);
-@@ -3984,4 +4106,25 @@ private:
+@@ -3984,4 +4146,49 @@ private:
  
                  if (ok) {
++                    if (naim_budget_decode_slot >= 0 && off == 0) {
++                        auto & waiting = slots[naim_budget_decode_slot];
++                        if (waiting.task && waiting.task->id == naim_budget_decode_task) {
++                            waiting.naim_budget_yielded = true;
++                            waiting.naim_budget_debt = true;
++                            ++naim_budget_decode_turns;
++                        }
++                        naim_budget_decode_slot = -1;
++                    }
 +                    const int folded_prompt = naim_long_prefill_spans.folded_prompt_row(off);
 +                    const bool split_span = naim_long_prefill_spans.starts_split_span(off, batch.size());
 +                    if (folded_prompt >= 0 || split_span) {
@@ -195,16 +244,31 @@ index 0be126f..2aae67d 100644
 +                            }
 +                        }
 +                    }
++                    if (naim_budget_grant_slot >= 0 && slots[naim_budget_grant_slot].task &&
++                            slots[naim_budget_grant_slot].task->id == naim_budget_grant_task &&
++                            std::any_of(batch.tokens.begin() + off, batch.tokens.begin() + off + n_tokens, [&](const auto & token) {
++                                return token.is_prompt && token.id_slot == naim_budget_grant_slot;
++                            })) {
++                        using action = server_naim_queue_budget::action;
++                        if (naim_budget_grant.next == action::repay_prefill) {
++                            slots[naim_budget_grant_slot].naim_budget_debt = false;
++                            ++naim_budget_repaid_prefills;
++                        } else {
++                            ++naim_budget_aged_prefills;
++                            naim_budget_worker_aged += naim_budget_grant.worker_aged;
++                        }
++                        naim_budget_grant_slot = -1;
++                    }
 +
                      // move the head of the batch forward with the number of tokens we just processed
                      off_next = off + n_tokens;
-@@ -3990,4 +4133,5 @@ private:
+@@ -3990,4 +4197,5 @@ private:
                      n_batch = llama_n_batch(ctx_tgt);
                  } else {
 +                    naim_long_prefill_spans.unfold_decode_prefix();
                      // try again with the updated n_batch
                      continue;
-@@ -4100,4 +4244,252 @@ private:
+@@ -4100,4 +4308,323 @@ private:
      }
  
 +    void naim_log_lending_wave() {
@@ -304,6 +368,77 @@ index 0be126f..2aae67d 100644
 +            const int cached = slot.prompt.tokens.get_common_prefix(task.tokens);
 +            return std::max(1, rows - cached); // The last prompt row must produce logits.
 +        });
++    }
++
++    struct naim_queue_plan {
++        server_slot * prompt = nullptr;
++        server_naim_queue_budget::decision decision;
++        bool promote = false;
++    };
++
++    naim_queue_plan naim_plan_queue_budget(server_naim_lending_action lending, int batch_rows, int ubatch_rows) {
++        const auto now = ggml_time_us();
++        int64_t slack = std::numeric_limits<int64_t>::max();
++        for (const auto & token : batch.tokens) {
++            const auto & slot = slots[token.id_slot];
++            if (!token.is_prompt && token.output && !slot.task->naim_borrowed && slot.stats.t_gen_last > 0) {
++                const bool interactive_short = slot.task->naim_interactive &&
++                    slot.stats.n_prompt_processed <= static_cast<unsigned>(ubatch_rows / 2);
++                slack = std::min(slack, server_naim_queue_budget::decode_slack(
++                        now, slot.stats.t_gen_last, slot.naim_decode_step_us, interactive_short));
++            }
++        }
++
++        naim_queue_plan plan;
++        int estimated_rows = 0;
++        int64_t oldest_age = -1;
++        bool prefill_in_progress = false;
++        const auto pending_age = [&](const server_slot & slot) {
++            const bool has_prefill = slot.stats.n_prompt_processed > 0 && slot.stats.t_prompt_last > 0;
++            const auto since = has_prefill ? slot.stats.t_prompt_last : slot.task->t_naim_budget_pending;
++            return std::pair{std::max<int64_t>(0, now - since),
++                has_prefill ? 0 : slot.task->naim_worker_queue_wait_ms};
++        };
++        for (auto & slot : slots) {
++            const bool running = slot.state == SLOT_STATE_PROCESSING_PROMPT;
++            prefill_in_progress |= running;
++            if ((!running && slot.state != SLOT_STATE_STARTED) || slot.task->t_naim_budget_pending <= 0 ||
++                    slot.task->n_tokens() > batch_rows) {
++                continue;
++            }
++            if ((slot.task->naim_borrowed && lending != server_naim_lending_action::run) ||
++                    (batch.slot_batched && !batch.slot_batched->can_batch_with(slot))) {
++                continue;
++            }
++            if (slack == std::numeric_limits<int64_t>::max() && !slot.naim_budget_debt) {
++                continue;
++            }
++            const int rows = naim_prefill_rows(slot);
++            if (rows < ubatch_rows && !slot.naim_budget_debt) {
++                continue;
++            }
++            const auto [engine_wait, worker_wait_ms] = pending_age(slot);
++            const auto age = engine_wait + static_cast<int64_t>(worker_wait_ms) * 1000;
++            if (plan.prompt) {
++                const auto priority = std::tuple{slot.naim_budget_debt, running, age, -slot.task->id};
++                const auto incumbent = std::tuple{plan.prompt->naim_budget_debt,
++                    plan.prompt->state == SLOT_STATE_PROCESSING_PROMPT, oldest_age, -plan.prompt->task->id};
++                if (priority <= incumbent) {
++                    continue;
++                }
++            }
++            plan.prompt = &slot;
++            oldest_age = age;
++            estimated_rows = std::min(rows, 2 * ubatch_rows);
++        }
++        if (plan.prompt) {
++            const auto & slot = *plan.prompt;
++            const auto [engine_wait, worker_wait_ms] = pending_age(slot);
++            plan.decision = naim_queue_budget.choose(estimated_rows, slack, engine_wait, worker_wait_ms,
++                    slot.naim_budget_yielded, slot.naim_budget_debt);
++            plan.promote = !prefill_in_progress || slot.state == SLOT_STATE_PROCESSING_PROMPT;
++        }
++        return plan;
 +    }
 +
 +    struct naim_adaptive_plan {
@@ -457,15 +592,20 @@ index 0be126f..2aae67d 100644
 +
      void pre_decode() {
          start_waiting_slots();
-@@ -4189,4 +4581,7 @@ private:
+@@ -4189,4 +4716,12 @@ private:
          // start populating the batch for this iteration
          batch.clear();
 +        naim_long_prefill_spans.clear();
++        naim_budget_decode_slot = -1;
++        naim_budget_decode_task = -1;
++        naim_budget_grant_slot = -1;
++        naim_budget_grant_task = -1;
++        naim_budget_grant = {};
 +        bool naim_lending_supported = false;
 +        const auto naim_lending_action = naim_choose_lending_action(naim_lending_supported);
  
          // track if given slot can be batched with slots already in the batch
-@@ -4202,4 +4597,9 @@ private:
+@@ -4202,4 +4737,9 @@ private:
              }
  
 +            if (naim_lending_action == server_naim_lending_action::pause && slot.task->naim_borrowed) {
@@ -475,7 +615,7 @@ index 0be126f..2aae67d 100644
 +
              if (slot.audio_stream && !slot_audio_step(slot)) {
                  return; // waiting for audio, or the stream ended
-@@ -4328,7 +4728,33 @@ private:
+@@ -4328,7 +4868,46 @@ private:
          });
  
 +        int64_t naim_guard_now = 0;
@@ -507,9 +647,22 @@ index 0be126f..2aae67d 100644
 +                    slot.task->params.t_max_predict_ms > 0 ||
 +                    !slot.task->decision.span.empty() || !slot.task->pool.span.empty());
 +            });
++
++        using queue_action = server_naim_queue_budget::action;
++        const auto budget = align_long_prefill && accepts_naim_queue_budget() &&
++                naim_lending_action != server_naim_lending_action::fairness
++            ? naim_plan_queue_budget(naim_lending_action, n_batch, n_ubatch) : naim_queue_plan{};
++        naim_budget_pressure += budget.decision.pressure;
++        if (budget.decision.next == queue_action::decode_turn) {
++            // Decode rows are already staged. Give them this turn, keeping the
++            // pending prompt untouched and owed one actual prefill advance.
++            naim_budget_decode_slot = budget.prompt->id;
++            naim_budget_decode_task = budget.prompt->task->id;
++            return;
++        }
  
          auto & alora_scale       = batch.alora_scale;
-@@ -4341,3 +4767,27 @@ private:
+@@ -4341,3 +4920,32 @@ private:
 -            iterate(slots, [&](server_slot & slot) {
 +            const bool prefill_policy = naim_lending_supported && naim_prefill_mode != server_naim_prefill_mode::off &&
 +                std::all_of(slots.begin(), slots.end(), [](const auto & slot) {
@@ -526,7 +679,12 @@ index 0be126f..2aae67d 100644
 +            const auto * protected_short = displaced && !plan.repayment && !displaced->naim_prefill.short_bypassed
 +                ? plan.small.slot : nullptr;
 +            const int displaced_id = protected_short ? displaced->task->id : -1;
-+            const auto * urgent = plan.repayment ? plan.repayment : protected_short;
++            auto * urgent = plan.repayment ? plan.repayment : protected_short;
++            if (budget.promote && !urgent &&
++                    (budget.decision.next == queue_action::aged_prefill ||
++                     budget.decision.next == queue_action::repay_prefill)) {
++                urgent = budget.prompt;
++            }
 +            const bool single_prefill = prefill_policy &&
 +                (naim_prefill_mode == server_naim_prefill_mode::always || plan.pressure.split() || split_short);
 +            const auto * short_first = !split_short && !urgent && plan.oldest_short && plan.oldest_long &&
@@ -538,7 +696,7 @@ index 0be126f..2aae67d 100644
 +            naim_iterate_prefill(naim_lending_action, single_prefill, short_first, urgent, [&](server_slot & slot) {
                  if (!add_ok || batch.size() >= n_batch) {
                      return; // batch is full, skip remaining slots
-@@ -4386,5 +4836,37 @@ private:
+@@ -4386,5 +4994,37 @@ private:
                  }
  
 +                if (slot.task->naim_borrowed &&
@@ -576,7 +734,7 @@ index 0be126f..2aae67d 100644
 +                    const bool keep_separate = adaptive_prefill && single_prefill &&
 +                        (slot.naim_prefill.keep_separate || naim_prefill_rows(slot) >= n_ubatch);
                      const auto & input_tokens = slot.task->tokens;
-@@ -4828,3 +5310,9 @@ private:
+@@ -4828,3 +5468,9 @@ private:
                      const int32_t n_decision_first = slot.task->type == SERVER_TASK_TYPE_DECISION ? slot.task->decision.pos_first() : -1;
  
 +                    const bool isolate_long = align_long_prefill && slot.task->naim_interactive &&
@@ -586,10 +744,17 @@ index 0be126f..2aae67d 100644
 +                            n_batch, n_ubatch));
 +
                      // add prompt tokens for processing in the current batch
-@@ -4902,4 +5390,31 @@ private:
+@@ -4902,4 +5548,38 @@ private:
                      }
  
 +                    const int rows_added = batch.size() - n_tokens_prev;
++                    if (&slot == budget.prompt && rows_added > 0 &&
++                            (budget.decision.next == queue_action::aged_prefill ||
++                             budget.decision.next == queue_action::repay_prefill)) {
++                        naim_budget_grant_slot = slot.id;
++                        naim_budget_grant_task = slot.task->id;
++                        naim_budget_grant = budget.decision;
++                    }
 +                    if (isolate_long && rows_added > 0) {
 +                        slot.naim_long_aligned = true;
 +                        naim_long_prefill_spans.add(n_tokens_prev, batch.size());
@@ -618,7 +783,7 @@ index 0be126f..2aae67d 100644
 +
                      // the number of tokens added to the batch for the current slot
                      const auto n_tokens_cur = batch.size() - n_tokens_prev;
-@@ -4970,6 +5485,10 @@ private:
+@@ -4970,6 +5650,10 @@ private:
          }
 +        if (bypassed_long && bypassed_long->state == SLOT_STATE_STARTED &&
 +                bypassed_long->task->id == bypassed_long_id && bypassed_long->naim_prefill.record_short_bypass()) {
@@ -629,7 +794,7 @@ index 0be126f..2aae67d 100644
      // see https://github.com/ggml-org/llama.cpp/pull/29969
      // TODO @ngxson : maybe remove this once we use "mixed" batch everywhere
      bool use_mixed_batch() const {
-@@ -5145,4 +5664,9 @@ private:
+@@ -5145,4 +5829,9 @@ private:
  
          if (ret != 0) {
 +            if (ret == 2 && naim_long_prefill_spans.folded_prompt_row(off) >= 0) {
@@ -639,7 +804,21 @@ index 0be126f..2aae67d 100644
 +            }
              // a failing batch is retried in halves, so with a single token the one at `off` is the one that cannot
              // get a cell and no smaller batch can fit: make room by pausing a request.
-@@ -5855,4 +6379,13 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
+@@ -5344,4 +6033,13 @@ private:
+ 
+             slot.stats.n_gen += 1;
++            if (accepts_naim_queue_budget()) {
++                if (slot.stats.n_gen == 1 && slot.task->t_naim_budget_pending > 0) {
++                    naim_queue_budget.observe_prefill(slot.stats.n_prompt_processed, t_now - slot.stats.t_start);
++                } else if (slot.stats.t_gen_last > 0) {
++                    const auto gap = t_now - slot.stats.t_gen_last;
++                    slot.naim_decode_step_us = slot.naim_decode_step_us > 0
++                        ? (3 * slot.naim_decode_step_us + gap) / 4 : gap;
++                }
++            }
+ 
+             if (slot.stats.n_gen == 1) {
+@@ -5855,4 +6553,23 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
  
              task.id_slot = json_value(data, "id_slot", -1);
 +            // NAIM starts this private listener only behind its slot-verifying worker.
@@ -650,17 +829,28 @@ index 0be126f..2aae67d 100644
 +                task.naim_interactive = interactive && !borrowed;
 +                // Paused time would count towards llama-server's wall-clock generation limit.
 +                task.naim_borrowed = borrowed && !interactive && server_naim_can_pause_borrowed(task.params.t_max_predict_ms);
++                if (ctx_server.accepts_naim_queue_budget() && data.contains("__naim_queue_wait_ms")) {
++                    const auto & field = data.at("__naim_queue_wait_ms");
++                    if (field.is_number_integer()) {
++                        const auto wait_ms = field.get<double>();
++                        if (wait_ms >= 0 && wait_ms <= 60000) {
++                            task.naim_worker_queue_wait_ms = static_cast<int>(wait_ms);
++                            task.t_naim_budget_pending = ggml_time_us();
++                        }
++                    }
++                }
 +            }
              sse_ping_interval = task.params.sse_ping_interval;
  
 diff --git a/tools/server/server-naim-interactive-lending.h b/tools/server/server-naim-interactive-lending.h
 new file mode 100644
-index 0000000..b3f0b9f
+index 0000000..90591b3
 --- /dev/null
 +++ b/tools/server/server-naim-interactive-lending.h
-@@ -0,0 +1,270 @@
+@@ -0,0 +1,314 @@
 +#pragma once
 +
++#include <algorithm>
 +#include <cstddef>
 +#include <cstdint>
 +#include <string_view>
@@ -739,6 +929,49 @@ index 0000000..b3f0b9f
 +    return evaluated >= ubatch_rows && evaluated <= batch_rows &&
 +        remaining > 0 && remaining <= batch_rows - occupied;
 +}
++
++struct server_naim_queue_budget {
++    enum class action { native, decode_turn, aged_prefill, repay_prefill };
++
++    struct decision {
++        action next = action::native;
++        bool pressure = false;
++        bool worker_aged = false;
++    };
++
++    double prefill_us_per_row = 180.0;
++
++    void observe_prefill(uint64_t rows, int64_t elapsed_us) {
++        if (rows >= 128 && elapsed_us > 0) {
++            const auto observed = std::clamp(elapsed_us / static_cast<double>(rows), 20.0, 2000.0);
++            prefill_us_per_row = (3.0 * prefill_us_per_row + observed) / 4.0;
++        }
++    }
++
++    static int64_t decode_slack(int64_t now, int64_t last_token, int64_t observed_step, bool interactive_short) {
++        const int64_t low = interactive_short ? 24000 : 45000;
++        const int64_t high = interactive_short ? 80000 : 110000;
++        const int64_t cadence = observed_step > 0 ? std::clamp(observed_step * 3 / 2, low, high) : low;
++        return cadence - std::max<int64_t>(0, now - last_token);
++    }
++
++    decision choose(int prompt_rows, int64_t slack, int64_t engine_wait, int worker_wait_ms,
++                    bool yielded, bool owes_prefill) const {
++        if (owes_prefill) {
++            return {action::repay_prefill};
++        }
++        const auto service = static_cast<int64_t>(prefill_us_per_row * prompt_rows);
++        if (service <= slack) {
++            return {};
++        }
++        const auto wait_limit = std::clamp<int64_t>(2 * service + 40000, 80000, 400000);
++        const auto age = engine_wait + static_cast<int64_t>(worker_wait_ms) * 1000;
++        if (age >= wait_limit) {
++            return {action::aged_prefill, true, !yielded && engine_wait < wait_limit};
++        }
++        return {yielded ? action::native : action::decode_turn, true, false};
++    }
++};
 +
 +class server_naim_prefill_spans {
 +    struct span {
@@ -930,13 +1163,15 @@ index 0000000..b3f0b9f
 +    }
 +};
 diff --git a/tools/server/server-task.h b/tools/server/server-task.h
-index e32d2a8..af85784 100644
+index e32d2a8..3865c30 100644
 --- a/tools/server/server-task.h
 +++ b/tools/server/server-task.h
-@@ -179,4 +179,6 @@ struct server_task {
+@@ -179,4 +179,8 @@ struct server_task {
      int id_target = -1;
      int id_slot   = -1;
 +    bool naim_interactive = false;
 +    bool naim_borrowed = false;
++    int naim_worker_queue_wait_ms = 0;
++    int64_t t_naim_budget_pending = 0;
  
      // used by parallel sampling (multiple completions from same prompt)
