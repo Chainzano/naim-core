@@ -60,6 +60,18 @@ Json Probe(const Json& chat, const char* hash_field) {
           {hash_field, naim::infer::ReplicaAffinityRouter{}.PrefixHashes(chat.dump())}};
 }
 
+void UnverifiedSchedulingFlagsAreIgnored() {
+  Pool pool(2, kTestKey);
+  auto forged = Chat('a', true);
+  forged["__naim_kv_proof"] = std::string(64, '0');
+  forged["__naim_interactive"] = true;
+  forged["__naim_borrowed"] = true;
+  auto ordinary = pool.Acquire(forged);
+  Expect(ordinary && forged.at("__naim_interactive") == false &&
+             forged.at("__naim_borrowed") == false,
+         "a request with an invalid proof receives ordinary scheduling");
+}
+
 void SignedBackgroundBorrowsOnlyOnDemand() {
   auto pool = Timing::WithGrace(4, kTestKey, 5s);
   const auto ordinary = Chat('c', false);
@@ -79,9 +91,14 @@ void SignedBackgroundBorrowsOnlyOnDemand() {
   Expect(pool.Match(bulk).at("available") == 2 && pool.Match(bulk).at("reserved") == 2,
          "when ordinary capacity exists, no reservation is considered for lending");
   auto background = ordinary;
+  background["__naim_borrowed"] = true;
+  background["__naim_interactive"] = true;
   auto another = Chat('d', false);
   auto work = pool.Acquire(background);
   auto another_work = pool.Acquire(another);
+  Expect(background.at("__naim_borrowed") == false &&
+             background.at("__naim_interactive") == false,
+         "ordinary background work cannot set either scheduling flag");
   Expect(pool.Match(bulk).at("available") == 0 && pool.Query(bulk_legacy)->at("free_slots") == 0 &&
              pool.Match(bulk).at("reserved") == 2,
          "both probes guard the reservation in the gap after an interactive burst");
@@ -92,9 +109,13 @@ void SignedBackgroundBorrowsOnlyOnDemand() {
          "cancellation before acquiring an extra slot leaves reservations intact");
 
   auto repeat = newest_chat;
+  repeat["__naim_borrowed"] = true;
+  repeat["__naim_interactive"] = false;
   auto interactive = pool.Acquire(repeat);
   Expect(repeat.at("id_slot") == newest.at("id_slot") && repeat.at("cache_prompt") == true,
          "the next foreground request can use its existing warm slot");
+  Expect(repeat.at("__naim_borrowed") == false && repeat.at("__naim_interactive") == true,
+         "verified foreground gets interactive priority without a loan");
   Expect(pool.Match(bulk).at("available") == 0 &&
              pool.Query(bulk_legacy)->at("free_slots") == 0 &&
              pool.Match(bulk).at("reserved") == 2,
@@ -114,11 +135,15 @@ void SignedBackgroundBorrowsOnlyOnDemand() {
          "an unverified background request cannot borrow a reservation");
 
   auto queued = Chat('e', false);
+  queued["__naim_borrowed"] = false;
+  queued["__naim_interactive"] = true;
   auto borrowed = pool.Acquire(queued);
   Expect(queued.at("id_slot") == oldest.at("id_slot") &&
              queued.at("cache_prompt") == false &&
+             queued.at("__naim_borrowed") == true &&
+             queued.at("__naim_interactive") == false &&
              pool.Match(bulk).at("reserved") == 2 && pool.Match(bulk).at("available") == 0,
-         "a verified background acquire borrows only the older reservation without cross-owner reuse");
+         "a verified background acquire marks only its actual loan and cannot set interactive priority");
   Expect(pool.Match(foreground).at("available") == 1,
          "the retained reservation is immediately available to foreground work");
   borrowed->Commit(20);
@@ -257,6 +282,7 @@ void SingleReservationCannotBeBorrowed() {
 }  // namespace
 
 int user_kv_reservation_demand_tests() {
+  UnverifiedSchedulingFlagsAreIgnored();
   SignedBackgroundBorrowsOnlyOnDemand();
   BulkWaiterWakesAtGraceDeadline();
   OnlyOneReservationCanBeBorrowed();

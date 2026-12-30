@@ -1,0 +1,247 @@
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 0be126f..677be6d 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -7,4 +7,5 @@
+ #include "server-decision.h"
+ #include "server-http.h"
++#include "server-naim-interactive-lending.h"
+ #include "server-task.h"
+ #include "server-queue.h"
+@@ -36,4 +37,7 @@
+ #include <utility>
+ #include <fstream>
++#include <cstdlib>
++#include <limits>
++#include <string_view>
+ 
+ // fix problem with std::min and std::max
+@@ -1140,4 +1144,8 @@ public:
+     }
+ 
++    bool accepts_naim_lending_flags() const {
++        return naim_interactive_lending;
++    }
++
+     server_decision_context decision;
+ 
+@@ -1214,4 +1222,13 @@ private:
+     std::vector<server_slot> slots;
+ 
++    const bool naim_interactive_lending = [] {
++        const auto * env = std::getenv("NAIM_LLAMA_INTERACTIVE_LENDING");
++        return env && std::string_view(env) == "1";
++    }();
++    server_naim_lending_window naim_lending;
++    unsigned naim_interactive_paused_batches = 0;
++    unsigned naim_fairness_batches = 0;
++    unsigned naim_pending_prefill_batches = 0;
++
+     int trace = 0;        // env: LLAMA_TRACE
+     int slots_debug = 0;  // env: LLAMA_SERVER_SLOTS_DEBUG
+@@ -1846,4 +1863,8 @@ private:
+         GGML_ASSERT(!sleeping);
+ 
++        if (naim_interactive_lending) {
++            SRV_INF("%s", "NAIM interactive lending enabled\n");
++        }
++
+         // wiring up server queues
+         queue_tasks.on_new_task([this](server_task && task, bool is_yielding) {
+@@ -3906,4 +3927,5 @@ private:
+ 
+             if (all_idle) {
++                naim_log_lending_wave();
+                 SRV_TRC("%s", "all slots are idle\n");
+ 
+@@ -4100,4 +4122,88 @@ private:
+     }
+ 
++    void naim_log_lending_wave() {
++        if (naim_interactive_paused_batches || naim_pending_prefill_batches) {
++            SRV_INF("NAIM interactive lending: interactive_paused_batches=%u fairness_batches=%u pending_prefill_batches=%u\n",
++                    naim_interactive_paused_batches, naim_fairness_batches, naim_pending_prefill_batches);
++        }
++        naim_interactive_paused_batches = 0;
++        naim_fairness_batches = 0;
++        naim_pending_prefill_batches = 0;
++    }
++
++    server_naim_lending_action naim_choose_lending_action() {
++        if (!naim_interactive_lending) {
++            return server_naim_lending_action::run;
++        }
++        // Keep independent schedulers, media, speculation, and shared KV preemption unchanged.
++        if (spec || mctx || is_enc_dec || use_mixed_batch() || !params_base.cont_batching || params_base.kv_unified) {
++            return server_naim_lending_action::run;
++        }
++#ifdef NAIM_LLAMA_ADAPTIVE_SCHEDULING
++        if (phased_prefill_enabled || adaptive_prefill_enabled || fair_prefill_enabled ||
++                burst_prefill_enabled || time_prefill_enabled || first_slice_enabled || gpu_load_enabled) {
++            return server_naim_lending_action::run;
++        }
++#endif
++        bool borrowed = false;
++        bool start_prefill = false;
++        bool interactive = false;
++        int ordinary_decoders = 0;
++        uint32_t borrowed_prompt_rows = 0;
++        const double unknown = std::numeric_limits<double>::infinity();
++        double finish_ms = unknown;
++        double prefill_ms_per_row = unknown;
++        const auto now = ggml_time_us();
++        for (const auto & slot : slots) {
++            if (!slot.is_processing()) {
++                continue;
++            }
++            if (slot.task->type != SERVER_TASK_TYPE_COMPLETION || slot.task->is_parent() ||
++                    slot.task->is_child() || slot.audio_stream || slot.audio_wait ||
++                    slot.task->decision.no_batching || !slot.lora.empty()) {
++                return server_naim_lending_action::run;
++            }
++            const bool decoding = slot.state == SLOT_STATE_GENERATING;
++            const bool prompting = slot.state == SLOT_STATE_STARTED || slot.state == SLOT_STATE_PROCESSING_PROMPT;
++            if (!decoding && !prompting) {
++                continue;
++            }
++            if (slot.task->naim_borrowed) {
++                borrowed = true;
++                if (slot.state == SLOT_STATE_STARTED) {
++                    start_prefill = true;
++                    borrowed_prompt_rows = slot.task->n_tokens();
++                }
++            } else if (slot.task->naim_interactive) {
++                interactive = true;
++            } else if (decoding) {
++                ++ordinary_decoders;
++                const int remaining = slot.n_remaining();
++                if (remaining > 0 && slot.stats.n_gen_steps() >= 8 && now - slot.stats.t_gen_last <= 250000) {
++                    finish_ms = std::min(finish_ms, remaining * slot.stats.t_gen_per_token_ms());
++                }
++                const auto per_row = slot.stats.t_prompt_per_token_ms();
++                if (slot.stats.n_prompt_processed >= 128 && per_row > 0.0) {
++                    prefill_ms_per_row = std::min(prefill_ms_per_row, per_row);
++                }
++            }
++        }
++        if (!borrowed) {
++            naim_log_lending_wave();
++        }
++        const bool prefill_pressure = ordinary_decoders >= 2 && borrowed_prompt_rows >= 128 &&
++                prefill_ms_per_row < unknown && finish_ms <= 64.0 &&
++                finish_ms < std::min(borrowed_prompt_rows, llama_n_ubatch(ctx_tgt)) * prefill_ms_per_row;
++        const auto action = naim_lending.advance(now, borrowed && interactive, start_prefill, prefill_pressure);
++        if (action == server_naim_lending_action::pause) {
++            ++naim_interactive_paused_batches;
++        } else if (action == server_naim_lending_action::fairness) {
++            ++naim_fairness_batches;
++        } else if (action == server_naim_lending_action::defer_prefill) {
++            ++naim_pending_prefill_batches;
++        }
++        return action;
++    }
++
+     void pre_decode() {
+         start_waiting_slots();
+@@ -4189,4 +4295,5 @@ private:
+         // start populating the batch for this iteration
+         batch.clear();
++        const auto naim_lending_action = naim_choose_lending_action();
+ 
+         // track if given slot can be batched with slots already in the batch
+@@ -4202,4 +4309,9 @@ private:
+             }
+ 
++            if (naim_lending_action == server_naim_lending_action::pause && slot.task->naim_borrowed) {
++                // No token enters this batch. The sampled token, sampler, and KV stay with the slot.
++                return;
++            }
++
+             if (slot.audio_stream && !slot_audio_step(slot)) {
+                 return; // waiting for audio, or the stream ended
+@@ -4386,4 +4498,11 @@ private:
+                 }
+ 
++                if (slot.task->naim_borrowed &&
++                        (slot.state == SLOT_STATE_PROCESSING_PROMPT || slot.state == SLOT_STATE_STARTED) &&
++                        (naim_lending_action == server_naim_lending_action::pause ||
++                         (naim_lending_action == server_naim_lending_action::defer_prefill && batch.size() > 0))) {
++                    return;
++                }
++
+                 // this slot still has a prompt to be processed
+                 if (slot.state == SLOT_STATE_PROCESSING_PROMPT || slot.state == SLOT_STATE_STARTED) {
+@@ -5855,4 +5974,12 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
+ 
+             task.id_slot = json_value(data, "id_slot", -1);
++            // NAIM starts this private listener only behind its slot-verifying worker.
++            if (ctx_server.accepts_naim_lending_flags() && res_type == TASK_RESPONSE_TYPE_OAI_CHAT &&
++                    task.id_slot >= 0 && task.params.n_cmpl == 1 && inputs.size() == 1) {
++                const bool interactive = data.contains("__naim_interactive") && data.at("__naim_interactive") == true;
++                const bool borrowed = data.contains("__naim_borrowed") && data.at("__naim_borrowed") == true;
++                task.naim_interactive = interactive && !borrowed;
++                task.naim_borrowed = borrowed && !interactive;
++            }
+             sse_ping_interval = task.params.sse_ping_interval;
+ 
+diff --git a/tools/server/server-naim-interactive-lending.h b/tools/server/server-naim-interactive-lending.h
+new file mode 100644
+index 0000000..d9e5fa0
+--- /dev/null
++++ b/tools/server/server-naim-interactive-lending.h
+@@ -0,0 +1,44 @@
++#pragma once
++
++#include <cstdint>
++
++enum class server_naim_lending_action {
++    run,
++    pause,
++    defer_prefill,
++    fairness,
++};
++
++struct server_naim_lending_window {
++    unsigned pause_rounds = 0;
++    unsigned prefill_rounds = 0;
++    int64_t pause_since_us = 0;
++    int64_t prefill_since_us = 0;
++
++    server_naim_lending_action advance(int64_t now_us, bool interactive, bool start_prefill, bool prefill_pressure) {
++        if (!start_prefill) {
++            prefill_rounds = 0;
++        }
++        if (interactive) {
++            // Let the borrowed slot run periodically during sustained interactive traffic.
++            if (pause_rounds >= 32 || (pause_rounds > 0 && now_us - pause_since_us >= 400000)) {
++                pause_rounds = 0;
++                return server_naim_lending_action::fairness;
++            }
++            if (pause_rounds++ == 0) {
++                pause_since_us = now_us;
++            }
++            return server_naim_lending_action::pause;
++        }
++        pause_rounds = 0;
++        // Hold one pending prefill briefly while an ordinary decoder can finish.
++        if (start_prefill && prefill_pressure && prefill_rounds < 8 &&
++                (prefill_rounds == 0 || now_us - prefill_since_us < 64000)) {
++            if (prefill_rounds++ == 0) {
++                prefill_since_us = now_us;
++            }
++            return server_naim_lending_action::defer_prefill;
++        }
++        return server_naim_lending_action::run;
++    }
++};
+diff --git a/tools/server/server-task.h b/tools/server/server-task.h
+index e32d2a8..af85784 100644
+--- a/tools/server/server-task.h
++++ b/tools/server/server-task.h
+@@ -179,4 +179,6 @@ struct server_task {
+     int id_target = -1;
+     int id_slot   = -1;
++    bool naim_interactive = false;
++    bool naim_borrowed = false;
+ 
+     // used by parallel sampling (multiple completions from same prompt)

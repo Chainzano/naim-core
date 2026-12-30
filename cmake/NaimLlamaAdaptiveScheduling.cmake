@@ -1,5 +1,6 @@
-function(naim_stage_llama_adaptive_scheduling source out)
+function(naim_stage_llama_scheduling source out lending_out)
   find_package(Git REQUIRED)
+  set(lending_patch "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../runtime/infer/patches/llama-interactive-lending-b13710.patch")
   set(patch "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../runtime/infer/patches/llama-adaptive-scheduling-b13710.patch")
   set(draft_patch "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../runtime/infer/patches/llama-draft-compute-b13710.patch")
   set(gpu_patch "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../runtime/infer/patches/llama-draft-gpu-b13710.patch")
@@ -8,30 +9,53 @@ function(naim_stage_llama_adaptive_scheduling source out)
   set(prefill_patch "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../runtime/infer/patches/llama-mmq-prefill-b13710.patch")
   set(staged "${CMAKE_CURRENT_BINARY_DIR}/naim-llama-adaptive-src")
   set(work "${CMAKE_CURRENT_BINARY_DIR}/naim-llama-adaptive-work")
+  if(NOT NAIM_LLAMA_CPP_ADAPTIVE_SCHEDULING)
+    set(staged "${CMAKE_CURRENT_BINARY_DIR}/naim-llama-lending-src")
+    set(work "${CMAKE_CURRENT_BINARY_DIR}/naim-llama-lending-work")
+  endif()
   file(REAL_PATH "${source}" source)
   file(REAL_PATH "${CMAKE_CURRENT_BINARY_DIR}" build)
+  set(require_lending ${NAIM_LLAMA_CPP_ADAPTIVE_SCHEDULING})
+  if(NOT NAIM_LLAMA_CPP_SOURCE_DIR AND
+     NAIM_LLAMA_CPP_GIT_TAG STREQUAL "5090ef2882aa8c665218b633b840ef48afd186c0" AND
+     NAIM_LLAMA_CPP_GIT_REPOSITORY STREQUAL "https://github.com/ggml-org/llama.cpp.git")
+    set(require_lending ON)
+  endif()
+  set(${out} "${source}" PARENT_SCOPE)
+  set(${lending_out} OFF PARENT_SCOPE)
   cmake_path(IS_PREFIX source "${build}" NORMALIZE build_in_source)
   if(build_in_source)
     message(FATAL_ERROR "Put the NAIM build directory outside the llama.cpp source directory.")
   endif()
+  set(original_files tools/server/server-context.cpp tools/server/server-task.h)
+  set(added_files tools/server/server-naim-interactive-lending.h)
+  if(NAIM_LLAMA_CPP_ADAPTIVE_SCHEDULING)
+    list(APPEND original_files
+      src/llama-context.cpp
+      src/llama-context.h
+      src/llama-ext.h
+      src/models/dflash2.cpp
+      ggml/src/ggml-cpu/ops.cpp
+      ggml/src/ggml-cuda/internal-ops.cu
+      ggml/src/ggml-cuda/mmq.cuh
+      common/speculative.cpp
+      ggml/src/ggml-cuda/top-k.cu
+      tools/server/server-common.cpp
+      tools/server/server-common.h
+      tools/server/server-queue.cpp
+      tests/CMakeLists.txt)
+    list(APPEND added_files tools/server/server-adaptive-scheduling.h tests/test-server-adaptive-scheduling.cpp)
+  endif()
+  foreach(path IN LISTS original_files)
+    if(NOT EXISTS "${source}/${path}")
+      if(require_lending)
+        message(FATAL_ERROR "Missing llama.cpp source file ${path}. Use llama.cpp b13710.")
+      endif()
+      message(STATUS "NAIM interactive lending is unavailable for this llama.cpp source")
+      return()
+    endif()
+  endforeach()
 
-  set(original_files
-    src/llama-context.cpp
-    src/llama-context.h
-    src/llama-ext.h
-    src/models/dflash2.cpp
-    ggml/src/ggml-cpu/ops.cpp
-    ggml/src/ggml-cuda/internal-ops.cu
-    ggml/src/ggml-cuda/mmq.cuh
-    common/speculative.cpp
-    ggml/src/ggml-cuda/top-k.cu
-    tools/server/server-common.cpp
-    tools/server/server-common.h
-    tools/server/server-context.cpp
-    tools/server/server-queue.cpp
-    tools/server/server-task.h
-    tests/CMakeLists.txt)
-  set(added_files tools/server/server-adaptive-scheduling.h tests/test-server-adaptive-scheduling.cpp)
   foreach(root IN ITEMS "${source}" "${staged}" "${work}")
     foreach(path IN ITEMS "" "/src" "/src/models" "/ggml/src/ggml-cpu" "/common" "/ggml" "/ggml/src" "/ggml/src/ggml-cuda" "/tools" "/tools/server" "/tests")
       if(IS_SYMLINK "${root}${path}")
@@ -52,26 +76,6 @@ function(naim_stage_llama_adaptive_scheduling source out)
     string(REPLACE "\r\n" "\n" contents "${contents}")
     file(WRITE "${work}/${path}" "${contents}")
   endforeach()
-  file(READ "${patch}" contents)
-  if(NAIM_LLAMA_CPP_DRAFT_COMPUTE)
-    file(READ "${draft_patch}" draft_contents)
-    string(APPEND contents "\n${draft_contents}")
-  endif()
-  if(NAIM_LLAMA_CPP_DRAFT_GPU)
-    file(READ "${gpu_patch}" gpu_contents)
-    file(READ "${compact_patch}" compact_contents)
-    string(APPEND contents "\n${gpu_contents}\n${compact_contents}")
-  endif()
-  if(NAIM_LLAMA_CPP_MMQ_PREFILL)
-    file(READ "${prefill_patch}" prefill_contents)
-    string(APPEND contents "\n${prefill_contents}")
-  endif()
-  if(NAIM_LLAMA_CPP_MMQ_STORE)
-    file(READ "${mmq_patch}" mmq_contents)
-    string(APPEND contents "\n${mmq_contents}")
-  endif()
-  string(REPLACE "\r\n" "\n" contents "${contents}")
-  file(WRITE "${work}/llama.patch" "${contents}")
   foreach(path IN LISTS added_files)
     if(EXISTS "${source}/${path}")
       message(FATAL_ERROR "The supplied llama.cpp source already contains ${path}. Use an unpatched b13710 source.")
@@ -79,21 +83,66 @@ function(naim_stage_llama_adaptive_scheduling source out)
     file(REMOVE "${work}/${path}")
   endforeach()
 
-  # Keep git from finding a repository above the build tree.
+  if(NAIM_LLAMA_CPP_ADAPTIVE_SCHEDULING)
+    file(READ "${patch}" contents)
+    if(NAIM_LLAMA_CPP_DRAFT_COMPUTE)
+      file(READ "${draft_patch}" draft_contents)
+      string(APPEND contents "\n${draft_contents}")
+    endif()
+    if(NAIM_LLAMA_CPP_DRAFT_GPU)
+      file(READ "${gpu_patch}" gpu_contents)
+      file(READ "${compact_patch}" compact_contents)
+      string(APPEND contents "\n${gpu_contents}\n${compact_contents}")
+    endif()
+    if(NAIM_LLAMA_CPP_MMQ_PREFILL)
+      file(READ "${prefill_patch}" prefill_contents)
+      string(APPEND contents "\n${prefill_contents}")
+    endif()
+    if(NAIM_LLAMA_CPP_MMQ_STORE)
+      file(READ "${mmq_patch}" mmq_contents)
+      string(APPEND contents "\n${mmq_contents}")
+    endif()
+    string(REPLACE "\r\n" "\n" contents "${contents}")
+    file(WRITE "${work}/llama.patch" "${contents}")
+    # Keep git from finding a repository above the build tree.
+    execute_process(
+      COMMAND "${CMAKE_COMMAND}" -E env --unset=GIT_DIR --unset=GIT_WORK_TREE
+        "GIT_CEILING_DIRECTORIES=${build}"
+        "${GIT_EXECUTABLE}" -c core.autocrlf=false apply --whitespace=error-all llama.patch
+      WORKING_DIRECTORY "${work}"
+      RESULT_VARIABLE result ERROR_VARIABLE error)
+    if(NOT result STREQUAL "0")
+      message(FATAL_ERROR "Cannot apply the adaptive scheduling patch. Use llama.cpp b13710.\n${error}")
+    endif()
+  endif()
+
+  file(READ "${lending_patch}" contents)
+  string(REPLACE "\r\n" "\n" contents "${contents}")
+  file(WRITE "${work}/lending.patch" "${contents}")
   execute_process(
     COMMAND "${CMAKE_COMMAND}" -E env --unset=GIT_DIR --unset=GIT_WORK_TREE
       "GIT_CEILING_DIRECTORIES=${build}"
-      "${GIT_EXECUTABLE}" -c core.autocrlf=false apply --whitespace=error-all llama.patch
+      "${GIT_EXECUTABLE}" -c core.autocrlf=false apply --whitespace=error-all lending.patch
     WORKING_DIRECTORY "${work}"
-    RESULT_VARIABLE result ERROR_VARIABLE error)
-  if(NOT result STREQUAL "0")
-    message(FATAL_ERROR "Cannot apply the adaptive scheduling patch. Use llama.cpp b13710.\n${error}")
+    RESULT_VARIABLE lending_result ERROR_VARIABLE lending_error)
+  if(NOT lending_result STREQUAL "0")
+    if(require_lending)
+      message(FATAL_ERROR "Cannot apply the interactive lending patch. Use llama.cpp b13710.\n${lending_error}")
+    endif()
+    # Other revisions and hardware forks still build with their native scheduler.
+    message(STATUS "NAIM interactive lending is unavailable for this llama.cpp source")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+      "${lending_patch}" "${source}/tools/server/server-context.cpp" "${source}/tools/server/server-task.h")
+    return()
   endif()
 
   # Preserve timestamps when the source bytes do not change.
+  set(exclude_files "${original_files}")
+  list(TRANSFORM exclude_files REPLACE "[.]" "[.]")
+  list(JOIN exclude_files "|" exclude_pattern)
   file(COPY "${source}/" DESTINATION "${staged}"
     PATTERN ".git" EXCLUDE
-    REGEX "/(src/llama-(context[.](cpp|h)|ext[.]h)|src/models/dflash2[.]cpp|ggml/src/ggml-cpu/ops[.]cpp|ggml/src/ggml-cuda/(internal-ops[.]cu|mmq[.]cuh)|common/speculative[.]cpp|ggml/src/ggml-cuda/top-k[.]cu|tools/server/server-(common[.](cpp|h)|context[.]cpp|queue[.]cpp|task[.]h)|tests/CMakeLists[.]txt)$" EXCLUDE)
+    REGEX "/(${exclude_pattern})$" EXCLUDE)
   foreach(path IN LISTS original_files added_files)
     file(COPY_FILE "${work}/${path}" "${staged}/${path}" ONLY_IF_DIFFERENT)
   endforeach()
@@ -102,7 +151,7 @@ function(naim_stage_llama_adaptive_scheduling source out)
   list(FILTER sources EXCLUDE REGEX "^[.]git(/|$)")
   list(TRANSFORM sources PREPEND "${source}/")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${patch}" "${draft_patch}" "${gpu_patch}" "${mmq_patch}"
-    "${compact_patch}" "${prefill_patch}" ${sources})
+    "${compact_patch}" "${prefill_patch}" "${lending_patch}" ${sources})
 
   file(GLOB_RECURSE staged_files LIST_DIRECTORIES false RELATIVE "${staged}" "${staged}/*")
   foreach(path IN LISTS staged_files)
@@ -134,4 +183,5 @@ function(naim_stage_llama_adaptive_scheduling source out)
   endif()
 
   set(${out} "${staged}" PARENT_SCOPE)
+  set(${lending_out} ON PARENT_SCOPE)
 endfunction()

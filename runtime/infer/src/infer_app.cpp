@@ -1413,6 +1413,9 @@ bool ProxyHttpRequest(
   if (request.method == "POST" && request.path == "/v1/chat/completions") {
     // Schema property order changes the grammar used for constrained decoding.
     auto payload = nlohmann::ordered_json::parse(request.body);
+    // Only the protected worker can set the engine scheduling flags.
+    payload.erase("__naim_interactive");
+    payload.erase("__naim_borrowed");
     if (!config.replica_upstreams.empty() && config.protected_plane &&
         config.runtime_engine == "llama.cpp" && config.enable_prefix_caching &&
         naim::infer::WantsPreparedWarmup(payload)) {

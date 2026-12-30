@@ -324,8 +324,10 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
   }
   const auto index = choice.index;
   auto slot = slots_.begin() + index;
+  const bool borrowed = !interactive && slot->reserved;
   // Overwrite any caller value, including for unscoped and cache-off requests.
   payload["__naim_interactive"] = interactive;
+  payload["__naim_borrowed"] = borrowed;
   payload["id_slot"] = index;
   payload["cache_prompt"] = !scope.empty() && slot->scope == scope;
   auto lease = std::unique_ptr<Lease>(new Lease(*this, index, std::move(scope), interactive));
@@ -333,7 +335,7 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
     if (active_interactive_ == 0) ObserveInteractiveArrival(arrived);
     if (++active_interactive_ > 1) interactive_burst_ = true;
   }
-  slot->borrowed = !interactive && slot->reserved;
+  slot->borrowed = borrowed;
   if (slot->borrowed) slot->interactive_use = 0;
   // Reserve at most half the pool. Rotate the oldest reservation when
   // another interactive dialog arrives. Even a full pool can run bulk work.

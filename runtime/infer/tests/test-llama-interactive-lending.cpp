@@ -1,0 +1,69 @@
+#include "server-naim-interactive-lending.h"
+
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+
+using Action = server_naim_lending_action;
+
+void Expect(Action actual, Action expected, const char* message) {
+  if (actual != expected) throw std::runtime_error(message);
+}
+
+void InteractivePauseEndsOnTime() {
+  server_naim_lending_window window;
+  Expect(window.advance(10, true, false, false), Action::pause,
+         "interactive work pauses borrowed decode");
+  Expect(window.advance(400009, true, false, false), Action::pause,
+         "the pause continues inside the time limit");
+  Expect(window.advance(400010, true, false, false), Action::fairness,
+         "a borrowed decoder gets a cycle after the time limit");
+  Expect(window.advance(400011, true, false, false), Action::pause,
+         "priority returns after the borrowed decoder gets a cycle");
+  Expect(window.advance(400012, false, false, false), Action::run,
+         "borrowed decode resumes when interactive work leaves");
+}
+
+void InteractivePauseEndsAfterBoundedRounds() {
+  server_naim_lending_window window;
+  for (int round = 0; round < 32; ++round) {
+    Expect(window.advance(round, true, true, true), Action::pause,
+           "interactive work takes priority over borrowed prefill");
+  }
+  Expect(window.advance(32, true, true, true), Action::fairness,
+         "borrowed prefill gets a cycle after the round limit");
+}
+
+void PrefillDeferralIsBounded() {
+  server_naim_lending_window window;
+  Expect(window.advance(10, false, true, false), Action::run,
+         "prefill starts when there is no measured pressure");
+  Expect(window.advance(11, false, true, true), Action::defer_prefill,
+         "prefill waits when an ordinary decoder can finish first");
+  Expect(window.advance(64011, false, true, true), Action::run,
+         "prefill starts when the short deferral expires");
+  Expect(window.advance(64012, false, true, true), Action::run,
+         "one prompt cannot defer again after its time limit");
+  Expect(window.advance(64013, false, false, true), Action::run,
+         "decode and partial prefill are outside initial prefill deferral");
+  for (int round = 0; round < 8; ++round) {
+    Expect(window.advance(64014 + round, false, true, true), Action::defer_prefill,
+           "a later prompt gets its own deferral budget");
+  }
+  Expect(window.advance(64022, false, true, true), Action::run,
+         "prefill starts after eight deferral rounds");
+}
+
+}  // namespace
+
+int main() {
+  try {
+    InteractivePauseEndsOnTime();
+    InteractivePauseEndsAfterBoundedRounds();
+    PrefillDeferralIsBounded();
+  } catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+  }
+}
