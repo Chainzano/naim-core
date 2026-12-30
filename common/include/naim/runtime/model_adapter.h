@@ -30,7 +30,7 @@ struct ModelAdapterPolicy {
   // switch. Other templates can reject this variable.
   bool reasoning_effort_control = false;
   // Set only by the validated interaction mode, never by client template fields.
-  bool muse_xhigh = false;
+  bool extra_high = false;
 };
 
 class ModelAdapter final {

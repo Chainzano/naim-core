@@ -270,21 +270,18 @@ std::string BuildInteractionUpstreamBodyPayload(
         {"json", payload.at("response_format").at("json_schema").at("schema")}};
   }
   const InteractionModelIdentityBuilder model_identity_builder;
-  const auto identity = model_identity_builder.BuildStatusPreferred(resolution);
-  const bool muse_xhigh = reasoning_mode == "xhigh";
-  if (muse_xhigh &&
-      (!thinking_enabled || naim::runtime::ModelAdapter::DetectFamily(identity) !=
-                                naim::runtime::ModelFamily::MuseGlimmer))
+  const bool extra_high = reasoning_mode == "xhigh";
+  if (extra_high && !thinking_enabled)
     throw std::invalid_argument(
-        "xhigh requires Muse Glimmer with thinking enabled on the plane");
+        "xhigh requires an interaction profile with thinking enabled");
   naim::runtime::ModelAdapter::AdaptInteractionPayload(
-      &payload, identity,
+      &payload, model_identity_builder.BuildStatusPreferred(resolution),
       naim::runtime::ModelAdapterPolicy{
           thinking_enabled,
           resolution.desired_state.inference.reasoning_parser == "inkling",
-          muse_xhigh});
-  // The request mode selects the plane reasoning budget. High and xhigh have
-  // no plane limit, but it keeps room for the answer: without it a long
+          extra_high});
+  // The request mode selects the plane reasoning budget. High and xhigh reserve
+  // a quarter and an eighth respectively for the answer: without it a long
   // reasoning can use all max_tokens and give no answer. vLLM bounds
   // reasoning only where the model reasons: a plane with a
   // reasoning parser and thinking on, or Inkling 2, which reasons also at
@@ -298,10 +295,10 @@ std::string BuildInteractionUpstreamBodyPayload(
     const auto &budgets = *resolution.desired_state.interaction->reasoning;
     if (reasoning_mode == "instant")
       plane_budget = budgets.instant;
-    else if (reasoning_mode != "high" && !muse_xhigh)
+    else if (reasoning_mode != "high" && !extra_high)
       plane_budget = budgets.standard;
     else if (const int room = policy.max_tokens -
-                              std::max(256, policy.max_tokens / 4);
+                              std::max(256, policy.max_tokens / (extra_high ? 8 : 4));
              room > budgets.standard)
       plane_budget = room;
   }

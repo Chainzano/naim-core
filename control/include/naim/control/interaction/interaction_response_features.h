@@ -6,7 +6,20 @@
 #include "naim/state/state_json_settings_codecs.h"
 
 namespace naim::controller {
-inline std::optional<InteractionValidationError> SelectInteractionProfile(
+// Default planes support the template thinking switch. Public-v1 also needs
+// a parser for the structured private channel. Template support does not
+// promise public reasoning summaries or prove model behavior.
+inline bool InteractionThinkingSupported(const DesiredState &state) {
+  return !state.interaction || state.interaction->response_protocol == "default" ||
+         !state.inference.reasoning_parser.empty();
+}
+
+inline bool InteractionThinkingEnabled(const DesiredState &state) {
+  return state.interaction && state.interaction->thinking_enabled &&
+         InteractionThinkingSupported(state);
+}
+
+inline std::optional<InteractionValidationError> SelectNamedInteractionProfile(
     PlaneInteractionResolution& resolution, const nlohmann::json& payload) {
   if (!payload.contains("interaction_profile")) return std::nullopt;
   const auto& name = payload.at("interaction_profile");
@@ -33,17 +46,35 @@ inline std::optional<InteractionValidationError> SelectInteractionProfile(
   return std::nullopt;
 }
 
-// Default planes support the template thinking switch. Public-v1 also needs
-// a parser for the structured private channel. Template support does not
-// promise public reasoning summaries or prove model behavior.
-inline bool InteractionThinkingSupported(const DesiredState &state) {
-  return !state.interaction || state.interaction->response_protocol == "default" ||
-         !state.inference.reasoning_parser.empty();
-}
-
-inline bool InteractionThinkingEnabled(const DesiredState &state) {
-  return state.interaction && state.interaction->thinking_enabled &&
-         InteractionThinkingSupported(state);
+// Deep tasks may use a thinking profile that the operator already exposes.
+// Do not change the default profile, or replace a named client selection.
+inline std::optional<InteractionValidationError> SelectInteractionProfile(
+    PlaneInteractionResolution& resolution, const nlohmann::json& payload) {
+  const auto mode = payload.value("reasoning_mode", nlohmann::json{});
+  auto& state = resolution.desired_state;
+  if (payload.contains("interaction_profile")) {
+    if (auto error = SelectNamedInteractionProfile(resolution, payload))
+      return error;
+  } else if ((mode == "high" || mode == "xhigh") && state.interaction &&
+             !InteractionThinkingEnabled(state)) {
+    for (const auto* name : {"thinking", "verification"}) {
+      const auto& profiles = state.interaction->profiles;
+      const auto it = profiles.find(name);
+      if (it == profiles.end() || !it->second.thinking_enabled ||
+          (it->second.response_protocol != "default" && state.inference.reasoning_parser.empty()))
+        continue;
+      nlohmann::json selection{{"interaction_profile", name}};
+      if (payload.contains("interaction_profile_revision"))
+        selection["interaction_profile_revision"] = payload.at("interaction_profile_revision");
+      if (auto error = SelectNamedInteractionProfile(resolution, selection))
+        return error;
+      break;
+    }
+  }
+  if (mode == "xhigh" && !InteractionThinkingEnabled(state))
+    return InteractionValidationError{"thinking_profile_required",
+                                      "xhigh requires a thinking-enabled profile"};
+  return std::nullopt;
 }
 
 // The resolution is captured once for a request, including all tool rounds.

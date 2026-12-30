@@ -314,11 +314,19 @@ void ModelAdapter::AdaptInteractionPayload(
     payload->erase(key);
   }
   (*payload)["chat_template_kwargs"] = {{"enable_thinking", policy.thinking_enabled}};
+  // Explicit xhigh is a request mode, independent of model identity.
+  // Inkling accepts numeric strength. Other templates can read xhigh or
+  // use the engine budget if they do not consume the template argument.
+  if (policy.thinking_enabled && policy.extra_high) {
+    (*payload)["chat_template_kwargs"]["reasoning_effort"] =
+        policy.reasoning_effort_control ? json(0.99) : json("xhigh");
+    return;
+  }
   // Muse ignores enable_thinking and defaults to xhigh. It has no off level.
   // Keep the plane boolean for the server and set the template level explicitly.
   if (DetectFamily(identity) == ModelFamily::MuseGlimmer) {
     (*payload)["chat_template_kwargs"]["reasoning_effort"] =
-        !policy.thinking_enabled ? "low" : (policy.muse_xhigh ? "xhigh" : "high");
+        policy.thinking_enabled ? "high" : "low";
     return;
   }
   // Inkling 2 reads only reasoning_effort ("none" is the lowest level, "high"

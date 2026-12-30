@@ -355,8 +355,8 @@ void TestPlaneOwnsThinkingPolicyAndPayload() {
             {"reasoning_mode", "xhigh"}, {"reasoning_effort", "low"},
             {"chat_template_kwargs", {{"reasoning_effort", "low"}}}};
         for (const auto* target : {&muse, &resolution}) {
-          const bool allowed = target == &muse && plane_thinking &&
-                               std::string(protocol) == "default";
+          const bool allowed = plane_thinking &&
+                               (target != &muse || std::string(protocol) == "default");
           const auto policy = support.ResolvePolicy(target->desired_state, deep);
           bool rejected = false;
           try {
@@ -365,7 +365,7 @@ void TestPlaneOwnsThinkingPolicyAndPayload() {
                     *target, deep, stream, policy, false));
             Expect(sent.at("chat_template_kwargs").at("reasoning_effort") == "xhigh" &&
                        !sent.contains("reasoning_effort") && !sent.contains("reasoning_mode"),
-                   "Only the validated mode may request Muse xhigh");
+                   "Only the validated mode may request xhigh");
           } catch (const std::invalid_argument&) {
             rejected = true;
           }
@@ -431,6 +431,22 @@ void TestPlaneOwnsThinkingPolicyAndPayload() {
                      large_policy, false))
                      .value("thinking_token_budget", 0) == 1536,
              "high with max_tokens 2048 must end the reasoning at 1536");
+      if (plane_thinking) {
+        for (const auto* engine : {"vllm", "llama.cpp"}) {
+          auto plane = bounded;
+          plane.desired_state.inference.runtime_engine = engine;
+          const auto request = nlohmann::json{{"reasoning_mode", "xhigh"}};
+          const auto upstream = nlohmann::json::parse(
+              naim::controller::BuildInteractionUpstreamBodyPayload(
+                  plane, request, false, large_policy, false));
+          const auto* field = std::string(engine) == "vllm"
+                                  ? "thinking_token_budget"
+                                  : "thinking_budget_tokens";
+          Expect(upstream.at(field) == 1792 &&
+                     upstream.at("chat_template_kwargs").at("reasoning_effort") == 0.99,
+                 "xhigh should preserve answer room with numeric effort on both engines");
+        }
+      }
       const auto automatic = budget_for({{"reasoning_mode", "auto"}});
       Expect(automatic.value("thinking_token_budget", 0) == 192 &&
                  !automatic.contains("reasoning_mode"),
@@ -623,6 +639,30 @@ void TestIndependentInteractionProfiles() {
               4096 &&
           !persisted->profiles.at("assistant").knowledge_context_token_budget,
       "SQLite reload preserves the background-only Knowledge budget");
+  auto deep = original;
+  const nlohmann::json extra = {{"reasoning_mode", "xhigh"}};
+  const auto missing = SelectInteractionProfile(deep, extra);
+  Expect(missing && missing->code == "thinking_profile_required",
+         "xhigh cannot turn on a disabled plane without an enabled profile");
+  deep.desired_state.interaction->profiles.emplace("verification", assistant);
+  for (const auto* mode : {"instant", "standard", "auto", "high", "xhigh"}) {
+    auto task = deep;
+    const bool needs_thinking = std::string(mode) == "high" || std::string(mode) == "xhigh";
+    Expect(!SelectInteractionProfile(task, {{"reasoning_mode", mode}}) &&
+               InteractionThinkingEnabled(task.desired_state) == needs_thinking &&
+               !InteractionThinkingEnabled(deep.desired_state),
+           "thinking must be isolated to the selected deep task");
+  }
+  auto pinned = deep;
+  const auto blocked = SelectInteractionProfile(
+      pinned, {{"interaction_profile", "background"}, {"reasoning_mode", "xhigh"}});
+  Expect(blocked && blocked->code == "thinking_profile_required" &&
+             !InteractionThinkingEnabled(pinned.desired_state),
+         "an explicit profile must not be overridden");
+  deep.desired_state.interaction->profiles.emplace("thinking", assistant);
+  Expect(!SelectInteractionProfile(deep, extra) &&
+             deep.status_payload.at("interaction_profile") == "thinking",
+         "a dedicated thinking profile takes priority");
   auto a = original, b = original;
   Expect(
       !SelectInteractionProfile(a, {{"interaction_profile", "assistant"}}) &&
