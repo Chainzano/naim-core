@@ -9,8 +9,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -474,16 +476,32 @@ void UserKvIsolation() {
                again.at("cache_prompt").get<bool>(),
            "a concurrent scan preserves the distinct older conversation");
   }
+}
+
+void ProtectedCheckpointSpacingFollowsNativeEnvironment() {
+  constexpr auto env_name = "LLAMA_ARG_CHECKPOINT_MIN_SPACING_NT";
+  const auto* current = std::getenv(env_name);
+  const auto original = current == nullptr ? std::nullopt : std::optional<std::string>(current);
   naim::infer::RuntimeConfig config;
   config.protected_plane = true;
   config.enable_prefix_caching = true;
-  const auto args = naim::infer::LlamaPromptCachePolicy{}.LaunchArgs(config);
-  const auto step = std::find(args.begin(), args.end(), "--checkpoint-min-step");
-  Expect(step != args.end() && step + 1 != args.end() && *(step + 1) == "16",
-         "support intermediate user context checkpoints");
-  for (const auto* flag : {"--no-kv-unified", "--no-cache-prompt", "--no-cache-idle-slots"}) {
-    Expect(std::find(args.begin(), args.end(), flag) != args.end(), "no shared KV");
+  const naim::infer::LlamaPromptCachePolicy policy;
+  const std::vector<std::string> isolation_args{"--no-cache-prompt", "--cache-ram", "0",
+                                                "--no-cache-idle-slots", "--no-kv-unified", "--cache-reuse", "0"};
+  auto default_args = isolation_args;
+  default_args.insert(default_args.end(), {"--checkpoint-min-step", "16"});
+
+  Expect(unsetenv(env_name) == 0, "clear native checkpoint spacing for the default check");
+  Expect(policy.LaunchArgs(config) == default_args, "default checkpoint spacing must remain 16");
+  Expect(setenv(env_name, "", 1) == 0, "set an empty native checkpoint value");
+  Expect(policy.LaunchArgs(config) == default_args, "an empty value must not suppress the default flag");
+  for (const auto* value : {"256", "0", "-1", "invalid"}) {
+    Expect(setenv(env_name, value, 1) == 0, "set native checkpoint spacing");
+    Expect(policy.LaunchArgs(config) == isolation_args,
+           "pass native checkpoint spacing to llama-server with all isolation flags");
   }
+  Expect((original ? setenv(env_name, original->c_str(), 1) : unsetenv(env_name)) == 0,
+         "restore native checkpoint spacing environment");
 }
 
 void UserKvDuplicatePressure() {
@@ -768,6 +786,7 @@ int infer_readiness_policy_tests() {
   VllmLaunchArgumentsAreUnique();
   VllmPrefixCachingCanBeDisabled();
   UserKvIsolation();
+  ProtectedCheckpointSpacingFollowsNativeEnvironment();
   UserKvSlotFeedback();
   UserKvDuplicatePressure();
   UserKvWarmAndEmptySlots();
