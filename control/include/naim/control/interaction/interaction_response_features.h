@@ -1,6 +1,7 @@
 #pragma once
 
 #include "naim/control/interaction/interaction_types.h"
+#include "naim/control/interaction/interaction_request_payload_support.h"
 #include "naim/control/interaction/interaction_model_identity_builder.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/state_json_settings_codecs.h"
@@ -46,6 +47,19 @@ inline std::optional<InteractionValidationError> SelectNamedInteractionProfile(
   return std::nullopt;
 }
 
+// Only structured task signals can raise automatic requests. Never classify
+// the prompt text or treat a long token allowance as a complex task.
+inline bool InteractionNeedsThinking(const nlohmann::json& payload) {
+  const auto mode = payload.value("reasoning_mode", nlohmann::json("auto"));
+  if (mode != "auto") return mode == "high" || mode == "xhigh";
+  if (payload.value("repository_analysis", nlohmann::json{}) == true) return true;
+  const auto response = payload.find("response_mode");
+  if (response == payload.end() || !response->is_string()) return false;
+  const auto form = InteractionRequestPayloadSupport{}.CanonicalResponseMode(
+      response->get_ref<const std::string&>());
+  return form == "long" || form == "very_long";
+}
+
 // Deep tasks may use a thinking profile that the operator already exposes.
 // Do not change the default profile, or replace a named client selection.
 inline std::optional<InteractionValidationError> SelectInteractionProfile(
@@ -55,7 +69,7 @@ inline std::optional<InteractionValidationError> SelectInteractionProfile(
   if (payload.contains("interaction_profile")) {
     if (auto error = SelectNamedInteractionProfile(resolution, payload))
       return error;
-  } else if ((mode == "high" || mode == "xhigh") && state.interaction &&
+  } else if (state.interaction && InteractionNeedsThinking(payload) &&
              !InteractionThinkingEnabled(state)) {
     for (const auto* name : {"thinking", "verification"}) {
       const auto& profiles = state.interaction->profiles;

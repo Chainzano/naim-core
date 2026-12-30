@@ -653,6 +653,25 @@ void TestIndependentInteractionProfiles() {
                !InteractionThinkingEnabled(deep.desired_state),
            "thinking must be isolated to the selected deep task");
   }
+  for (const auto& request : {nlohmann::json{{"repository_analysis", true}},
+                              nlohmann::json{{"response_mode", "long"}},
+                              nlohmann::json{{"reasoning_mode", "auto"},
+                                             {"response_mode", "Very-Long"}}}) {
+    auto task = deep;
+    Expect(!SelectInteractionProfile(task, request) &&
+               InteractionThinkingEnabled(task.desired_state) &&
+               task.status_payload.at("interaction_profile") == "verification",
+           "the system selects thinking for analysis without a profile hint");
+    auto next = deep;
+    Expect(!SelectInteractionProfile(next, {{"max_tokens", 16000}}) &&
+               !InteractionThinkingEnabled(next.desired_state),
+           "the next ordinary request must keep the original policy");
+  }
+  auto quick = deep;
+  Expect(!SelectInteractionProfile(quick, {{"reasoning_mode", "instant"},
+                                          {"response_mode", "long"}}) &&
+             !InteractionThinkingEnabled(quick.desired_state),
+         "explicit instant must override automatic selection");
   auto pinned = deep;
   const auto blocked = SelectInteractionProfile(
       pinned, {{"interaction_profile", "background"}, {"reasoning_mode", "xhigh"}});
