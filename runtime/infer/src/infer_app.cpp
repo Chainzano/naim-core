@@ -1493,11 +1493,10 @@ bool ProxyHttpRequest(
     stream_chat = payload.value("stream", false);
     // A rejected preflight never touches the generation slot.
     if (config.user_kv_slots) {
-      static const bool queue_timings_enabled = [] {
+      if (stream_chat) {
         const char* value = std::getenv("NAIM_INFER_QUEUE_TIMINGS");
-        return value != nullptr && std::string_view(value) == "1";
-      }();
-      report_worker_queue = queue_timings_enabled && stream_chat;
+        report_worker_queue = value != nullptr && std::string_view(value) == "1";
+      }
       kv_lease = config.user_kv_slots->Acquire(payload, [client_fd] {
         pollfd event{client_fd, POLLRDHUP, 0};
         return poll(&event, 1, 0) > 0 &&
