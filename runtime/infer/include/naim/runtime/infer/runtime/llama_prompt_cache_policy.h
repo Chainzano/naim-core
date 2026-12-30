@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <condition_variable>
 #include <functional>
 #include <optional>
@@ -33,7 +34,8 @@ class UserKvSlots final {
    private:
     friend class UserKvSlots;
     Lease(UserKvSlots& pool, std::size_t index, std::string scope, bool interactive)
-        : pool_(pool), index_(index), scope_(std::move(scope)), interactive_(interactive) {}
+        : pool_(pool), index_(index), scope_(std::move(scope)),
+          interactive_(interactive) {}
     UserKvSlots& pool_;
     std::size_t index_;
     std::string scope_;
@@ -42,7 +44,8 @@ class UserKvSlots final {
     std::int64_t prompt_tokens_ = 0;
   };
 
-  UserKvSlots(int count, std::string key);
+  UserKvSlots(int count, std::string key,
+              std::chrono::milliseconds burst_grace = std::chrono::milliseconds(500));
   std::unique_ptr<Lease> Acquire(nlohmann::ordered_json& payload,
                                  const std::function<bool()>& canceled = {});
   std::optional<nlohmann::json> Query(const nlohmann::ordered_json& query);
@@ -60,11 +63,13 @@ class UserKvSlots final {
     std::string scope;
     std::vector<PrefixCheckpoint> prefixes;
     std::uint64_t used = 0;
+    std::uint64_t interactive_use = 0;
     std::int64_t prompt_tokens = 0;
     std::size_t busy_prefix_limit = 0;
     bool reused = false;
     bool busy = false;
     bool reserved = false;
+    bool borrowed = false;
   };
   struct Selection {
     std::size_t index;
@@ -85,7 +90,12 @@ class UserKvSlots final {
   std::condition_variable available_;
   std::vector<Slot> slots_;
   std::uint64_t clock_ = 0;
+  using Clock = std::chrono::steady_clock;
+  const std::chrono::milliseconds burst_grace_;
+  Clock::time_point lend_after_ = Clock::time_point::min();
   std::size_t active_interactive_ = 0;
+  std::size_t waiting_interactive_ = 0;
+  bool interactive_burst_ = false;
   const std::string key_;
 };
 

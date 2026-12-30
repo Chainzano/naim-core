@@ -1,5 +1,7 @@
 #include "naim/runtime/infer/runtime/llama_prompt_cache_policy.h"
 
+#include <chrono>
+#include <future>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -11,6 +13,7 @@ namespace {
 
 using Json = nlohmann::ordered_json;
 using Pool = naim::infer::UserKvSlots;
+using namespace std::chrono_literals;
 const std::string kTestKey(64, '1');
 
 void Expect(bool condition, std::string_view message) {
@@ -32,7 +35,7 @@ Json Probe(const Json& chat, const char* hash_field) {
 }
 
 void SignedBackgroundBorrowsOnlyOnDemand() {
-  Pool pool(4, kTestKey);
+  Pool pool(4, kTestKey, 5s);
   const auto ordinary = Chat('c', false);
   const auto newest_chat = Chat('b', true);
   auto oldest = Chat('a', true);
@@ -45,12 +48,6 @@ void SignedBackgroundBorrowsOnlyOnDemand() {
   second.reset();
 
   const auto foreground = Probe(newest_chat, "hashes");
-  auto repeat = newest_chat;
-  pool.Acquire(repeat)->Commit(20);
-  Expect(repeat.at("id_slot") == newest.at("id_slot") && repeat.at("cache_prompt") == true &&
-             pool.Match(foreground).at("reserved") == 2,
-         "interactive-only traffic retains both reservations and the existing warm selection");
-
   const auto bulk = Probe(ordinary, "hashes");
   const auto bulk_legacy = Probe(ordinary, "prefixes");
   Expect(pool.Match(bulk).at("available") == 2 && pool.Match(bulk).at("reserved") == 2,
@@ -59,17 +56,19 @@ void SignedBackgroundBorrowsOnlyOnDemand() {
   auto another = Chat('d', false);
   auto work = pool.Acquire(background);
   auto another_work = pool.Acquire(another);
-  Expect(pool.Match(bulk).at("available") == 1 && pool.Query(bulk_legacy)->at("free_slots") == 1 &&
+  Expect(pool.Match(bulk).at("available") == 0 && pool.Query(bulk_legacy)->at("free_slots") == 0 &&
              pool.Match(bulk).at("reserved") == 2,
-         "both probes report one lendable slot without releasing it");
+         "both probes guard the reservation in the gap after an interactive burst");
 
   auto canceled = Chat('e', false);
   Expect(!pool.Acquire(canceled, [] { return true; }) &&
              pool.Match(bulk).at("reserved") == 2,
          "cancellation before acquiring an extra slot leaves reservations intact");
 
-  repeat = newest_chat;
+  auto repeat = newest_chat;
   auto interactive = pool.Acquire(repeat);
+  Expect(repeat.at("id_slot") == newest.at("id_slot") && repeat.at("cache_prompt") == true,
+         "the next foreground request can use its existing warm slot");
   Expect(pool.Match(bulk).at("available") == 0 &&
              pool.Query(bulk_legacy)->at("free_slots") == 0 &&
              pool.Match(bulk).at("reserved") == 2,
@@ -92,14 +91,86 @@ void SignedBackgroundBorrowsOnlyOnDemand() {
   auto borrowed = pool.Acquire(queued);
   Expect(queued.at("id_slot") == oldest.at("id_slot") &&
              queued.at("cache_prompt") == false &&
-             pool.Match(bulk).at("reserved") == 1 && pool.Match(bulk).at("available") == 0,
+             pool.Match(bulk).at("reserved") == 2 && pool.Match(bulk).at("available") == 0,
          "a verified background acquire borrows only the older reservation without cross-owner reuse");
   Expect(pool.Match(foreground).at("available") == 1,
          "the retained reservation is immediately available to foreground work");
+  borrowed->Commit(20);
+  borrowed.reset();
+  auto retried = Chat('e', false);
+  auto next_borrow = pool.Acquire(retried);
+  Expect(retried.at("id_slot") == oldest.at("id_slot") &&
+             retried.at("cache_prompt") == true,
+         "a completed loan keeps the newest interactive cache protected from the next loan");
+  next_borrow.reset();
+  Expect(pool.Match(bulk).at("reserved") == 2 && pool.Match(bulk).at("available") == 1,
+         "a failed loan releases the slot without dropping its reservation");
   repeat = newest_chat;
   auto protected_lease = pool.Acquire(repeat);
   Expect(repeat.at("id_slot") == newest.at("id_slot") && repeat.at("cache_prompt") == true,
          "the retained reservation gives the interactive owner its original cache");
+}
+
+void BulkWaiterWakesAtGraceDeadline() {
+  Pool pool(4, kTestKey, 100ms);
+  auto a = Chat('a', true);
+  auto b = Chat('b', true);
+  auto first = pool.Acquire(a);
+  auto second = pool.Acquire(b);
+  first->Commit();
+  second->Commit();
+  first.reset();
+  second.reset();
+  auto c = Chat('c', false);
+  auto d = Chat('d', false);
+  auto ordinary = pool.Acquire(c);
+  auto other = pool.Acquire(d);
+  auto e = Chat('e', false);
+  auto future = std::async(std::launch::async, [&] { return pool.Acquire(e); });
+  const bool ready = future.wait_for(2s) == std::future_status::ready;
+  if (!ready) ordinary.reset();  // Wake the waiter so a test failure can exit.
+  auto borrowed = future.get();
+  Expect(ready && e.at("id_slot") == a.at("id_slot"),
+         "bulk can borrow at the deadline without a release notification");
+}
+
+void OnlyOneReservationCanBeBorrowed() {
+  Pool pool(6, kTestKey, 0ms);
+  auto a = Chat('a', true);
+  auto b = Chat('b', true);
+  auto c = Chat('c', true);
+  auto first = pool.Acquire(a);
+  auto second = pool.Acquire(b);
+  auto third = pool.Acquire(c);
+  for (auto* lease : {&first, &second, &third}) {
+    (*lease)->Commit();
+    lease->reset();
+  }
+  auto d = Chat('d', false);
+  auto e = Chat('e', false);
+  auto f = Chat('f', false);
+  auto ordinary = pool.Acquire(d);
+  auto other = pool.Acquire(e);
+  auto remaining = pool.Acquire(f);
+  auto g = Chat('1', false);
+  const auto bulk = Probe(g, "hashes");
+  Expect(pool.Match(bulk).at("available") == 1,
+         "the probe reports only one loan with several eligible reservations");
+  auto borrowed = pool.Acquire(g);
+  Expect(pool.Match(bulk).at("available") == 0,
+         "a signed background request cannot take a second loan");
+  ordinary.reset();
+  auto cold = Chat('2', true);
+  auto newcomer = pool.Acquire(cold);
+  Expect(cold.at("id_slot") == d.at("id_slot"),
+         "a cold foreground request prefers the empty ordinary slot");
+  newcomer->Commit();
+  newcomer.reset();
+  Expect(pool.Match(bulk).at("available") == 0,
+         "rotating a busy reservation cannot make a second loan available");
+  borrowed.reset();
+  Expect(pool.Match(bulk).at("available") == 1,
+         "the rotated slot becomes ordinary capacity after the old loan ends");
 }
 
 void SingleReservationCannotBeBorrowed() {
@@ -121,6 +192,8 @@ void SingleReservationCannotBeBorrowed() {
 
 int user_kv_reservation_demand_tests() {
   SignedBackgroundBorrowsOnlyOnDemand();
+  BulkWaiterWakesAtGraceDeadline();
+  OnlyOneReservationCanBeBorrowed();
   SingleReservationCannotBeBorrowed();
   return 0;
 }

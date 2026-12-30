@@ -12,8 +12,8 @@
 
 namespace naim::infer {
 
-UserKvSlots::UserKvSlots(int count, std::string key)
-    : slots_(std::max(1, count)), key_(std::move(key)) {}
+UserKvSlots::UserKvSlots(int count, std::string key, std::chrono::milliseconds burst_grace)
+    : slots_(std::max(1, count)), burst_grace_(burst_grace), key_(std::move(key)) {}
 
 UserKvSlots::Lease::~Lease() {
   {
@@ -26,12 +26,22 @@ UserKvSlots::Lease::~Lease() {
       slot.scope.clear();
       slot.prefixes.clear();
       slot.prompt_tokens = 0;
-      slot.reserved = false;
+      if (!slot.borrowed) slot.reserved = false;
     }
     slot.busy_prefix_limit = 0;
     slot.used = ++pool_.clock_;
     slot.busy = false;
-    if (interactive_) --pool_.active_interactive_;
+    slot.borrowed = false;
+    if (interactive_) {
+      slot.interactive_use = complete_ ? slot.used : 0;
+      if (--pool_.active_interactive_ == 0) {
+        // Protect the short gap after overlapping interactive requests.
+        // A single follow-up ends the protection when its generation finishes.
+        pool_.lend_after_ = pool_.interactive_burst_
+                                ? Clock::now() + pool_.burst_grace_ : Clock::time_point::min();
+        pool_.interactive_burst_ = false;
+      }
+    }
   }
   pool_.available_.notify_all();
 }
@@ -58,9 +68,10 @@ std::string UserKvSlots::Scope(const nlohmann::ordered_json& payload, bool& inte
 const UserKvSlots::Slot* UserKvSlots::IdleReservationToKeep() const {
   const Slot* newest = nullptr;
   for (const auto& slot : slots_) {
+    if (slot.borrowed) return nullptr;
     if (slot.busy) continue;
     if (!slot.reserved) return nullptr;
-    if (!newest || slot.used > newest->used) newest = &slot;
+    if (!newest || slot.interactive_use > newest->interactive_use) newest = &slot;
   }
   return newest;
 }
@@ -129,9 +140,11 @@ UserKvSlots::Selection UserKvSlots::Select(
   Selection result{slots_.size()};
   using Rank = std::tuple<bool, bool, bool, std::size_t, std::uint64_t>;
   Rank best{};
+  std::size_t candidates = 0;
   // Wait for bulk capacity before borrowing a reservation. The newest
   // reservation stays free for a verified interactive arrival.
-  const Slot* retained = !interactive && !scope.empty() && active_interactive_ == 0
+  const Slot* retained = !interactive && !scope.empty() && active_interactive_ == 0 &&
+                                 waiting_interactive_ == 0 && Clock::now() >= lend_after_
                              ? IdleReservationToKeep() : nullptr;
   for (std::size_t i = 0; i < slots_.size(); ++i) {
     const auto& s = slots_[i];
@@ -140,7 +153,7 @@ UserKvSlots::Selection UserKvSlots::Select(
       continue;
     }
     if (s.reserved && !interactive && (!retained || &s == retained)) continue;
-    ++result.available;
+    ++candidates;
     const bool warm = !scope.empty() && s.scope == scope;
     const auto matched = MatchedPrefix(s, scope, prefixes);
     // A shared header alone must not displace a recent conversation.
@@ -160,9 +173,10 @@ UserKvSlots::Selection UserKvSlots::Select(
     }
   }
   // Warm and empty slots keep the normal fast path.
-  if (rank_eviction && result.available > 1 && std::get<0>(best) && std::get<2>(best)) {
+  if (rank_eviction && candidates > 1 && std::get<0>(best) && std::get<2>(best)) {
     result.index = SelectEvictionSlot(slots_[result.index].reserved, retained);
   }
+  result.available = retained ? std::min<std::size_t>(1, candidates) : candidates;
   return result;
 }
 
@@ -247,17 +261,43 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
     choice = Select(scope, prefixes, interactive, true);
     return choice.available != 0;
   };
-  if (canceled) {
-    // Socket shutdown cannot signal this condition variable.
-    while (!canceled() && !free_slot()) {
-      available_.wait_for(lock, std::chrono::milliseconds(25));
+  struct InteractiveWaiter {
+    UserKvSlots& pool;
+    const bool interactive;
+
+    InteractiveWaiter(UserKvSlots& pool, bool interactive)
+        : pool(pool), interactive(interactive) {
+      if (interactive) ++pool.waiting_interactive_;
     }
-    if (canceled()) {
-      if (free_slot()) available_.notify_all();
-      return nullptr;
+
+    ~InteractiveWaiter() {
+      if (!interactive) return;
+      --pool.waiting_interactive_;
+      if (pool.active_interactive_ == 0) pool.available_.notify_all();
     }
-  } else {
-    available_.wait(lock, free_slot);
+  };
+  const InteractiveWaiter waiter(*this, interactive);
+  while (true) {
+    if (canceled && canceled()) return nullptr;
+    const auto now = Clock::now();
+    if (free_slot()) {
+      if (canceled && canceled()) {
+        available_.notify_all();
+        return nullptr;
+      }
+      break;
+    }
+    // Socket shutdown cannot signal available_. The lending deadline can
+    // also expire without any lease ending.
+    auto wake = canceled ? now + std::chrono::milliseconds(25) : Clock::time_point::max();
+    if (!interactive && !scope.empty() && lend_after_ > now) {
+      wake = std::min(wake, lend_after_);
+    }
+    if (wake == Clock::time_point::max()) {
+      available_.wait(lock);
+    } else {
+      available_.wait_until(lock, wake);
+    }
   }
   const auto index = choice.index;
   auto slot = slots_.begin() + index;
@@ -266,13 +306,9 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
   payload["id_slot"] = index;
   payload["cache_prompt"] = !scope.empty() && slot->scope == scope;
   auto lease = std::unique_ptr<Lease>(new Lease(*this, index, std::move(scope), interactive));
-  if (interactive) {
-    ++active_interactive_;
-  } else {
-    // Match and Query only report lendable capacity. Taking the lease
-    // releases this reservation and leaves the other reservations intact.
-    slot->reserved = false;
-  }
+  if (interactive && ++active_interactive_ > 1) interactive_burst_ = true;
+  slot->borrowed = !interactive && slot->reserved;
+  if (slot->borrowed) slot->interactive_use = 0;
   // Reserve at most half the pool. Rotate the oldest reservation when
   // another interactive dialog arrives. Even a full pool can run bulk work.
   if (slots_.size() > 1 && interactive && !slot->reserved) {
@@ -281,7 +317,9 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
     for (auto it = slots_.begin(); it != slots_.end(); ++it) {
       if (!it->reserved) continue;
       ++reserved;
-      if (oldest == slots_.end() || it->used < oldest->used) oldest = it;
+      if (oldest == slots_.end() ||
+          std::tuple{!it->borrowed, it->interactive_use} <
+              std::tuple{!oldest->borrowed, oldest->interactive_use}) oldest = it;
     }
     if (reserved >= slots_.size() / 2) oldest->reserved = false;
     slot->reserved = true;
