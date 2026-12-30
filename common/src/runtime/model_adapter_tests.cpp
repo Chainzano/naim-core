@@ -35,6 +35,24 @@ void TestPlaneContextWins() {
   Expect(args == expected, "saved model flags must preserve the plane context");
 }
 
+void TestRemovedCacheTypesInSavedArgs() {
+  for (const auto& saved : {std::vector<std::string>{"--cache-type-k", "turbo3"},
+                            std::vector<std::string>{"-ctv=turbo4"},
+                            std::vector<std::string>{"--cache-type-v-draft", "turbo4"}}) {
+    const auto identity = ModelAdapter::IdentityFromActiveModelJson(json{{"llama_args", saved}});
+    std::vector<std::string> args{"--ctx-size", "4096"};
+    bool rejected = false;
+    try {
+      ModelAdapter::AdaptLaunchArgs(&args, identity);
+    } catch (const std::invalid_argument&) {
+      rejected = true;
+    }
+    Expect(rejected, "removed KV cache types must be rejected before launch");
+    Expect(args == std::vector<std::string>{"--ctx-size", "4096"},
+           "invalid saved args must not modify the launch arguments");
+  }
+}
+
 void TestFamilyDetection() {
   Expect(
       ModelAdapter::DetectFamily(Id("google/gemma-4-31B-it")) == ModelFamily::Gemma4,
@@ -112,16 +130,6 @@ void TestMoeCacheFitLaunchArgs() {
              count(explicit_fit, "--threads") == 1 &&
              count(explicit_fit, "--load-mode") == 1,
          "an existing MoE cache fit flag and operator settings must be preserved");
-
-  std::vector<std::string> turboquant = {"--ctx-size", "4096"};
-  ModelIdentity saved_model = Id("Qwen4-35B-A3B");
-  saved_model.llama_args = {"--moe-cache-fit", "--cache-type-k", "turbo4", "--moe-cache-fit"};
-  ModelAdapter::AdaptLaunchArgs(&turboquant, saved_model, false);
-  const std::vector<std::string> expected_turboquant = {
-      "--ctx-size", "4096", "--cache-type-k", "turbo4", "--jinja",
-      "--lazy-mode", "on", "--override-tensor", "per_layer_token_embd=CPU"};
-  Expect(turboquant == expected_turboquant,
-         "TurboQuant must drop saved MoE cache fit flags and keep the Qwen4 placement override");
 }
 
 void TestInteractionPayloadAdaptation() {
@@ -282,6 +290,7 @@ void TestSpeculativeLaunchArgs() {
 int model_adapter_tests() {
   TestFamilyDetection();
   TestPlaneContextWins();
+  TestRemovedCacheTypesInSavedArgs();
   TestGemmaLaunchArgs();
   TestQwen4LaunchArgs();
   TestMoeCacheFitLaunchArgs();

@@ -3,7 +3,6 @@ function(naim_enable_llama_moe_preflight source)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${common_header}")
   file(STRINGS "${common_header}" fit_api REGEX "^void common_moe_cache_fit[(]")
   if(NOT fit_api)
-    # The TurboQuant fork does not have the MoE cache fitter.
     return()
   endif()
 

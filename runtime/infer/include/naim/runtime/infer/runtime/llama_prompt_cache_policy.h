@@ -3,6 +3,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -44,7 +45,8 @@ class UserKvSlots final {
   UserKvSlots(int count, std::string key);
   // A canceled wait returns no lease and does not change any slot metadata.
   std::unique_ptr<Lease> Acquire(
-      nlohmann::ordered_json& payload, const std::function<bool()>& canceled = {});
+      nlohmann::ordered_json& payload, const std::function<bool()>& canceled = {},
+      std::size_t request_bytes = 0);
   // A signed owner can inspect only its own matching checkpoints. The
   // response has counts and availability. It has no slot IDs or hashes.
   std::optional<nlohmann::json> Query(const nlohmann::ordered_json& query);
@@ -68,6 +70,19 @@ class UserKvSlots final {
   static std::size_t MatchedPrefix(
       const Slot& slot, const std::string& scope,
       const std::vector<std::uint64_t>& prefixes);
+
+  Slot& SelectEvictionSlot();
+  bool HasFreeSlot() const;
+  void UpdateQueuePriority();
+  void WakeSlotWaiters(bool prioritize);
+  bool WaitForQueuedSlot(std::unique_lock<std::mutex>& lock, bool short_request,
+                         const std::function<bool()>& canceled);
+
+  struct Waiter {};
+  std::list<Waiter> short_waiters_;
+  std::list<Waiter> regular_waiters_;
+  int short_bypasses_ = 0;
+  bool priority_active_ = false;
 
   std::mutex mutex_;
   std::condition_variable available_;

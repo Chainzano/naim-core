@@ -1,5 +1,7 @@
 #include "naim/runtime/infer/runtime/vllm_launch_argument_builder.h"
 
+#include "naim/runtime/infer_runtime_config.h"
+
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
@@ -18,11 +20,6 @@ BuildVllmRuntimePythonPath(const std::string &hook_path,
     return hook_path;
   }
   return hook_path + ":" + existing_python_path;
-}
-
-bool IsVllmTurboQuantKvCacheDtype(const std::string &value) {
-  return value == "turboquant_3bit_nc" || value == "turboquant_4bit_nc" ||
-         value == "turboquant_k3v4_nc" || value == "turboquant_k8v4";
 }
 
 std::string ResolveVllmFlashInferWorkspaceBase(const RuntimeConfig &config) {
@@ -47,7 +44,11 @@ std::string ResolveVllmFlashInferWorkspaceBase(const RuntimeConfig &config) {
 std::vector<std::string> VllmLaunchArgumentBuilder::Build(
     const RuntimeConfig &config, const std::string &model_ref,
     const std::optional<std::string> &served_model_name,
-    bool use_fp8_scale_artifact, bool use_turboquant_kv_cache) const {
+    bool use_fp8_scale_artifact) const {
+  if (!IsSupportedVllmKvCacheDtype(config.kv_cache_dtype)) {
+    throw std::invalid_argument(
+        "vLLM kv_cache_dtype must be auto, fp8, fp8_e4m3, or fp8_e5m2");
+  }
   std::vector<std::string> args = {"python3"};
   if (use_fp8_scale_artifact) {
     args.push_back("/runtime/infer/vllm/naim_vllm_entrypoint.py");
@@ -133,9 +134,8 @@ std::vector<std::string> VllmLaunchArgumentBuilder::Build(
   add_option("--tool-call-parser", config.tool_call_parser);
   add_flag("--enable-auto-tool-choice", config.enable_auto_tool_choice);
   add_flag("--language-model-only", config.language_model_only);
-  add_flag("--calculate-kv-scales", config.calculate_kv_scales &&
-                                        !use_fp8_scale_artifact &&
-                                        !use_turboquant_kv_cache);
+  add_flag("--calculate-kv-scales",
+           config.calculate_kv_scales && !use_fp8_scale_artifact);
   if (config.prefix_match_unit < 0 ||
       (config.prefix_match_unit > 0 && !config.enable_prefix_caching)) {
     throw std::invalid_argument("vLLM prefix match unit requires enabled "

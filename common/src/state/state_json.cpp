@@ -138,19 +138,6 @@ std::set<std::string> CollectPlacementReferencedNodes(const DesiredState& state)
   return referenced_nodes;
 }
 
-json ToJson(const TurboQuantFeatureSpec& turboquant) {
-  json result = {
-      {"enabled", turboquant.enabled},
-  };
-  if (turboquant.cache_type_k.has_value()) {
-    result["cache_type_k"] = *turboquant.cache_type_k;
-  }
-  if (turboquant.cache_type_v.has_value()) {
-    result["cache_type_v"] = *turboquant.cache_type_v;
-  }
-  return result;
-}
-
 json ToJson(const ContextCompressionFeatureSpec& context_compression) {
   return {
       {"enabled", context_compression.enabled},
@@ -442,14 +429,11 @@ json DesiredStateToJson(const DesiredState& state) {
   if (state.knowledge.has_value()) {
     result["knowledge"] = SettingsCodecs::ToJson(*state.knowledge);
   }
-  if (state.turboquant.has_value() || state.context_compression.has_value() ||
+  if (state.context_compression.has_value() ||
       state.tool_disclosure.has_value() ||
       state.voice_listener.has_value() || state.voice_maker.has_value() ||
       state.secured_connection.has_value()) {
     json features = json::object();
-    if (state.turboquant.has_value()) {
-      features["turboquant"] = ToJson(*state.turboquant);
-    }
     if (state.context_compression.has_value()) {
       features["context_compression"] = ToJson(*state.context_compression);
     }
@@ -549,20 +533,6 @@ DesiredState DesiredStateFromJson(const json& value) {
   }
   if (value.contains("features") && value.at("features").is_object()) {
     const auto& features = value.at("features");
-    if (features.contains("turboquant") && features.at("turboquant").is_object()) {
-      TurboQuantFeatureSpec turboquant;
-      const auto& turboquant_json = features.at("turboquant");
-      turboquant.enabled = turboquant_json.value("enabled", turboquant.enabled);
-      if (turboquant_json.contains("cache_type_k") &&
-          !turboquant_json.at("cache_type_k").is_null()) {
-        turboquant.cache_type_k = turboquant_json.at("cache_type_k").get<std::string>();
-      }
-      if (turboquant_json.contains("cache_type_v") &&
-          !turboquant_json.at("cache_type_v").is_null()) {
-        turboquant.cache_type_v = turboquant_json.at("cache_type_v").get<std::string>();
-      }
-      state.turboquant = std::move(turboquant);
-    }
     if (features.contains("context_compression") &&
         features.at("context_compression").is_object()) {
       ContextCompressionFeatureSpec context_compression;
@@ -1048,7 +1018,6 @@ DesiredState SliceDesiredStateForNode(
   result.interaction = state.interaction;
   result.skills = state.skills;
   result.browsing = state.browsing;
-  result.turboquant = state.turboquant;
   result.context_compression = state.context_compression;
   result.tool_disclosure = state.tool_disclosure;
   result.secured_connection = state.secured_connection;

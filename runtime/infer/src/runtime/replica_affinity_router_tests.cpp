@@ -1,5 +1,6 @@
 #include "naim/runtime/infer/runtime/replica_affinity_router.h"
 
+#include <functional>
 #include <future>
 #include <iostream>
 #include <stdexcept>
@@ -26,6 +27,86 @@ std::string Chat(const std::vector<std::string>& texts) {
                         {"tools", nlohmann::json::array()},
                         {"max_tokens", 100}}
       .dump();
+}
+
+// Reference for the prefix points produced before the serialization change.
+std::vector<naim::infer::ReplicaAffinityRouter::PrefixPoint> OriginalPrefixPoints(
+    const nlohmann::ordered_json& request) {
+  const std::hash<std::string> hash;
+  std::uint64_t chain = 0;
+  for (const auto* key : {"__naim_kv_scope", "model", "chat_template", "chat_template_kwargs",
+                          "tools", "tool_choice", "add_generation_prompt", "continue_final_message"}) {
+    if (request.contains(key)) {
+      chain = hash(std::to_string(chain) + key + request.at(key).dump());
+    }
+  }
+  std::size_t bytes = request.contains("tools") ? request.at("tools").dump().size() : 0;
+  std::vector<naim::infer::ReplicaAffinityRouter::PrefixPoint> points;
+  for (const auto& message : request.at("messages")) {
+    const auto text = message.dump();
+    constexpr std::size_t block = 4096;
+    std::size_t offset = 0;
+    while (text.size() - offset > block) {
+      chain = hash(std::to_string(chain) + text.substr(offset, block));
+      offset += block;
+      points.push_back({chain, bytes + offset});
+    }
+    chain = hash(std::to_string(chain) + text.substr(offset));
+    bytes += text.size();
+    points.push_back({chain, bytes});
+  }
+  return points;
+}
+
+void PrefixPointsMatchOriginal() {
+  using Json = nlohmann::ordered_json;
+  naim::infer::ReplicaAffinityRouter router;
+  const auto compare = [&](const Json& request) {
+    const auto expected = OriginalPrefixPoints(request);
+    const auto actual = router.PrefixPointsFromJson(request);
+    Expect(actual.size() == expected.size(), "same number of prefix points");
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+      Expect(actual[i].bytes == expected[i].bytes, "same prefix byte count");
+      Expect(actual[i].hash == expected[i].hash, "same prefix hash");
+    }
+    return actual;
+  };
+
+  Json message = {{"role", "system"}, {"content", ""}};
+  const auto overhead = message.dump().size();
+  Json request = {{"messages", Json::array()},
+                  {"model", "chat"},
+                  {"__naim_kv_scope", "owner-a"},
+                  {"chat_template", "template"},
+                  {"chat_template_kwargs", {{"locale", "日本語"}}},
+                  {"tool_choice", "auto"},
+                  {"add_generation_prompt", true},
+                  {"continue_final_message", false}};
+  compare(request);
+  for (const std::size_t size : {4095U, 4096U, 4097U, 8192U, 8193U}) {
+    message["content"] = std::string(size - overhead, 'a');
+    request["messages"].push_back(message);
+  }
+  // The closing quote and brace follow the content.
+  const auto content_offset = overhead - 2;
+  message["content"] = std::string(4095 - content_offset, 'b') + "界";
+  Expect(message.dump().substr(4095, 3) == "界", "a UTF-8 character crosses the block boundary");
+  request["messages"].push_back(message);
+  request["messages"].push_back({{"role", "user"}, {"content", "\"quote\"\nreply"}});
+  compare(request);
+  request["tools"] = nullptr;
+  compare(request);
+  request["tools"] = Json::array();
+  compare(request);
+  request["tools"] = Json::array({{{"name", "lookup"}, {"description", std::string(9000, 'd')}}});
+  const auto original_order = compare(request);
+  request["tools"] = Json::array({{{"description", std::string(9000, 'd')}, {"name", "lookup"}}});
+  const auto reversed_order = compare(request);
+  Expect(reversed_order.front().hash != original_order.front().hash,
+         "schema field order separates prefixes");
+  request["__naim_kv_scope"] = "owner-b";
+  Expect(compare(request).front().hash != reversed_order.front().hash,
+         "owner scope separates prefixes");
 }
 
 void PrefillPriority() {
@@ -393,6 +474,7 @@ void PrefillUsesWorkerSlotState() {
 }  // namespace
 
 int replica_affinity_router_tests() {
+  PrefixPointsMatchOriginal();
   PrefillPriority();
   ConversationStaysOnItsReplica();
   SharedSystemPrefixSurvivesSuffixChanges();

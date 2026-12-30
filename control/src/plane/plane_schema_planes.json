@@ -1,16 +1,16 @@
 [
   {
     "version": 2,
-    "plane_name": "turboquant",
+    "plane_name": "fp8-scales-required",
     "model": {"source": {"type": "local", "path": "/models/a"}, "served_model_name": "a"},
     "runtime": {
       "engine": "vllm",
       "workers": 1,
       "attention_backend": "auto",
+      "vllm_fp8_scale_artifact": "/models/fp8-scales",
       "vllm_fp8_scale_policy": "required"
     },
     "placement": {"execution_node": "node-a"},
-    "features": {"turboquant": {"enabled": true}},
     "models": [
       {
         "name": "second",
@@ -49,7 +49,7 @@
     "runtime": {
       "engine": "vllm",
       "workers": 1,
-      "kv_cache_dtype": "turboquant_k8v4",
+      "kv_cache_dtype": "fp8_e4m3",
       "attention_backend": "auto",
       "vllm_fp8_scale_policy": "prefer"
     },
@@ -355,7 +355,6 @@
         "video_payload_limit_bytes": 0,
         "visual_context_window": 0
       },
-      "turboquant": {"enabled": true, "cache_type_k": "turbo4", "cache_type_v": "turbo4"},
       "context_compression": {
         "enabled": true,
         "mode": "auto",
@@ -819,7 +818,7 @@
     },
     "browsing": {"enabled": true},
     "interaction": {"default_response_language": "en"},
-    "features": {"turboquant": {"enabled": false}, "secured_connection": {"enabled": false}}
+    "features": {"secured_connection": {"enabled": false}}
   },
   {
     "version": 2,

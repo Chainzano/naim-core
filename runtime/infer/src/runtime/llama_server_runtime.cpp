@@ -182,13 +182,10 @@ void ValidateDflash2Launch(const json& config,
   }
 }
 
-std::string ResolveLlamaServerPath(const RuntimeConfig& config) {
+std::string ResolveLlamaServerPath() {
   const char* override_path = std::getenv("NAIM_LLAMA_SERVER_BIN");
   if (override_path != nullptr && *override_path != '\0') {
     return override_path;
-  }
-  if (config.runtime_flavor == "turboquant") {
-    return "/runtime/bin/turboquant/llama-server";
   }
   return "/runtime/bin/llama-server";
 }
@@ -283,9 +280,8 @@ int LlamaServerRuntime::Run() {
   if (model_identity.cached_runtime_model_path.empty()) {
     model_identity.cached_runtime_model_path = model_path;
   }
-  const bool turboquant = config_.runtime_flavor == "turboquant";
   std::vector<std::string> args = {
-      ResolveLlamaServerPath(config_),
+      ResolveLlamaServerPath(),
       "--host",
       "127.0.0.1",
       "--port",
@@ -295,7 +291,7 @@ int LlamaServerRuntime::Run() {
       "--ctx-size",
       std::to_string(ResolveServerCtxSize(config_)),
   };
-  if (turboquant || config_.llama_threads != 0) {
+  if (config_.llama_threads != 0) {
     args.insert(args.end(), {"--threads", std::to_string(config_.LlamaThreadsOrDefault())});
   }
   args.insert(args.end(), {
@@ -309,8 +305,7 @@ int LlamaServerRuntime::Run() {
   });
   const auto prompt_cache_args = LlamaPromptCachePolicy{}.LaunchArgs(config_);
   args.insert(args.end(), prompt_cache_args.begin(), prompt_cache_args.end());
-  // The vendored TurboQuant fork predates --moe-cache-fit.
-  naim::runtime::ModelAdapter::AdaptLaunchArgs(&args, model_identity, !turboquant);
+  naim::runtime::ModelAdapter::AdaptLaunchArgs(&args, model_identity);
   naim::runtime::ModelAdapter::AppendSpeculativeLaunchArgs(&args, config_.speculative_config);
   ValidateDflash2Launch(config_.speculative_config, model_path, args);
   // llama-server writes this message before its end-of-thinking tag when a

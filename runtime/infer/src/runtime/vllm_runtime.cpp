@@ -124,14 +124,12 @@ int VllmRuntime::Run() {
   std::filesystem::create_directories(cache_root);
   std::filesystem::create_directories(flashinfer_workspace_base);
 
-  const bool use_turboquant_kv_cache =
-      IsVllmTurboQuantKvCacheDtype(config_.kv_cache_dtype);
   const bool use_fp8_scale_artifact =
-      !use_turboquant_kv_cache && config_.vllm_fp8_scale_policy != "disabled" &&
+      config_.vllm_fp8_scale_policy != "disabled" &&
       !config_.vllm_fp8_scale_artifact.empty();
   std::vector<std::string> args = VllmLaunchArgumentBuilder{}.Build(
       config_, model_ref, OptionalString(active_model, "served_model_name"),
-      use_fp8_scale_artifact, use_turboquant_kv_cache);
+      use_fp8_scale_artifact);
 
   if (const auto shortage = GpuMemoryPreflight::CheckVllm(config_)) {
     status_support::SaveDoctorFailureStatus(

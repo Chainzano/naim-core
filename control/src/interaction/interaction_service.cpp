@@ -3611,8 +3611,6 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
     reason = "runtime_start_failed";
   } else if (!resolution.runtime_status.has_value()) {
     reason = "runtime_status_missing";
-  } else if (resolution.runtime_status->status_reason == "turboquant_unsupported") {
-    reason = "turboquant_unsupported";
   } else if (resolution.runtime_status->status_reason == "gpu-memory-insufficient") {
     // The GPU memory check of the infer runtime stopped the start.
     reason = "gpu_memory_insufficient";
@@ -3705,20 +3703,6 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
        resolution.runtime_status.has_value() &&
                resolution.runtime_status->kv_cache_bytes.has_value()
            ? nlohmann::json(*resolution.runtime_status->kv_cache_bytes)
-           : nlohmann::json(nullptr)},
-      {"turboquant_enabled",
-       resolution.runtime_status.has_value()
-           ? nlohmann::json(resolution.runtime_status->turboquant_enabled)
-           : nlohmann::json(false)},
-      {"active_cache_type_k",
-       resolution.runtime_status.has_value() &&
-               !resolution.runtime_status->active_cache_type_k.empty()
-           ? nlohmann::json(resolution.runtime_status->active_cache_type_k)
-           : nlohmann::json(nullptr)},
-      {"active_cache_type_v",
-       resolution.runtime_status.has_value() &&
-               !resolution.runtime_status->active_cache_type_v.empty()
-           ? nlohmann::json(resolution.runtime_status->active_cache_type_v)
            : nlohmann::json(nullptr)},
       {"supported_context_modes", nlohmann::json::array({"provided_only"})},
       {"default_response_language",
@@ -3934,7 +3918,7 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
       {"failure_detail",
        reason == "unsupported_local_runtime"
            ? nlohmann::json(*local_runtime_blocker)
-           : ((reason == "turboquant_unsupported" || reason == "gpu_memory_insufficient") &&
+           : (reason == "gpu_memory_insufficient" &&
                       resolution.runtime_status.has_value() &&
                       !resolution.runtime_status->failure_detail.empty()
                   ? nlohmann::json(resolution.runtime_status->failure_detail)

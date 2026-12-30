@@ -32,14 +32,6 @@ REQUIRED_SERVE_OPTIONS = {
     "--trust-remote-code",
 }
 
-REQUIRED_TURBOQUANT_PRESETS = {
-    "turboquant_k8v4",
-    "turboquant_4bit_nc",
-    "turboquant_k3v4_nc",
-    "turboquant_3bit_nc",
-}
-
-
 def _require_version(distribution: str, expected: str) -> None:
     installed = importlib.metadata.version(distribution).split("+", 1)[0]
     if installed != expected:
@@ -108,9 +100,6 @@ def _validate_runtime_interfaces() -> bool:
         get_default_config,
     )
     from vllm.model_executor.layers.quantization.kv_cache import BaseKVCacheMethod
-    from vllm.model_executor.layers.quantization.turboquant.config import (
-        TurboQuantConfig,
-    )
     from vllm.model_executor.model_loader import weight_utils
     from vllm.model_executor.models.config import (
         HybridAttentionMambaModelConfig,
@@ -161,8 +150,6 @@ def _validate_runtime_interfaces() -> bool:
         },
     )
 
-    for preset in REQUIRED_TURBOQUANT_PRESETS:
-        TurboQuantConfig.from_cache_dtype(preset, head_dim=128)
     return kv_scale_calculation
 
 

@@ -43,8 +43,7 @@ class ModelAdapter final {
   static std::vector<std::string> WithoutContextArgs(const std::vector<std::string>& args);
   static void AdaptLaunchArgs(
       std::vector<std::string>* args,
-      const ModelIdentity& identity,
-      bool enable_moe_cache_fit = true);
+      const ModelIdentity& identity);
 
   // Adds the llama-server speculative decoding arguments of
   // runtime.speculative_config after the renderer resolves the replica method.

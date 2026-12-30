@@ -39,8 +39,7 @@ naim-core/
 │   ├── api_routes/         requests to each route of the HTTP API, with golden files
 │   └── package/            consumer project of the installed Naim package (root ctest
 │                           test naim-package-consumer)
-├── tools/devtool/          naim-devtool — developer utility
-└── var/                    Vendored llama.cpp fork (turboquant)
+└── tools/devtool/          naim-devtool — developer utility
 ```
 
 ## Module Rules

@@ -87,13 +87,8 @@ with tempfile.TemporaryDirectory(prefix="naim-model-boot-") as directory:
         llama_args=["--moe-cache-fit", "--reasoning", "off"],
     )))
     # Stop inferctl after the fake server records its arguments.
-    for flavor, threads, expected in (
-        ("default", None, None), ("default", 0, None),
-        ("default", 3, 3), ("default", 8, 8),
-        ("turboquant", None, 8), ("turboquant", 3, 3),
-    ):
-        settings = dict(config["inference"], runtime_flavor=flavor,
-                        llama_port=0)
+    for threads, expected in ((None, None), (0, None), (3, 3), (8, 8)):
+        settings = dict(config["inference"], llama_port=0)
         if threads is None:
             del settings["llama_threads"]
         else:
@@ -115,8 +110,7 @@ with tempfile.TemporaryDirectory(prefix="naim-model-boot-") as directory:
                     process.kill()
         assert process.returncode == 1 and done_path.exists(), stderr
         argv = argv_path.read_text().splitlines()
-        expected_fit_count = 0 if flavor == "turboquant" else 1
-        assert argv.count("--moe-cache-fit") == expected_fit_count, argv
+        assert argv.count("--moe-cache-fit") == 1, argv
         assert argv[argv.index("--reasoning") + 1] == "off", argv
         if expected is None:
             assert "--threads" not in argv, argv

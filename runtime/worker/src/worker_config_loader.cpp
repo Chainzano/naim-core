@@ -31,7 +31,6 @@ WorkerConfig WorkerConfigLoader::Load() const {
     config.gpu_device = "";
   }
   config.boot_mode = GetEnvOr("NAIM_WORKER_BOOT_MODE", "llama-idle");
-  config.llama_runtime_flavor = GetEnvOr("NAIM_LLAMA_RUNTIME_FLAVOR", "default");
   config.distributed_backend = GetEnvOr("NAIM_DISTRIBUTED_BACKEND", "local");
   config.llama_ctx_size = GetEnvIntOr("NAIM_WORKER_CTX_SIZE", 2048);
   config.llama_threads = GetEnvIntOr("NAIM_WORKER_THREADS", 2);

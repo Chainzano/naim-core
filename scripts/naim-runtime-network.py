@@ -308,7 +308,7 @@ def seed_model_control(row, plane, admitted):
     directory = _open_directory(target)
     active_fields = set("version plane_name model_id source_model_id served_model_name local_model_path "
                         "cached_local_model_path cached_runtime_model_path runtime_model_path llama_args "
-                        "turboquant_enabled active_cache_type_k active_cache_type_v tensor_parallel_size "
+                        "tensor_parallel_size "
                         "pipeline_parallel_size required_gpu_slots available_gpu_slots gpu_memory_utilization "
                         "runtime_profile primary_infer_node llama_port".split())
     try:

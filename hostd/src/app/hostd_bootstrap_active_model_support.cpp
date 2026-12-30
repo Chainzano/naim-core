@@ -2,8 +2,6 @@
 
 #include <filesystem>
 #include <stdexcept>
-#include <string_view>
-#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -13,18 +11,6 @@ namespace naim::hostd {
 
 namespace fs = std::filesystem;
 using nlohmann::json;
-
-namespace {
-
-constexpr std::string_view kTurboQuantDefaultCacheTypeK = "turbo4";
-constexpr std::string_view kTurboQuantDefaultCacheTypeV = "turbo4";
-
-bool IsVllmTurboQuantKvCacheDtype(const std::string& value) {
-  return value == "turboquant_3bit_nc" || value == "turboquant_4bit_nc" ||
-         value == "turboquant_k3v4_nc" || value == "turboquant_k8v4";
-}
-
-}  // namespace
 
 HostdBootstrapActiveModelSupport::HostdBootstrapActiveModelSupport(
     const HostdBootstrapModelArtifactSupport& artifact_support)
@@ -89,32 +75,6 @@ void HostdBootstrapActiveModelSupport::PrepareBootstrapActiveModel(
       runtime_model_path_override.has_value() ? *runtime_model_path_override
       : copy_of_reference                     ? *bootstrap_model.local_path
                                               : BootstrapRuntimeModelPath(state, target_host_path);
-  std::vector<std::string> llama_args;
-  std::optional<std::string> active_cache_type_k;
-  std::optional<std::string> active_cache_type_v;
-  const bool llama_turboquant =
-      state.inference.runtime_engine == "llama.cpp" && state.turboquant.has_value() &&
-      state.turboquant->enabled;
-  if (llama_turboquant) {
-    active_cache_type_k = state.turboquant->cache_type_k.value_or(
-        std::string(kTurboQuantDefaultCacheTypeK));
-    active_cache_type_v = state.turboquant->cache_type_v.value_or(
-        std::string(kTurboQuantDefaultCacheTypeV));
-    llama_args.insert(llama_args.end(), {
-        "--cache-type-k",
-        *active_cache_type_k,
-        "--cache-type-v",
-        *active_cache_type_v,
-    });
-  } else if (state.inference.runtime_engine == "vllm" &&
-             state.turboquant.has_value() && state.turboquant->enabled &&
-             IsVllmTurboQuantKvCacheDtype(state.inference.kv_cache_dtype)) {
-    active_cache_type_k = state.inference.kv_cache_dtype;
-    active_cache_type_v = state.inference.kv_cache_dtype;
-  }
-  if (state.interaction.has_value() && !state.interaction->thinking_enabled) {
-    llama_args.insert(llama_args.end(), {"--reasoning", "off"});
-  }
   json payload{
       {"version", 1},
       {"plane_name", state.plane_name},
@@ -129,17 +89,8 @@ void HostdBootstrapActiveModelSupport::PrepareBootstrapActiveModel(
       {"cached_runtime_model_path", runtime_model_path},
       {"runtime_model_path", runtime_model_path},
   };
-  if (!llama_args.empty()) {
-    payload["llama_args"] = llama_args;
-  }
-  if (state.turboquant.has_value() && state.turboquant->enabled) {
-    payload["turboquant_enabled"] = true;
-    if (active_cache_type_k.has_value()) {
-      payload["active_cache_type_k"] = *active_cache_type_k;
-    }
-    if (active_cache_type_v.has_value()) {
-      payload["active_cache_type_v"] = *active_cache_type_v;
-    }
+  if (state.interaction.has_value() && !state.interaction->thinking_enabled) {
+    payload["llama_args"] = {"--reasoning", "off"};
   }
   const auto contents = payload.dump(2);
   // Do not open a legacy shared path. Model startup uses the exact builder
