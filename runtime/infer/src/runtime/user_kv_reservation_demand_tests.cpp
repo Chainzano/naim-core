@@ -1,5 +1,6 @@
 #include "naim/runtime/infer/runtime/llama_prompt_cache_policy.h"
 
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <stdexcept>
@@ -59,6 +60,46 @@ Json Probe(const Json& chat, const char* hash_field) {
           {"__naim_kv_proof", chat.at("__naim_kv_proof")},
           {hash_field, naim::infer::ReplicaAffinityRouter{}.PrefixHashes(chat.dump())}};
 }
+
+class QueuedRequest {
+ public:
+  QueuedRequest(Pool& pool, Json payload)
+      : payload(std::move(payload)), queued_(entered_.get_future()),
+        work_(std::async(std::launch::async, [&pool, this] {
+          bool entered = false;
+          return pool.Acquire(this->payload, [&] {
+            if (!entered) {
+              entered = true;
+              entered_.set_value();
+            }
+            return canceled_.load();
+          });
+        })) {}
+
+  ~QueuedRequest() {
+    Cancel();
+    if (work_.valid()) work_.wait();
+  }
+
+  void WaitUntilQueued() {
+    Expect(queued_.wait_for(2s) == std::future_status::ready, "request reached the slot queue");
+  }
+
+  void Cancel() { canceled_.store(true); }
+
+  std::unique_ptr<Pool::Lease> Take() {
+    Expect(work_.wait_for(2s) == std::future_status::ready, "slot waiter completed");
+    return work_.get();
+  }
+
+  Json payload;
+
+ private:
+  std::atomic<bool> canceled_{false};
+  std::promise<void> entered_;
+  std::future<void> queued_;
+  std::future<std::unique_ptr<Pool::Lease>> work_;
+};
 
 void UnverifiedSchedulingFlagsAreIgnored() {
   Pool pool(2, kTestKey);
@@ -185,6 +226,57 @@ void BulkWaiterWakesAtGraceDeadline() {
          "bulk can borrow at the deadline without a release notification");
 }
 
+void BulkBacklogKeepsBothReservationsAfterBurst() {
+  auto pool = Timing::WithGrace(4, kTestKey, 5s);
+  auto a = Chat('a', true);
+  auto b = Chat('b', true);
+  auto first = pool.Acquire(a);
+  auto second = pool.Acquire(b);
+  first->Commit();
+  second->Commit();
+  first.reset();
+  second.reset();
+  auto c = Chat('c', false);
+  auto d = Chat('d', false);
+  auto ordinary = pool.Acquire(c);
+  auto other = pool.Acquire(d);
+  const auto bulk = Probe(Chat('e', false), "hashes");
+  QueuedRequest canceled(pool, Chat('e', false));
+  QueuedRequest waiting(pool, Chat('f', false));
+  canceled.WaitUntilQueued();
+  waiting.WaitUntilQueued();
+  Timing::AgeBurst(pool, 6s);
+  Expect(pool.Match(bulk).at("available") == 0,
+         "two signed background waiters keep both reservations beyond the base grace");
+  canceled.Cancel();
+  Expect(!canceled.Take(), "cancellation leaves the background queue");
+  const auto loan = waiting.Take();
+  Expect(loan && waiting.payload.at("__naim_borrowed") == true,
+         "one remaining signed background waiter can borrow after the base grace");
+}
+
+void ForegroundPriorityLeavesAnOrdinaryTurnForBackground() {
+  Pool pool(1, kTestKey);
+  auto existing = Chat('a', false);
+  auto occupied = pool.Acquire(existing);
+  QueuedRequest background(pool, Chat('b', false));
+  background.WaitUntilQueued();
+  for (int round = 0; round < 4; ++round) {
+    QueuedRequest foreground(pool, Chat('c', true));
+    foreground.WaitUntilQueued();
+    occupied.reset();
+    occupied = foreground.Take();
+    Expect(occupied && foreground.payload.at("__naim_interactive") == true,
+           "queued foreground gets an ordinary slot before background");
+  }
+  QueuedRequest foreground(pool, Chat('c', true));
+  foreground.WaitUntilQueued();
+  occupied.reset();
+  const auto admitted = background.Take();
+  Expect(admitted && background.payload.at("__naim_borrowed") == false,
+         "the next ordinary grant goes to queued background after the priority budget");
+}
+
 void OnlyOneReservationCanBeBorrowed() {
   auto pool = Timing::WithGrace(6, kTestKey, 0ms);
   auto a = Chat('a', true);
@@ -285,6 +377,8 @@ int user_kv_reservation_demand_tests() {
   UnverifiedSchedulingFlagsAreIgnored();
   SignedBackgroundBorrowsOnlyOnDemand();
   BulkWaiterWakesAtGraceDeadline();
+  BulkBacklogKeepsBothReservationsAfterBurst();
+  ForegroundPriorityLeavesAnOrdinaryTurnForBackground();
   OnlyOneReservationCanBeBorrowed();
   LateForegroundExtendsNextBurstProtection();
   SingleReservationCannotBeBorrowed();

@@ -85,12 +85,14 @@ class UserKvSlots final {
                                    const std::vector<std::uint64_t>& hashes);
   std::size_t SelectEvictionSlot(bool reserved, const Slot* retained) const;
   Selection Select(const std::string& scope, const std::vector<std::uint64_t>& hashes,
-                   bool interactive, bool rank_eviction = false) const;
+                   bool interactive, bool acquiring = false) const;
   // Called with mutex_ held. A non-null result allows a signed bulk caller
   // to borrow idle reservations other than this one.
   const Slot* IdleReservationToKeep() const;
   void ObserveInteractiveArrival(Clock::time_point now);
-  Clock::time_point LendAfter() const { return burst_ended_at_ + next_burst_grace_; }
+  Clock::time_point LendAfter(std::size_t signed_background) const {
+    return burst_ended_at_ + (signed_background >= 2 ? 3 * burst_grace_ : next_burst_grace_);
+  }
   std::mutex mutex_;
   std::condition_variable available_;
   std::vector<Slot> slots_;
@@ -100,6 +102,9 @@ class UserKvSlots final {
   Clock::time_point burst_ended_at_ = Clock::time_point::min();
   std::size_t active_interactive_ = 0;
   std::size_t waiting_interactive_ = 0;
+  std::size_t waiting_background_ = 0;
+  std::size_t waiting_signed_background_ = 0;
+  std::size_t foreground_priority_grants_ = 0;
   bool interactive_burst_ = false;
   const std::string key_;
 };

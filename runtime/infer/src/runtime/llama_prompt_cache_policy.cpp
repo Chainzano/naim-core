@@ -12,6 +12,10 @@
 
 namespace naim::infer {
 
+namespace {
+constexpr std::size_t kMaxForegroundPriorityGrants = 4;
+}
+
 UserKvSlots::UserKvSlots(int count, std::string key)
     : UserKvSlots(count, std::move(key), std::chrono::milliseconds(500)) {}
 
@@ -158,15 +162,37 @@ std::size_t UserKvSlots::SelectEvictionSlot(bool reserved, const Slot* retained)
 
 UserKvSlots::Selection UserKvSlots::Select(
     const std::string& scope, const std::vector<std::uint64_t>& prefixes,
-    bool interactive, bool rank_eviction) const {
+    bool interactive, bool acquiring) const {
   Selection result{slots_.size()};
   using Rank = std::tuple<bool, bool, bool, std::size_t, std::uint64_t>;
   Rank best{};
   std::size_t candidates = 0;
+  std::size_t withheld_ordinary = 0;
+  bool ordinary_available = true;
+  const bool background_turn = waiting_background_ != 0 &&
+      foreground_priority_grants_ >= kMaxForegroundPriorityGrants;
+  if ((!interactive && waiting_interactive_ != 0 && !background_turn) ||
+      (interactive && background_turn)) {
+    std::size_t idle_ordinary = 0;
+    std::size_t idle_reserved = 0;
+    for (const auto& slot : slots_) {
+      if (slot.busy) continue;
+      if (slot.reserved) ++idle_reserved;
+      else ++idle_ordinary;
+    }
+    // Reserve ordinary slots only for queued requests that cannot use a reserve.
+    const auto needed = interactive ? 1 :
+        waiting_interactive_ - std::min(waiting_interactive_, idle_reserved);
+    withheld_ordinary = std::min(needed, idle_ordinary);
+    ordinary_available = idle_ordinary > withheld_ordinary;
+  }
   // Wait for bulk capacity before borrowing a reservation. The newest
-  // reservation stays free for a verified interactive arrival.
+  // reservation stays free for a verified interactive arrival. A probe
+  // includes the signed caller that would join the queue.
+  const auto signed_background = waiting_signed_background_ + (acquiring ? 0 : 1);
   const Slot* retained = !interactive && !scope.empty() && active_interactive_ == 0 &&
-                                 waiting_interactive_ == 0 && Clock::now() >= LendAfter()
+                                 waiting_interactive_ == 0 &&
+                                 Clock::now() >= LendAfter(signed_background)
                              ? IdleReservationToKeep() : nullptr;
   for (std::size_t i = 0; i < slots_.size(); ++i) {
     const auto& s = slots_[i];
@@ -175,6 +201,7 @@ UserKvSlots::Selection UserKvSlots::Select(
       continue;
     }
     if (s.reserved && !interactive && (!retained || &s == retained)) continue;
+    if (!s.reserved && !ordinary_available) continue;
     ++candidates;
     const bool warm = !scope.empty() && s.scope == scope;
     const auto matched = MatchedPrefix(s, scope, prefixes);
@@ -195,10 +222,11 @@ UserKvSlots::Selection UserKvSlots::Select(
     }
   }
   // Warm and empty slots keep the normal fast path.
-  if (rank_eviction && candidates > 1 && std::get<0>(best) && std::get<2>(best)) {
+  if (acquiring && candidates > 1 && std::get<0>(best) && std::get<2>(best)) {
     result.index = SelectEvictionSlot(slots_[result.index].reserved, retained);
   }
-  result.available = retained ? std::min<std::size_t>(1, candidates) : candidates;
+  result.available = retained ? std::min<std::size_t>(1, candidates) :
+      candidates - (ordinary_available ? withheld_ordinary : 0);
   return result;
 }
 
@@ -284,22 +312,35 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
     choice = Select(scope, prefixes, interactive, true);
     return choice.available != 0;
   };
-  struct InteractiveWaiter {
+  struct Waiter {
     UserKvSlots& pool;
     const bool interactive;
+    const bool signed_background;
 
-    InteractiveWaiter(UserKvSlots& pool, bool interactive)
-        : pool(pool), interactive(interactive) {
-      if (interactive) ++pool.waiting_interactive_;
+    Waiter(UserKvSlots& pool, bool interactive, bool scoped)
+        : pool(pool), interactive(interactive), signed_background(!interactive && scoped) {
+      if (interactive) {
+        ++pool.waiting_interactive_;
+      } else {
+        ++pool.waiting_background_;
+        if (signed_background) ++pool.waiting_signed_background_;
+      }
     }
 
-    ~InteractiveWaiter() {
-      if (!interactive) return;
-      --pool.waiting_interactive_;
-      if (pool.active_interactive_ == 0) pool.available_.notify_all();
+    ~Waiter() {
+      if (interactive) {
+        --pool.waiting_interactive_;
+      } else {
+        if (--pool.waiting_background_ == 0) pool.foreground_priority_grants_ = 0;
+        if (signed_background) --pool.waiting_signed_background_;
+      }
+      // Leaving either queue can make an idle slot available to another waiter.
+      if (pool.waiting_interactive_ != 0 || pool.waiting_background_ != 0) {
+        pool.available_.notify_all();
+      }
     }
   };
-  const InteractiveWaiter waiter(*this, interactive);
+  const Waiter waiter(*this, interactive, !scope.empty());
   while (true) {
     if (canceled && canceled()) return nullptr;
     const auto now = Clock::now();
@@ -313,8 +354,9 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
     // Socket shutdown cannot signal available_. The lending deadline can
     // also expire without any lease ending.
     auto wake = canceled ? now + std::chrono::milliseconds(25) : Clock::time_point::max();
-    if (!interactive && !scope.empty() && LendAfter() > now) {
-      wake = std::min(wake, LendAfter());
+    const auto lend_after = LendAfter(waiting_signed_background_);
+    if (waiter.signed_background && lend_after > now) {
+      wake = std::min(wake, lend_after);
     }
     if (wake == Clock::time_point::max()) {
       available_.wait(lock);
@@ -334,6 +376,12 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
   if (interactive) {
     if (active_interactive_ == 0) ObserveInteractiveArrival(arrived);
     if (++active_interactive_ > 1) interactive_burst_ = true;
+    if (!slot->reserved && waiting_background_ != 0 &&
+        foreground_priority_grants_ < kMaxForegroundPriorityGrants) {
+      ++foreground_priority_grants_;
+    }
+  } else if (!borrowed) {
+    foreground_priority_grants_ = 0;
   }
   slot->borrowed = borrowed;
   if (slot->borrowed) slot->interactive_use = 0;

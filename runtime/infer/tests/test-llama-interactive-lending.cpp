@@ -19,6 +19,9 @@ void InteractivePauseEndsOnTime() {
          "the pause continues inside the time limit");
   Expect(window.advance(400010, true, false, false), Action::fairness,
          "a borrowed decoder gets a cycle after the time limit");
+  if (!window.record_borrowed_progress()) {
+    throw std::runtime_error("a decoded borrowed row completes the fairness cycle");
+  }
   Expect(window.advance(400011, true, false, false), Action::pause,
          "priority returns after the borrowed decoder gets a cycle");
   Expect(window.advance(400012, false, false, false), Action::run,
@@ -33,6 +36,22 @@ void InteractivePauseEndsAfterBoundedRounds() {
   }
   Expect(window.advance(32, true, true, true), Action::fairness,
          "borrowed prefill gets a cycle after the round limit");
+  for (int round = 33; round < 40; ++round) {
+    Expect(window.advance(round, true, true, true), Action::fairness,
+           "intervening interactive work cannot reset the loan's progress requirement");
+  }
+  if (!window.record_borrowed_progress() || window.record_borrowed_progress()) {
+    throw std::runtime_error("decoded borrowed prefill ends the fairness interval once");
+  }
+  Expect(window.advance(40, true, true, true), Action::pause,
+         "interactive priority resumes once borrowed prefill makes progress");
+}
+
+void WallClockBudgetCannotPause() {
+  if (server_naim_can_pause_borrowed(100) || !server_naim_can_pause_borrowed(0) ||
+      !server_naim_can_pause_borrowed(-1)) {
+    throw std::runtime_error("positive wall-clock generation limits keep native scheduling");
+  }
 }
 
 void PrefillDeferralIsBounded() {
@@ -61,6 +80,7 @@ int main() {
   try {
     InteractivePauseEndsOnTime();
     InteractivePauseEndsAfterBoundedRounds();
+    WallClockBudgetCannotPause();
     PrefillDeferralIsBounded();
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
