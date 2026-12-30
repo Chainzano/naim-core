@@ -211,6 +211,42 @@ void AdaptivePrefillEstimatesOnceAndBoundsShortPriority() {
   }
 }
 
+void ShortPrefillRequiresMixedRowsAboveThePhysicalBatch() {
+  constexpr int microbatch = 512;
+  if (server_naim_short_prefill_overlaps(50, 462, microbatch) ||
+      !server_naim_short_prefill_overlaps(50, 463, microbatch) ||
+      server_naim_short_prefill_overlaps(50, 64, microbatch) ||
+      server_naim_short_prefill_overlaps(257, 800, microbatch) ||
+      server_naim_short_prefill_overlaps(0, 800, microbatch)) {
+    throw std::runtime_error("short prefill protection applies only when its rows and another prompt exceed a microbatch");
+  }
+}
+
+void ShortPrefillRepaysTheDisplacedPromptOnce() {
+  server_naim_prefill_task displaced;
+  if (!displaced.protect_short() || !displaced.owes_short_turn ||
+      displaced.repay_short(0) || !displaced.owes_short_turn ||
+      displaced.protect_short() || !displaced.owes_short_turn ||
+      !displaced.repay_short(1) || displaced.owes_short_turn ||
+      displaced.repay_short(1) || displaced.protect_short()) {
+    throw std::runtime_error("one bypass is repaid on actual prefill rows and cannot renew for the same task");
+  }
+
+  using Batch = server_naim_single_prefill_batch;
+  using Stage = Batch::stage;
+  const auto ordinary_running = Batch::order(Stage::running, false, 1, 0);
+  const auto short_or_repayment = Batch::order(Stage::waiting, false, 2, 1, false, true);
+  const auto loan_due = Batch::order(Stage::waiting, true, 3, 2);
+  if (!(loan_due < short_or_repayment && short_or_repayment < ordinary_running)) {
+    throw std::runtime_error("borrowed fairness precedes the one protected short turn or its repayment");
+  }
+  if (!server_naim_prefill_precedes(true, 2, true, 3) ||
+      !server_naim_prefill_precedes(true, 2, false, 1) ||
+      server_naim_prefill_precedes(false, 1, true, 2)) {
+    throw std::runtime_error("the next regular prompt is the oldest in-progress prompt before any waiting work");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -225,6 +261,8 @@ int main() {
     AdaptivePrefillHonorsExplicitOverrides();
     AdaptivePrefillUsesUncachedPressureAndKeepsLongTailsSeparate();
     AdaptivePrefillEstimatesOnceAndBoundsShortPriority();
+    ShortPrefillRequiresMixedRowsAboveThePhysicalBatch();
+    ShortPrefillRepaysTheDisplacedPromptOnce();
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;

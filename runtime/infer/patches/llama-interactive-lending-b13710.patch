@@ -1,5 +1,5 @@
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 0be126f..fd7bfaa 100644
+index 0be126f..fcc4962 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -7,4 +7,5 @@
@@ -39,7 +39,7 @@ index 0be126f..fd7bfaa 100644
 +
      server_decision_context decision;
  
-@@ -1214,4 +1226,24 @@ private:
+@@ -1214,4 +1226,30 @@ private:
      std::vector<server_slot> slots;
  
 +    const bool naim_interactive_lending = [] {
@@ -52,6 +52,10 @@ index 0be126f..fd7bfaa 100644
 +    }();
 +    const server_naim_prefill_mode naim_prefill_mode =
 +        server_naim_read_prefill_mode(std::getenv("NAIM_LLAMA_SINGLE_PREFILL"));
++    const bool naim_short_prefill = [] {
++        const auto * env = std::getenv("NAIM_LLAMA_SHORT_PREFILL");
++        return env && std::string_view(env) == "1";
++    }();
 +    server_naim_lending_window naim_lending;
 +    unsigned naim_interactive_paused_batches = 0;
 +    unsigned naim_fairness_batches = 0;
@@ -61,10 +65,12 @@ index 0be126f..fd7bfaa 100644
 +    unsigned naim_single_prefill_deferrals = 0;
 +    unsigned naim_adaptive_prefill_batches = 0;
 +    unsigned naim_adaptive_short_bypasses = 0;
++    unsigned naim_short_prefill_batches = 0;
++    unsigned naim_short_repaid_batches = 0;
 +
      int trace = 0;        // env: LLAMA_TRACE
      int slots_debug = 0;  // env: LLAMA_SERVER_SLOTS_DEBUG
-@@ -1846,4 +1878,16 @@ private:
+@@ -1846,4 +1884,19 @@ private:
          GGML_ASSERT(!sleeping);
  
 +        if (naim_interactive_lending) {
@@ -76,12 +82,15 @@ index 0be126f..fd7bfaa 100644
 +                SRV_INF("%s", "NAIM single prefill enabled\n");
 +            } else if (naim_prefill_mode == server_naim_prefill_mode::adaptive) {
 +                SRV_INF("%s", "NAIM adaptive prefill enabled\n");
++                if (naim_short_prefill) {
++                    SRV_INF("%s", "NAIM short prefill enabled\n");
++                }
 +            }
 +        }
 +
          // wiring up server queues
          queue_tasks.on_new_task([this](server_task && task, bool is_yielding) {
-@@ -3906,4 +3950,21 @@ private:
+@@ -3906,4 +3959,27 @@ private:
  
              if (all_idle) {
 +                naim_log_lending_wave();
@@ -101,9 +110,15 @@ index 0be126f..fd7bfaa 100644
 +                    naim_adaptive_prefill_batches = 0;
 +                    naim_adaptive_short_bypasses = 0;
 +                }
++                if (naim_short_prefill_batches || naim_short_repaid_batches) {
++                    SRV_INF("NAIM short prefill: protected_batches=%u repaid_batches=%u\n",
++                            naim_short_prefill_batches, naim_short_repaid_batches);
++                    naim_short_prefill_batches = 0;
++                    naim_short_repaid_batches = 0;
++                }
                  SRV_TRC("%s", "all slots are idle\n");
  
-@@ -3984,4 +4045,14 @@ private:
+@@ -3984,4 +4060,14 @@ private:
  
                  if (ok) {
 +                    if (naim_lending.awaiting_progress) {
@@ -118,7 +133,7 @@ index 0be126f..fd7bfaa 100644
 +
                      // move the head of the batch forward with the number of tokens we just processed
                      off_next = off + n_tokens;
-@@ -4100,4 +4171,222 @@ private:
+@@ -4100,4 +4186,252 @@ private:
      }
  
 +    void naim_log_lending_wave() {
@@ -221,9 +236,17 @@ index 0be126f..fd7bfaa 100644
 +    }
 +
 +    struct naim_adaptive_plan {
++        struct candidate {
++            server_slot * slot = nullptr;
++            int rows = 0;
++        };
 +        server_naim_prefill_pressure pressure;
 +        server_slot * oldest_long = nullptr;
 +        server_slot * oldest_short = nullptr;
++        candidate small;
++        candidate next_prompt;
++        int largest_other = 0;
++        server_slot * repayment = nullptr;
 +    };
 +
 +    naim_adaptive_plan naim_adaptive_prefill(server_naim_lending_action action, int long_rows) {
@@ -233,6 +256,25 @@ index 0be126f..fd7bfaa 100644
 +        const auto observe = [&](server_slot & slot) {
 +            const int rows = naim_prefill_rows(slot);
 +            plan.pressure.observe(rows, long_rows, slot.naim_prefill.keep_separate);
++            if (naim_short_prefill && rows > 0) {
++                if (slot.naim_prefill.owes_short_turn &&
++                        (!plan.repayment || slot.task->id < plan.repayment->task->id)) {
++                    plan.repayment = &slot;
++                }
++                const bool running = slot.state == SLOT_STATE_PROCESSING_PROMPT;
++                if (!plan.next_prompt.slot || server_naim_prefill_precedes(running, slot.task->id,
++                        plan.next_prompt.slot->state == SLOT_STATE_PROCESSING_PROMPT, plan.next_prompt.slot->task->id)) {
++                    plan.next_prompt = {&slot, rows};
++                }
++                const auto own_rows = (running ? slot.stats.n_prompt_processed : 0) + rows;
++                if (slot.task->naim_interactive && own_rows <= static_cast<unsigned>(long_rows / 2)) {
++                    if (!plan.small.slot || slot.task->id < plan.small.slot->task->id) {
++                        plan.small = {&slot, rows};
++                    }
++                } else {
++                    plan.largest_other = std::max(plan.largest_other, rows);
++                }
++            }
 +            if (slot.state != SLOT_STATE_STARTED || rows <= 0) {
 +                return;
 +            }
@@ -271,6 +313,7 @@ index 0be126f..fd7bfaa 100644
 +    }
 +
 +    bool naim_iterate_single_prefill(server_naim_lending_action action, const server_slot * short_first,
++                                     const server_slot * urgent,
 +                                     std::function<void(server_slot &)> & callback) {
 +        using stage = server_naim_single_prefill_batch::stage;
 +        const auto prefill_stage = [](const server_slot & slot) {
@@ -300,7 +343,8 @@ index 0be126f..fd7bfaa 100644
 +            const bool borrowed_due = prompting &&
 +                action == server_naim_lending_action::fairness && slot->task->naim_borrowed;
 +            return server_naim_single_prefill_batch::order(current, borrowed_due,
-+                                                          prompting ? slot->task->id : 0, slot->id, slot == short_first);
++                                                          prompting ? slot->task->id : 0, slot->id,
++                                                          slot == short_first, slot == urgent);
 +        };
 +        std::sort(ordered.begin(), ordered.end(), [&](const auto * a, const auto * b) { return key(a) < key(b); });
 +        iterate(ordered, std::move(callback));
@@ -308,8 +352,9 @@ index 0be126f..fd7bfaa 100644
 +    }
 +
 +    void naim_iterate_prefill(server_naim_lending_action action, bool single_prefill, const server_slot * short_first,
++                              const server_slot * urgent,
 +                              std::function<void(server_slot &)> callback, std::size_t first = 0) {
-+        if ((single_prefill || short_first) && naim_iterate_single_prefill(action, short_first, callback)) {
++        if ((single_prefill || short_first || urgent) && naim_iterate_single_prefill(action, short_first, urgent, callback)) {
 +            return;
 +        }
 +        if (action == server_naim_lending_action::fairness) {
@@ -341,14 +386,14 @@ index 0be126f..fd7bfaa 100644
 +
      void pre_decode() {
          start_waiting_slots();
-@@ -4189,4 +4478,6 @@ private:
+@@ -4189,4 +4523,6 @@ private:
          // start populating the batch for this iteration
          batch.clear();
 +        bool naim_lending_supported = false;
 +        const auto naim_lending_action = naim_choose_lending_action(naim_lending_supported);
  
          // track if given slot can be batched with slots already in the batch
-@@ -4202,4 +4493,9 @@ private:
+@@ -4202,4 +4538,9 @@ private:
              }
  
 +            if (naim_lending_action == server_naim_lending_action::pause && slot.task->naim_borrowed) {
@@ -358,7 +403,7 @@ index 0be126f..fd7bfaa 100644
 +
              if (slot.audio_stream && !slot_audio_step(slot)) {
                  return; // waiting for audio, or the stream ended
-@@ -4328,4 +4624,20 @@ private:
+@@ -4328,4 +4669,20 @@ private:
          });
  
 +        int64_t naim_guard_now = 0;
@@ -379,7 +424,7 @@ index 0be126f..fd7bfaa 100644
 +
          // process in chunks of params.n_batch
          int32_t n_batch  = llama_n_batch(ctx_tgt);
-@@ -4341,3 +4653,17 @@ private:
+@@ -4341,3 +4698,27 @@ private:
 -            iterate(slots, [&](server_slot & slot) {
 +            const bool prefill_policy = naim_lending_supported && naim_prefill_mode != server_naim_prefill_mode::off &&
 +                std::all_of(slots.begin(), slots.end(), [](const auto & slot) {
@@ -388,17 +433,27 @@ index 0be126f..fd7bfaa 100644
 +                });
 +            const bool adaptive_prefill = prefill_policy && naim_prefill_mode == server_naim_prefill_mode::adaptive;
 +            const auto plan = adaptive_prefill ? naim_adaptive_prefill(naim_lending_action, n_ubatch) : naim_adaptive_plan{};
++            const bool split_short = server_naim_short_prefill_overlaps(plan.small.rows, plan.largest_other, n_ubatch);
++            // Only the next regular prompt can be passed; repaying a larger but younger
++            // competitor could leave an older running prompt behind repeated short turns.
++            auto * displaced = server_naim_short_prefill_overlaps(plan.small.rows, plan.next_prompt.rows, n_ubatch)
++                ? plan.next_prompt.slot : nullptr;
++            const auto * protected_short = displaced && !plan.repayment && !displaced->naim_prefill.short_bypassed
++                ? plan.small.slot : nullptr;
++            const int displaced_id = protected_short ? displaced->task->id : -1;
++            const auto * urgent = plan.repayment ? plan.repayment : protected_short;
 +            const bool single_prefill = prefill_policy &&
-+                (naim_prefill_mode == server_naim_prefill_mode::always || plan.pressure.split());
-+            const auto * short_first = plan.oldest_short && plan.oldest_long &&
++                (naim_prefill_mode == server_naim_prefill_mode::always || plan.pressure.split() || split_short);
++            const auto * short_first = !split_short && !urgent && plan.oldest_short && plan.oldest_long &&
 +                plan.oldest_short->task->id > plan.oldest_long->task->id && !plan.oldest_long->naim_prefill.short_bypassed
 +                ? plan.oldest_short : nullptr;
 +            bool split_counted = false;
++            bool repayment_counted = false;
 +            server_naim_single_prefill_batch prefill;
-+            naim_iterate_prefill(naim_lending_action, single_prefill, short_first, [&](server_slot & slot) {
++            naim_iterate_prefill(naim_lending_action, single_prefill, short_first, urgent, [&](server_slot & slot) {
                  if (!add_ok || batch.size() >= n_batch) {
                      return; // batch is full, skip remaining slots
-@@ -4386,5 +4712,37 @@ private:
+@@ -4386,5 +4767,37 @@ private:
                  }
  
 +                if (slot.task->naim_borrowed &&
@@ -436,14 +491,27 @@ index 0be126f..fd7bfaa 100644
 +                    const bool keep_separate = adaptive_prefill && single_prefill &&
 +                        (slot.naim_prefill.keep_separate || naim_prefill_rows(slot) >= n_ubatch);
                      const auto & input_tokens = slot.task->tokens;
-@@ -4902,4 +5260,14 @@ private:
+@@ -4902,4 +5315,27 @@ private:
                      }
  
-+                    if (single_prefill && prefill.record_rows(batch.size() - n_tokens_prev)) {
++                    const int rows_added = batch.size() - n_tokens_prev;
++                    if (single_prefill && prefill.record_rows(rows_added)) {
 +                        slot.naim_prefill.keep_separate |= keep_separate;
 +                        ++naim_single_prefill_batches;
++                        if (split_short && &slot == plan.small.slot) {
++                            ++naim_short_prefill_batches;
++                            if (&slot == protected_short &&
++                                    (displaced->state == SLOT_STATE_STARTED || displaced->state == SLOT_STATE_PROCESSING_PROMPT) &&
++                                    displaced->task->id == displaced_id) {
++                                displaced->naim_prefill.protect_short();
++                            }
++                        }
 +                    }
-+                    if (&slot == short_first && batch.size() > n_tokens_prev &&
++                    if (slot.naim_prefill.repay_short(rows_added) && !repayment_counted) {
++                        ++naim_short_repaid_batches;
++                        repayment_counted = true;
++                    }
++                    if (&slot == short_first && rows_added > 0 &&
 +                            plan.oldest_long->state == SLOT_STATE_STARTED) {
 +                        bypassed_long = plan.oldest_long;
 +                        bypassed_long_id = bypassed_long->task->id;
@@ -451,7 +519,7 @@ index 0be126f..fd7bfaa 100644
 +
                      // the number of tokens added to the batch for the current slot
                      const auto n_tokens_cur = batch.size() - n_tokens_prev;
-@@ -4970,6 +5338,10 @@ private:
+@@ -4970,6 +5406,10 @@ private:
          }
 +        if (bypassed_long && bypassed_long->state == SLOT_STATE_STARTED &&
 +                bypassed_long->task->id == bypassed_long_id && bypassed_long->naim_prefill.record_short_bypass()) {
@@ -462,7 +530,7 @@ index 0be126f..fd7bfaa 100644
      // see https://github.com/ggml-org/llama.cpp/pull/29969
      // TODO @ngxson : maybe remove this once we use "mixed" batch everywhere
      bool use_mixed_batch() const {
-@@ -5855,4 +6227,13 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
+@@ -5855,4 +6295,13 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
  
              task.id_slot = json_value(data, "id_slot", -1);
 +            // NAIM starts this private listener only behind its slot-verifying worker.
@@ -478,10 +546,10 @@ index 0be126f..fd7bfaa 100644
  
 diff --git a/tools/server/server-naim-interactive-lending.h b/tools/server/server-naim-interactive-lending.h
 new file mode 100644
-index 0000000..33230f3
+index 0000000..cdac869
 --- /dev/null
 +++ b/tools/server/server-naim-interactive-lending.h
-@@ -0,0 +1,170 @@
+@@ -0,0 +1,196 @@
 +#pragma once
 +
 +#include <cstddef>
@@ -513,6 +581,7 @@ index 0000000..33230f3
 +    int rows = 0;
 +    bool keep_separate = false;
 +    bool short_bypassed = false;
++    bool owes_short_turn = false;
 +
 +    template <typename EstimateRows>
 +    int remaining_at_start(EstimateRows estimate_rows) {
@@ -529,7 +598,31 @@ index 0000000..33230f3
 +        short_bypassed = true;
 +        return true;
 +    }
++
++    bool protect_short() {
++        if (!record_short_bypass()) {
++            return false;
++        }
++        owes_short_turn = true;
++        return true;
++    }
++
++    bool repay_short(int rows) {
++        if (!owes_short_turn || rows <= 0) {
++            return false;
++        }
++        owes_short_turn = false;
++        return true;
++    }
 +};
++
++inline bool server_naim_short_prefill_overlaps(int short_rows, int other_rows, int ubatch_rows) {
++    return short_rows > 0 && short_rows <= ubatch_rows / 2 && other_rows > ubatch_rows - short_rows;
++}
++
++inline bool server_naim_prefill_precedes(bool active, int id, bool other_active, int other_id) {
++    return std::tuple{!active, id} < std::tuple{!other_active, other_id};
++}
 +
 +struct server_naim_prefill_pressure {
 +    unsigned prompts = 0;
@@ -552,12 +645,13 @@ index 0000000..33230f3
 +struct server_naim_single_prefill_batch {
 +    enum class stage { idle, waiting, running };
 +
-+    static auto order(stage current, bool borrowed_due, int task_id, int slot_id, bool short_interactive = false) {
++    static auto order(stage current, bool borrowed_due, int task_id, int slot_id,
++                      bool short_interactive = false, bool urgent = false) {
 +        if (current == stage::idle) {
-+            return std::tuple{4, 0, slot_id};
++            return std::tuple{5, 0, slot_id};
 +        }
-+        const auto rank = borrowed_due ? 0 : (current == stage::running ? 1 : (short_interactive ? 2 : 3));
-+        return std::tuple{rank, task_id, slot_id};
++        const auto rank = current == stage::running ? 2 : short_interactive ? 3 : 4;
++        return std::tuple{borrowed_due ? 0 : urgent ? 1 : rank, task_id, slot_id};
 +    }
 +
 +    static bool can_reorder(int64_t prediction_limit_ms) {
