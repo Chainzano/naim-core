@@ -1,5 +1,5 @@
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 0be126f..42e2fe1 100644
+index 0be126f..1878eca 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -7,4 +7,5 @@
@@ -16,7 +16,19 @@ index 0be126f..42e2fe1 100644
 +#include <string_view>
  
  // fix problem with std::min and std::max
-@@ -1140,4 +1144,8 @@ public:
+@@ -418,4 +422,5 @@ struct server_slot {
+ 
+     server_prompt prompt;
++    server_naim_decode_guard naim_decode_guard;
+ 
+     // the slot waits for the task of another slot to process the start of the prompt, then copies it
+@@ -560,4 +565,5 @@ struct server_slot {
+         // note: callback_on_reset() must have run before this, see release()
+         stats = {};
++        naim_decode_guard = {};
+         n_accepted_per_pos.clear();
+ 
+@@ -1140,4 +1146,8 @@ public:
      }
  
 +    bool accepts_naim_lending_flags() const {
@@ -25,36 +37,48 @@ index 0be126f..42e2fe1 100644
 +
      server_decision_context decision;
  
-@@ -1214,4 +1222,13 @@ private:
+@@ -1214,4 +1224,18 @@ private:
      std::vector<server_slot> slots;
  
 +    const bool naim_interactive_lending = [] {
 +        const auto * env = std::getenv("NAIM_LLAMA_INTERACTIVE_LENDING");
 +        return env && std::string_view(env) == "1";
 +    }();
++    const bool naim_interactive_decode_guard = [] {
++        const auto * env = std::getenv("NAIM_LLAMA_INTERACTIVE_DECODE_GUARD");
++        return env && std::string_view(env) == "1";
++    }();
 +    server_naim_lending_window naim_lending;
 +    unsigned naim_interactive_paused_batches = 0;
 +    unsigned naim_fairness_batches = 0;
 +    unsigned naim_pending_prefill_batches = 0;
++    unsigned naim_decode_guard_deferrals = 0;
 +
      int trace = 0;        // env: LLAMA_TRACE
      int slots_debug = 0;  // env: LLAMA_SERVER_SLOTS_DEBUG
-@@ -1846,4 +1863,8 @@ private:
+@@ -1846,4 +1870,11 @@ private:
          GGML_ASSERT(!sleeping);
  
 +        if (naim_interactive_lending) {
 +            SRV_INF("%s", "NAIM interactive lending enabled\n");
++            if (naim_interactive_decode_guard) {
++                SRV_INF("%s", "NAIM interactive decode guard enabled\n");
++            }
 +        }
 +
          // wiring up server queues
          queue_tasks.on_new_task([this](server_task && task, bool is_yielding) {
-@@ -3906,4 +3927,5 @@ private:
+@@ -3906,4 +3937,9 @@ private:
  
              if (all_idle) {
 +                naim_log_lending_wave();
++                if (naim_decode_guard_deferrals > 0) {
++                    SRV_INF("NAIM interactive decode guard: deferred_prompts=%u\n", naim_decode_guard_deferrals);
++                    naim_decode_guard_deferrals = 0;
++                }
                  SRV_TRC("%s", "all slots are idle\n");
  
-@@ -3984,4 +4006,14 @@ private:
+@@ -3984,4 +4020,14 @@ private:
  
                  if (ok) {
 +                    if (naim_lending.awaiting_progress) {
@@ -69,7 +93,7 @@ index 0be126f..42e2fe1 100644
 +
                      // move the head of the batch forward with the number of tokens we just processed
                      off_next = off + n_tokens;
-@@ -4100,4 +4132,116 @@ private:
+@@ -4100,4 +4146,117 @@ private:
      }
  
 +    void naim_log_lending_wave() {
@@ -83,7 +107,7 @@ index 0be126f..42e2fe1 100644
 +        naim_lending = {};
 +    }
 +
-+    server_naim_lending_action naim_choose_lending_action() {
++    server_naim_lending_action naim_choose_lending_action(bool & guard_enabled) {
 +        if (!naim_interactive_lending) {
 +            return server_naim_lending_action::run;
 +        }
@@ -143,6 +167,7 @@ index 0be126f..42e2fe1 100644
 +        if (!borrowed) {
 +            naim_log_lending_wave();
 +        }
++        guard_enabled = naim_interactive_decode_guard;
 +        const bool prefill_pressure = ordinary_decoders >= 2 && borrowed_prompt_rows >= 128 &&
 +                prefill_ms_per_row < unknown && finish_ms <= 64.0 &&
 +                finish_ms < std::min(borrowed_prompt_rows, llama_n_ubatch(ctx_tgt)) * prefill_ms_per_row;
@@ -186,13 +211,14 @@ index 0be126f..42e2fe1 100644
 +
      void pre_decode() {
          start_waiting_slots();
-@@ -4189,4 +4333,5 @@ private:
+@@ -4189,4 +4348,6 @@ private:
          // start populating the batch for this iteration
          batch.clear();
-+        const auto naim_lending_action = naim_choose_lending_action();
++        bool naim_guard_enabled = false;
++        const auto naim_lending_action = naim_choose_lending_action(naim_guard_enabled);
  
          // track if given slot can be batched with slots already in the batch
-@@ -4202,4 +4347,9 @@ private:
+@@ -4202,4 +4363,9 @@ private:
              }
  
 +            if (naim_lending_action == server_naim_lending_action::pause && slot.task->naim_borrowed) {
@@ -202,12 +228,29 @@ index 0be126f..42e2fe1 100644
 +
              if (slot.audio_stream && !slot_audio_step(slot)) {
                  return; // waiting for audio, or the stream ended
-@@ -4341,3 +4491,3 @@ private:
+@@ -4328,4 +4494,16 @@ private:
+         });
+ 
++        int64_t naim_guard_now = 0;
++        bool naim_guard_active = false;
++        if (naim_guard_enabled && naim_lending_action != server_naim_lending_action::fairness) {
++            naim_guard_now = ggml_time_us();
++            naim_guard_active = std::any_of(batch.tokens.begin(), batch.tokens.end(), [&](const auto & token) {
++                const auto & slot = slots[token.id_slot];
++                return !token.is_prompt && token.output && slot.task->naim_interactive &&
++                    server_naim_decode_guard::early_decode(naim_guard_now, slot.stats.t_prompt_last,
++                                                          slot.stats.n_gen_steps());
++            });
++        }
++
+         // process in chunks of params.n_batch
+         int32_t n_batch  = llama_n_batch(ctx_tgt);
+@@ -4341,3 +4519,3 @@ private:
 -            iterate(slots, [&](server_slot & slot) {
 +            naim_iterate_prefill(naim_lending_action, [&](server_slot & slot) {
                  if (!add_ok || batch.size() >= n_batch) {
                      return; // batch is full, skip remaining slots
-@@ -4386,4 +4536,11 @@ private:
+@@ -4386,4 +4564,26 @@ private:
                  }
  
 +                if (slot.task->naim_borrowed &&
@@ -217,9 +260,24 @@ index 0be126f..42e2fe1 100644
 +                    return;
 +                }
 +
++                if (naim_guard_active && slot.state == SLOT_STATE_STARTED &&
++                        slot.task->params.t_max_predict_ms <= 0) {
++                    const auto & task = *slot.task;
++                    if (slot.naim_decode_guard.defer(naim_guard_now, [&] {
++                        const auto rows = task.tokens.size();
++                        const auto cached = rows >= server_naim_decode_guard::min_uncached_rows &&
++                                task.params.cache_prompt && !task.is_stateless()
++                            ? slot.prompt.tokens.get_common_prefix(task.tokens) : 0;
++                        return rows - cached;
++                    })) {
++                        ++naim_decode_guard_deferrals;
++                        return;
++                    }
++                }
++
                  // this slot still has a prompt to be processed
                  if (slot.state == SLOT_STATE_PROCESSING_PROMPT || slot.state == SLOT_STATE_STARTED) {
-@@ -5855,4 +6012,13 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
+@@ -5855,4 +6055,13 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
  
              task.id_slot = json_value(data, "id_slot", -1);
 +            // NAIM starts this private listener only behind its slot-verifying worker.
@@ -235,12 +293,13 @@ index 0be126f..42e2fe1 100644
  
 diff --git a/tools/server/server-naim-interactive-lending.h b/tools/server/server-naim-interactive-lending.h
 new file mode 100644
-index 0000000..f5be909
+index 0000000..fcbc374
 --- /dev/null
 +++ b/tools/server/server-naim-interactive-lending.h
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,88 @@
 +#pragma once
 +
++#include <cstddef>
 +#include <cstdint>
 +
 +enum class server_naim_lending_action {
@@ -253,6 +312,33 @@ index 0000000..f5be909
 +inline bool server_naim_can_pause_borrowed(int64_t prediction_limit_ms) {
 +    return prediction_limit_ms <= 0;
 +}
++
++struct server_naim_decode_guard {
++    static constexpr int64_t max_delay_us = 40000;
++    static constexpr unsigned max_rounds = 4;
++    static constexpr std::size_t min_uncached_rows = 128;
++
++    unsigned rounds = 0;
++    int64_t since_us = 0;
++
++    static bool early_decode(int64_t now_us, int64_t first_token_us, uint64_t decode_steps) {
++        return first_token_us > 0 && now_us - first_token_us < max_delay_us && decode_steps < max_rounds;
++    }
++
++    template <typename EstimateRows>
++    bool defer(int64_t now_us, EstimateRows estimate_rows) {
++        if (rounds >= max_rounds || (rounds > 0 && now_us - since_us >= max_delay_us)) {
++            return false;
++        }
++        if (rounds == 0 && estimate_rows() < min_uncached_rows) {
++            return false;
++        }
++        if (rounds++ == 0) {
++            since_us = now_us;
++        }
++        return true;
++    }
++};
 +
 +struct server_naim_lending_window {
 +    unsigned pause_rounds = 0;

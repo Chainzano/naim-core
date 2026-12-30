@@ -74,6 +74,42 @@ void PrefillDeferralIsBounded() {
          "prefill starts after eight deferral rounds");
 }
 
+void EarlyDecodeGuardIsBounded() {
+  using Guard = server_naim_decode_guard;
+  if (!Guard::early_decode(101, 100, 0) || !Guard::early_decode(40099, 100, 3) ||
+      Guard::early_decode(40100, 100, 3) || Guard::early_decode(101, 100, 4) ||
+      Guard::early_decode(101, 0, 0)) {
+    throw std::runtime_error("priority applies to the first four decode steps within 40 ms of the first token");
+  }
+
+  Guard rounds;
+  if (rounds.defer(120, [] { return 127u; })) {
+    throw std::runtime_error("a prompt with fewer than 128 uncached rows can start normally");
+  }
+  unsigned estimates = 0;
+  const auto long_prompt = [&] {
+    ++estimates;
+    return 128u;
+  };
+  for (int step = 0; step < 4; ++step) {
+    if (!rounds.defer(1000 + step, long_prompt)) {
+      throw std::runtime_error("a long prompt can wait for up to four decode rounds");
+    }
+  }
+  if (rounds.defer(1004, long_prompt) || rounds.defer(41000, long_prompt)) {
+    throw std::runtime_error("overlapping decoders cannot renew one prompt's delay");
+  }
+  if (estimates != 1) {
+    throw std::runtime_error("a deferred prompt checks its reusable prefix once");
+  }
+
+  Guard deadline;
+  if (!deadline.defer(10, long_prompt) || !deadline.defer(40009, long_prompt) ||
+      deadline.defer(40010, long_prompt)) {
+    throw std::runtime_error("a prompt must start once its 40 ms delay expires");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -82,6 +118,7 @@ int main() {
     InteractivePauseEndsAfterBoundedRounds();
     WallClockBudgetCannotPause();
     PrefillDeferralIsBounded();
+    EarlyDecodeGuardIsBounded();
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;
