@@ -48,7 +48,8 @@ class UserKvSlots final {
   UserKvSlots(int count, std::string key);
   std::unique_ptr<Lease> Acquire(nlohmann::ordered_json& payload,
                                  const std::function<bool()>& canceled = {},
-                                 double* queue_ms = nullptr, bool* bypassed = nullptr);
+                                 double* queue_ms = nullptr,
+                                 std::size_t* preference_distance = nullptr);
   std::optional<nlohmann::json> Query(const nlohmann::ordered_json& query);
   // Only a verified owner may query its own prefix. No slot handle or
   // checkpoint leaves the worker.

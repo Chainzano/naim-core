@@ -74,7 +74,7 @@ class QueuedRequest {
               entered_.set_value();
             }
             return canceled_.load();
-          }, &queue_ms_, &bypassed_);
+          }, &queue_ms_, &preference_distance_);
         })) {}
 
   ~QueuedRequest() {
@@ -96,7 +96,7 @@ class QueuedRequest {
   }
 
   double QueueMs() const { return queue_ms_; }
-  bool Bypassed() const { return bypassed_; }
+  std::size_t PreferenceDistance() const { return preference_distance_; }
 
   Json payload;
 
@@ -105,7 +105,7 @@ class QueuedRequest {
   std::promise<void> entered_;
   std::future<void> queued_;
   double queue_ms_ = -1;
-  bool bypassed_ = false;
+  std::size_t preference_distance_ = 0;
   std::future<std::unique_ptr<Pool::Lease>> work_;
 };
 
@@ -142,12 +142,97 @@ void ShortInteractiveCanPassHeadOnlyOnce() {
 
   held.reset();
   auto shortest = first_short.Take();
-  Expect(shortest && first_short.Bypassed(), "the next much shorter prompt can pass the oldest");
+  Expect(shortest && first_short.PreferenceDistance() == 1, "the next much shorter prompt can pass the oldest");
   shortest.reset();
   auto oldest = long_request.Take();
-  Expect(oldest && !long_request.Bypassed(), "one bypass is the maximum for an older prompt");
+  Expect(oldest && long_request.PreferenceDistance() == 0, "one bypass is the maximum for an older prompt");
   oldest.reset();
   Expect(second_short.Take() != nullptr, "the next short request still receives a slot");
+}
+
+void ShortPreferenceCanPassThreeLongWaiters() {
+  Pool pool(1, kTestKey);
+  auto existing = Chat('a', false);
+  auto held = pool.Acquire(existing);
+  QueuedRequest first(pool, LongInteractive('b'));
+  first.WaitUntilQueued();
+  QueuedRequest second(pool, LongInteractive('c'));
+  second.WaitUntilQueued();
+  QueuedRequest third(pool, LongInteractive('d'));
+  third.WaitUntilQueued();
+  QueuedRequest short_request(pool, Chat('e', true));
+  short_request.WaitUntilQueued();
+  QueuedRequest next_short(pool, Chat('f', true));
+  next_short.WaitUntilQueued();
+
+  held.reset();
+  auto lease = short_request.Take();
+  Expect(lease && short_request.PreferenceDistance() == 3,
+         "the first short request can pass three consecutive long waiters");
+  for (auto* older : {&first, &second, &third}) {
+    lease.reset();
+    lease = older->Take();
+    Expect(lease && older->PreferenceDistance() == 0,
+           "each crossed waiter keeps the next slot before another preference");
+  }
+  lease.reset();
+  Expect(next_short.Take() != nullptr && next_short.PreferenceDistance() == 0,
+         "the later short request acquires after the protected waiters");
+}
+
+void CancelingProtectedHeadPreservesOtherTurns() {
+  Pool pool(1, kTestKey);
+  auto existing = Chat('a', false);
+  auto held = pool.Acquire(existing);
+  QueuedRequest first(pool, LongInteractive('b'));
+  first.WaitUntilQueued();
+  QueuedRequest second(pool, LongInteractive('c'));
+  second.WaitUntilQueued();
+  QueuedRequest short_request(pool, Chat('d', true));
+  short_request.WaitUntilQueued();
+  QueuedRequest next_short(pool, Chat('e', true));
+  next_short.WaitUntilQueued();
+
+  held.reset();
+  auto lease = short_request.Take();
+  Expect(lease && short_request.PreferenceDistance() == 2, "both older requests were passed");
+  first.Cancel();
+  Expect(!first.Take(), "the protected head can cancel while another lease is active");
+  lease.reset();
+  lease = second.Take();
+  Expect(lease && second.PreferenceDistance() == 0,
+         "canceling the oldest does not discard the next crossed waiter's turn");
+  lease.reset();
+  Expect(next_short.Take() != nullptr && next_short.PreferenceDistance() == 0,
+         "the next short request can proceed after the protected waiter");
+}
+
+void PreferenceCannotPassAnOlderPromptWithoutEnoughSavings() {
+  Pool pool(1, kTestKey);
+  auto existing = Chat('a', false);
+  auto held = pool.Acquire(existing);
+  QueuedRequest first(pool, LongInteractive('b'));
+  first.WaitUntilQueued();
+  auto medium = Chat('c', true);
+  medium["messages"][0]["content"] = std::string(2500, 'x');
+  QueuedRequest second(pool, std::move(medium));
+  second.WaitUntilQueued();
+  auto smaller = Chat('d', true);
+  smaller["messages"][0]["content"] = std::string(1800, 'x');
+  QueuedRequest third(pool, std::move(smaller));
+  third.WaitUntilQueued();
+
+  held.reset();
+  const auto deadline = std::chrono::steady_clock::now() + 2s;
+  while (!first.Ready() && !second.Ready() && !third.Ready() &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(1ms);
+  }
+  Expect(first.Ready() || second.Ready() || third.Ready(), "normal admission grants the slot");
+  auto* admitted = first.Ready() ? &first : (second.Ready() ? &second : &third);
+  auto lease = admitted->Take();
+  Expect(lease && admitted->PreferenceDistance() == 0,
+         "savings against the oldest alone do not justify a preference");
 }
 
 void SimilarInteractivePromptsUseNormalAdmission() {
@@ -168,9 +253,9 @@ void SimilarInteractivePromptsUseNormalAdmission() {
   auto* admitted = first.Ready() ? &first : &second;
   auto* waiting = admitted == &first ? &second : &first;
   auto lease = admitted->Take();
-  Expect(lease && !admitted->Bypassed(), "similar prompts do not use the preference");
+  Expect(lease && admitted->PreferenceDistance() == 0, "similar prompts do not use the preference");
   lease.reset();
-  Expect(waiting->Take() != nullptr && !waiting->Bypassed(), "both requests receive a slot");
+  Expect(waiting->Take() != nullptr && waiting->PreferenceDistance() == 0, "both requests receive a slot");
 }
 
 void SameOwnerPrefixMakesAnInteractivePromptShorter() {
@@ -185,7 +270,7 @@ void SameOwnerPrefixMakesAnInteractivePromptShorter() {
 
   held.reset();
   auto warm_lease = warm.Take();
-  Expect(warm_lease && warm.Bypassed() && warm.payload.at("cache_prompt") == true,
+  Expect(warm_lease && warm.PreferenceDistance() == 1 && warm.payload.at("cache_prompt") == true,
          "the verified owner's reusable prefix can justify the one preference");
   warm_lease.reset();
   const auto cold_lease = cold.Take();
@@ -205,10 +290,10 @@ void AgedInteractiveCannotBePassed() {
 
   held.reset();
   auto oldest_lease = oldest.Take();
-  Expect(oldest_lease && !oldest.Bypassed(), "an aged request takes the next eligible slot");
+  Expect(oldest_lease && oldest.PreferenceDistance() == 0, "an aged request takes the next eligible slot");
   oldest_lease.reset();
   const auto younger_lease = younger.Take();
-  Expect(younger_lease && !younger.Bypassed(), "a short request must wait behind an aged one");
+  Expect(younger_lease && younger.PreferenceDistance() == 0, "a short request must wait behind an aged one");
 }
 
 void InteractivePreferenceAllowsTwoActiveLeases() {
@@ -242,7 +327,7 @@ void CancelingInteractiveHeadLeavesNextWaiterEligible() {
   Expect(!head.Take(), "a canceled request leaves the interactive queue");
   held.reset();
   const auto next_lease = next.Take();
-  Expect(next_lease && !next.Bypassed(), "the next waiter is the head after cancellation");
+  Expect(next_lease && next.PreferenceDistance() == 0, "the next waiter is the head after cancellation");
 }
 
 void UnverifiedSchedulingFlagsAreIgnored() {
@@ -520,6 +605,9 @@ void SingleReservationCannotBeBorrowed() {
 int user_kv_reservation_demand_tests() {
   MeasuresOnlySlotWait();
   ShortInteractiveCanPassHeadOnlyOnce();
+  ShortPreferenceCanPassThreeLongWaiters();
+  CancelingProtectedHeadPreservesOtherTurns();
+  PreferenceCannotPassAnOlderPromptWithoutEnoughSavings();
   SimilarInteractivePromptsUseNormalAdmission();
   SameOwnerPrefixMakesAnInteractivePromptShorter();
   AgedInteractiveCannotBePassed();

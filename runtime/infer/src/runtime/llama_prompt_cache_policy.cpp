@@ -16,6 +16,7 @@ namespace naim::infer {
 namespace {
 constexpr std::size_t kMaxForegroundPriorityGrants = 4;
 constexpr std::size_t kMinPromptPreferenceSavings = 1024;
+constexpr std::size_t kPromptPreferenceLookahead = 3;
 constexpr auto kMaxPromptPreferenceAge = std::chrono::seconds(1);
 }
 
@@ -328,7 +329,7 @@ struct UserKvSlots::Waiter {
 
 std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
     nlohmann::ordered_json& payload, const std::function<bool()>& canceled,
-    double* queue_ms, bool* bypassed) {
+    double* queue_ms, std::size_t* preference_distance) {
   const auto arrived = Clock::now();
   bool interactive = false;
   auto scope = Scope(payload, interactive);
@@ -360,7 +361,7 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
   std::unique_lock lock(mutex_);
   Waiter waiter(*this, interactive, scope, prefixes, offsets);
   Selection choice{slots_.size()};
-  Waiter* passed = nullptr;
+  auto preferred = waiting_interactive_.end();
   auto preference_deadline = Clock::time_point::max();
   const auto free_slot = [&](Clock::time_point now) {
     choice = Select(scope, prefixes, interactive, true);
@@ -371,23 +372,34 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
     auto* head = *head_it;
     const auto age_limit = head->queued_at + kMaxPromptPreferenceAge;
     if (head->overtaken || now >= age_limit) return &waiter == head;
-    const auto* next = *std::next(head_it);
-    if (head->offsets.empty() || next->offsets.empty()) return true;
+    if (head->offsets.empty()) return true;
     const auto remaining = [&](const Waiter& queued) {
-      const auto matched = &queued == &waiter ? choice.matched :
-          Select(queued.scope, queued.prefixes, true).matched;
+      if (&queued == &waiter) return queued.UncachedBytes(choice.matched);
+      const auto owner_resident = std::any_of(slots_.begin(), slots_.end(), [&](const Slot& slot) {
+        return !slot.busy && slot.scope == queued.scope;
+      });
+      const auto matched = owner_resident ? Select(queued.scope, queued.prefixes, true).matched : 0;
       return queued.UncachedBytes(matched);
     };
-    const auto oldest_bytes = remaining(*head);
-    const auto next_bytes = remaining(*next);
-    if (next_bytes > oldest_bytes / 2 || oldest_bytes - next_bytes < kMinPromptPreferenceSavings) {
-      return true;
+    auto smallest_older = remaining(*head);
+    auto next = std::next(head_it);
+    for (std::size_t examined = 0;
+         examined < kPromptPreferenceLookahead && next != waiting_interactive_.end() &&
+         smallest_older >= kMinPromptPreferenceSavings;
+         ++examined, ++next) {
+      if ((*next)->offsets.empty()) break;
+      const auto bytes = remaining(**next);
+      // A preference must save substantial work against every request it crosses.
+      if (bytes <= smallest_older / 2 && smallest_older - bytes >= kMinPromptPreferenceSavings) {
+        if (&waiter != *next) {
+          preference_deadline = age_limit;
+          return false;
+        }
+        preferred = next;
+        return true;
+      }
+      smallest_older = std::min(smallest_older, bytes);
     }
-    if (&waiter != next) {
-      preference_deadline = age_limit;
-      return false;
-    }
-    passed = head;
     return true;
   };
   std::optional<Clock::time_point> first_wait;
@@ -463,8 +475,15 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
   if (choice.matched == 0) slot->scope.clear();
   slot->prefixes = std::move(checkpoints);
   slot->busy = true;
-  if (passed != nullptr) passed->overtaken = true;
-  if (bypassed != nullptr) *bypassed = passed != nullptr;
+  std::size_t distance = 0;
+  if (preferred != waiting_interactive_.end()) {
+    // Every crossed waiter keeps its turn even if an older waiter cancels.
+    for (auto older = waiting_interactive_.begin(); older != preferred; ++older) {
+      (*older)->overtaken = true;
+      ++distance;
+    }
+  }
+  if (preference_distance != nullptr) *preference_distance = distance;
   return lease;
 }
 

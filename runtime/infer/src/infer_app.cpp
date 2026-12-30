@@ -1402,7 +1402,7 @@ bool ProxyHttpRequest(
   std::unique_ptr<naim::infer::UserKvSlots::Lease> kv_lease;
   double worker_queue_ms = 0.0;
   bool report_worker_queue = false;
-  bool worker_queue_bypass = false;
+  std::size_t worker_queue_preference_distance = 0;
   const bool read_request = request.method == "GET" || request.method == "HEAD";
   const bool chat_request = request.method == "POST" && request.path == "/v1/chat/completions";
   const bool protected_worker = config.protected_plane && config.runtime_engine == "llama.cpp" &&
@@ -1504,10 +1504,12 @@ bool ProxyHttpRequest(
         return poll(&event, 1, 0) > 0 &&
                (event.revents & (POLLRDHUP | POLLHUP | POLLERR | POLLNVAL)) != 0;
       }, report_worker_queue ? &worker_queue_ms : nullptr,
-         report_worker_queue ? &worker_queue_bypass : nullptr);
+         report_worker_queue ? &worker_queue_preference_distance : nullptr);
       if (!kv_lease) return false;
-      if (worker_queue_bypass) {
-        std::osyncstream(std::clog) << "[naim-infer] interactive slot preference grants=1\n";
+      if (worker_queue_preference_distance != 0) {
+        std::osyncstream(std::clog) << "[naim-infer] interactive slot preference grants=1 distance="
+                                   << worker_queue_preference_distance
+                                   << " queue_ms=" << worker_queue_ms << '\n';
       }
     }
     naim::infer::LlamaPromptCachePolicy{}.ApplyToRequest(config, &payload);
