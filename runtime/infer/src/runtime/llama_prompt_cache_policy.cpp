@@ -1,6 +1,8 @@
 #include "naim/runtime/infer/runtime/llama_prompt_cache_policy.h"
 
 #include <algorithm>
+#include <map>
+#include <string_view>
 #include <tuple>
 
 #include "naim/runtime/infer/runtime/replica_affinity_router.h"
@@ -21,9 +23,12 @@ UserKvSlots::Lease::~Lease() {
       slot.scope = std::move(scope_);
       slot.prompt_tokens = prompt_tokens_;
     } else {
+      slot.scope.clear();
       slot.prefixes.clear();
+      slot.prompt_tokens = 0;
       slot.reserved = false;
     }
+    slot.busy_prefix_limit = 0;
     slot.used = ++pool_.clock_;
     slot.busy = false;
   }
@@ -49,9 +54,67 @@ std::string UserKvSlots::Scope(const nlohmann::ordered_json& payload, bool& inte
   return scope;
 }
 
+std::size_t UserKvSlots::MatchedPrefix(
+    const Slot& slot, const std::string& scope,
+    const std::vector<std::uint64_t>& hashes) {
+  if (scope.empty() || slot.scope != scope) return 0;
+  std::size_t matched = 0;
+  for (const auto& point : slot.prefixes) {
+    if (point.index >= hashes.size() || hashes[point.index] != point.hash ||
+        (slot.busy && point.index >= slot.busy_prefix_limit)) break;
+    matched = point.index + 1;
+  }
+  return matched;
+}
+
+std::size_t UserKvSlots::SelectEvictionSlot(bool reserved) const {
+  // Compare only completed slots in the selected reservation tier. A
+  // protected copy must not make an ordinary owner's last usable copy expendable.
+  const auto eligible = [reserved](const Slot& slot) {
+    return !slot.busy && slot.reserved == reserved;
+  };
+  const auto resident = [&](const Slot& slot) {
+    return eligible(slot) && !slot.scope.empty() && !slot.prefixes.empty();
+  };
+  const auto completed_prefix = [](const Slot& slot) {
+    const auto& last = slot.prefixes.back();
+    return std::tuple{std::string_view(slot.scope), last.index, last.hash};
+  };
+  std::map<std::tuple<std::string_view, std::size_t, std::uint64_t>, std::size_t> copies;
+  for (const auto& slot : slots_) {
+    if (resident(slot)) ++copies[completed_prefix(slot)];
+  }
+  const auto duplicate = [&](const Slot& slot) {
+    return resident(slot) && copies.at(completed_prefix(slot)) > 1;
+  };
+  const auto recently_reused = [&](const Slot& slot) {
+    return resident(slot) && slot.reused && clock_ - slot.used < 2 * slots_.size();
+  };
+
+  std::vector<std::uint64_t> reused_at;
+  for (const auto& slot : slots_) {
+    if (recently_reused(slot) && !duplicate(slot)) reused_at.push_back(slot.used);
+  }
+  const auto budget = std::max<std::size_t>(1, slots_.size() / 3);
+  std::uint64_t cutoff = 0;
+  if (reused_at.size() > budget) {
+    auto first = reused_at.end() - budget;
+    std::nth_element(reused_at.begin(), first, reused_at.end());
+    cutoff = *first;
+  }
+  const auto rank = [&](const Slot& slot) {
+    const bool copy = duplicate(slot);
+    const bool second_chance = !copy && recently_reused(slot) && slot.used >= cutoff;
+    return std::tuple{!eligible(slot), !copy, second_chance, slot.used};
+  };
+  const auto selected = std::min_element(slots_.begin(), slots_.end(),
+      [&](const Slot& a, const Slot& b) { return rank(a) < rank(b); });
+  return static_cast<std::size_t>(selected - slots_.begin());
+}
+
 UserKvSlots::Selection UserKvSlots::Select(
     const std::string& scope, const std::vector<std::uint64_t>& prefixes,
-    bool interactive) const {
+    bool interactive, bool rank_eviction) const {
   Selection result{slots_.size()};
   using Rank = std::tuple<bool, bool, bool, std::size_t, std::uint64_t>;
   Rank best{};
@@ -66,15 +129,7 @@ UserKvSlots::Selection UserKvSlots::Select(
     if (s.reserved && !interactive) continue;
     ++result.available;
     const bool warm = !scope.empty() && s.scope == scope;
-    std::size_t matched = 0;
-    if (warm) {
-      for (const auto& point : s.prefixes) {
-        if (point.index >= prefixes.size() || prefixes[point.index] != point.hash) {
-          break;
-        }
-        matched = point.index + 1;
-      }
-    }
+    const auto matched = MatchedPrefix(s, scope, prefixes);
     // A shared header alone must not displace a recent conversation.
     // Prefer a partial match over an empty slot only when it covers at
     // least half of the shorter checkpoint chain. An extension counts
@@ -90,6 +145,10 @@ UserKvSlots::Selection UserKvSlots::Select(
       result.index = i;
       result.matched = hit ? matched : 0;
     }
+  }
+  // Warm and empty slots keep the normal fast path.
+  if (rank_eviction && result.available > 1 && std::get<0>(best) && std::get<2>(best)) {
+    result.index = SelectEvictionSlot(slots_[result.index].reserved);
   }
   return result;
 }
@@ -127,10 +186,17 @@ std::optional<nlohmann::json> UserKvSlots::Query(const nlohmann::ordered_json& q
   const std::lock_guard lock(mutex_);
   const auto choice = Select(scope, prefixes, interactive);
   const auto measured = choice.matched > 0 ? slots_[choice.index].prompt_tokens : 0;
-  // A leased slot has no confirmed reusable prefix until the request completes.
+  // The legacy probe may report a busy slot's previously confirmed prefix.
+  // Never count tokens from the in-flight portion of the request.
+  std::size_t busy_match = 0;
+  for (const auto& slot : slots_) {
+    if (slot.busy && slot.prompt_tokens > 0) {
+      busy_match = std::max(busy_match, MatchedPrefix(slot, scope, prefixes));
+    }
+  }
   return nlohmann::json{{"free_slots", choice.available},
                         {"warm_prefix_count", choice.matched},
-                        {"busy_prefix_count", 0},
+                        {"busy_prefix_count", busy_match},
                         {"previous_prompt_tokens", measured}};
 }
 
@@ -165,7 +231,7 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
   std::unique_lock lock(mutex_);
   Selection choice{slots_.size()};
   const auto free_slot = [&] {
-    choice = Select(scope, prefixes, interactive);
+    choice = Select(scope, prefixes, interactive, true);
     return choice.available != 0;
   };
   if (canceled) {
@@ -200,7 +266,9 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
     if (reserved >= slots_.size() / 2) oldest->reserved = false;
     slot->reserved = true;
   }
-  slot->scope.clear();
+  slot->reused = choice.matched > prefixes.size() / 2;
+  slot->busy_prefix_limit = choice.matched;
+  if (choice.matched == 0) slot->scope.clear();
   slot->prefixes = std::move(checkpoints);
   slot->busy = true;
   return lease;
