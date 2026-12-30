@@ -1257,6 +1257,10 @@ std::string BuildUpstreamRequest(
     if (key == "host" || key == "connection" || key == "content-length") {
       continue;
     }
+    // The proxy already read the complete body before forwarding it.
+    if (key == "expect" && Lowercase(Trim(value)) == "100-continue") {
+      continue;
+    }
     if (key == "content-type") {
       wrote_content_type = true;
     }
@@ -1398,6 +1402,7 @@ bool ProxyHttpRequest(
   double worker_queue_ms = 0.0;
   bool report_worker_queue = false;
   const bool read_request = request.method == "GET" || request.method == "HEAD";
+  const bool chat_request = request.method == "POST" && request.path == "/v1/chat/completions";
   const bool protected_worker = config.protected_plane && config.runtime_engine == "llama.cpp" &&
                                 config.replica_upstreams.empty();
   const bool read_route = request.path == "/health" || request.path == "/v1/models" ||
@@ -1411,8 +1416,9 @@ bool ProxyHttpRequest(
     return true;
   }
   bool keep_reasoning = false;
+  bool stream_chat = false;
   std::optional<nlohmann::ordered_json> warmup_request;
-  if (request.method == "POST" && request.path == "/v1/chat/completions") {
+  if (chat_request) {
     // Schema property order changes the grammar used for constrained decoding.
     auto payload = nlohmann::ordered_json::parse(request.body);
     // Only the protected worker can set the engine scheduling flags.
@@ -1484,13 +1490,14 @@ bool ProxyHttpRequest(
         return true;
       }
     }
+    stream_chat = payload.value("stream", false);
     // A rejected preflight never touches the generation slot.
     if (config.user_kv_slots) {
       static const bool queue_timings_enabled = [] {
         const char* value = std::getenv("NAIM_INFER_QUEUE_TIMINGS");
         return value != nullptr && std::string_view(value) == "1";
       }();
-      report_worker_queue = queue_timings_enabled && RequestWantsStream(request);
+      report_worker_queue = queue_timings_enabled && stream_chat;
       kv_lease = config.user_kv_slots->Acquire(payload, [client_fd] {
         pollfd event{client_fd, POLLRDHUP, 0};
         return poll(&event, 1, 0) > 0 &&
@@ -1503,8 +1510,7 @@ bool ProxyHttpRequest(
   }
   // The interaction layer has applied the plane policy for this request.
   // Model launch metadata must not replace that per-request decision here.
-  if (request.method == "POST" && request.path == "/v1/chat/completions" &&
-      !RequestWantsStream(request)) {
+  if (chat_request && !stream_chat) {
     auto response = naim::infer::runtime_support::ForwardHttpRequest(
         request,
         upstream,
@@ -1559,7 +1565,7 @@ bool ProxyHttpRequest(
   }
 
   std::string proxied_request = ForceConnectionClose(request_data);
-  if (request.method == "POST" && request.path == "/v1/chat/completions") {
+  if (chat_request) {
     proxied_request = BuildUpstreamRequest(request, upstream);
   }
   if (!SendAll(upstream_fd, proxied_request)) {
