@@ -27,6 +27,7 @@ class UserKvSlots final {
     Lease(const Lease&) = delete;
     Lease& operator=(const Lease&) = delete;
     ~Lease();
+    bool HasVerifiedScope() const { return !scope_.empty(); }
     void Commit(std::int64_t prompt_tokens = 0) {
       complete_ = true;
       prompt_tokens_ = prompt_tokens;

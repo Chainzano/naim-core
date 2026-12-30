@@ -25,6 +25,15 @@
 #include <string>
 #include <thread>
 
+namespace naim::infer {
+struct UserKvSlotsTestAccess {
+  static bool HasWaitingInteractive(UserKvSlots& pool) {
+    const std::lock_guard lock(pool.mutex_);
+    return !pool.waiting_interactive_.empty();
+  }
+};
+}  // namespace naim::infer
+
 namespace {
 
 using nlohmann::json;
@@ -379,7 +388,12 @@ void TestWorkerStopDrainsProxy(const std::filesystem::path&) {
         "worker stop must return the lease to its KV slot pool");
 }
 
-void TestWorkerQueueHeader(const std::filesystem::path& root, bool enabled, bool stream) {
+enum class QueuePayload {
+  immediate, waiting, signed_background, invalid_proof, cache_off, cache_disabled, unprotected, completion
+};
+
+void TestWorkerQueueHeader(const std::filesystem::path& root, bool enabled, bool stream,
+                           QueuePayload mode = QueuePayload::immediate) {
   using namespace std::chrono_literals;
   using namespace naim::infer::runtime_support;
   Check(setenv("NAIM_INFER_QUEUE_TIMINGS", enabled ? "1" : "0", 1) == 0,
@@ -396,15 +410,31 @@ void TestWorkerQueueHeader(const std::filesystem::path& root, bool enabled, bool
   naim::infer::RuntimeConfig config;
   config.control_root = root.string();
   config.runtime_engine = "llama.cpp";
-  config.protected_plane = true;
-  config.enable_prefix_caching = true;
-  config.user_kv_slots = std::make_shared<naim::infer::UserKvSlots>(1, std::string(64, '1'));
-  auto worker = std::async(std::launch::async, [&] {
-    WaitReadable(worker_listener.get(), Clock::now() + 2s);
-    const Socket peer(accept(worker_listener.get(), nullptr, nullptr));
-    return ProxyHttpRequest(config, peer.get(), ReadRequest(peer.get()),
-                            naim::infer::UpstreamTarget{"127.0.0.1", port(engine)});
-  });
+  const std::string key(64, '1');
+  const std::string owner(64, 'a');
+  config.protected_plane = mode != QueuePayload::unprotected && mode != QueuePayload::completion;
+  config.enable_prefix_caching = config.protected_plane && mode != QueuePayload::cache_disabled;
+  if (config.enable_prefix_caching) {
+    config.user_kv_slots = std::make_shared<naim::infer::UserKvSlots>(1, key);
+  }
+  std::unique_ptr<naim::infer::UserKvSlots::Lease> busy_slot;
+  if (mode == QueuePayload::waiting) {
+    auto busy_payload = nlohmann::ordered_json::object();
+    busy_slot = config.user_kv_slots->Acquire(busy_payload);
+  }
+  const bool through_gateway = mode == QueuePayload::immediate || mode == QueuePayload::waiting;
+  std::future<bool> worker;
+  if (through_gateway) {
+    worker = std::async(std::launch::async, [&] {
+      WaitReadable(worker_listener.get(), Clock::now() + 2s);
+      const Socket peer(accept(worker_listener.get(), nullptr, nullptr));
+      const auto request = ReadRequest(peer.get());
+      Check(!json::parse(ParseHttpRequest(request).body).contains("__naim_queue_wait_ms"),
+            "the gateway passed a client-supplied wait to the worker");
+      return ProxyHttpRequest(config, peer.get(), request,
+                              naim::infer::UpstreamTarget{"127.0.0.1", port(engine)});
+    });
+  }
 
   const std::string events = "data: {\"choices\":[]}\n\ndata: [DONE]\n\n";
   const std::string reply = stream ? events : R"({"choices":[{"finish_reason":"stop"}]})";
@@ -413,7 +443,18 @@ void TestWorkerQueueHeader(const std::filesystem::path& root, bool enabled, bool
     const Socket peer(accept(engine.get(), nullptr, nullptr));
     const auto request = ParseHttpRequest(ReadRequest(peer.get()));
     Check(!request.headers.contains("expect"), "the buffered request must not ask for HTTP 100");
-    Check(json::parse(request.body).at("stream") == stream, "the proxy changed stream mode");
+    const auto payload = json::parse(request.body);
+    Check(payload.at("stream") == stream, "the proxy changed stream mode");
+    const auto wait = payload.find("__naim_queue_wait_ms");
+    if (through_gateway || mode == QueuePayload::signed_background) {
+      Check(wait != payload.end() && wait->is_number_integer(),
+            "a verified request must carry an integer wait");
+      const auto ms = wait->get<int>();
+      Check(mode == QueuePayload::waiting ? ms >= 20 && ms <= 60000 : ms == 0,
+            "the forwarded field must contain the measured slot wait");
+    } else {
+      Check(wait == payload.end(), "an unverified request supplied a slot wait");
+    }
     const std::string content_type = stream ? "text/event-stream" : "application/json";
     SendAll(peer.get(), "HTTP/1.1 2");
     std::this_thread::sleep_for(20ms);
@@ -423,26 +464,55 @@ void TestWorkerQueueHeader(const std::filesystem::path& root, bool enabled, bool
   int pair[2];
   Check(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0, "queue timing socketpair failed");
   const Socket gateway(pair[0]), client(pair[1]);
-  const auto body =
-      json{{"stream", stream},
-           {"messages", json::array({{{"role", "user"}, {"content", "fixture"}}})}}.dump();
-  const auto request = "POST /v1/chat/completions HTTP/1.1\r\nHost: infer.test\r\n"
+  const auto scope_input = mode == QueuePayload::signed_background ? owner : "interactive:" + owner;
+  const auto proof = mode == QueuePayload::invalid_proof ? std::string(64, '0')
+      : naim::ComputeHmacSha256Hex(key, scope_input);
+  auto payload = json{{"stream", stream}, {"__naim_kv_scope", owner},
+                      {"__naim_kv_proof", proof},
+                      {"messages", json::array({{{"role", "user"}, {"content", "fixture"}}})}};
+  if (mode == QueuePayload::cache_off) payload["cache_prompt"] = false;
+  auto body = payload.dump();
+  body.pop_back();
+  body += R"(,"__naim_queue_wait_m\u0073":59999})";
+  const std::string path = mode == QueuePayload::completion ? "/v1/completions" : "/v1/chat/completions";
+  const auto request = "POST " + path + " HTTP/1.1\r\nHost: infer.test\r\n"
       "Expect: 100-continue\r\nContent-Length: " + std::to_string(body.size()) +
       "\r\nConnection: close\r\n\r\n" + body;
   naim::infer::RuntimeConfig gateway_config;
   gateway_config.control_root = root.string();
-  const bool forwarded = ProxyHttpRequest(
-      gateway_config, gateway.get(), request,
-      naim::infer::UpstreamTarget{"127.0.0.1", port(worker_listener)});
+  gateway_config.runtime_engine = "llama.cpp";
+  gateway_config.protected_plane = true;
+  gateway_config.enable_prefix_caching = true;
+  gateway_config.replica_upstreams.push_back("http://127.0.0.1:" + std::to_string(port(worker_listener)));
+  // Send the other cases directly to exercise worker-side stripping and replacement.
+  auto forwarding = std::async(std::launch::async, [&] {
+    return through_gateway
+        ? ProxyHttpRequest(gateway_config, gateway.get(), request,
+                           naim::infer::UpstreamTarget{"127.0.0.1", port(worker_listener)})
+        : ProxyHttpRequest(config, gateway.get(), request,
+                           naim::infer::UpstreamTarget{"127.0.0.1", port(engine)});
+  });
+  if (busy_slot) {
+    const auto until = Clock::now() + 1s;
+    while (!naim::infer::UserKvSlotsTestAccess::HasWaitingInteractive(*config.user_kv_slots) &&
+           Clock::now() < until) {
+      std::this_thread::sleep_for(1ms);
+    }
+    const bool waiting = naim::infer::UserKvSlotsTestAccess::HasWaitingInteractive(*config.user_kv_slots);
+    std::this_thread::sleep_for(25ms);
+    busy_slot.reset();
+    Check(waiting, "the test request did not enter the slot queue");
+  }
+  const bool forwarded = forwarding.get();
   shutdown(gateway.get(), SHUT_WR);
   upstream.get();
   const auto response = ReadResponse(client.get());
-  Check(worker.get() && forwarded && response.starts_with("HTTP/1.1 200"),
+  Check((!through_gateway || worker.get()) && forwarded && response.starts_with("HTTP/1.1 200"),
         "the final response must reach the client");
   const auto header = response.find("X-NAIM-Worker-Queue-Ms:");
   Check((header != std::string::npos) == (enabled && stream),
         "queue timing response header is incorrect");
-  if (enabled && stream) {
+  if (enabled && stream && mode == QueuePayload::immediate) {
     Check(response.find("X-NAIM-Worker-Queue-Ms: 0.000000\r\n") == header,
           "an immediate slot grant must report zero queue time");
   }
@@ -887,6 +957,17 @@ int main() {
                   << enabled << "-stream-" << stream << std::endl;
         passed = passed && ok;
       }
+    }
+    for (const auto mode : {QueuePayload::waiting, QueuePayload::signed_background, QueuePayload::invalid_proof,
+                            QueuePayload::cache_off, QueuePayload::cache_disabled, QueuePayload::unprotected,
+                            QueuePayload::completion}) {
+      const bool ok = RunForkedCase("trusted worker queue payload",
+          [mode](const std::filesystem::path& root) {
+            TestWorkerQueueHeader(root, false, false, mode);
+          });
+      std::cout << (ok ? "PASS" : "FAIL") << " infer-worker-queue-payload-"
+                << static_cast<int>(mode) << std::endl;
+      passed = passed && ok;
     }
     for (const bool stream : {false, true}) {
       for (const bool thinking : {false, true}) {
