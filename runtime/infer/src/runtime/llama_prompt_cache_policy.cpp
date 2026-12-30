@@ -13,6 +13,34 @@
 
 namespace naim::infer {
 
+namespace {
+
+bool IsShortRequest(const nlohmann::ordered_json& payload, std::size_t request_bytes) {
+  if (request_bytes == 0 || request_bytes > 1024 ||
+      payload.contains("n_predict") || payload.contains("chat_template")) {
+    return false;
+  }
+  const auto messages = payload.find("messages");
+  if (messages == payload.end() || !messages->is_array() || messages->empty()) return false;
+  const auto max_tokens = payload.find("max_tokens");
+  const auto max_completion_tokens = payload.find("max_completion_tokens");
+  if (max_tokens != payload.end() && max_completion_tokens != payload.end()) return false;
+  const auto output = max_tokens != payload.end() ? max_tokens : max_completion_tokens;
+  if (output == payload.end() || !output->is_number_integer() ||
+      (!output->is_number_unsigned() && output->get<std::int64_t>() <= 0)) {
+    return false;
+  }
+  const auto limit = output->get<std::uint64_t>();
+  const auto single = [&](const char* key) {
+    const auto count = payload.find(key);
+    return count == payload.end() ||
+        (count->is_number_integer() && count->get<std::uint64_t>() == 1);
+  };
+  return limit > 0 && limit <= 128 && single("n") && single("n_cmpl");
+}
+
+}  // namespace
+
 UserKvSlots::UserKvSlots(int count, std::string key)
     : slots_(std::max(1, count)), key_(std::move(key)) {}
 
@@ -31,7 +59,7 @@ UserKvSlots::Lease::~Lease() {
     slot.used = ++pool_.clock_;
     slot.busy = false;
   }
-  pool_.available_.notify_one();
+  pool_.available_.notify_all();
 }
 
 std::string UserKvSlots::VerifiedScope(const nlohmann::ordered_json& payload) const {
@@ -106,7 +134,8 @@ std::optional<nlohmann::json> UserKvSlots::Query(const nlohmann::ordered_json& q
 }
 
 std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
-    nlohmann::ordered_json& payload, const std::function<bool()>& canceled) {
+    nlohmann::ordered_json& payload, const std::function<bool()>& canceled,
+    std::size_t request_bytes) {
   std::string scope = VerifiedScope(payload);
   // Hints only. The signed scope and llama-server token comparison
   // remain mandatory. Never store prompt text in the slot selector.
@@ -137,20 +166,10 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
   payload.erase("__naim_kv_proof");
   payload["n_cache_reuse"] = 0;
   std::unique_lock lock(mutex_);
-  const auto free_slot = [&] {
-    return std::any_of(slots_.begin(), slots_.end(), [](const Slot& s) { return !s.busy; });
-  };
-  if (canceled) {
-    // Socket shutdown cannot signal this condition variable.
-    while (!canceled() && !free_slot()) {
-      available_.wait_for(lock, std::chrono::milliseconds(25));
-    }
-    if (canceled()) {
-      if (free_slot()) available_.notify_one();
-      return nullptr;
-    }
-  } else {
-    available_.wait(lock, free_slot);
+  if (short_waiters_.empty() && regular_waiters_.empty() && HasFreeSlot()) {
+    if (canceled && canceled()) return nullptr;
+  } else if (!WaitForQueuedSlot(lock, IsShortRequest(payload, request_bytes), canceled)) {
+    return nullptr;
   }
   // Warm and empty slots outrank eviction candidates. Compute each free
   // slot's prefix match once and count copies only when eviction is needed.
@@ -189,6 +208,44 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
   slot->prefixes = std::move(checkpoints);
   slot->busy = true;
   return lease;
+}
+
+bool UserKvSlots::HasFreeSlot() const {
+  return std::any_of(slots_.begin(), slots_.end(), [](const Slot& slot) { return !slot.busy; });
+}
+
+bool UserKvSlots::WaitForQueuedSlot(std::unique_lock<std::mutex>& lock, bool short_request,
+                                   const std::function<bool()>& canceled) {
+  auto& waiters = short_request ? short_waiters_ : regular_waiters_;
+  const auto waiter = waiters.emplace(waiters.end());
+  const auto remove = [&] {
+    waiters.erase(waiter);
+    if (regular_waiters_.empty()) short_bypasses_ = 0;
+    if (HasFreeSlot()) available_.notify_all();
+  };
+  try {
+    while (true) {
+      if (canceled && canceled()) {
+        remove();
+        return false;
+      }
+      // Serve requests in arrival order within each class. When regular
+      // requests are waiting, at most two short grants can precede one.
+      const bool choose_short = !short_waiters_.empty() &&
+          (regular_waiters_.empty() || short_bypasses_ < 2);
+      if (choose_short == short_request && waiter == waiters.begin() && HasFreeSlot()) break;
+      // Socket shutdown cannot signal this condition variable.
+      if (canceled) available_.wait_for(lock, std::chrono::milliseconds(25));
+      else available_.wait(lock);
+    }
+  } catch (...) {
+    remove();
+    throw;
+  }
+  if (short_request && !regular_waiters_.empty()) ++short_bypasses_;
+  else short_bypasses_ = 0;
+  remove();
+  return true;
 }
 
 UserKvSlots::Slot& UserKvSlots::SelectEvictionSlot() {
