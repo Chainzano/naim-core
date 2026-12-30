@@ -140,6 +140,77 @@ void SinglePrefillPreservesProgressAndFairness() {
   }
 }
 
+void AdaptivePrefillHonorsExplicitOverrides() {
+  using Mode = server_naim_prefill_mode;
+  if (server_naim_read_prefill_mode(nullptr) != Mode::adaptive ||
+      server_naim_read_prefill_mode("adaptive") != Mode::adaptive ||
+      server_naim_read_prefill_mode("0") != Mode::off ||
+      server_naim_read_prefill_mode("1") != Mode::always) {
+    throw std::runtime_error("adaptive is the default and explicit off and always still work");
+  }
+}
+
+void AdaptivePrefillUsesUncachedPressureAndKeepsLongTailsSeparate() {
+  constexpr int microbatch = 512;
+  server_naim_prefill_pressure short_only;
+  short_only.observe(157, microbatch, false);
+  short_only.observe(430, microbatch, false);
+  if (short_only.split()) {
+    throw std::runtime_error("short prompts retain continuous batching");
+  }
+
+  server_naim_prefill_pressure mixed;
+  mixed.observe(1682, microbatch, false);
+  mixed.observe(157, microbatch, false);
+  if (mixed.split()) {
+    throw std::runtime_error("one new long prompt does not require serialization");
+  }
+  mixed.observe(512, microbatch, false);
+  if (!mixed.split()) {
+    throw std::runtime_error("two prompts of at least one microbatch require serialization");
+  }
+
+  server_naim_prefill_pressure tail;
+  tail.observe(4, microbatch, true);
+  tail.observe(0, microbatch, false);
+  if (tail.split()) {
+    throw std::runtime_error("a long tail can proceed alone");
+  }
+  tail.observe(157, microbatch, false);
+  if (!tail.split()) {
+    throw std::runtime_error("an admitted long prompt keeps its final rows separate");
+  }
+}
+
+void AdaptivePrefillEstimatesOnceAndBoundsShortPriority() {
+  server_naim_prefill_task waiting;
+  unsigned estimates = 0;
+  const auto estimate = [&] {
+    ++estimates;
+    return 32;
+  };
+  if (waiting.remaining_at_start(estimate) != 32 || waiting.remaining_at_start(estimate) != 32 || estimates != 1) {
+    throw std::runtime_error("a waiting prompt estimates its reusable prefix once");
+  }
+  if (waiting.short_bypassed || !waiting.record_short_bypass() || waiting.record_short_bypass()) {
+    throw std::runtime_error("one waiting long prompt can be passed once");
+  }
+  waiting = {};
+  if (waiting.short_bypassed || waiting.rows != 0 || !waiting.record_short_bypass()) {
+    throw std::runtime_error("a new request gets a separate estimate and bypass limit");
+  }
+
+  using Batch = server_naim_single_prefill_batch;
+  using Stage = Batch::stage;
+  const auto loan_due = Batch::order(Stage::waiting, true, 4, 3);
+  const auto running = Batch::order(Stage::running, false, 2, 0);
+  const auto short_first = Batch::order(Stage::waiting, false, 3, 1, true);
+  const auto oldest_waiting = Batch::order(Stage::waiting, false, 1, 2);
+  if (!(loan_due < running && running < short_first && short_first < oldest_waiting)) {
+    throw std::runtime_error("short interactive priority follows borrowed fairness and prefill already in progress");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -151,6 +222,9 @@ int main() {
     EarlyDecodeGuardIsBounded();
     SinglePrefillAdmissionRequiresActualRows();
     SinglePrefillPreservesProgressAndFairness();
+    AdaptivePrefillHonorsExplicitOverrides();
+    AdaptivePrefillUsesUncachedPressureAndKeepsLongTailsSeparate();
+    AdaptivePrefillEstimatesOnceAndBoundsShortPriority();
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;
