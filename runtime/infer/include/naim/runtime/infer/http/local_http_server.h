@@ -2,9 +2,9 @@
 
 #include <atomic>
 #include <condition_variable>
-#include <exception>
 #include <mutex>
 #include <set>
+#include <exception>
 #include <optional>
 #include <string>
 #include <thread>
@@ -59,17 +59,15 @@ class LocalHttpServer final {
   const InferSignalService& signal_service_;
   bool dynamic_upstream_ = false;
   std::optional<UpstreamTarget> upstream_;
+  std::thread worker_;
   bool llama_server_worker_ = false;
   std::atomic<bool> render_first_{false};
-  std::thread worker_;
   std::atomic<bool> running_{false};
   naim::core::ActiveConnectionLimiter connection_limiter_{64};
-  // A queued request can outlive the accept loop. Drain replica clients
-  // before the admission queue and routing records are destroyed.
+  // Drain replica clients before destroying routing and lease records.
   std::mutex clients_mutex_;
   std::condition_variable clients_done_;
   std::set<int> clients_;
-  PrefillAdmission admission_;
   ReplicaAffinityRouter affinity_router_;
   int listen_fd_ = -1;
 };

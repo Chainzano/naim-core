@@ -1026,7 +1026,11 @@ void WriteDesiredStateSnapshot(
       snapshot_text);
   const auto live_snapshot_path =
       path_support.LiveManagedPathForRuntimePath(*snapshot_path, storage_root, runtime_root);
-  if (live_snapshot_path.has_value() && *live_snapshot_path != *snapshot_path) {
+  // Some native installs expose the same managed disk through a legacy alias.
+  // Read filesystem identity to avoid a second write through that alias.
+  std::error_code mirror_error;
+  if (live_snapshot_path.has_value() && *live_snapshot_path != *snapshot_path &&
+      !std::filesystem::equivalent(*snapshot_path, *live_snapshot_path, mirror_error)) {
     HostdFileSupport().WriteStateSnapshot(*live_snapshot_path, snapshot_text);
   }
 }

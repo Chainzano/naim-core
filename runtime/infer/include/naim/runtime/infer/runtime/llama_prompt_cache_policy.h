@@ -1,11 +1,11 @@
 #pragma once
 
 #include <condition_variable>
-#include <cstdint>
 #include <functional>
+#include <optional>
+#include <cstdint>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -42,12 +42,12 @@ class UserKvSlots final {
   };
 
   UserKvSlots(int count, std::string key);
-  // A canceled wait returns no lease and does not change any slot metadata.
-  std::unique_ptr<Lease> Acquire(
-      nlohmann::ordered_json& payload, const std::function<bool()>& canceled = {});
-  // A signed owner can inspect only its own matching checkpoints. The
-  // response has counts and availability. It has no slot IDs or hashes.
+  std::unique_ptr<Lease> Acquire(nlohmann::ordered_json& payload,
+                                 const std::function<bool()>& canceled = {});
   std::optional<nlohmann::json> Query(const nlohmann::ordered_json& query);
+  // Only a verified owner may query its own prefix. No slot handle or
+  // checkpoint leaves the worker.
+  nlohmann::json Match(const nlohmann::ordered_json& query);
 
  private:
   struct PrefixCheckpoint {
@@ -63,14 +63,20 @@ class UserKvSlots final {
     std::size_t busy_prefix_limit = 0;
     bool reused = false;
     bool busy = false;
+    bool reserved = false;
   };
-  std::string VerifiedScope(const nlohmann::ordered_json& payload) const;
-  static std::size_t MatchedPrefix(
-      const Slot& slot, const std::string& scope,
-      const std::vector<std::uint64_t>& prefixes);
-
-  Slot& SelectEvictionSlot();
-
+  struct Selection {
+    std::size_t index;
+    std::size_t matched = 0;
+    std::size_t busy = 0;
+    std::size_t available = 0;
+  };
+  std::string Scope(const nlohmann::ordered_json& payload, bool& interactive) const;
+  static std::size_t MatchedPrefix(const Slot& slot, const std::string& scope,
+                                   const std::vector<std::uint64_t>& hashes);
+  std::size_t SelectEvictionSlot(bool reserved) const;
+  Selection Select(const std::string& scope, const std::vector<std::uint64_t>& hashes,
+                   bool interactive, bool rank_eviction = false) const;
   std::mutex mutex_;
   std::condition_variable available_;
   std::vector<Slot> slots_;

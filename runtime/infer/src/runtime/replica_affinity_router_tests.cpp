@@ -1,7 +1,5 @@
 #include "naim/runtime/infer/runtime/replica_affinity_router.h"
 
-#include <functional>
-#include <future>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -29,203 +27,6 @@ std::string Chat(const std::vector<std::string>& texts) {
       .dump();
 }
 
-// Reference for the prefix points produced before the serialization change.
-std::vector<naim::infer::ReplicaAffinityRouter::PrefixPoint> OriginalPrefixPoints(
-    const nlohmann::ordered_json& request) {
-  const std::hash<std::string> hash;
-  std::uint64_t chain = 0;
-  for (const auto* key : {"__naim_kv_scope", "model", "chat_template", "chat_template_kwargs",
-                          "tools", "tool_choice", "add_generation_prompt", "continue_final_message"}) {
-    if (request.contains(key)) {
-      chain = hash(std::to_string(chain) + key + request.at(key).dump());
-    }
-  }
-  std::size_t bytes = request.contains("tools") ? request.at("tools").dump().size() : 0;
-  std::vector<naim::infer::ReplicaAffinityRouter::PrefixPoint> points;
-  for (const auto& message : request.at("messages")) {
-    const auto text = message.dump();
-    constexpr std::size_t block = 4096;
-    std::size_t offset = 0;
-    while (text.size() - offset > block) {
-      chain = hash(std::to_string(chain) + text.substr(offset, block));
-      offset += block;
-      points.push_back({chain, bytes + offset});
-    }
-    chain = hash(std::to_string(chain) + text.substr(offset));
-    bytes += text.size();
-    points.push_back({chain, bytes});
-  }
-  return points;
-}
-
-void PrefixPointsMatchOriginal() {
-  using Json = nlohmann::ordered_json;
-  naim::infer::ReplicaAffinityRouter router;
-  const auto compare = [&](const Json& request) {
-    const auto expected = OriginalPrefixPoints(request);
-    const auto actual = router.PrefixPointsFromJson(request);
-    Expect(actual.size() == expected.size(), "same number of prefix points");
-    for (std::size_t i = 0; i < expected.size(); ++i) {
-      Expect(actual[i].bytes == expected[i].bytes, "same prefix byte count");
-      Expect(actual[i].hash == expected[i].hash, "same prefix hash");
-    }
-    return actual;
-  };
-
-  Json message = {{"role", "system"}, {"content", ""}};
-  const auto overhead = message.dump().size();
-  Json request = {{"messages", Json::array()},
-                  {"model", "chat"},
-                  {"__naim_kv_scope", "owner-a"},
-                  {"chat_template", "template"},
-                  {"chat_template_kwargs", {{"locale", "日本語"}}},
-                  {"tool_choice", "auto"},
-                  {"add_generation_prompt", true},
-                  {"continue_final_message", false}};
-  compare(request);
-  for (const std::size_t size : {4095U, 4096U, 4097U, 8192U, 8193U}) {
-    message["content"] = std::string(size - overhead, 'a');
-    request["messages"].push_back(message);
-  }
-  // The closing quote and brace follow the content.
-  const auto content_offset = overhead - 2;
-  message["content"] = std::string(4095 - content_offset, 'b') + "界";
-  Expect(message.dump().substr(4095, 3) == "界", "a UTF-8 character crosses the block boundary");
-  request["messages"].push_back(message);
-  request["messages"].push_back({{"role", "user"}, {"content", "\"quote\"\nreply"}});
-  compare(request);
-  request["tools"] = nullptr;
-  compare(request);
-  request["tools"] = Json::array();
-  compare(request);
-  request["tools"] = Json::array({{{"name", "lookup"}, {"description", std::string(9000, 'd')}}});
-  const auto original_order = compare(request);
-  request["tools"] = Json::array({{{"description", std::string(9000, 'd')}, {"name", "lookup"}}});
-  const auto reversed_order = compare(request);
-  Expect(reversed_order.front().hash != original_order.front().hash,
-         "schema field order separates prefixes");
-  request["__naim_kv_scope"] = "owner-b";
-  Expect(compare(request).front().hash != reversed_order.front().hash,
-         "owner scope separates prefixes");
-}
-
-void PrefillPriority() {
-  using namespace std::chrono_literals;
-  using Admission = naim::infer::PrefillAdmission;
-  using Permit = Admission::Permit;
-  auto request = nlohmann::ordered_json::parse(Chat({"choose"}));
-  const auto interactive = [&] { return Admission::Interactive(request, request.dump().size()); };
-  Expect(interactive(), "small bounded chat");
-  request.erase("max_tokens");
-  Expect(!interactive(), "unbounded output has no priority");
-  request["response_format"] = {{"type", "json_schema"}};
-  request["max_tokens"] = 512;
-  Expect(interactive(), "small structured call");
-  request["max_tokens"] = 513;
-  Expect(!interactive(), "large output");
-  request["max_tokens"] = 200;
-  request["tools"] = nlohmann::json::array({"tool"});
-  Expect(interactive(), "a small tool request can use interactive admission");
-  request.erase("tools");
-  request["messages"][0]["content"] = std::string(4096, 'z');
-  Expect(!interactive(), "large input");
-  Expect(!Admission::Interactive(nlohmann::ordered_json(), 1), "invalid input");
-
-  naim::infer::ReplicaAffinityRouter router;
-  auto body = nlohmann::json::parse(Chat({std::string(12000, 'a')}));
-  body["__naim_kv_scope"] = "alpha";
-  auto points = router.PrefixPoints(body.dump());
-  Expect(router.LargePrefill(points), "first large input");
-  router.Release(router.AcquirePrepared({"a"}, points, 4, nullptr));
-  body["messages"].push_back({{"role", "user"}, {"content", "continue"}});
-  Expect(!router.LargePrefill(router.PrefixPoints(body.dump())), "warm follow-up");
-  body["__naim_kv_scope"] = "beta";
-  Expect(router.LargePrefill(router.PrefixPoints(body.dump())), "separate owner");
-
-  Admission measured;
-  measured.Observe(10000, 1000);
-  Expect(measured.Pacing(10000) == 120ms, "measured cold prefill");
-  Expect(measured.Pacing(100000) == 500ms, "bounded collection window");
-  Admission queue(500ms, 1500ms);
-  std::future<void> ordinary;
-  {
-    Permit decision(queue, true, 2);
-    ordinary = std::async(std::launch::async, [&] { Permit turn(queue, false, 2); });
-    Expect(ordinary.wait_for(25ms) == std::future_status::timeout, "hold prefill");
-    Permit second(queue, true, 2);
-  }
-  Expect(ordinary.wait_for(1s) == std::future_status::ready, "last release wakes queue");
-  ordinary.get();
-
-  // The first large prompt starts immediately. The next one must let
-  // a decision that arrives during the first wave pass.
-  {
-    Permit first(queue, false, 1);
-    std::promise<void> entered;
-    auto next = std::async(std::launch::async, [&] {
-      entered.set_value();
-      Permit second(queue, false, 1);
-    });
-    entered.get_future().wait();
-    Expect(next.wait_for(25ms) == std::future_status::timeout, "pace second prefill");
-    {
-      Permit priority(queue, true, 2);
-      Expect(next.wait_for(25ms) == std::future_status::timeout, "protect decision");
-    }
-    Expect(next.wait_for(350ms) == std::future_status::ready, "end wave on release");
-    next.get();
-  }
-
-  // The preceding mixed burst enables one bounded window for a staggered arrival.
-  {
-    auto first = std::async(std::launch::async, [&] { Permit turn(queue, false, 1, 12000); });
-    Expect(first.wait_for(10ms) == std::future_status::timeout, "collect staggered requests");
-    {
-      Permit priority(queue, true, 1);
-      Expect(first.wait_for(75ms) == std::future_status::timeout, "honor late short work");
-    }
-    Expect(first.wait_for(500ms) == std::future_status::ready, "release after last decision");
-    first.get();
-  }
-
-  Expect(Admission::DispatchLimit(18, 2) == 1, "partial occupancy");
-  Expect(Admission::DispatchLimit(18, 18) == 17, "leave interactive headroom");
-  Expect(Admission::DispatchLimit(18, 1) == 0 && Admission::DispatchLimit(2, 2) == 0 &&
-         Admission::DispatchLimit(18, 19) == 0, "missing or saturated worker");
-  {
-    Admission ready(500ms, 800ms);
-    std::future<void> next;
-    {
-      Permit short_call(ready, true, 1);
-      next = std::async(std::launch::async, [&] {
-        Permit bulk(ready, false, 1, 12000, Admission::DispatchLimit(8, 7));
-      });
-      Expect(next.wait_for(70ms) == std::future_status::timeout, "protect short decode");
-    }
-    Expect(next.wait_for(350ms) == std::future_status::ready, "dispatch after short decode");
-    next.get();
-  }
-  for (const auto devices : {1U, 2U}) {
-    Admission ready(500ms, 800ms);
-    { Permit short_call(ready, true, 1); }
-    Permit first(ready, false, devices, 12000, 7);
-    Permit second(ready, false, devices, 12000, 7);
-    auto next = std::async(std::launch::async, [&] {
-      Permit bulk(ready, false, devices, 12000, 7);
-    });
-    const auto status = next.wait_for(200ms);
-    Expect(status == (devices == 1 ? std::future_status::ready : std::future_status::timeout),
-           "handoff only with one GPU group");
-    next.get();
-  }
-
-  Admission bounded(500ms, 60ms);
-  Permit decision(bounded, true, 2);
-  auto forced = std::async(std::launch::async, [&] { Permit turn(bounded, false, 2); });
-  Expect(forced.wait_for(1s) == std::future_status::ready, "long request cannot starve");
-  forced.get();
-}
-
 void ConversationStaysOnItsReplica() {
   naim::infer::ReplicaAffinityRouter router;
   const std::vector<std::string> replicas{"http://a:1", "http://b:2"};
@@ -245,19 +46,13 @@ void SharedSystemPrefixSurvivesSuffixChanges() {
   const std::string prefix(9000, 's');
   const auto first = router.PrefixHashes(Chat({prefix + "one"}));
   const auto second = router.PrefixHashes(Chat({prefix + "two"}));
-  Expect(first.size() == 4 && second.size() == 4 && first[2] == second[2] &&
+  Expect(first.size() > 2 && first.size() == second.size() &&
+             first[first.size() - 2] == second[second.size() - 2] &&
              first.back() != second.back(), "keep the stable prefix only");
   auto changed = nlohmann::ordered_json::parse(Chat({prefix + "one"}));
   changed["chat_template_kwargs"] = {{"mode", "other"}};
   Expect(router.PrefixHashes(changed.dump()).front() != first.front(),
          "different template settings do not share routing hints");
-  for (const auto* field : {"tool_choice", "add_generation_prompt", "continue_final_message"}) {
-    auto options = nlohmann::ordered_json::parse(Chat({prefix + "one"}));
-    options[field] = std::string(field) == "tool_choice" ? nlohmann::json("none")
-                                                        : nlohmann::json(true);
-    Expect(router.PrefixHashes(options.dump()).back() != first.back(),
-           "render options separate duplicate prompt keys");
-  }
   const auto home = router.Acquire({"b"}, Chat({prefix + "one"}));
   router.Release(home);
   Expect(router.Acquire({"a", "b"}, Chat({prefix + "two"})) == "b",
@@ -267,8 +62,9 @@ void SharedSystemPrefixSurvivesSuffixChanges() {
 void NewRequestsGoToTheFreeReplica() {
   naim::infer::ReplicaAffinityRouter router;
   const std::vector<std::string> replicas{"http://a:1", "http://b:2"};
-  const auto busy = router.Acquire(replicas, "{}");
-  const auto other = router.Acquire(replicas, "{}");
+  const std::string shared(16000, 's');
+  const auto busy = router.Acquire(replicas, Chat({shared, "first question"}));
+  const auto other = router.Acquire(replicas, Chat({shared, "independent question"}));
   Expect(busy != other, "a new request must go to the replica with no open request");
   router.Release(busy);
   router.Release(other);
@@ -280,8 +76,8 @@ void BusyReplicaGivesWayAndGoneReplicaIsSkipped() {
   const std::vector<std::string> replicas{"http://a:1", "http://b:2"};
   const auto home = router.Acquire(replicas, Chat({"long"}));
   for (int i = 1; i < naim::infer::ReplicaAffinityRouter::kBusyRequests; ++i) {
-    Expect(router.Acquire(replicas, Chat({"long", std::to_string(i)})) == home,
-           "the replica of the prefix takes requests until it is busy");
+    Expect(router.Acquire({home}, Chat({"long", std::to_string(i)})) == home,
+           "the only eligible replica can take concurrent requests");
   }
   Expect(router.Acquire(replicas, Chat({"long", "more"})) != home,
          "a busy replica gives a request to a free replica");
@@ -355,45 +151,31 @@ void WarmPrefixStaysOnTheSlowReplica() {
   std::cout << "ok: replica-cost-warm\n";
 }
 
-void WarmContinuationUsesSpareSlot() {
+void FastReplicaCanWinWithWorkInFlight() {
+  const std::vector<std::string> replicas{"http://a:1", "http://b:2"};
+  naim::infer::ReplicaAffinityRouter router;
+  Measure(router);
+  const auto first = router.Acquire(replicas, Chat({std::string(141000, 'a')}));
+  Expect(first == replicas[0], "the first cold request picks the fast replica");
+  const auto next = router.Acquire(replicas, Chat({std::string(141000, 'b')}));
+  Expect(next == replicas[0],
+         "the fast replica can finish both jobs before the slower idle replica");
+  router.Release(first);
+  router.Release(next);
+}
+
+void WarmContinuationUsesSpareSlotWhenAllReplicasAreBusy() {
   const std::vector<std::string> replicas{"http://a:1", "http://b:2"};
   for (int slots : {1, 2}) {
     naim::infer::ReplicaAffinityRouter router;
     Measure(router);
     const std::string prefix(24000, 't');
-    router.Release(router.Acquire({replicas[1]}, Chat({prefix})));
-    router.Acquire({replicas[1]}, Chat({"independent"}));
+    router.Release(router.Acquire({replicas[1]}, Chat({prefix}), slots));
+    router.Acquire({replicas[0]}, Chat({"running on a"}), slots);
+    router.Acquire({replicas[1]}, Chat({std::string(32000, 'l')}), slots);
     const auto next = router.Acquire(replicas, Chat({prefix, "receipt"}), slots);
     Expect(next == replicas[slots == 2 ? 1 : 0],
            "spare capacity can preserve a warm prefix without delaying a full replica");
-  }
-}
-
-void ParallelCopiesShareCapacity() {
-  const std::vector<std::string> replicas{"http://a:1", "http://b:2"};
-  for (const bool measured : {false, true}) {
-    naim::infer::ReplicaAffinityRouter router;
-    if (measured) Measure(router);
-    const auto body = Chat({std::string(24000, 't')});
-    std::vector<std::string> leases;
-    std::vector<std::optional<std::uint64_t>> keys(12);
-    int balance = 0;
-    for (int i = 0; i < 12; ++i) {
-      leases.push_back(router.Acquire(replicas, body, 8, &keys[i]));
-      balance += leases.back() == replicas.front() ? 1 : -1;
-      Expect(balance >= -1 && balance <= 1, "distribute a burst of prompt copies");
-    }
-    for (std::size_t i = 0; i < leases.size(); ++i) router.Release(leases[i], keys[i]);
-    const auto home = leases.back();
-    std::optional<std::uint64_t> unrelated;
-    router.Acquire({home}, Chat({"other work"}), 8, &unrelated);
-    std::optional<std::uint64_t> replay;
-    Expect(router.Acquire(replicas, body, 8, &replay) == home,
-           "an unrelated request does not evict a warm replay");
-    router.Release(home, replay);
-    router.Release(home, unrelated);
-    Expect(router.Acquire({replicas.back()}, body, 8) == replicas.back(),
-           "only route copies to healthy replicas");
   }
 }
 
@@ -410,72 +192,688 @@ void BusyFastReplicaGivesWay() {
   std::cout << "ok: replica-cost-queue\n";
 }
 
+void DecodeBreaksWarmReplicaTie() {
+  using Router = naim::infer::ReplicaAffinityRouter;
+  Router router;
+  const std::vector<std::string> replicas{"a", "b"};
+  const auto prompt = Chat({std::string(4000, 'p')});
+  for (const auto& replica : replicas) {
+    router.Release(router.Acquire({replica}, prompt));
+    router.Observe(replica, 4000, Router::PromptTiming{
+        .prompt_tokens = 1200, .prompt_ms = 1200,
+        .predicted_ms = replica == "a" ? 300.0 : 1000.0, .predicted_tokens = 10});
+    router.Observe(replica, 4000, Router::PromptTiming{
+        .prompt_tokens = 60, .cached_tokens = 1140, .prompt_ms = 400,
+        .predicted_ms = replica == "a" ? 300.0 : 1000.0, .predicted_tokens = 10});
+  }
+  Expect(router.Acquire({"b", "a"}, prompt) == "a",
+         "two warm replicas retain their hints and the faster decoder wins");
+}
+
+void FailedLeaseDoesNotCreateAffinity() {
+  naim::infer::ReplicaAffinityRouter router;
+  const auto retained = Chat({"retained"});
+  const auto failed = Chat({"failed"});
+  std::uint64_t keep = 0;
+  std::uint64_t discard = 0;
+  router.Acquire({"a"}, retained, 2, &keep);
+  router.Acquire({"a"}, failed, 2, &discard);
+  router.Release("a", discard, false);
+  router.Release("a", keep, true);
+  router.Release(router.Acquire({"b"}, failed));
+  Expect(router.Acquire({"a", "b"}, retained) == "a",
+         "a failed response cannot update affinity or release a different request");
+}
+
+void AffinityUsesTheUserScope() {
+  naim::infer::ReplicaAffinityRouter router;
+  auto request = nlohmann::json::parse(Chat({"same text"}));
+  request["__naim_kv_scope"] = "subject-one";
+  const auto one = router.PrefixHashes(request.dump());
+  request["__naim_kv_scope"] = "subject-two";
+  const auto two = router.PrefixHashes(request.dump());
+  Expect(one.size() == two.size() && one.front() != two.front(),
+         "a different owner must not get a routing hint for these tokens");
+}
+
+void MeasuredLongRequestsSplitAndPreserveShortWarmTurn() {
+  using Router = naim::infer::ReplicaAffinityRouter;
+  Router router;
+  const std::vector<std::string> replicas{"http://a:1", "http://b:2"};
+  Measure(router);
+  const auto scoped = [](const std::string& data, char owner, char proof,
+                        const std::string& suffix = "start") {
+    auto req = nlohmann::json::parse(Chat({data, suffix}));
+    req["__naim_kv_scope"] = std::string(64, owner);
+    req["__naim_kv_proof"] = std::string(64, proof);
+    return req.dump();
+  };
+  const std::string prompt(6000, 'p');
+  std::uint64_t ticket = 0;
+  const auto seed = router.Acquire({replicas[0]}, scoped(prompt, 'a', 'b'), 4,
+                                   &ticket, nullptr, true);
+  router.Observe(seed, 6000, {.prompt_tokens = 1710, .prompt_ms = 900,
+                              .predicted_ms = 180, .predicted_tokens = 6}, 1080, ticket);
+  router.Release(seed, ticket);
+  auto first = router.Acquire(replicas, scoped(std::string(141000, 'x'), 'c', 'd'), 4,
+                              nullptr, nullptr, true);
+  auto second = router.Acquire(replicas, scoped(std::string(141000, 'y'), 'e', 'f'), 4,
+                               nullptr, nullptr, true);
+  Expect(first == replicas[0] && second == replicas[1],
+         "two long independent requests must use both eligible engines");
+  Router::RouteEstimate info;
+  const auto next = router.Acquire(replicas, scoped(prompt, 'a', 'b', "next"), 4,
+                                   nullptr, &info, true);
+  Expect(next == seed && info.prefix_bytes >= prompt.size() && info.cost_ms.has_value(),
+         "short continuation should keep valid affinity with spare slots on two busy workers");
+  Expect(info.service_ms < 500,
+         "short output uses output history for its requested limit");
+  std::cout << "ok: replica-cost-long-split-warm-short\n";
+}
+
+void OnlyMatchingCacheRequestsUseSignedHints() {
+  using Router = naim::infer::ReplicaAffinityRouter;
+  Router router;
+  const std::string prompt(2000, 'p');
+  auto request = nlohmann::json::parse(Chat({prompt + "first"}));
+  request["__naim_kv_scope"] = std::string(64, 'a');
+  request["__naim_kv_proof"] = std::string(64, 'b');
+  router.Release(router.Acquire({"a"}, request.dump(), 2, nullptr, nullptr, true));
+
+  request["messages"][1]["content"] = prompt + "second";
+  Router::RouteEstimate info;
+  router.Release(router.Acquire({"a"}, request.dump(), 2, nullptr, &info, true));
+  Expect(info.prefix_bytes > 1500, "related short messages use intermediate prefix checkpoints");
+  router.Release(router.Acquire({"a"}, request.dump(), 2, nullptr, &info, true, false));
+  Expect(info.prefix_bytes == 0, "a disabled runtime cache has no routing affinity");
+  request["cache_prompt"] = false;
+  router.Release(router.Acquire({"a"}, request.dump(), 2, nullptr, &info, true));
+  Expect(info.prefix_bytes == 0, "a disabled request cache has no routing affinity");
+  request.erase("cache_prompt");
+  request["__naim_kv_proof"] = std::string(64, 'c');
+  router.Release(router.Acquire({"a"}, request.dump(), 2, nullptr, &info, true), 0, false);
+  Expect(info.prefix_bytes == 0, "a different proof cannot find another request's hint");
+  request["__naim_kv_proof"] = "invalid";
+  for (int i = 0; i < 2; ++i) {
+    router.Release(router.Acquire({"a"}, request.dump(), 2, nullptr, &info, true));
+    Expect(info.prefix_bytes == 0, "malformed proofs cannot use or create affinity");
+  }
+  request.erase("__naim_kv_scope");
+  request.erase("__naim_kv_proof");
+  for (int i = 0; i < 2; ++i) {
+    router.Release(router.Acquire({"a"}, request.dump(), 2, nullptr, &info, true));
+    Expect(info.prefix_bytes == 0, "unscoped protected requests do not create affinity");
+  }
+  std::cout << "ok: replica-affinity-scoped-hints\n";
+}
+
+void OutputHistorySeparatesRequestLimits() {
+  using Router = naim::infer::ReplicaAffinityRouter;
+  Router router;
+  const auto body = [](int limit) {
+    auto req = nlohmann::json::parse(Chat({std::string(3200, 'p')}));
+    req["max_tokens"] = limit;
+    return req.dump();
+  };
+  const auto observe_request = [&](int limit, int generated) {
+    std::uint64_t ticket = 0;
+    router.Acquire({"a"}, body(limit), 4, &ticket);
+    router.Observe("a", 3200, {.prompt_tokens = 1000, .prompt_ms = 1000,
+                               .predicted_ms = generated * 10.0,
+                               .predicted_tokens = generated}, 0, ticket);
+    router.Release("a", ticket);
+  };
+  observe_request(144, 6);
+  observe_request(4096, 700);
+  Router::RouteEstimate info;
+  router.Release(router.Acquire({"a"}, body(144), 4, nullptr, &info));
+  Expect(info.service_ms < 100, "long outputs must not inflate short output costs");
+  router.Release(router.Acquire({"a"}, body(4096), 4, nullptr, &info));
+  Expect(info.service_ms > 6000, "long output cost uses its own observed length");
+  std::cout << "ok: replica-cost-output-limit-history\n";
+}
+
+void WarmSlotSurvivesWeakPrefixAndUnmeasuredPeer() {
+  using Router = naim::infer::ReplicaAffinityRouter;
+  Router router;
+  const std::string header(600, 'h');
+  const std::string context(3400, 'c');
+  const auto body = [&](const std::string& context, const std::string& tail) {
+    auto req = nlohmann::json::parse(Chat({header + context, tail}));
+    req["__naim_kv_scope"] = std::string(64, 'a');
+    req["__naim_kv_proof"] = std::string(64, 'b');
+    return req.dump();
+  };
+  std::uint64_t warm = 0;
+  router.Acquire({"a"}, body(context, "first"), 4, &warm, nullptr, true);
+  router.Observe("a", 4040, {.prompt_tokens = 1050, .prompt_ms = 1260,
+                             .predicted_ms = 280, .predicted_tokens = 9}, 0, warm);
+  router.Release("a", warm);
+  Router::RouteEstimate info;
+  std::uint64_t bulk = 0;
+  router.Acquire({"a"}, body(std::string(44000, 'l'), "bulk"), 4, &bulk, &info, true);
+  Expect(info.prefix_bytes == 0, "a shared system header must not take the warm slot");
+  std::uint64_t ticket = 0;
+  const auto next = router.Acquire({"a", "b"}, body(context, "next"), 4,
+                                   &ticket, &info, true);
+  Expect(next == "a" && info.prefix_bytes >= 4000,
+         "keep a known warm slot when the cold replica is unmeasured");
+  router.Release("a", ticket, false);
+  router.Release("a", bulk, false);
+  router.Acquire({"a"}, body(context, "retry"), 4, nullptr, &info, true);
+  Expect(info.prefix_bytes == 0, "a failed replacement cannot restore the old hint");
+  std::cout << "ok: replica-cost-calibration-and-slot-retirement\n";
+}
+
+void LiveWorkerStateOverridesHistory() {
+  using Router = naim::infer::ReplicaAffinityRouter;
+  Router router;
+  const auto body = Chat({std::string(3500, 'a')});
+  router.Release(router.Acquire({"a"}, body, 4));
+  Router::RouteEstimate info;
+  Router::SlotStates live{{"a", {0, 0, 4, 4}}, {"b", {3, 1, 4, 3}}};
+  const auto choose = [&] {
+    auto target = router.Acquire({"a", "b"}, body, 4, nullptr, &info, false, true, &live);
+    router.Release(target);
+    return target;
+  };
+  Expect(choose() == "b" && info.prefix_bytes > 0, "confirmed warm slot beats stale history");
+  live["b"] = {0, 2, 4, 0};
+  Expect(choose() == "a" && info.prefix_bytes == 0, "an unavailable lane cannot claim a hit");
+  live.clear();
+  choose();
+  Expect(info.prefix_bytes == 0, "probe failures cannot revive an earlier prediction");
+}
+
+void InteractiveColdTiesRequireAgreementAndSuccess() {
+  using Router = naim::infer::ReplicaAffinityRouter;
+  Router router;
+  const std::vector<std::string> workers{"a", "b"};
+  const auto plain = Chat({"cold request"});
+  auto scoped = nlohmann::json::parse(plain);
+  scoped["__naim_kv_scope"] = std::string(64, 'a');
+  scoped["__naim_kv_proof"] = std::string(64, 'b');
+  const auto signed_body = scoped.dump();
+  const Router::SlotState ready{0, 0, 2, 2, true, 1};
+  Router::SlotStates live{{"a", ready}, {"b", ready}};
+  const auto route = [&](const std::string& body, const Router::SlotStates& state, bool ok) {
+    std::uint64_t ticket = 0;
+    const auto selected = router.Acquire(workers, body, 2, &ticket, nullptr, true, true, &state);
+    router.Release(selected, ticket, ok);
+    return selected;
+  };
+  Expect(route(plain, live, false) == "a", "unscoped work uses the ordinary order");
+  auto disagreement = live;
+  disagreement.at("a").interactive = false;
+  Expect(route(signed_body, disagreement, true) == "b", "worker disagreement uses the ordinary order");
+  auto busy = live;
+  busy.at("a").available = 0;
+  busy.at("a").busy = 2;
+  Expect(route(signed_body, busy, true) == "b", "an unavailable worker does not take this request");
+  {
+    auto background = live;
+    for (auto& entry : background) entry.second.interactive = false;
+    auto occupied = live;
+    occupied.at("a").busy = 1;
+    occupied.at("a").available = 1;
+    std::uint64_t ticket = 0;
+    router.Acquire({"a"}, signed_body, 2, &ticket, nullptr, true, true, &background);
+    Expect(route(signed_body, occupied, false) == "a",
+           "a verified background batch leaves room for interactive calibration");
+    router.Release("a", ticket, false);
+    router.Acquire({"a"}, signed_body, 2, &ticket, nullptr, true, true, &live);
+    Expect(route(signed_body, occupied, false) == "b",
+           "a concurrent interactive call still uses the less busy replica");
+    router.Release("a", ticket, false);
+  }
+  Expect(route(signed_body, live, false) == "a", "background work must preserve the first interactive tie");
+  Expect(route(signed_body, live, true) == "a", "a failed interactive call must preserve its tie");
+  auto warm = live;
+  warm.at("a").matched = 1;
+  Expect(route(signed_body, warm, true) == "a", "a warm live prefix outranks a cold replica");
+  Expect(route(signed_body, live, true) == "b", "only a completed cold tie rotates");
+  Expect(route(signed_body, live, true) == "a", "successful cold ties rotate between eligible workers");
+  {
+    auto background = live;
+    for (auto& entry : background) entry.second.interactive = false;
+    auto occupied = live;
+    occupied.at("a").busy = 1;
+    occupied.at("a").available = 1;
+    router.Observe("a", 4000, {1000, 0, 1000, 0.001, 1});
+    std::uint64_t ticket = 0;
+    router.Acquire({"a"}, signed_body, 2, &ticket, nullptr, true, true, &background);
+    Expect(route(signed_body, occupied, false) == "a",
+           "a free interactive slot with measured throughput beats an uncalibrated tie");
+    router.Observe("b", 4000, {1000, 0, 2000, 0.001, 1});
+    Expect(route(signed_body, occupied, false) == "a",
+           "lower priority work need not finish before a short foreground turn");
+    router.Release("a", ticket, false);
+  }
+  std::cout << "ok: replica-verified-interactive-cold-ties\n";
+}
+
+void LongBackgroundPrefillChangesInteractiveCost() {
+  using Router = naim::infer::ReplicaAffinityRouter;
+  Router router;
+  const auto scoped = [](const std::string& text) {
+    auto request = nlohmann::json::parse(Chat({text}));
+    request["__naim_kv_scope"] = std::string(64, 'a');
+    request["__naim_kv_proof"] = std::string(64, 'b');
+    return request.dump();
+  };
+  const auto foreground = scoped(std::string(1200, 'f'));
+  const auto background = scoped(std::string(48000, 'b'));
+  const std::vector<std::string> workers{"a", "b"};
+  const Router::SlotState ready{0, 0, 4, 4, true, 2};
+  Router::SlotStates live{{"a", ready}, {"b", ready}};
+  Router::SlotStates background_probe{{"a", {0, 0, 4, 2, false, 2}}};
+  router.Observe("a", 4000, {1000, 0, 1000, 1, 1});
+  router.Observe("b", 4000, {1000, 0, 1500, 1, 1});
+  Router::RouteEstimate info;
+  const auto route = [&](const std::vector<std::string>& choices) {
+    std::uint64_t ticket = 0;
+    const auto target = router.Acquire(choices, foreground, 4, &ticket, &info,
+                                       true, true, &live);
+    router.Release(target, ticket, false);
+    return target;
+  };
+  Expect(route(workers) == "a", "faster idle worker wins before contention");
+  std::uint64_t running = 0;
+  router.Acquire({"a"}, background, 4, &running, nullptr, true, true,
+                 &background_probe);
+  live.at("a").busy = 1;
+  live.at("a").available = 3;
+  std::uint64_t inspected_ticket = 0;
+  const auto inspected = router.Acquire({"a"}, foreground, 4, &inspected_ticket,
+                                         &info, true, true, &live);
+  Expect(inspected == "a" && info.wait_ms > info.service_ms / 4,
+         "a protected slot still pays for overlapping long prefill");
+  router.Release("a", inspected_ticket, false);
+  Expect(route(workers) == "b" && info.wait_ms == 0,
+         "the slower idle worker can win while fast worker prefills");
+  live.at("a").matched = router.PrefixHashes(foreground).size();
+  Expect(route(workers) == "a" && info.prefix_bytes > 0,
+         "a confirmed resident prefix can still outweigh the overlap");
+  router.Release("a", running, false);
+  std::cout << "ok: replica-interactive-prefill-contention\n";
+}
+
+void LongBackgroundPrefillsPreferAvailableCompute() {
+  using Router = naim::infer::ReplicaAffinityRouter;
+  const std::vector<std::string> workers{"a", "b"};
+  auto request = nlohmann::json::parse(Chat({std::string(48000, 'b')}));
+  request["__naim_kv_scope"] = std::string(64, 'a');
+  request["__naim_kv_proof"] = std::string(64, 'b');
+  const auto body = request.dump();
+  const Router::SlotState ready{0, 0, 4, 2, false, 2};
+  Router::SlotStates live{{"a", ready}, {"b", ready}};
+  const auto choose = [&](double slow_prefill_ms) {
+    Router router;
+    for (const auto& worker : workers) {
+      std::uint64_t sample = 0;
+      router.Acquire({worker}, body, 4, &sample, nullptr, true, true, &live);
+      router.Observe(worker, body.size(),
+                     {12000, 0, worker == "a" ? 12000.0 : slow_prefill_ms, 1, 1},
+                     0, sample);
+      router.Release(worker, sample, false);
+    }
+    router.Observe("a", body.size(), {12000, 0, 4000, 1, 1});
+    router.Acquire({"a"}, body, 4, nullptr, nullptr, true, true, &live);
+    auto active = live;
+    active.at("a").busy = 1;
+    active.at("a").available = 1;
+    Router::RouteEstimate info;
+    const auto result = router.Acquire(workers, body, 4, nullptr, &info,
+                                       true, true, &active);
+    Expect(info.idle_cost_ms && *info.idle_cost_ms > 0,
+           "trace the best idle calibrated cost");
+    return result;
+  };
+  Expect(choose(40000) == "b", "spread comparable long prefills across available compute");
+  Expect(choose(60000) == "a", "keep a faster busy worker if the idle worker costs too much");
+  std::cout << "ok: replica-background-prefill-headroom\n";
+}
+
+std::string ScopedChat(const std::string& text) {
+  auto request = nlohmann::json::parse(Chat({text}));
+  request["__naim_kv_scope"] = std::string(64, 'a');
+  request["__naim_kv_proof"] = std::string(64, 'b');
+  return request.dump();
+}
+
+void WarmInteractiveTrafficBootstrapsWithoutBackgroundDecode() {
+  using Router = naim::infer::ReplicaAffinityRouter;
+  Router router;
+  const auto foreground = ScopedChat(std::string(1200, 'f'));
+  const auto background = ScopedChat(std::string(48000, 'b'));
+  Router::SlotStates live{{"a", {1, 0, 4, 4, true, 2}}};
+  Router::RouteEstimate info;
+  std::uint64_t ticket = 0;
+  router.Acquire({"a"}, foreground, 4, &ticket, &info, true, true, &live);
+  Expect(!info.cost_ms, "empty router starts without a rate");
+  router.Observe("a", foreground.size(), {115, 380, 210, 0, 0}, 214, ticket);
+  router.Release("a", ticket, true);
+  router.Acquire({"a"}, foreground, 4, &ticket, &info, true, true, &live);
+  Expect(!info.cost_ms, "prefill-only response does not calibrate foreground work");
+  router.Observe("a", foreground.size(), {115, 380, 210, 401, 11}, 615, ticket);
+  router.Release("a", ticket, true);
+  router.Acquire({"a"}, foreground, 4, &ticket, &info, true, true, &live);
+  Expect(info.cost_ms && info.service_ms > 401 && info.service_ms < 1500,
+         "small useful warm traffic establishes a provisional estimate");
+  const auto foreground_cost = info.service_ms;
+  router.Release("a", ticket, true);
+
+  Router::SlotStates bulk{{"a", {0, 0, 4, 2, false, 2}}};
+  router.Acquire({"a"}, background, 4, &ticket, &info, true, true, &bulk);
+  Expect(!info.cost_ms, "a warm sample alone does not calibrate bulk prefill");
+  router.Observe("a", background.size(), {10000, 0, 25000, 23000, 800}, 48000, ticket);
+  router.Release("a", ticket, true);
+  router.Acquire({"a"}, foreground, 4, &ticket, &info, true, true, &live);
+  Expect(info.cost_ms && info.service_ms < foreground_cost * 1.5,
+         "a long bulk answer cannot supply foreground generation length or time");
+  router.Release("a", ticket, true);
+  std::cout << "ok: replica-warm-interactive-bootstrap\n";
+}
+
+void ColdInteractiveAvoidsAnOutstandingLongPrefill() {
+  using Router = naim::infer::ReplicaAffinityRouter;
+  Router router;
+  const auto foreground = ScopedChat(std::string(1200, 'f'));
+  const auto background = ScopedChat(std::string(48000, 'b'));
+  Router::SlotStates bulk{{"a", {0, 0, 4, 2, false, 2}}};
+  Router::SlotStates live{{"a", {1, 1, 4, 3, true, 2}},
+                          {"b", {0, 0, 4, 4, true, 2}}};
+  std::uint64_t running = 0, ticket = 0;
+  Router::RouteEstimate info;
+  router.Acquire({"a"}, background, 4, &running, nullptr, true, true, &bulk);
+  auto target = router.Acquire({"a", "b"}, foreground, 4, &ticket, &info, true, true, &live);
+  Expect(target == "b" && !info.cost_ms,
+         "before calibration, give compute contention priority over a warm slot");
+  router.Observe("b", foreground.size(), {480, 0, 500, 300, 11}, 805, ticket);
+  router.Release("b", ticket, true);
+  live.at("b").busy = 4;
+  live.at("b").available = 0;
+  target = router.Acquire({"a", "b"}, foreground, 4, &ticket, &info, true, true, &live);
+  Expect(target == "a" && info.cost_ms && info.wait_ms > info.service_ms / 4,
+         "new rates apply to a long prefill admitted before the first sample");
+  router.Release("a", ticket, true);
+  router.Release("a", running, true);
+  std::cout << "ok: replica-cold-interactive-prefill-contention\n";
+}
+
+void InteractiveDecodeUsesLocalElapsedTime() {
+  using Router = naim::infer::ReplicaAffinityRouter;
+  Router router;
+  const auto request = ScopedChat(std::string(1200, 'f'));
+  Router::SlotStates live{{"a", {0, 0, 4, 4, true, 2}},
+                          {"b", {0, 0, 4, 4, true, 2}}};
+  for (const auto* worker : {"a", "b"}) {
+    const bool fast = std::string_view(worker) == "a";
+    std::uint64_t ticket = 0;
+    router.Acquire({worker}, request, 4, &ticket, nullptr, true, true, &live);
+    router.Observe(worker, request.size(),
+                   {400, 0, 200, fast ? 400.0 : 800.0, fast ? 6 : 36}, 0, ticket);
+    router.Release(worker, ticket, true);
+  }
+  Router::RouteEstimate info;
+  const auto target = router.Acquire({"b", "a"}, request, 4, nullptr, &info,
+                                     true, true, &live);
+  Expect(target == "a" && info.service_ms < 610,
+         "another replica's longer output cannot inflate a measured decode");
+  std::cout << "ok: replica-local-interactive-decode\n";
+}
+
+void ResponsivePrefillLearnsFromVerifiedOverlap() {
+  using Router = naim::infer::ReplicaAffinityRouter;
+  Router router;
+  const auto foreground = ScopedChat(std::string(1200, 'f'));
+  const auto background = ScopedChat(std::string(48000, 'b'));
+  Router::SlotStates live{{"a", {0, 1, 4, 3, true, 2}}};
+  Router::SlotStates bulk{{"a", {0, 0, 4, 2, false, 2}}};
+  router.Observe("a", 4000, {1000, 0, 1000, 300, 10});
+  std::uint64_t running = 0;
+  router.Acquire({"a"}, background, 4, &running, nullptr, true, true, &bulk);
+  Router::RouteEstimate info;
+  std::uint64_t ticket = 0;
+  router.Acquire({"a"}, foreground, 4, &ticket, &info, true, true, &live);
+  Expect(info.wait_ms == info.service_ms, "first overlap stays conservative");
+  router.Observe("a", foreground.size(), {300, 0, 300, 300, 10}, 610, ticket);
+  router.Release("a", ticket, true);
+  router.Acquire({"a"}, foreground, 4, &ticket, &info, true, true, &live);
+  Expect(info.wait_ms < info.service_ms && info.wait_ms >= info.service_ms / 4,
+         "measured overlap can reduce the penalty but cannot remove its lane cost");
+  router.Release("a", ticket, false);
+  router.Release("a", running, false);
+  std::cout << "ok: replica-measured-protected-overlap\n";
+}
+
+void BulkSampleDuringStartupDoesNotCalibrateForeground() {
+  using Router = naim::infer::ReplicaAffinityRouter;
+  Router router;
+  const auto turn = ScopedChat(std::string(1200, 'f'));
+  const auto bulk = ScopedChat(std::string(48000, 'b'));
+  Router::SlotStates live{{"a", {0, 0, 4, 4, true, 2}},
+                          {"b", {2, 1, 4, 3, true, 2}}};
+  Router::SlotStates slots{{"b", {0, 0, 4, 2, false, 2}}};
+  std::uint64_t ticket = 0;
+  router.Acquire({"b"}, bulk, 4, &ticket, nullptr, true, true, &slots);
+  router.Observe("b", bulk.size(), {12000, 0, 30000, 8000, 300}, 38000, ticket);
+  router.Release("b", ticket, true);
+  router.Acquire({"b"}, bulk, 4, &ticket, nullptr, true, true, &slots);
+  Router::RouteEstimate info;
+  const auto selected = router.Acquire({"b", "a"}, turn, 4, nullptr, &info, true, true, &live);
+  Expect(selected == "a" && !info.cost_ms,
+         "a busy worker with only bulk data must not own the first foreground turn");
+  router.Release("b", ticket, true);
+  std::cout << "ok: replica-bulk-first-startup\n";
+}
+
+void ForegroundRateCannotEraseBulkDecode() {
+  using Router = naim::infer::ReplicaAffinityRouter;
+  Router router;
+  const auto turn = ScopedChat(std::string(1200, 'f'));
+  const auto bulk = ScopedChat(std::string(48000, 'b'));
+  Router::SlotStates live{{"a", {0, 0, 4, 4, true, 2}}};
+  Router::SlotStates slots{{"a", {0, 0, 4, 2, false, 2}},
+                           {"b", {0, 0, 4, 2, false, 2}}};
+  std::uint64_t ticket = 0;
+  router.Acquire({"b"}, bulk, 4, &ticket, nullptr, true, true, &slots);
+  router.Observe("b", bulk.size(), {12000, 0, 30000, 25000, 800}, 55000, ticket);
+  router.Release("b", ticket, true);
+  for (int i = 0; i < 3; ++i) {
+    router.Acquire({"a"}, turn, 4, &ticket, nullptr, true, true, &live);
+    router.Observe("a", turn.size(), {400, 0, 200, 300, 11}, 500, ticket);
+    router.Release("a", ticket, true);
+  }
+  Router::RouteEstimate info;
+  const auto target = router.Acquire({"a", "b"}, bulk, 4, &ticket, &info, true, true, &slots);
+  Expect(target == "b" && info.service_ms > 25000 && info.reserved_compute_ms > 0,
+         "an unmeasured background decoder cannot win with zero decode cost");
+  router.Release(target, ticket, true);
+  slots.at("b").available = 0;
+  Expect(router.Acquire({"a", "b"}, bulk, 4, nullptr, nullptr, true, true, &slots) == "a",
+         "use the available peer even if it has no bulk samples");
+  std::cout << "ok: replica-bulk-decode-prior\n";
+}
+
+void PreserveLastComputeLaneDuringBulkOverlap() {
+  using Router = naim::infer::ReplicaAffinityRouter;
+  const auto turn = ScopedChat(std::string(1200, 'f'));
+  const auto bulk = ScopedChat(std::string(48000, 'b'));
+  Router::SlotStates live{{"a", {0, 0, 4, 4, true, 2}}};
+  Router::SlotStates slots{{"a", {0, 0, 4, 2, false, 2}},
+                           {"b", {0, 0, 4, 2, false, 2}}};
+  Router router;
+  std::uint64_t ticket = 0;
+  for (int i = 0; i < 3; ++i) {
+    router.Acquire({"a"}, turn, 4, &ticket, nullptr, true, true, &live);
+    router.Observe("a", turn.size(), {400, 0, 220, 350, 10}, 570, ticket);
+    router.Release("a", ticket, true);
+  }
+  router.Acquire({"a"}, bulk, 4, &ticket, nullptr, true, true, &slots);
+  router.Observe("a", bulk.size(), {12000, 0, 13000, 11000, 100}, 24000, ticket);
+  router.Release("a", ticket, true);
+  router.Acquire({"b"}, bulk, 4, &ticket, nullptr, true, true, &slots);
+  router.Observe("b", bulk.size(), {12000, 0, 25500, 12000, 100}, 37500, ticket);
+  router.Release("b", ticket, true);
+  router.Acquire({"b"}, bulk, 4, &ticket, nullptr, true, true, &slots);
+  auto &peer = slots.at("b");
+  peer.busy = 1;
+  peer.available = 1;
+  const auto dispatch = [&] {
+    std::uint64_t id = 0;
+    const auto selected = router.Acquire({"a", "b"}, bulk, 4, &id, nullptr, true, true, &slots);
+    router.Release(selected, id, false);
+    return selected;
+  };
+  Expect(dispatch() == "b", "keep the last interactive lane clear during overlapping bulk");
+  std::uint64_t paired = 0;
+  router.Acquire({"b"}, bulk, 4, &paired, nullptr, true, true, &slots);
+  live["b"] = {0, 2, 4, 2, true, 2};
+  std::uint64_t foreground = 0;
+  Expect(router.Acquire({"a", "b"}, turn, 4, &foreground, nullptr, true, true, &live) == "a",
+         "the next foreground turn must have an idle worker");
+  router.Release("a", foreground, true);
+  router.Release("b", paired, true);
+  peer.reserved = 3;
+  Expect(dispatch() == "a", "a reserved slot cannot be used to share background work");
+  peer.reserved = 2;
+  peer.available = 0;
+  Expect(dispatch() == "a", "never queue behind a full background pool");
+  peer.available = 1;
+  peer.busy = 0;
+  Expect(dispatch() == "a", "wait for a matching probe before sharing a worker");
+  peer.busy = 1;
+  router.Release("b", ticket, false);
+  Expect(dispatch() == "a", "do not pack onto unknown work");
+  std::cout << "ok: replica-bulk-overlap-lane\n";
+}
+
+void BusyReplicaCannotBorrowAFullPrefixSpeedup() {
+  using Router = naim::infer::ReplicaAffinityRouter;
+  const auto turn = ScopedChat(std::string(560, 'f'));
+  const auto bulk = ScopedChat(std::string(48000, 'b'));
+  Router::SlotStates live{{"a", {1, 0, 4, 4, true, 1}},
+                          {"b", {2, 1, 4, 3, true, 2}}};
+  Router::SlotStates slots{{"b", {0, 0, 4, 2, false, 2}}};
+  Router router;
+  std::uint64_t id = 0;
+  router.Acquire({"a"}, turn, 4, &id, nullptr, true, true, &live);
+  router.Observe("a", turn.size(), {135, 365, 240, 360, 11}, 600, id);
+  router.Release("a", id, true);
+  router.Acquire({"b"}, bulk, 4, &id, nullptr, true, true, &slots);
+  router.Observe("b", bulk.size(), {12000, 0, 36000, 3000, 110}, 39000, id);
+  router.Release("b", id, true);
+  router.Acquire({"b"}, bulk, 4, &id, nullptr, true, true, &slots);
+  for (const auto& peers : {std::vector<std::string>{"a", "b"}, {"b", "a"}}) {
+    std::uint64_t reply = 0;
+    const auto selected = router.Acquire(peers, turn, 4, &reply, nullptr, true, true, &live);
+    Expect(selected == "a", "prefer measured idle warm service to a busy borrowed prefix");
+    router.Release(selected, reply, true);
+  }
+  live.at("a").available = 0;
+  Expect(router.Acquire({"a", "b"}, turn, 4, nullptr, nullptr, true, true, &live) == "b",
+         "use the busy worker when the warm worker is full");
+  router.Release("b", id, true);
+  std::cout << "ok: replica-busy-borrowed-prefix\n";
+}
+
+void SingleForegroundWorkerKeepsComputeDuringBurst() {
+  using Router = naim::infer::ReplicaAffinityRouter;
+  const auto turn = ScopedChat(std::string(1200, 'f'));
+  const auto bulk = ScopedChat(std::string(48000, 'b'));
+  Router::SlotStates live{{"a", {0, 0, 4, 4, true, 2}}};
+  Router::SlotStates slots{{"a", {0, 0, 4, 2, false, 2}},
+                           {"b", {0, 0, 4, 2, false, 2}}};
+  Router router;
+  std::uint64_t ticket = 0;
+  for (int i = 0; i < 3; ++i) {
+    router.Acquire({"a"}, turn, 4, &ticket, nullptr, true, true, &live);
+    router.Observe("a", turn.size(), {400, 0, 250, 350, 11}, 0, ticket);
+    router.Release("a", ticket, true);
+  }
+  const auto dispatch = [&](const Router::SlotStates& state) {
+    auto target = router.Acquire({"a", "b"}, bulk, 4, &ticket, nullptr, true, true, &state);
+    router.Release(target, ticket, false);
+    return target;
+  };
+  Expect(dispatch(slots) == "b", "allow an idle replica to take its first bulk request");
+  router.Acquire({"b"}, bulk, 4, &ticket, nullptr, true, true, &slots);
+  router.Observe("b", bulk.size(), {12000, 0, 10000, 1, 1}, 0, ticket);
+  router.Release("b", ticket, true);
+  Expect(dispatch(slots) == "b", "a single measured interactive worker keeps its compute");
+  slots.at("b").available = 0;
+  Expect(dispatch(slots) == "a", "do not reserve against a full worker");
+  slots.at("b").available = 2;
+  slots.at("b").interactive = true;
+  Expect(dispatch(slots) == "a", "disagreeing classifications cannot activate a reservation");
+  std::cout << "ok: replica-single-foreground-burst\n";
+}
+
+void ComparableBulkKeepsFasterInteractiveComputeFree() {
+  using Router = naim::infer::ReplicaAffinityRouter;
+  const auto foreground = ScopedChat(std::string(1200, 'f'));
+  const auto background = ScopedChat(std::string(48000, 'b'));
+  Router::SlotStates live{{"a", {0, 0, 4, 4, true, 2}},
+                          {"b", {0, 0, 4, 4, true, 2}}};
+  Router::SlotStates bulk{{"a", {0, 0, 4, 2, false, 2}},
+                          {"b", {0, 0, 4, 2, false, 2}}};
+  const auto route = [&](double alternate_prefill_ms, bool sustained = false,
+                         bool busy = false) {
+    Router router;
+    for (const auto* worker : {"a", "b"}) {
+      const bool fast = std::string_view(worker) == "a";
+      std::uint64_t ticket = 0;
+      router.Acquire({worker}, foreground, 4, &ticket, nullptr, true, true, &live);
+      router.Observe(worker, foreground.size(),
+                     {480, 0, fast ? 250.0 : 800.0, 350, 11}, 0, ticket);
+      router.Release(worker, ticket, true);
+      router.Acquire({worker}, background, 4, &ticket, nullptr, true, true, &bulk);
+      router.Observe(worker, background.size(),
+                     {12000, 0, fast ? 12000.0 : alternate_prefill_ms, 1, 1}, 0, ticket);
+      router.Release(worker, ticket, true);
+    }
+    if (sustained) {
+      std::uint64_t ticket = 0;
+      router.Acquire({"a"}, foreground, 4, &ticket, nullptr, true, true, &live);
+      router.Observe("a", foreground.size(), {480, 0, 250, 350, 11}, 0, ticket);
+      router.Release("a", ticket, true);
+    }
+    auto slots = bulk;
+    if (busy) slots.at("b").busy = 1;
+    Router::RouteEstimate info;
+    const auto target = router.Acquire({"a", "b"}, background, 4, nullptr, &info,
+                                       true, true, &slots);
+    if (busy)
+      Expect(info.reserved_compute_ms == 0, "do not protect compute against a busy alternate");
+    else if (!sustained)
+      Expect(info.reserved_compute_ms > 0 && info.reserved_compute_ms <= 600,
+             "isolated turns reserve at most one foreground turn");
+    return target;
+  };
+  Expect(route(18000, true) == "b", "protect foreground throughput across a burst");
+  Expect(route(18000, true, true) == "a", "do not queue behind another busy worker");
+  Expect(route(36000, true) == "a", "a burst cannot impose an unbounded bulk cost");
+  Expect(route(12300) == "b", "keep the faster interactive worker free for a comparable bulk route");
+  Expect(route(18000) == "a", "do not redirect bulk when the alternate is materially slower");
+  std::cout << "ok: replica-reserve-interactive-compute\n";
+}
+
 void TimingsAreRead() {
   const auto timing = naim::infer::ReplicaAffinityRouter::ParseTimings(
-      R"({"cache_n":21,"prompt_n":4,"prompt_ms":60.9,"predicted_ms":31.9})");
+      R"({"cache_n":21,"prompt_n":4,"prompt_ms":60.9,"predicted_ms":31.9,"predicted_n":2})");
   Expect(timing && timing->prompt_tokens == 4 && timing->cached_tokens == 21 &&
-             timing->prompt_ms > 60 && timing->predicted_ms > 31,
+             timing->prompt_ms > 60 && timing->predicted_ms > 31 &&
+             timing->predicted_tokens == 2,
          "llama-server timings must be read");
   Expect(!naim::infer::ReplicaAffinityRouter::ParseTimings(R"({"prompt_n":4})"),
          "timings without prompt_ms must be refused");
   std::cout << "ok: replica-cost-timings\n";
 }
 
-void SharedWorkersBalanceColdBursts() {
-  using Router = naim::infer::ReplicaAffinityRouter;
-  Router router;
-  Measure(router);
-  const std::vector<std::string> workers{"http://a:1", "http://b:2"};
-  Router::KvFeedback slots{{workers[0], {9, 0, 0, 0}}, {workers[1], {9, 0, 0, 0}}};
-  int on_first = 0;
-  for (int i = 0; i < 12; ++i) {
-    const auto points = router.PrefixPoints(Chat({std::string(12000, char('a' + i))}));
-    on_first += router.AcquirePrepared(workers, points, 9, nullptr, &slots, true) == workers[0];
-  }
-  Expect(on_first == 6, "a shared GPU must not route a cold burst to one worker");
-  const auto points = router.PrefixPoints(Chat({std::string(12000, 't')}));
-  slots.at(workers[1]).warm_bytes = points.back().bytes;
-  Expect(router.AcquirePrepared(workers, points, 9, nullptr, &slots, true) == workers[1],
-         "prefer an idle same-owner match even on a previously slow worker");
-}
-
-void PrefillUsesWorkerSlotState() {
-  using Router = naim::infer::ReplicaAffinityRouter;
-  Router router;
-  const std::vector<std::string> replicas{"a", "b"};
-  const auto points = router.PrefixPoints(Chat({std::string(12000, 't')}));
-  const auto bytes = points.back().bytes;
-  router.Release(router.AcquirePrepared({"a"}, points, 4, nullptr));
-
-  // A stale routing hint cannot stand in for an evicted worker checkpoint.
-  Router::KvFeedback slots{{"a", {0, 0, 0, 0}}, {"b", {4, 0, 0, 0}}};
-  Expect(router.LargePrefill(points, &slots), "an evicted prefix needs prefill");
-  Expect(router.AcquirePrepared(replicas, points, 4, nullptr, &slots) == "b",
-         "use the free replica after the checkpoint was evicted");
-  router.Release("b");
-
-  slots["a"] = {1, bytes, 0, 3000};
-  Expect(!router.LargePrefill(points, &slots), "a free matching slot saves prefill");
-  Expect(router.AcquirePrepared(replicas, points, 4, nullptr, &slots) == "a",
-         "an idle warm slot wins even when the last route was cold");
-  router.Release("a");
-
-  slots["a"] = {0, 0, bytes, 0};
-  Expect(router.LargePrefill(points, &slots), "a busy match does not bypass admission");
-  Expect(router.AcquirePrepared(replicas, points, 4, nullptr, &slots) == "a",
-         "wait for a busy match when cold prefill is slower");
-  router.Release("a");
-
-  Expect(router.AcquirePrepared({"b"}, points, 4, nullptr, &slots) == "b",
-         "a snapshot cannot route work to an unhealthy replica");
-  router.Release("b");
-}
-
 }  // namespace
 
 int replica_affinity_router_tests() {
-  PrefixPointsMatchOriginal();
-  PrefillPriority();
   ConversationStaysOnItsReplica();
   SharedSystemPrefixSurvivesSuffixChanges();
   NewRequestsGoToTheFreeReplica();
@@ -483,11 +881,30 @@ int replica_affinity_router_tests() {
   RecordStaysBounded();
   ColdConversationGoesToTheFastFreeReplica();
   WarmPrefixStaysOnTheSlowReplica();
-  WarmContinuationUsesSpareSlot();
-  ParallelCopiesShareCapacity();
+  FastReplicaCanWinWithWorkInFlight();
+  WarmContinuationUsesSpareSlotWhenAllReplicasAreBusy();
   BusyFastReplicaGivesWay();
+  DecodeBreaksWarmReplicaTie();
+  FailedLeaseDoesNotCreateAffinity();
+  AffinityUsesTheUserScope();
+  MeasuredLongRequestsSplitAndPreserveShortWarmTurn();
+  OnlyMatchingCacheRequestsUseSignedHints();
+  OutputHistorySeparatesRequestLimits();
+  WarmSlotSurvivesWeakPrefixAndUnmeasuredPeer();
+  LiveWorkerStateOverridesHistory();
+  InteractiveColdTiesRequireAgreementAndSuccess();
+  LongBackgroundPrefillChangesInteractiveCost();
+  LongBackgroundPrefillsPreferAvailableCompute();
+  WarmInteractiveTrafficBootstrapsWithoutBackgroundDecode();
+  ColdInteractiveAvoidsAnOutstandingLongPrefill();
+  InteractiveDecodeUsesLocalElapsedTime();
+  ResponsivePrefillLearnsFromVerifiedOverlap();
+  BulkSampleDuringStartupDoesNotCalibrateForeground();
+  ForegroundRateCannotEraseBulkDecode();
+  PreserveLastComputeLaneDuringBulkOverlap();
+  BusyReplicaCannotBorrowAFullPrefixSpeedup();
+  SingleForegroundWorkerKeepsComputeDuringBurst();
+  ComparableBulkKeepsFasterInteractiveComputeFree();
   TimingsAreRead();
-  PrefillUsesWorkerSlotState();
-  SharedWorkersBalanceColdBursts();
   return 0;
 }

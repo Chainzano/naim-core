@@ -1,114 +1,14 @@
 #include "naim/runtime/infer/runtime/replica_affinity_router.h"
 
 #include <algorithm>
-#include <charconv>
+#include <bit>
+#include <cmath>
 #include <functional>
 #include <limits>
-#include <string_view>
 
 #include <nlohmann/json.hpp>
 
 namespace naim::infer {
-
-bool PrefillAdmission::Interactive(const nlohmann::ordered_json& body, std::size_t bytes) {
-  if (!body.is_object() || bytes > 4096 || !body.contains("messages") ||
-      !body.at("messages").is_array() || body.at("messages").empty()) return false;
-  const auto limit = body.find("max_tokens");
-  return limit != body.end() && limit->is_number_integer() && *limit > 0 && *limit <= 512;
-}
-
-void PrefillAdmission::Observe(std::size_t bytes, double prefill_ms) {
-  if (bytes < 4096 || !(prefill_ms > 0 && prefill_ms < 600000)) return;
-  const std::lock_guard lock(mutex_);
-  const auto sample = prefill_ms / static_cast<double>(bytes);
-  ms_per_byte_ = ms_per_byte_ > 0 ? 0.8 * ms_per_byte_ + 0.2 * sample : sample;
-}
-
-PrefillAdmission::Millis PrefillAdmission::PacingLocked(std::size_t bytes) const {
-  if (!bytes || !ms_per_byte_) return wave_;
-  // Reserve a small part of a measured cold prefill for new interactive arrivals.
-  const double predicted = ms_per_byte_ * static_cast<double>(bytes);
-  return std::min(wave_, Millis(static_cast<long long>(std::clamp(predicted * 0.12, 25., 500.))));
-}
-
-PrefillAdmission::Millis PrefillAdmission::Pacing(std::size_t bytes) const {
-  const std::lock_guard lock(mutex_);
-  return PacingLocked(bytes);
-}
-
-std::size_t PrefillAdmission::DispatchLimit(int capacity, int free_slots) {
-  if (capacity < 3 || free_slots < 2 || free_slots > capacity) return 0;
-  return static_cast<std::size_t>(free_slots - 1);
-}
-
-PrefillAdmission::Permit::Permit(PrefillAdmission& queue, bool decision,
-                                 std::size_t devices, std::size_t cold_bytes,
-                                 std::size_t dispatch_limit)
-    : queue_(queue), short_(decision) {
-  std::unique_lock lock(queue_.mutex_);
-  if (short_) {
-    ++queue_.decisions_;
-    queue_.last_decision_ = Clock::now();
-    return;
-  }
-  const auto now = Clock::now();
-  const auto deadline = now + queue_.limit_;
-  const auto ticket = queue_.next_ticket_++;
-  queue_.waiting_.push_back(ticket);
-  const auto lanes = std::max<std::size_t>(1, devices);
-  // A large first batch cannot be interrupted after submission. Only after
-  // observing mixed bursts, allow staggered short arrivals to join the wave.
-  const bool mixed = lanes == 1 && cold_bytes > 4096 && !queue_.regular_ &&
-                     !queue_.decisions_ && queue_.waiting_.size() == 1 &&
-                     queue_.last_burst_ != Clock::time_point{} &&
-                     queue_.last_decision_ != Clock::time_point{} &&
-                     now - queue_.last_burst_ < std::chrono::seconds(30) &&
-                     now - queue_.last_decision_ < std::chrono::seconds(30);
-  if (queue_.regular_ || queue_.waiting_.size() > 1) queue_.last_burst_ = now;
-  const auto collect_until = mixed
-      ? std::min(deadline, now + std::min(Millis(64), queue_.PacingLocked(cold_bytes)))
-      : now;
-  // Let a short call reach the idle worker before a new cold burst.
-  // Protect active decisions, then let the worker pack the waiting prompts.
-  const auto lead = std::clamp(queue_.PacingLocked(cold_bytes) / 20, Millis(6), Millis(16));
-  const auto handoff = std::min(deadline, now + lead);
-  while (Clock::now() < deadline) {
-    if (queue_.decisions_ || queue_.waiting_.front() != ticket) {
-      queue_.changed_.wait_until(lock, deadline);
-    } else if (lanes == 1 && queue_.regular_ < dispatch_limit &&
-               Clock::now() - now < Millis(100)) {
-      if (queue_.regular_ || Clock::now() >= handoff) break;
-      queue_.changed_.wait_until(lock, handoff);
-    } else if (Clock::now() < collect_until && queue_.last_decision_ <= now) {
-      queue_.changed_.wait_until(lock, collect_until);
-    } else if (queue_.regular_ >= lanes && Clock::now() < queue_.wave_end_) {
-      queue_.changed_.wait_until(lock, std::min(queue_.wave_end_, deadline));
-    } else {
-      break;
-    }
-  }
-  std::erase(queue_.waiting_, ticket);
-  // Start one collection window per burst. Do not serialize a bulk workload.
-  if (queue_.regular_++ == 0 && !mixed && queue_.last_decision_ != Clock::time_point{} &&
-      now >= queue_.last_decision_ && now - queue_.last_decision_ < std::chrono::minutes(5)) {
-    queue_.wave_end_ = now + queue_.PacingLocked(cold_bytes);
-  }
-  queue_.changed_.notify_all();
-}
-
-PrefillAdmission::Permit::~Permit() {
-  {
-    const std::lock_guard lock(queue_.mutex_);
-    if (short_) {
-      if (--queue_.decisions_ != 0) return;
-      queue_.last_decision_ = Clock::now();
-      queue_.wave_end_ = {};
-    } else {
-      --queue_.regular_;
-    }
-  }
-  queue_.changed_.notify_all();
-}
 
 ReplicaAffinityRouter::ReplicaAffinityRouter(std::size_t capacity)
     : capacity_(std::max<std::size_t>(capacity, 1)) {}
@@ -125,68 +25,75 @@ double Mean(double current, double sample) {
   return current <= 0 ? sample : current + kSampleWeight * (sample - current);
 }
 
-}  // namespace
-
-std::vector<ReplicaAffinityRouter::PrefixPoint>
-ReplicaAffinityRouter::PrefixPoints(const std::string& body) const {
-  return PrefixPointsFromJson(nlohmann::ordered_json::parse(body, nullptr, false));
+bool LooksLikeSignedField(const nlohmann::ordered_json& request, const char* key) {
+  const auto found = request.find(key);
+  if (found == request.end() || !found->is_string()) return false;
+  const auto& text = found->get_ref<const std::string&>();
+  return text.size() == 64 &&
+         text.find_first_not_of("0123456789abcdef") == std::string::npos;
 }
 
-std::vector<ReplicaAffinityRouter::PrefixPoint>
-ReplicaAffinityRouter::PrefixPointsFromJson(const nlohmann::ordered_json& request) const {
-  if (!request.is_object()) return {};
-  const auto messages = request.find("messages");
-  if (messages == request.end() || !messages->is_array()) return {};
+std::size_t OutputBucket(double max_output) {
+  return std::bit_width(static_cast<std::uint32_t>(std::clamp(
+      max_output, 0.0, static_cast<double>(std::numeric_limits<std::uint32_t>::max()))));
+}
 
-  // These are routing hints only. The server verifies the token prefix.
+}  // namespace
+
+ReplicaAffinityRouter::RequestShape
+ReplicaAffinityRouter::Describe(const std::string& body) const {
+  const auto request = nlohmann::ordered_json::parse(body, nullptr, false);
+  if (!request.is_object() || !request.contains("messages") ||
+      !request.at("messages").is_array()) {
+    return {};
+  }
+  // The chat template puts the tools before the messages.
   const std::hash<std::string> hash;
+  // These are routing hints only. The server verifies the token prefix.
+  // Preserve schema order and distinguish templates that render different tokens.
   std::uint64_t chain = 0;
-  std::string input;
-  // Keep the decimal chain and reuse the hash input allocation.
-  const auto extend_chain = [&](std::string_view key, std::string_view text) {
-    char decimal[std::numeric_limits<std::uint64_t>::digits10 + 1];
-    const auto end = std::to_chars(decimal, decimal + sizeof(decimal), chain).ptr;
-    input.assign(decimal, end);
-    input.append(key);
-    input.append(text);
-    chain = hash(input);
-  };
-  // The chat template puts the tools before the messages. Preserve schema
-  // order and distinguish templates that render different tokens.
-  std::size_t bytes = 0;
-  constexpr std::string_view keys[] = {
-      "__naim_kv_scope", "model", "chat_template", "chat_template_kwargs",
-      "tools", "tool_choice", "add_generation_prompt", "continue_final_message"};
-  for (const auto key : keys) {
+  for (const auto* key : {"__naim_kv_scope", "__naim_kv_proof", "model", "chat_template", "chat_template_kwargs", "tools"}) {
+    if (request.contains(key)) {
+      chain = hash(std::to_string(chain) + key + request.at(key).dump());
+    }
+  }
+  std::size_t bytes = request.contains("tools") ? request.at("tools").dump().size() : 0;
+  RequestShape shape;
+  shape.has_scope = request.contains("__naim_kv_scope") || request.contains("__naim_kv_proof");
+  shape.affinity_allowed = (!request.contains("cache_prompt") || request.at("cache_prompt") == true) &&
+      (!shape.has_scope || (LooksLikeSignedField(request, "__naim_kv_scope") &&
+                            LooksLikeSignedField(request, "__naim_kv_proof")));
+  for (const auto* key : {"max_completion_tokens", "max_tokens"}) {
     const auto value = request.find(key);
-    if (value == request.end()) continue;
-    const auto text = value->dump();
-    if (key == "tools") bytes = text.size();
-    extend_chain(key, text);
+    if (value != request.end() && value->is_number() && value->get<double>() > 0) {
+      shape.max_output = value->get<double>();
+      break;
+    }
   }
-  std::vector<PrefixPoint> points;
-  points.reserve(messages->size());
-  for (const auto& message : *messages) {
+  auto& points = shape.points;
+  points.reserve(request.at("messages").size());
+  for (const auto& message : request.at("messages")) {
     const auto text = message.dump();
-    // Long system messages can end with changing session data. Keep points
-    // within the message so an earlier prefix can still match.
-    constexpr std::size_t block = 4096;
+    // Long system messages often end with changing session data. Keep
+    // intermediate points without retaining prompt text or hashing it twice.
+    constexpr std::size_t block = 512;
     std::size_t offset = 0;
-    do {
-      const auto count = std::min(block, text.size() - offset);
-      extend_chain({}, std::string_view(text).substr(offset, count));
-      offset += count;
+    while (text.size() - offset > block) {
+      chain = hash(std::to_string(chain) + text.substr(offset, block));
+      offset += block;
       points.push_back(PrefixPoint{chain, bytes + offset});
-    } while (offset < text.size());
+    }
+    chain = hash(std::to_string(chain) + text.substr(offset));
     bytes += text.size();
+    points.push_back(PrefixPoint{chain, bytes});
   }
-  return points;
+  return shape;
 }
 
 std::vector<std::uint64_t> ReplicaAffinityRouter::PrefixHashes(
     const std::string& body) const {
   std::vector<std::uint64_t> hashes;
-  for (const auto& point : PrefixPoints(body)) {
+  for (const auto& point : Describe(body).points) {
     hashes.push_back(point.hash);
   }
   return hashes;
@@ -200,7 +107,8 @@ ReplicaAffinityRouter::ParseTimings(const std::string& json) {
   }
   const auto number = [&](const char* key) -> std::optional<double> {
     const auto found = timings.find(key);
-    if (found == timings.end() || !found->is_number()) {
+    if (found == timings.end() || !found->is_number() ||
+        !std::isfinite(found->get<double>())) {
       return std::nullopt;
     }
     return found->get<double>();
@@ -211,251 +119,556 @@ ReplicaAffinityRouter::ParseTimings(const std::string& json) {
     return std::nullopt;
   }
   PromptTiming timing;
-  timing.prompt_tokens = static_cast<std::int64_t>(*prompt_n);
+  // llama-server uses int counters for token counts.
+  constexpr double max_tokens = std::numeric_limits<int>::max();
+  timing.prompt_tokens =
+      static_cast<std::int64_t>(std::min(*prompt_n, max_tokens));
   timing.prompt_ms = *prompt_ms;
   timing.cached_tokens =
-      static_cast<std::int64_t>(std::max(0.0, number("cache_n").value_or(0)));
+      static_cast<std::int64_t>(std::clamp(number("cache_n").value_or(0), 0.0, max_tokens));
   timing.predicted_tokens = static_cast<std::int64_t>(
-      std::clamp(number("predicted_n").value_or(0), 0.0, 2147483647.0));
+      std::clamp(number("predicted_n").value_or(0), 0.0, max_tokens));
   timing.predicted_ms = std::max(0.0, number("predicted_ms").value_or(0));
   return timing;
 }
 
 void ReplicaAffinityRouter::Observe(const std::string& upstream,
                                     std::size_t request_bytes,
-                                    const PromptTiming& timing) {
+                                    const PromptTiming& timing,
+                                    double elapsed_ms,
+                                    std::uint64_t ticket) {
   const std::lock_guard lock(mutex_);
   auto& speed = speeds_[upstream];
-  speed.request_ms = Mean(speed.request_ms, timing.prompt_ms + timing.predicted_ms);
+  const double engine_ms = timing.prompt_ms + timing.predicted_ms;
+  speed.request_ms = Mean(speed.request_ms, engine_ms);
+  const double overhead_ms = elapsed_ms - engine_ms;
+  if (overhead_ms > 0) {
+    // Measured proxy overhead can also contain queue wait. A low observation
+    // removes that inflation immediately, while upward changes are gradual.
+    speed.proxy_ms = std::min(overhead_ms, Mean(speed.proxy_ms, overhead_ms));
+  }
+  std::size_t output_bucket = 0;
+  bool background = false;
+  bool interactive = false;
+  if (ticket != 0) {
+    if (const auto found = open_.find(upstream); found != open_.end()) {
+      const auto work = std::find_if(found->second.begin(), found->second.end(),
+                                     [&](const auto& pending) {
+                                       return pending.ticket == ticket;
+                                     });
+      // Match the same serialized prompt bytes used by EstimateService.
+      if (work != found->second.end() && work->prompt_bytes > 0) {
+        request_bytes = work->prompt_bytes;
+        output_bucket = work->output_bucket;
+        background = work->verified_background;
+        interactive = work->verified_interactive;
+        if (work->protected_overlap && timing.predicted_tokens > 1 &&
+            engine_ms > 0 && work->service_ms > 0) {
+          // Learn how much of a turn the responsive scheduler actually
+          // loses to a competing prefill. Keep a lane share as a floor.
+          const double floor = 1.0 / static_cast<double>(work->slots);
+          speed.protected_overlap_ratio = Mean(speed.protected_overlap_ratio,
+              std::clamp(engine_ms / work->service_ms - 1.0, floor, 1.0));
+        }
+      }
+    }
+  }
+  if (interactive && timing.predicted_tokens > 1 && engine_ms > 0) {
+    speed.interactive_request_ms = Mean(speed.interactive_request_ms, engine_ms);
+    recent_foreground_[next_foreground_] = Clock::now();
+    next_foreground_ = (next_foreground_ + 1) % recent_foreground_.size();
+  }
   const auto tokens = timing.prompt_tokens + timing.cached_tokens;
   if (tokens > 0 && request_bytes > 0) {
-    bytes_per_token_ =
-        Mean(bytes_per_token_, static_cast<double>(request_bytes) /
-                                   static_cast<double>(tokens));
+    bytes_per_token_ = Mean(bytes_per_token_, request_bytes / static_cast<double>(tokens));
   }
   if (timing.prompt_tokens >= kMinSpeedSampleTokens && timing.prompt_ms > 0) {
-    speed.tokens_per_ms =
-        Mean(speed.tokens_per_ms,
-             static_cast<double>(timing.prompt_tokens) / timing.prompt_ms);
+    auto& prefill_rate = background ? speed.background_prefill_tokens_per_ms
+                                    : speed.prefill_tokens_per_ms;
+    prefill_rate = Mean(prefill_rate, timing.prompt_tokens / timing.prompt_ms);
+  } else if (interactive && timing.cached_tokens > 0 && timing.prompt_tokens > 1 &&
+             timing.prompt_ms > 0 && timing.predicted_tokens > 1) {
+    // Bootstrap a conservative rate from useful warm traffic. Fixed work in
+    // this sample only lowers the estimate. Keep long-prefill calibration separate.
+    speed.warm_prefill_tokens_per_ms = Mean(
+        speed.warm_prefill_tokens_per_ms, timing.prompt_tokens / timing.prompt_ms);
+  }
+  if (!background && timing.cached_tokens > 0 && timing.prompt_tokens < kMinSpeedSampleTokens &&
+      timing.prompt_ms > 0 &&
+      speed.prefill_tokens_per_ms > 0) {
+    const auto overhead = std::max(
+        0.0, timing.prompt_ms - timing.prompt_tokens / speed.prefill_tokens_per_ms);
+    speed.warm_prefill_overhead_ms = Mean(speed.warm_prefill_overhead_ms, overhead);
+  }
+  // One sampled token has no decode interval. Its near-zero duration
+  // cannot predict generation or output length for the next turn.
+  if (timing.predicted_ms > 0 && timing.predicted_tokens != 1) {
+    auto& decode = background ? speed.background_decode_ms : speed.decode_ms;
+    auto& decode_rate = background ? speed.background_decode_ms_per_token
+                                   : speed.decode_ms_per_token;
+    decode = Mean(decode, timing.predicted_ms);
+    if (timing.predicted_tokens > 0) {
+      decode_rate = Mean(decode_rate, timing.predicted_ms / timing.predicted_tokens);
+      if (interactive) {
+        auto& sample = speed.interactive_decode[output_bucket];
+        sample.ms = Mean(sample.ms, timing.predicted_ms);
+        sample.tokens = Mean(sample.tokens, timing.predicted_tokens);
+      }
+      auto& lengths = background ? background_output_by_limit_ : output_by_limit_;
+      auto& expected = lengths[output_bucket];
+      expected = Mean(expected, timing.predicted_tokens);
+    }
   }
 }
 
-std::string ReplicaAffinityRouter::LowestCost(
-    const std::vector<std::string>& routable,
-    const std::vector<PrefixPoint>& points, std::size_t total_bytes,
-    int parallel_slots, const KvFeedback* kv, bool shared_device) const {
-  const bool use_feedback = kv != nullptr && !kv->empty();
-  for (const auto& upstream : routable) {
-    const auto found = speeds_.find(upstream);
-    if (!use_feedback && (found == speeds_.end() || found->second.tokens_per_ms <= 0)) {
-      return {};
-    }
-  }
-  // The recorded prefix of each replica: the longest prefix that it
-  // received last.
-  std::unordered_map<std::string, std::size_t> cached;
-  for (auto point = points.rbegin(); point != points.rend(); ++point) {
-    const auto owner = owners_.find(point->hash);
-    if (owner != owners_.end()) {
-      cached.try_emplace(owner->second.upstream, point->bytes);
-    }
-  }
-  const double bytes_per_token =
-      bytes_per_token_ > 0 ? bytes_per_token_ : kDefaultBytesPerToken;
-  // Same-device workers compete for the same bandwidth. One recent slow
-  // batch must not divert the entire next burst to its sibling.
-  double pooled_rate = 0;
-  if (use_feedback && shared_device) {
-    for (const auto& upstream : routable) {
-      const auto speed = speeds_.find(upstream);
-      if (speed != speeds_.end()) pooled_rate = std::max(pooled_rate, speed->second.tokens_per_ms);
-    }
-  }
-  std::string best;
-  double best_cost = std::numeric_limits<double>::max();
-  for (const auto& upstream : routable) {
-    const auto sample = speeds_.find(upstream);
-    const auto speed = sample == speeds_.end() ? Speed{} : sample->second;
-    const auto prefix = cached.find(upstream);
-    const auto recent_hint = prefix == cached.end() ? 0 : prefix->second;
-    const auto open = open_.find(upstream);
-    const int active = open == open_.end() ? 0 : open->second;
-    const auto estimate = [&](std::size_t known, double tokens_per_ms) {
-      return (total_bytes - std::min(known, total_bytes)) /
-                 bytes_per_token / tokens_per_ms;
-    };
-    double cost = 0;
-    if (use_feedback) {
-      // Only a current worker snapshot can confirm that a slot is usable.
-      // An unavailable snapshot is a cold estimate, not a warm lease.
-      const auto observed = kv->find(upstream);
-      const auto slot = observed == kv->end() ? SlotFeedback{} : observed->second;
-      const double measured = shared_device ? pooled_rate : speed.tokens_per_ms;
-      const double rate = measured > 0 ? measured : 1.0;
-      const auto service_ms = speed.request_ms > 0 ? speed.request_ms : 500.0;
-      const auto wait_ms = service_ms *
-          (1 + std::max(0, active - parallel_slots)) / std::max(1, parallel_slots);
-      const bool spare = active < parallel_slots &&
-                         (observed == kv->end() || slot.free_slots > 0);
-      const auto cold_or_idle =
-          estimate(slot.warm_bytes, rate) + (spare ? 0.0 : wait_ms);
-      // A busy match is only a forecast. The selected engine still owns
-      // the lease and can choose another slot when this request reaches it.
-      const auto busy_match = estimate(slot.busy_warm_bytes, rate) + wait_ms;
-      cost = !spare && slot.busy_warm_bytes > 0 ? std::min(cold_or_idle, busy_match) : cold_or_idle;
-      // The health snapshot can predate an in-flight dispatch. Estimate work
-      // already ahead of a cold request, even with an idle sequence slot.
-      if (shared_device && slot.warm_bytes == 0 && slot.busy_warm_bytes == 0) {
-        cost += active * estimate(0, rate) / std::max(1, parallel_slots);
-      }
-      cost += active;
-    } else {
-      const bool spare = active < parallel_slots && recent_hint >= 4096 &&
-                         recent_hint > total_bytes / 2;
-      const double queue_ms = spare ? 0.0 : active * speed.request_ms;
-      cost = estimate(recent_hint, speed.tokens_per_ms) + queue_ms;
-    }
-    if (cost < best_cost) {
-      best = upstream;
-      best_cost = cost;
+ReplicaAffinityRouter::PrefixMatch ReplicaAffinityRouter::MatchPrefix(
+    const std::vector<PrefixPoint>& points, const PromptHistory& history) const {
+  PrefixMatch best;
+  const auto point_count = std::min(points.size(), capacity_);
+  for (std::size_t i = 0; i < history.size(); ++i) {
+    const auto& hashes = history[i];
+    const auto limit = std::min(point_count, hashes.size());
+    std::size_t matched = 0;
+    while (matched < limit && points[matched].hash == hashes[matched]) ++matched;
+    // A small common header cannot predict use of a resident slot.
+    if (matched > 0 && matched >= limit / 2 + limit % 2 &&
+        points[matched - 1].bytes >= best.bytes) {
+      best = {points[matched - 1].bytes, i};
     }
   }
   return best;
 }
 
+double ReplicaAffinityRouter::PrefillRate(const Speed& speed, bool background) {
+  if (background && speed.background_prefill_tokens_per_ms > 0)
+    return speed.background_prefill_tokens_per_ms;
+  if (speed.prefill_tokens_per_ms > 0) return speed.prefill_tokens_per_ms;
+  if (!background && speed.warm_prefill_tokens_per_ms > 0)
+    return speed.warm_prefill_tokens_per_ms;
+  return speed.background_prefill_tokens_per_ms;
+}
+
+double ReplicaAffinityRouter::EstimatePrefill(
+    const Speed& speed, double tokens_per_ms, std::size_t total_bytes,
+    std::size_t known_bytes) const {
+  const auto bytes_per_token = bytes_per_token_ > 0 ? bytes_per_token_ : kDefaultBytesPerToken;
+  return (total_bytes - known_bytes) / bytes_per_token / tokens_per_ms +
+         (known_bytes > 0 ? speed.warm_prefill_overhead_ms : 0);
+}
+
+double ReplicaAffinityRouter::EstimateService(
+    const Speed& speed, double prefill_ms, double output_tokens, bool background) {
+  const auto decode_rate = background ? speed.background_decode_ms_per_token
+                                      : speed.decode_ms_per_token;
+  const auto decode_ms = output_tokens > 0 && decode_rate > 0
+                             ? output_tokens * decode_rate
+                             : background ? speed.background_decode_ms : speed.decode_ms;
+  return prefill_ms + decode_ms + speed.proxy_ms;
+}
+
+double ReplicaAffinityRouter::EstimatePriorityWait(
+    const std::vector<Work>& work, std::size_t parallel_slots,
+    Clock::time_point now, double service_ms, double prefill_ms_per_byte) {
+  const auto lane_share = service_ms / static_cast<double>(parallel_slots);
+  double wait = 0;
+  for (const auto& request : work) {
+    const auto age = std::chrono::duration<double, std::milli>(now - request.started).count();
+    // A reserved sequence does not reserve prefill compute. If a background
+    // input can fill batches for longer than this turn, allow an extra turn
+    // of overlap cost. The worker can yield before its full prefill ends.
+    const auto prefill = request.prefill_ms > 0 ? request.prefill_ms
+                                                 : request.uncached_bytes * prefill_ms_per_byte;
+    const auto overlap = std::clamp(prefill - age - service_ms, 0.0, service_ms);
+    wait += std::max(lane_share, overlap);
+  }
+  return wait;
+}
+
+double ReplicaAffinityRouter::EstimateBackgroundHeadroom(
+    const std::vector<Work>& work, Clock::time_point now, double prefill_ms,
+    double prefill_ms_per_byte) {
+  double unavailable = 0;
+  for (const auto& request : work) {
+    if (!request.verified_background) continue;
+    const auto age = std::chrono::duration<double, std::milli>(now - request.started).count();
+    // Two bulk prefills also reduce compute available for the next interactive
+    // request. Price only their estimated shared prefill interval.
+    const auto remaining = request.prefill_ms > 0 ? request.prefill_ms
+                                                  : request.uncached_bytes * prefill_ms_per_byte;
+    unavailable += std::clamp(remaining - age, 0.0, prefill_ms);
+  }
+  return unavailable;
+}
+
+double ReplicaAffinityRouter::EstimateWait(
+    const std::vector<Work>& work, int parallel_slots,
+    Clock::time_point now, double service_ms) {
+  const auto slots = static_cast<std::size_t>(std::max(1, parallel_slots));
+  std::vector<double> lanes(std::min(slots, work.size() + 1), 0);
+  for (const auto& request : work) {
+    const auto age = std::chrono::duration<double, std::milli>(now - request.started).count();
+    // An overdue request is still in flight. Estimate a residual from its
+    // original service cost instead of treating its sequence slot as free.
+    const auto remaining = std::max(request.service_ms - age, request.service_ms / 2);
+    *std::min_element(lanes.begin(), lanes.end()) += remaining;
+  }
+  const auto queue = *std::min_element(lanes.begin(), lanes.end());
+  // Work still decoding in other slots shares engine time with this request.
+  double contention = 0;
+  for (const auto lane : lanes)
+    contention += std::min(service_ms, lane - queue);
+  // An overlap uses engine time in both directions. Count the additional
+  // delay to requests already running as part of the routing cost.
+  return queue + 2 * contention;
+}
+
 std::string ReplicaAffinityRouter::Acquire(
     const std::vector<std::string>& routable, const std::string& body,
-    int parallel_slots, std::optional<std::uint64_t>* active_prompt) {
-  return AcquirePrepared(routable, PrefixPoints(body), parallel_slots, active_prompt);
-}
-
-bool ReplicaAffinityRouter::LargePrefill(const std::vector<PrefixPoint>& points,
-                                         const KvFeedback* kv) {
-  // A scheduling estimate only. A matching prefix includes the owner scope.
-  // Leave one checkpoint block for an ordinary continuation.
-  constexpr std::size_t block = 4096;
-  if (points.empty() || points.back().bytes <= block) return false;
-  if (kv != nullptr && !kv->empty()) {
-    return std::none_of(kv->begin(), kv->end(), [&](const auto& entry) {
-      return entry.second.free_slots > 0 &&
-             entry.second.warm_bytes >= points.back().bytes - block;
-    });
-  }
-  const std::lock_guard lock(mutex_);
-  for (auto it = points.rbegin(); it != points.rend(); ++it) {
-    if (points.back().bytes - it->bytes > block) break;
-    if (owners_.contains(it->hash)) return false;
-  }
-  return true;
-}
-
-std::string ReplicaAffinityRouter::AcquirePrepared(
-    const std::vector<std::string>& routable, const std::vector<PrefixPoint>& points,
-    int parallel_slots, std::optional<std::uint64_t>* active_prompt,
-    const KvFeedback* kv, bool shared_device) {
-  if (active_prompt) active_prompt->reset();
+    int parallel_slots, std::uint64_t* ticket, RouteEstimate* estimate,
+    bool require_signed_scope, bool allow_cache, const SlotStates* live) {
+  if (ticket != nullptr) *ticket = 0;
+  if (estimate != nullptr) *estimate = {};
   if (routable.empty()) return {};
-  std::vector<std::uint64_t> hashes;
-  hashes.reserve(points.size());
-  for (const auto& point : points) {
-    hashes.push_back(point.hash);
-  }
+  const auto shape = Describe(body);
+  const auto& points = shape.points;
+  const bool allow_affinity = allow_cache && shape.affinity_allowed &&
+      (!require_signed_scope || shape.has_scope);
+  const auto total_bytes = points.empty() ? 0 : points.back().bytes;
   const std::lock_guard lock(mutex_);
-  const auto open = [this](const std::string& upstream) {
-    const auto found = open_.find(upstream);
-    return found == open_.end() ? 0 : found->second;
+  const auto now = Clock::now();
+  const auto bucket = OutputBucket(shape.max_output);
+  // A missing or disagreeing probe cannot establish a trusted class.
+  const auto verified_class = [&](bool interactive) {
+    return require_signed_scope && shape.has_scope && live &&
+        std::all_of(routable.begin(), routable.end(), [&](const auto& url) {
+          const auto probe = live->find(url);
+          return probe != live->end() && probe->second.interactive == interactive;
+        });
   };
-  // The routable replica with the fewest open requests, in turn on a tie.
-  std::string least;
-  int least_open = std::numeric_limits<int>::max();
-  const std::uint64_t start = turn_++;
+  const bool verified_interactive = verified_class(true);
+  const bool verified_background = verified_class(false);
+  const auto& lengths = verified_background ? background_output_by_limit_ : output_by_limit_;
+  double expected = lengths[bucket];
+  for (auto index = bucket; expected <= 0 && index > 1;)
+    expected = lengths[--index];
+  if (expected <= 0) expected = lengths[0];
+  const auto output_tokens = shape.max_output > 0 && expected > 0
+                                 ? std::min(shape.max_output, expected) : expected;
+  // Bulk timing cannot calibrate a foreground turn. A worker may have
+  // completed a long background request while its peer was still booting.
+  // Keep the cold contention policy until we have a foreground sample.
+  // A short foreground prefill does not measure long-input throughput
+  // or background decode. Once a real bulk sample exists, use that prior
+  // for unsampled peers instead of assuming they decode for free.
+  const bool bulk_prior = verified_background &&
+      std::any_of(routable.begin(), routable.end(), [&](const auto& upstream) {
+        const auto speed = speeds_.find(upstream);
+        return speed != speeds_.end() && speed->second.background_prefill_tokens_per_ms > 0;
+      });
+  const auto request_rate = [&](const Speed& speed) {
+    if (bulk_prior) return speed.background_prefill_tokens_per_ms;
+    if (verified_interactive && speed.prefill_tokens_per_ms <= 0)
+      return speed.warm_prefill_tokens_per_ms;
+    return PrefillRate(speed, verified_background);
+  };
+  const Speed* prior = nullptr;
+  double prior_rate = 0;
+  for (const auto& upstream : routable) {
+    const auto observed = speeds_.find(upstream);
+    if (observed != speeds_.end()) {
+      const auto rate = request_rate(observed->second);
+      if (rate > prior_rate) {
+        prior = &observed->second;
+        prior_rate = rate;
+      }
+    }
+  }
+  const bool measured = total_bytes > 0 && prior != nullptr;
+  // Reserve compute, not just a sequence slot. A healthy alternative
+  // can take its first bulk sample even if all recent turns used one worker.
+  std::string protected_worker;
+  double protected_turn_ms = std::numeric_limits<double>::infinity();
+  bool protected_active = false;
+  const auto oldest = recent_foreground_[next_foreground_];
+  const auto burst_interval = oldest == Clock::time_point{}
+      ? std::numeric_limits<double>::infinity()
+      : std::chrono::duration<double, std::milli>(now - oldest).count() /
+            static_cast<double>(recent_foreground_.size());
+  std::vector<std::string> shareable_bulk;
+  std::size_t idle_workers = 0;
+  if (verified_background && measured) {
+    for (const auto& upstream : routable) {
+      const auto& state = live->at(upstream);
+      if (state.available == 0) continue;
+      const auto leases = open_.find(upstream);
+      const bool pending = leases != open_.end() && !leases->second.empty();
+      const bool active = pending && state.busy <= leases->second.size() &&
+          std::all_of(leases->second.begin(), leases->second.end(),
+                      [](const Work& w) { return w.verified_interactive; });
+      // A spare background lane is usable only when the live probe
+      // agrees with our lease. Never stack onto an unknown or queued job.
+      if (pending && leases->second.size() == 1 && state.busy == 1 &&
+          state.reserved > 0 && state.slots > state.reserved + 1 &&
+          leases->second.front().verified_background)
+        shareable_bulk.push_back(upstream);
+      if (!active && (state.busy || pending)) continue;
+      if (!active) ++idle_workers;
+      const auto speed = speeds_.find(upstream);
+      if (speed == speeds_.end()) continue;
+      const auto turn_ms = speed->second.interactive_request_ms;
+      if (turn_ms > 0 && turn_ms < protected_turn_ms) {
+        protected_turn_ms = turn_ms;
+        protected_worker = upstream;
+        protected_active = active;
+      }
+    }
+  }
+  const bool last_lane = idle_workers < (protected_active ? 1u : 2u);
+  if (last_lane && shareable_bulk.empty()) protected_worker.clear();
+  const auto slots = static_cast<std::size_t>(std::max(1, parallel_slots));
+
+  std::string chosen;
+  double best_cost = std::numeric_limits<double>::infinity();
+  std::optional<double> idle_cost;
+  double reserved_compute = 0;
+  bool best_blocking_prefill = true;
+  double selected_service = 0;
+  double selected_prefill = 0;
+  double selected_wait = 0;
+  bool selected_overlap = false;
+  bool best_calibrated = false;
+  PrefixMatch selected_prefix;
+  std::size_t least_open = std::numeric_limits<std::size_t>::max();
+  std::size_t best_prefix = 0;
+  // A probe miss is cold. Never revive history after a worker restart,
+  // failed lease or replacement by a request outside this gateway.
+  const bool free_worker = live && std::any_of(routable.begin(), routable.end(),
+      [&](const auto& url) {
+        const auto it = live->find(url);
+        return it != live->end() && it->second.available > 0;
+      });
+  // A probe reports matching serialized messages, not the number of
+  // tokens that the engine can actually reuse. For a busy worker without
+  // foreground timings, do not credit more reuse than a measured idle
+  // warm alternative. Keep the actual hint for the lease and telemetry.
+  std::size_t idle_warm_bytes = 0;
+  if (verified_interactive && allow_affinity && measured) {
+    for (const auto& peer : routable) {
+      const auto& state = live->at(peer);
+      if (state.busy || !state.available || !state.matched || state.matched > points.size())
+        continue;
+      const auto leases = open_.find(peer);
+      if (leases != open_.end() && !leases->second.empty()) continue;
+      const auto speed = speeds_.find(peer);
+      if (speed != speeds_.end() && speed->second.interactive_request_ms > 0 &&
+          request_rate(speed->second) > 0)
+        idle_warm_bytes = std::max(idle_warm_bytes, points[state.matched - 1].bytes);
+    }
+  }
+  const bool interactive_cold_order = verified_interactive && !measured;
+  const auto start = interactive_cold_order ? cold_interactive_turn_ : turn_++;
+  std::size_t best_ties = 0;
   for (std::size_t index = 0; index < routable.size(); ++index) {
     const auto& upstream = routable[(start + index) % routable.size()];
-    if (open(upstream) < least_open) {
-      least = upstream;
-      least_open = open(upstream);
+    const auto found = open_.find(upstream);
+    const auto pending = found == open_.end() ? 0 : found->second.size();
+    auto active = pending;
+    std::size_t priority_slots = 0;
+    bool idle = false;
+    bool blocking_prefill = false;
+    PrefixMatch match;
+    if (live) {
+      const auto probe = live->find(upstream);
+      if (probe != live->end()) {
+        const auto& state = probe->second;
+        if (free_worker && state.available == 0) continue;
+        active = std::max(pending, state.busy);
+        idle = active == 0 && state.available > 0;
+        // A protected interactive slot can preempt background batches.
+        // Never discount an unclassified lease or a full worker.
+        if (verified_interactive && state.reserved > 0 && state.available > 0 &&
+            pending > 0 && state.busy <= pending && pending < state.slots &&
+            std::all_of(found->second.begin(), found->second.end(),
+                        [](const Work& w) { return w.verified_background; })) {
+          priority_slots = state.slots;
+        }
+        if (allow_affinity && state.available && state.matched > 0 &&
+            state.matched <= points.size() && active < state.slots)
+          match.bytes = points[state.matched - 1].bytes;
+        if (interactive_cold_order && pending) {
+          blocking_prefill = std::any_of(found->second.begin(), found->second.end(),
+              [&](const Work& w) {
+                return w.verified_background && w.uncached_bytes > total_bytes - match.bytes;
+              });
+          if (priority_slots > 0 && !blocking_prefill) active = 0;
+        }
+      } else if (free_worker) {
+        continue;
+      }
+    } else if (allow_affinity && active < slots) {
+      const auto history = history_.find(upstream);
+      if (history != history_.end()) match = MatchPrefix(points, history->second);
     }
+    const auto known = match.bytes;
+    const auto speed = speeds_.find(upstream);
+    const auto own_rate = speed != speeds_.end()
+                              ? request_rate(speed->second)
+                              : 0.0;
+    const auto* calibrated_speed = own_rate > 0 ? &speed->second : prior;
+    const auto rate = own_rate > 0 ? own_rate : prior_rate;
+    const auto credited = active && own_rate <= 0 && idle_warm_bytes > 0
+        ? std::min(known, idle_warm_bytes) : known;
+    const double prefill = calibrated_speed
+        ? EstimatePrefill(*calibrated_speed, rate, total_bytes, credited) : 0.0;
+    double service = calibrated_speed
+        ? EstimateService(*calibrated_speed, prefill, output_tokens, verified_background)
+        : speed != speeds_.end() ? speed->second.request_ms : 0.0;
+    // Use this worker's measured duration for the same output-limit class.
+    // Avoid multiplying a fast worker's short-answer rate by another
+    // worker's long-answer length. Respect a smaller hard output limit.
+    if (verified_interactive && own_rate > 0) {
+      const auto& sample = speed->second.interactive_decode[bucket];
+      if (sample.tokens > 0) {
+        const double scale = shape.max_output > 0
+            ? std::min(1.0, shape.max_output / sample.tokens) : 1.0;
+        service = prefill + sample.ms * scale + speed->second.proxy_ms;
+      }
+    }
+    double wait = 0;
+    bool overlap = false;
+    if (measured) {
+      // Background work yields at the next batch. Charge contention for
+      // occupied lanes instead of waiting for a full decode. A worker with
+      // no prefill measurements cannot beat the fastest measured rate on
+      // borrowed data alone when an interactive lane is available.
+      const bool calibrated = own_rate > 0;
+      const auto bytes_per_token = bytes_per_token_ > 0 ? bytes_per_token_ : kDefaultBytesPerToken;
+      const auto prefill_ms_per_byte = 1.0 / bytes_per_token / rate;
+      wait = priority_slots > 0
+          ? EstimatePriorityWait(found->second, priority_slots, now, service,
+                                 prefill_ms_per_byte)
+          : (pending ? EstimateWait(found->second, parallel_slots, now, service) : 0) +
+                (active - pending) * service;
+      if (priority_slots > 1 && pending == 1 && calibrated && service > 0 &&
+          wait > service / static_cast<double>(priority_slots)) {
+        overlap = true;
+        const double ratio = calibrated_speed->protected_overlap_ratio;
+        if (ratio > 0)
+          wait = std::min(wait, service * std::max(ratio, 1.0 / priority_slots));
+      }
+      if (verified_background && pending) {
+        wait += EstimateBackgroundHeadroom(found->second, now, prefill, prefill_ms_per_byte);
+        // If both jobs can run immediately, charge the new
+        // job up to one competing service interval. During a foreground
+        // burst, compare this completion delay with the cost of taking the
+        // last lane. Do not count the same overlap again as a queued job.
+        if (last_lane && !protected_worker.empty() &&
+            std::find(shareable_bulk.begin(), shareable_bulk.end(), upstream) != shareable_bulk.end()) {
+          if (protected_active || burst_interval < service)
+            wait = std::min(wait, service);
+        }
+      }
+      if (upstream == protected_worker) {
+        if (!last_lane)
+          reserved_compute = std::clamp(prefill - protected_turn_ms, 0.0, protected_turn_ms);
+        // Long decodes also share memory bandwidth. Estimate how much of
+        // this job overlaps the next turn. No alternate decode sample is
+        // needed. Avoid a charge for short prefix hits or expired bursts.
+        const double interval = protected_active ? 0.0 : burst_interval;
+        const double exposure = service - std::max(interval, protected_turn_ms);
+        if (prefill > protected_turn_ms && exposure > 0) {
+          // Occupying the final lane exposes both jobs and the prefill
+          // to competition. Bound the premium by one overlapping pair.
+          const double contention = last_lane
+              ? 2 * exposure + std::min(prefill, exposure) : exposure;
+          reserved_compute = std::max(reserved_compute, contention);
+        }
+        wait += reserved_compute;
+      }
+      const auto uncertainty = verified_interactive && !calibrated && known == 0
+                                   ? service / static_cast<double>(slots) : 0.0;
+      const auto cost = service + wait + uncertainty;
+      if (idle && calibrated && (!idle_cost || cost < *idle_cost)) idle_cost = cost;
+      if (cost > best_cost || (cost == best_cost && (!calibrated || best_calibrated))) continue;
+      best_calibrated = calibrated;
+      best_cost = cost;
+    } else {
+      // A bulk prefill can occupy compute even when a KV slot is free.
+      // Before calibration, prefer a known noncompeting replica, then a prefix.
+      if (!chosen.empty() && blocking_prefill > best_blocking_prefill) continue;
+      const bool equal_contention = blocking_prefill == best_blocking_prefill;
+      if (equal_contention && (known < best_prefix ||
+          (known == best_prefix && active >= least_open))) {
+        if (known == best_prefix && active == least_open) ++best_ties;
+        continue;
+      }
+      best_blocking_prefill = blocking_prefill;
+      best_ties = 1;
+      least_open = active;
+      best_prefix = known;
+    }
+    chosen = upstream;
+    selected_service = service;
+    selected_prefill = prefill;
+    selected_wait = wait;
+    selected_overlap = overlap;
+    selected_prefix = match;
   }
-  std::string chosen = points.empty()
-                           ? std::string{}
-                           : LowestCost(routable, points, points.back().bytes, parallel_slots, kv, shared_device);
-  for (auto hash = hashes.rbegin(); chosen.empty() && hash != hashes.rend();
-       ++hash) {
-    const auto owner = owners_.find(*hash);
-    if (owner == owners_.end() ||
-        std::find(routable.begin(), routable.end(), owner->second.upstream) ==
-            routable.end()) {
-      continue;
-    }
-    if (open(owner->second.upstream) < kBusyRequests ||
-        open(owner->second.upstream) <= least_open) {
-      chosen = owner->second.upstream;
-    }
-    break;
+
+  if (estimate != nullptr) {
+    estimate->prefix_bytes = selected_prefix.bytes;
+    estimate->service_ms = selected_service;
+    estimate->wait_ms = selected_wait;
+    estimate->idle_cost_ms = idle_cost;
+    estimate->reserved_compute_ms = reserved_compute;
+    if (measured) estimate->cost_ms = best_cost;
   }
-  if (chosen.empty()) chosen = least;
-  // Only an identical request still in flight can occupy the matching
-  // slot. Unrelated activity must not displace a warm replay.
-  if (active_prompt && parallel_slots > 1 && !hashes.empty()) {
-    const auto key = hashes.back();
-    const auto [begin, end] = active_prompts_.equal_range(key);
-    if ((kv == nullptr || kv->empty()) && open(chosen) > least_open &&
-        std::any_of(begin, end, [&](const auto& item) { return item.second == chosen; })) {
-      chosen = least;
-    }
-    active_prompts_.emplace(key, chosen);
-    *active_prompt = key;
+  Work work{++next_ticket_, now, selected_service, selected_prefill, total_bytes,
+            total_bytes - selected_prefix.bytes, bucket, {}, slots,
+            interactive_cold_order && selected_prefix.bytes == 0 && best_ties > 1,
+            verified_background, verified_interactive, selected_overlap};
+  if (ticket != nullptr) *ticket = work.ticket;
+  if (allow_affinity && !live) {
+    const auto count = std::min(points.size(), capacity_);
+    work.hashes.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) work.hashes.push_back(points[i].hash);
   }
-  ++open_[chosen];
-  Remember(hashes, chosen);
+  auto& running = open_[chosen];
+  if (auto recent = history_.find(chosen); !live && recent != history_.end()) {
+    auto& entries = recent->second;
+    if (selected_prefix.bytes != 0)
+      entries.erase(entries.begin() + selected_prefix.index);
+    // Reserve room while the request is in flight. If it fails, do not
+    // restore hints whose resident KV it may have overwritten.
+    while (!entries.empty() && entries.size() + running.size() >= slots)
+      entries.pop_front();
+  }
+  running.push_back(std::move(work));
   return chosen;
 }
 
 void ReplicaAffinityRouter::Release(const std::string& upstream,
-                                    std::optional<std::uint64_t> active_prompt) {
+                                    std::uint64_t ticket, bool keep_prefix) {
   const std::lock_guard lock(mutex_);
-  if (active_prompt) {
-    const auto [begin, end] = active_prompts_.equal_range(*active_prompt);
-    const auto completed =
-        std::find_if(begin, end, [&](const auto& item) { return item.second == upstream; });
-    if (completed != end) active_prompts_.erase(completed);
-  }
   const auto found = open_.find(upstream);
-  if (found != open_.end() && --found->second <= 0) {
-    open_.erase(found);
+  if (found == open_.end()) return;
+  auto& work = found->second;
+  const auto completed = std::find_if(work.begin(), work.end(),
+                                      [&](const auto& pending) {
+                                        return ticket == 0 || pending.ticket == ticket;
+                                      });
+  if (completed == work.end()) return;
+  // Failure, a warm result or a single eligible worker consumes no cold tie.
+  if (keep_prefix && completed->advance_cold_interactive) ++cold_interactive_turn_;
+  if (keep_prefix && !completed->hashes.empty()) {
+    auto& recent = history_[upstream];
+    const auto slots = completed->slots;
+    recent.push_back(std::move(completed->hashes));
+    while (recent.size() + std::min(work.size() - 1, slots - 1) > slots)
+      recent.pop_front();
   }
-}
-
-void ReplicaAffinityRouter::Remember(const std::vector<std::uint64_t>& hashes,
-                                     const std::string& upstream) {
-  for (const auto hash : hashes) {
-    const std::uint64_t stamp = ++stamp_;
-    owners_[hash] = Owner{upstream, stamp};
-    order_.emplace_back(hash, stamp);
-  }
-  // The oldest records go first. A record that a later request renewed
-  // keeps its newer entry.
-  while (owners_.size() > capacity_ && !order_.empty()) {
-    const auto [hash, stamp] = order_.front();
-    order_.pop_front();
-    const auto owner = owners_.find(hash);
-    if (owner != owners_.end() && owner->second.stamp == stamp) {
-      owners_.erase(owner);
-    }
-  }
-  // Renewed records leave old entries in the order. Rebuild it when they
-  // are most of it.
-  if (order_.size() > 4 * capacity_) {
-    std::vector<std::pair<std::uint64_t, std::uint64_t>> live;
-    live.reserve(owners_.size());
-    for (const auto& [hash, owner] : owners_) {
-      live.emplace_back(hash, owner.stamp);
-    }
-    std::sort(live.begin(), live.end(), [](const auto& left, const auto& right) {
-      return left.second < right.second;
-    });
-    order_.assign(live.begin(), live.end());
-  }
+  work.erase(completed);
+  if (work.empty()) open_.erase(found);
 }
 
 }  // namespace naim::infer

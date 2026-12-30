@@ -306,7 +306,17 @@ std::string BuildInteractionUpstreamBodyPayload(
     else if (plane_budget)
       payload["thinking_token_budget"] = *plane_budget;
   } else if (engine == "llama.cpp" && plane_budget) {
-    payload["thinking_budget_tokens"] = *plane_budget;
+    // A strict instant selection on a non-thinking plane must leave the
+    // output budget for JSON. Muse can otherwise consume it before the
+    // first JSON token, even with the lowest template effort.
+    const auto response_format = payload.find("response_format");
+    const bool direct_json = structured_output_json && !thinking_enabled &&
+                             reasoning_mode == "instant" &&
+                             response_format != payload.end() &&
+                             response_format->is_object() &&
+                             response_format->contains("type") &&
+                             response_format->at("type") == "json_schema";
+    payload["thinking_budget_tokens"] = direct_json ? 0 : *plane_budget;
   }
   payload["stream"] = force_stream;
   if (force_stream &&
