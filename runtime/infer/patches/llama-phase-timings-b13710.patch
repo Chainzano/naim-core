@@ -1,0 +1,102 @@
+diff --git a/tools/server/server-common.cpp b/tools/server/server-common.cpp
+index 0181946..807941c 100644
+--- a/tools/server/server-common.cpp
++++ b/tools/server/server-common.cpp
+@@ -169,4 +169,11 @@ json server_slot_stats::to_json() const {
+     }
+
++    if (t_naim_enqueued > 0 && t_naim_launched >= t_naim_enqueued) {
++        base["naim_engine_queue_ms"] = (t_naim_launched - t_naim_enqueued) / 1000.0;
++        if (t_start >= t_naim_launched) {
++            base["naim_engine_launch_to_prompt_ms"] = (t_start - t_naim_launched) / 1000.0;
++        }
++    }
++
+     return base;
+ }
+diff --git a/tools/server/server-common.h b/tools/server/server-common.h
+index db012dc..41a87da 100644
+--- a/tools/server/server-common.h
++++ b/tools/server/server-common.h
+@@ -479,4 +479,7 @@ struct server_slot_stats {
+     int64_t t_gen_last    = 0;
+
++    int64_t t_naim_enqueued = 0;
++    int64_t t_naim_launched = 0;
++
+     // can only move one direction: start -> prompt -> gen
+     void update_prompt_start() {
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 0be126f..b2e0ed4 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -2205,4 +2205,7 @@ private:
+
+     bool launch_slot_with_task(server_slot & slot, server_task && task) {
++        if (task.t_naim_enqueued > 0) {
++            task.t_naim_launched = ggml_time_us();
++        }
+         auto task_loras = get_task_lora(task);
+
+@@ -2733,4 +2736,8 @@ private:
+         res->generation_params = slot.task->params; // copy the parameters
+
++        if (slot.task->t_naim_enqueued > 0) {
++            res->stats.t_naim_enqueued = slot.task->t_naim_enqueued;
++            res->stats.t_naim_launched = slot.task->t_naim_launched;
++        }
+         queue_results.send(std::move(res));
+     }
+diff --git a/tools/server/server-queue.cpp b/tools/server/server-queue.cpp
+index 1275b8b..ec337b0 100644
+--- a/tools/server/server-queue.cpp
++++ b/tools/server/server-queue.cpp
+@@ -6,5 +6,7 @@
+ #include <algorithm>
+ #include <chrono>
++#include <cstdlib>
+ #include <iterator>
++#include <string_view>
+ #include <thread>
+
+@@ -27,4 +29,17 @@ static bool task_resets_idle_timer(server_task_type type) {
+ }
+
++static void naim_mark_enqueued(server_task & task) {
++    static const bool enabled = [] {
++        const char * value = std::getenv("NAIM_LLAMA_PHASE_TIMINGS");
++        return value != nullptr && std::string_view(value) == "1";
++    }();
++    if (enabled && task.type == SERVER_TASK_TYPE_COMPLETION && task.t_naim_enqueued == 0) {
++        task.t_naim_enqueued = ggml_time_us();
++        for (auto & child : task.child_tasks) {
++            child.t_naim_enqueued = task.t_naim_enqueued;
++        }
++    }
++}
++
+ int server_queue::post(server_task && task, bool front) {
+     std::unique_lock<std::mutex> lock(mutex_tasks);
+@@ -37,4 +52,5 @@ int server_queue::post(server_task && task, bool front) {
+     const bool reset_timer = task_resets_idle_timer(task.type);
+     QUE_DBG("new task, id = %d, front = %d\n", task_id, front);
++    naim_mark_enqueued(task);
+     if (front) {
+         queue_tasks.push_front(std::move(task));
+@@ -62,4 +78,5 @@ int server_queue::post(std::vector<server_task> && tasks, bool front) {
+         reset_timer |= task_resets_idle_timer(task.type);
+         QUE_DBG("new task, id = %d/%d, front = %d\n", task.id, (int) tasks.size(), front);
++        naim_mark_enqueued(task);
+         if (front) {
+             queue_tasks.push_front(std::move(task));
+diff --git a/tools/server/server-task.h b/tools/server/server-task.h
+index e32d2a8..a40e616 100644
+--- a/tools/server/server-task.h
++++ b/tools/server/server-task.h
+@@ -172,4 +172,6 @@ struct task_result_state {
+ struct server_task {
+     int id = -1; // to be filled by server_queue
++    int64_t t_naim_enqueued = 0;
++    int64_t t_naim_launched = 0;
+
+     // TODO @ngxson : remove this field and implement a mapping task_id -> idx in the response_reader

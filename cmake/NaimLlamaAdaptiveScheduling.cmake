@@ -1,6 +1,7 @@
 function(naim_stage_llama_scheduling source out lending_out)
   find_package(Git REQUIRED)
   set(lending_patch "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../runtime/infer/patches/llama-interactive-lending-b13710.patch")
+  set(timings_patch "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../runtime/infer/patches/llama-phase-timings-b13710.patch")
   set(patch "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../runtime/infer/patches/llama-adaptive-scheduling-b13710.patch")
   set(draft_patch "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../runtime/infer/patches/llama-draft-compute-b13710.patch")
   set(gpu_patch "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../runtime/infer/patches/llama-draft-gpu-b13710.patch")
@@ -27,7 +28,12 @@ function(naim_stage_llama_scheduling source out lending_out)
   if(build_in_source)
     message(FATAL_ERROR "Put the NAIM build directory outside the llama.cpp source directory.")
   endif()
-  set(original_files tools/server/server-context.cpp tools/server/server-task.h)
+  set(original_files
+    tools/server/server-context.cpp
+    tools/server/server-task.h
+    tools/server/server-common.cpp
+    tools/server/server-common.h
+    tools/server/server-queue.cpp)
   set(added_files tools/server/server-naim-interactive-lending.h)
   if(NAIM_LLAMA_CPP_ADAPTIVE_SCHEDULING)
     list(APPEND original_files
@@ -40,9 +46,6 @@ function(naim_stage_llama_scheduling source out lending_out)
       ggml/src/ggml-cuda/mmq.cuh
       common/speculative.cpp
       ggml/src/ggml-cuda/top-k.cu
-      tools/server/server-common.cpp
-      tools/server/server-common.h
-      tools/server/server-queue.cpp
       tests/CMakeLists.txt)
     list(APPEND added_files tools/server/server-adaptive-scheduling.h tests/test-server-adaptive-scheduling.cpp)
   endif()
@@ -117,6 +120,11 @@ function(naim_stage_llama_scheduling source out lending_out)
   endif()
 
   file(READ "${lending_patch}" contents)
+  if(NOT NAIM_LLAMA_CPP_ADAPTIVE_SCHEDULING)
+    # Adaptive scheduling already records the same queue and launch times.
+    file(READ "${timings_patch}" phase_timings)
+    string(APPEND contents "\n${phase_timings}")
+  endif()
   string(REPLACE "\r\n" "\n" contents "${contents}")
   file(WRITE "${work}/lending.patch" "${contents}")
   execute_process(
@@ -132,7 +140,8 @@ function(naim_stage_llama_scheduling source out lending_out)
     # Other revisions and hardware forks still build with their native scheduler.
     message(STATUS "NAIM interactive lending is unavailable for this llama.cpp source")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-      "${lending_patch}" "${source}/tools/server/server-context.cpp" "${source}/tools/server/server-task.h")
+      "${lending_patch}" "${timings_patch}" "${source}/tools/server/server-context.cpp"
+      "${source}/tools/server/server-task.h")
     return()
   endif()
 
@@ -151,7 +160,7 @@ function(naim_stage_llama_scheduling source out lending_out)
   list(FILTER sources EXCLUDE REGEX "^[.]git(/|$)")
   list(TRANSFORM sources PREPEND "${source}/")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${patch}" "${draft_patch}" "${gpu_patch}" "${mmq_patch}"
-    "${compact_patch}" "${prefill_patch}" "${lending_patch}" ${sources})
+    "${compact_patch}" "${prefill_patch}" "${lending_patch}" "${timings_patch}" ${sources})
 
   file(GLOB_RECURSE staged_files LIST_DIRECTORIES false RELATIVE "${staged}" "${staged}/*")
   foreach(path IN LISTS staged_files)
