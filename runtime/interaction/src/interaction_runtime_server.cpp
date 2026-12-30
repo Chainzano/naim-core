@@ -1170,7 +1170,8 @@ InteractionRuntimeServer::TryBuildWrappedRuntimeExecution(
       request.desired_state.plane_name == config_.plane_name) {
     execution.resolution.request_kv_scope = request.request_kv_scope;
     execution.resolution.request_kv_proof = naim::controller::SignInteractionKvScope(
-        request.desired_state, config_.direct_proxy_token, request.request_kv_scope);
+        request.desired_state, config_.direct_proxy_token, request.request_kv_scope,
+        request.status_payload.is_object() && request.status_payload.value("kv_interactive", false));
   }
   execution.request_context.original_payload = request.payload;
   execution.request_context.payload = request.payload;

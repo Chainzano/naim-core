@@ -459,6 +459,17 @@ void TestPlaneOwnsThinkingPolicyAndPayload() {
       Expect(llama_upstream.value("thinking_budget_tokens", 0) == 128 &&
                  !llama_upstream.contains("thinking_token_budget"),
              "a llama.cpp plane should send the instant budget to llama-server");
+      const nlohmann::json selection{
+          {"reasoning_mode", "instant"},
+          {"response_format", {{"type", "json_schema"},
+                               {"json_schema", {{"name", "choice"},
+                                                {"schema", {{"type", "object"}}}}}}}};
+      const auto selected = nlohmann::json::parse(
+          naim::controller::BuildInteractionUpstreamBodyPayload(
+              llama, selection, false,
+              support.ResolvePolicy(llama.desired_state, selection), true));
+      Expect(selected.value("thinking_budget_tokens", -1) == (plane_thinking && std::string(protocol) == "default" ? 128 : 0),
+             "an instant schema on a non-thinking plane must start with the answer");
     }
   }
   naim::controller::PlaneInteractionResolution resolution;

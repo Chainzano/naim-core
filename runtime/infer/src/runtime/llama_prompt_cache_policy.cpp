@@ -1,9 +1,6 @@
 #include "naim/runtime/infer/runtime/llama_prompt_cache_policy.h"
 
 #include <algorithm>
-#include <chrono>
-#include <map>
-#include <string_view>
 #include <tuple>
 
 #include "naim/runtime/infer/runtime/replica_affinity_router.h"
@@ -24,98 +21,127 @@ UserKvSlots::Lease::~Lease() {
       slot.scope = std::move(scope_);
       slot.prompt_tokens = prompt_tokens_;
     } else {
-      slot.scope.clear();
       slot.prefixes.clear();
-      slot.prompt_tokens = 0;
+      slot.reserved = false;
     }
     slot.used = ++pool_.clock_;
     slot.busy = false;
   }
-  pool_.available_.notify_one();
+  pool_.available_.notify_all();
 }
 
-std::string UserKvSlots::VerifiedScope(const nlohmann::ordered_json& payload) const {
-  if (!payload.is_object() || key_.size() != 64) return {};
+std::string UserKvSlots::Scope(const nlohmann::ordered_json& payload, bool& interactive) const {
+  std::string scope;
   const auto id = payload.find("__naim_kv_scope");
   const auto proof = payload.find("__naim_kv_proof");
-  if (id == payload.end() || !id->is_string() || proof == payload.end() ||
-      !proof->is_string() ||
-      (payload.contains("cache_prompt") && payload.at("cache_prompt") != true)) {
-    return {};
+  if (key_.size() == 64 && id != payload.end() && id->is_string() &&
+      proof != payload.end() && proof->is_string() &&
+      (!payload.contains("cache_prompt") || payload.at("cache_prompt") == true)) {
+    const auto& value = id->get_ref<const std::string&>();
+    if (value.size() == 64 && value.find_first_not_of("0123456789abcdef") == std::string::npos) {
+      const auto& supplied = proof->get_ref<const std::string&>();
+      interactive = naim::PlaneRuntimeTokenMatches(
+          supplied, naim::ComputeHmacSha256Hex(key_, "interactive:" + value));
+      if (interactive || naim::PlaneRuntimeTokenMatches(
+          supplied, naim::ComputeHmacSha256Hex(key_, value))) scope = value;
+    }
   }
-  const auto& value = id->get_ref<const std::string&>();
-  const auto& signature = proof->get_ref<const std::string&>();
-  if (value.size() != 64 || signature.size() != 64 ||
-      value.find_first_not_of("0123456789abcdef") != std::string::npos ||
-      !naim::PlaneRuntimeTokenMatches(signature, naim::ComputeHmacSha256Hex(key_, value))) {
-    return {};
-  }
-  return value;
+  return scope;
 }
 
-std::size_t UserKvSlots::MatchedPrefix(
-    const Slot& slot, const std::string& scope,
-    const std::vector<std::uint64_t>& prefixes) {
-  if (scope.empty() || slot.scope != scope) return 0;
-  std::size_t matched = 0;
-  for (const auto& point : slot.prefixes) {
-    if (point.index >= prefixes.size() || prefixes[point.index] != point.hash ||
-        (slot.busy && point.index >= slot.busy_prefix_limit)) {
-      break;
+UserKvSlots::Selection UserKvSlots::Select(
+    const std::string& scope, const std::vector<std::uint64_t>& prefixes,
+    bool interactive) const {
+  Selection result{slots_.size()};
+  using Rank = std::tuple<bool, bool, bool, std::size_t, std::uint64_t>;
+  Rank best{};
+  for (std::size_t i = 0; i < slots_.size(); ++i) {
+    const auto& s = slots_[i];
+    if (s.busy) {
+      ++result.busy;
+      continue;
     }
-    matched = point.index + 1;
+    // A background task can share the entire user prefix. It still must
+    // use a bulk slot so the next short request can run immediately.
+    if (s.reserved && !interactive) continue;
+    ++result.available;
+    const bool warm = !scope.empty() && s.scope == scope;
+    std::size_t matched = 0;
+    if (warm) {
+      for (const auto& point : s.prefixes) {
+        if (point.index >= prefixes.size() || prefixes[point.index] != point.hash) {
+          break;
+        }
+        matched = point.index + 1;
+      }
+    }
+    // A shared header alone must not displace a recent conversation.
+    // Prefer a partial match over an empty slot only when it covers at
+    // least half of the shorter checkpoint chain. An extension counts
+    // against the previous chain. Otherwise use the oldest idle slot.
+    const auto resident = s.prefixes.empty() ? 0 : s.prefixes.back().index + 1;
+    const auto shorter = std::min(resident, prefixes.size());
+    const bool hit = warm && (prefixes.empty() ||
+        (shorter != 0 && matched >= shorter / 2 + shorter % 2));
+    const Rank rank{!hit, s.reserved && !hit, !s.scope.empty(),
+                    hit ? prefixes.size() - matched : 0, hit ? clock_ - s.used : s.used};
+    if (result.index == slots_.size() || rank < best) {
+      best = rank;
+      result.index = i;
+      result.matched = hit ? matched : 0;
+    }
   }
-  return matched;
+  return result;
+}
+
+nlohmann::json UserKvSlots::Match(const nlohmann::ordered_json& query) {
+  bool interactive = false;
+  const auto scope = Scope(query, interactive);
+  if (scope.empty()) return nullptr;
+  const auto& hashes = query.at("hashes");
+  if (!hashes.is_array() || hashes.size() > ReplicaAffinityRouter::kMaxProbePoints)
+    return nullptr;
+  const auto prefixes = hashes.get<std::vector<std::uint64_t>>();
+  const std::lock_guard lock(mutex_);
+  const auto choice = Select(scope, prefixes, interactive);
+  const auto reserved = std::count_if(slots_.begin(), slots_.end(),
+                                      [](const auto& slot) { return slot.reserved; });
+  return {{"interactive", interactive}, {"reserved", reserved},
+          {"matched", choice.matched}, {"busy", choice.busy},
+          {"available", choice.available}, {"slots", slots_.size()}};
 }
 
 std::optional<nlohmann::json> UserKvSlots::Query(const nlohmann::ordered_json& query) {
-  const auto scope = VerifiedScope(query);
-  if (scope.empty()) return std::nullopt;
-  const auto checkpoints = query.find("prefixes");
-  if (checkpoints == query.end() || !checkpoints->is_array() ||
-      checkpoints->size() > 1024) {
+  if (!query.is_object()) return std::nullopt;
+  bool interactive = false;
+  const auto scope = Scope(query, interactive);
+  const auto hashes = query.find("prefixes");
+  if (scope.empty() || hashes == query.end() || !hashes->is_array() ||
+      hashes->size() > ReplicaAffinityRouter::kMaxProbePoints ||
+      !std::all_of(hashes->begin(), hashes->end(), [](const auto& hash) {
+        return hash.is_number_unsigned();
+      })) {
     return std::nullopt;
   }
-  std::vector<std::uint64_t> prefixes;
-  prefixes.reserve(checkpoints->size());
-  for (const auto& checkpoint : *checkpoints) {
-    if (!checkpoint.is_number_unsigned()) return std::nullopt;
-    prefixes.push_back(checkpoint.get<std::uint64_t>());
-  }
+  const auto prefixes = hashes->get<std::vector<std::uint64_t>>();
   const std::lock_guard lock(mutex_);
-  int free_slots = 0;
-  std::size_t warm = 0;
-  std::size_t busy_warm = 0;
-  std::int64_t measured = 0;
-  for (const auto& slot : slots_) {
-    const auto matched = slot.prompt_tokens > 0 ? MatchedPrefix(slot, scope, prefixes) : 0;
-    if (slot.busy) {
-      busy_warm = std::max(busy_warm, matched);
-      continue;
-    }
-    ++free_slots;
-    if (matched > warm) {
-      warm = matched;
-      measured = slot.prompt_tokens;
-    }
-  }
-  return nlohmann::json{{"free_slots", free_slots},
-                        {"warm_prefix_count", warm},
-                        {"busy_prefix_count", busy_warm},
+  const auto choice = Select(scope, prefixes, interactive);
+  const auto measured = choice.matched > 0 ? slots_[choice.index].prompt_tokens : 0;
+  // A leased slot has no confirmed reusable prefix until the request completes.
+  return nlohmann::json{{"free_slots", choice.available},
+                        {"warm_prefix_count", choice.matched},
+                        {"busy_prefix_count", 0},
                         {"previous_prompt_tokens", measured}};
 }
 
 std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
     nlohmann::ordered_json& payload, const std::function<bool()>& canceled) {
-  std::string scope = VerifiedScope(payload);
-  // Hints only. The signed scope and llama-server token comparison
-  // remain mandatory. Never store prompt text in the slot selector.
+  bool interactive = false;
+  auto scope = Scope(payload, interactive);
   std::vector<std::uint64_t> prefixes;
   std::vector<PrefixCheckpoint> checkpoints;
   if (!scope.empty() && payload.contains("messages")) {
-    const auto points = ReplicaAffinityRouter{}.PrefixPointsFromJson(payload);
-    prefixes.reserve(points.size());
-    for (const auto& point : points) prefixes.push_back(point.hash);
+    prefixes = ReplicaAffinityRouter{}.PrefixHashes(payload.dump());
     constexpr std::size_t max_points = 1024;
     constexpr std::size_t dense_points = max_points / 2;
     checkpoints.reserve(std::min(prefixes.size(), max_points));
@@ -137,8 +163,10 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
   payload.erase("__naim_kv_proof");
   payload["n_cache_reuse"] = 0;
   std::unique_lock lock(mutex_);
+  Selection choice{slots_.size()};
   const auto free_slot = [&] {
-    return std::any_of(slots_.begin(), slots_.end(), [](const Slot& s) { return !s.busy; });
+    choice = Select(scope, prefixes, interactive);
+    return choice.available != 0;
   };
   if (canceled) {
     // Socket shutdown cannot signal this condition variable.
@@ -146,92 +174,36 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
       available_.wait_for(lock, std::chrono::milliseconds(25));
     }
     if (canceled()) {
-      if (free_slot()) available_.notify_one();
+      if (free_slot()) available_.notify_all();
       return nullptr;
     }
   } else {
     available_.wait(lock, free_slot);
   }
-  // Warm and empty slots outrank eviction candidates. Compute each free
-  // slot's prefix match once and count copies only when eviction is needed.
-  Slot* warm = nullptr;
-  Slot* empty = nullptr;
-  Slot* only_free = nullptr;
-  std::size_t free_count = 0;
-  std::size_t matched = 0;
-  for (auto& candidate : slots_) {
-    if (candidate.busy) continue;
-    only_free = &candidate;
-    ++free_count;
-    if (candidate.scope.empty()) {
-      if (!empty || candidate.used < empty->used) empty = &candidate;
-      continue;
-    }
-    if (candidate.scope != scope) continue;
-    const auto count = MatchedPrefix(candidate, scope, prefixes);
-    if (!prefixes.empty() && count == 0) continue;
-    if (!warm || count > matched ||
-        (count == matched && clock_ - candidate.used < clock_ - warm->used)) {
-      warm = &candidate;
-      matched = count;
-    }
-  }
-
-  auto* slot = warm ? warm : empty;
-  if (!slot) slot = free_count == 1 ? only_free : &SelectEvictionSlot();
-  const auto index = static_cast<std::size_t>(slot - slots_.data());
+  const auto index = choice.index;
+  auto slot = slots_.begin() + index;
+  // Overwrite any caller value, including for unscoped and cache-off requests.
+  payload["__naim_interactive"] = interactive;
   payload["id_slot"] = index;
   payload["cache_prompt"] = !scope.empty() && slot->scope == scope;
-  slot->reused = matched > prefixes.size() / 2;
-  slot->busy_prefix_limit = matched;
   auto lease = std::unique_ptr<Lease>(new Lease(*this, index, std::move(scope)));
-  if (matched == 0) slot->scope.clear();
+  // Reserve at most half the pool. Rotate the oldest reservation when
+  // another interactive dialog arrives. Even a full pool can run bulk work.
+  if (slots_.size() > 1 && interactive && !slot->reserved) {
+    auto oldest = slots_.end();
+    std::size_t reserved = 0;
+    for (auto it = slots_.begin(); it != slots_.end(); ++it) {
+      if (!it->reserved) continue;
+      ++reserved;
+      if (oldest == slots_.end() || it->used < oldest->used) oldest = it;
+    }
+    if (reserved >= slots_.size() / 2) oldest->reserved = false;
+    slot->reserved = true;
+  }
+  slot->scope.clear();
   slot->prefixes = std::move(checkpoints);
   slot->busy = true;
   return lease;
-}
-
-UserKvSlots::Slot& UserKvSlots::SelectEvictionSlot() {
-  // Only free, completed slots can guarantee a second copy. Recompute
-  // duplicate counts before eviction so a surviving copy keeps its real age.
-  const auto completed_prefix = [](const Slot& slot) {
-    const auto& last = slot.prefixes.back();
-    return std::tuple{std::string_view(slot.scope), last.index, last.hash};
-  };
-  std::map<std::tuple<std::string_view, std::size_t, std::uint64_t>, std::size_t>
-      copies;
-  for (const auto& slot : slots_) {
-    if (!slot.busy && !slot.scope.empty() && !slot.prefixes.empty())
-      ++copies[completed_prefix(slot)];
-  }
-
-  // Bound second chances so a large scan can keep its own working set.
-  // Busy slots already have a lease. Only rank completed unique entries.
-  std::vector<std::uint64_t> reused_at;
-  for (const auto& s : slots_) {
-    if (!s.busy && s.reused && !s.scope.empty() && !s.prefixes.empty() &&
-        clock_ - s.used < 2 * slots_.size() && copies.at(completed_prefix(s)) == 1) {
-      reused_at.push_back(s.used);
-    }
-  }
-  const auto budget = std::max<std::size_t>(1, slots_.size() / 3);
-  std::uint64_t cutoff = 0;
-  if (reused_at.size() > budget) {
-    auto first = reused_at.end() - budget;
-    std::nth_element(reused_at.begin(), first, reused_at.end());
-    cutoff = *first;
-  }
-
-  const auto rank = [&](const Slot& s) {
-    const bool duplicate = !s.busy && !s.scope.empty() && !s.prefixes.empty() &&
-                           copies.at(completed_prefix(s)) > 1;
-    // Give a recently reused conversation a second chance during a scan.
-    const bool recent = !duplicate && s.reused && s.used >= cutoff &&
-                        clock_ - s.used < 2 * slots_.size();
-    return std::tuple{s.busy, !duplicate, recent, s.used};
-  };
-  return *std::min_element(slots_.begin(), slots_.end(),
-      [&](const Slot& a, const Slot& b) { return rank(a) < rank(b); });
 }
 
 std::vector<std::string> LlamaPromptCachePolicy::LaunchArgs(
