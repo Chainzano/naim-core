@@ -83,7 +83,6 @@ bool LooksLikeQwen4(const ModelIdentity& identity) {
 // Qwen4 GGUF files contain a large n-gram embedding table (per_layer_token_embd,
 // about 11.5 GB). --lazy-mode on reads its rows from the mapped file on demand,
 // so the table stays out of GPU memory. The chat template is in the GGUF file.
-//
 void AddQwen4LaunchArgs(std::vector<std::string>* args) {
   if (!HasArgument(*args, "--jinja") && !HasArgument(*args, "--no-jinja")) {
     args->push_back("--jinja");

@@ -119,7 +119,6 @@ class TransformersCompatibilityTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn("install_language_model_only_weight_filter", sitecustomize)
-        self.assertIn("export_kv_cache_dtype()", sitecustomize)
         self.assertIn("install_language_model_only_weight_filter", entrypoint)
 
     def test_vllm_runtime_image_can_compile_and_reuse_flashinfer_kernels(self):

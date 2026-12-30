@@ -1265,10 +1265,8 @@ void DesiredStateV2Validator::ValidateRuntime() const {
           "desired-state v2 runtime.moe_backend must be a supported vLLM MoE backend");
     }
   }
-  if (runtime.contains("attention_backend")) {
-    if (!runtime.at("attention_backend").is_string()) {
-      throw std::runtime_error("desired-state v2 runtime.attention_backend must be a string");
-    }
+  if (runtime.contains("attention_backend") && !runtime.at("attention_backend").is_string()) {
+    throw std::runtime_error("desired-state v2 runtime.attention_backend must be a string");
   }
   if (runtime.contains("gdn_prefill_backend")) {
     if (!runtime.at("gdn_prefill_backend").is_string()) {

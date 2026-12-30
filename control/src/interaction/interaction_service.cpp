@@ -3918,7 +3918,7 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
       {"failure_detail",
        reason == "unsupported_local_runtime"
            ? nlohmann::json(*local_runtime_blocker)
-           : ((reason == "gpu_memory_insufficient") &&
+           : (reason == "gpu_memory_insufficient" &&
                       resolution.runtime_status.has_value() &&
                       !resolution.runtime_status->failure_detail.empty()
                   ? nlohmann::json(resolution.runtime_status->failure_detail)
