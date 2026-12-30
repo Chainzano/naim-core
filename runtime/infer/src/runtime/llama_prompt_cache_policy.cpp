@@ -26,6 +26,7 @@ UserKvSlots::Lease::~Lease() {
     }
     slot.used = ++pool_.clock_;
     slot.busy = false;
+    if (interactive_) --pool_.active_interactive_;
   }
   pool_.available_.notify_all();
 }
@@ -49,21 +50,33 @@ std::string UserKvSlots::Scope(const nlohmann::ordered_json& payload, bool& inte
   return scope;
 }
 
+const UserKvSlots::Slot* UserKvSlots::IdleReservationToKeep() const {
+  const Slot* newest = nullptr;
+  for (const auto& slot : slots_) {
+    if (slot.busy) continue;
+    if (!slot.reserved) return nullptr;
+    if (!newest || slot.used > newest->used) newest = &slot;
+  }
+  return newest;
+}
+
 UserKvSlots::Selection UserKvSlots::Select(
     const std::string& scope, const std::vector<std::uint64_t>& prefixes,
     bool interactive) const {
   Selection result{slots_.size()};
   using Rank = std::tuple<bool, bool, bool, std::size_t, std::uint64_t>;
   Rank best{};
+  // Wait for bulk capacity before borrowing a reservation. The newest
+  // reservation stays free for a verified interactive arrival.
+  const Slot* retained = !interactive && !scope.empty() && active_interactive_ == 0
+                             ? IdleReservationToKeep() : nullptr;
   for (std::size_t i = 0; i < slots_.size(); ++i) {
     const auto& s = slots_[i];
     if (s.busy) {
       ++result.busy;
       continue;
     }
-    // A background task can share the entire user prefix. It still must
-    // use a bulk slot so the next short request can run immediately.
-    if (s.reserved && !interactive) continue;
+    if (s.reserved && !interactive && (!retained || &s == retained)) continue;
     ++result.available;
     const bool warm = !scope.empty() && s.scope == scope;
     std::size_t matched = 0;
@@ -186,7 +199,14 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
   payload["__naim_interactive"] = interactive;
   payload["id_slot"] = index;
   payload["cache_prompt"] = !scope.empty() && slot->scope == scope;
-  auto lease = std::unique_ptr<Lease>(new Lease(*this, index, std::move(scope)));
+  auto lease = std::unique_ptr<Lease>(new Lease(*this, index, std::move(scope), interactive));
+  if (interactive) {
+    ++active_interactive_;
+  } else {
+    // Match and Query only report lendable capacity. Taking the lease
+    // releases this reservation and leaves the other reservations intact.
+    slot->reserved = false;
+  }
   // Reserve at most half the pool. Rotate the oldest reservation when
   // another interactive dialog arrives. Even a full pool can run bulk work.
   if (slots_.size() > 1 && interactive && !slot->reserved) {

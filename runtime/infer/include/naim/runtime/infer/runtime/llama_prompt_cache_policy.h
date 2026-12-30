@@ -32,11 +32,12 @@ class UserKvSlots final {
 
    private:
     friend class UserKvSlots;
-    Lease(UserKvSlots& pool, std::size_t index, std::string scope)
-        : pool_(pool), index_(index), scope_(std::move(scope)) {}
+    Lease(UserKvSlots& pool, std::size_t index, std::string scope, bool interactive)
+        : pool_(pool), index_(index), scope_(std::move(scope)), interactive_(interactive) {}
     UserKvSlots& pool_;
     std::size_t index_;
     std::string scope_;
+    const bool interactive_;
     bool complete_ = false;
     std::int64_t prompt_tokens_ = 0;
   };
@@ -72,10 +73,14 @@ class UserKvSlots final {
   std::string Scope(const nlohmann::ordered_json& payload, bool& interactive) const;
   Selection Select(const std::string& scope, const std::vector<std::uint64_t>& hashes,
                    bool interactive) const;
+  // Called with mutex_ held. A non-null result allows a signed bulk caller
+  // to borrow idle reservations other than this one.
+  const Slot* IdleReservationToKeep() const;
   std::mutex mutex_;
   std::condition_variable available_;
   std::vector<Slot> slots_;
   std::uint64_t clock_ = 0;
+  std::size_t active_interactive_ = 0;
   const std::string key_;
 };
 
