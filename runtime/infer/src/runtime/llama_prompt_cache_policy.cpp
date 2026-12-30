@@ -45,6 +45,7 @@ UserKvSlots::UserKvSlots(int count, std::string key)
     : slots_(std::max(1, count)), key_(std::move(key)) {}
 
 UserKvSlots::Lease::~Lease() {
+  bool prioritize;
   {
     std::lock_guard lock(pool_.mutex_);
     auto& slot = pool_.slots_[index_];
@@ -58,8 +59,9 @@ UserKvSlots::Lease::~Lease() {
     }
     slot.used = ++pool_.clock_;
     slot.busy = false;
+    prioritize = pool_.priority_active_;
   }
-  pool_.available_.notify_all();
+  pool_.WakeSlotWaiters(prioritize);
 }
 
 std::string UserKvSlots::VerifiedScope(const nlohmann::ordered_json& payload) const {
@@ -166,8 +168,11 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
   payload.erase("__naim_kv_proof");
   payload["n_cache_reuse"] = 0;
   std::unique_lock lock(mutex_);
-  if (short_waiters_.empty() && regular_waiters_.empty() && HasFreeSlot()) {
-    if (canceled && canceled()) return nullptr;
+  if (!priority_active_ && HasFreeSlot()) {
+    if (canceled && canceled()) {
+      WakeSlotWaiters(false);
+      return nullptr;
+    }
   } else if (!WaitForQueuedSlot(lock, IsShortRequest(payload, request_bytes), canceled)) {
     return nullptr;
   }
@@ -214,14 +219,31 @@ bool UserKvSlots::HasFreeSlot() const {
   return std::any_of(slots_.begin(), slots_.end(), [](const Slot& slot) { return !slot.busy; });
 }
 
+void UserKvSlots::UpdateQueuePriority() {
+  const bool mixed = !short_waiters_.empty() && !regular_waiters_.empty();
+  const bool deep = short_waiters_.size() + regular_waiters_.size() > slots_.size();
+  if (regular_waiters_.empty()) short_bypasses_ = 0;
+  // Start priority only under deep mixed pressure. Keep it through a mixed
+  // tail and keep earned regular turns when short arrivals come one at a time.
+  if (slots_.size() >= 2 && deep && mixed) priority_active_ = true;
+  else if (!deep && !mixed && short_bypasses_ == 0) priority_active_ = false;
+}
+
+void UserKvSlots::WakeSlotWaiters(bool prioritize) {
+  // During priority arbitration only the selected waiter can claim a slot.
+  if (prioritize) available_.notify_all();
+  else available_.notify_one();
+}
+
 bool UserKvSlots::WaitForQueuedSlot(std::unique_lock<std::mutex>& lock, bool short_request,
                                    const std::function<bool()>& canceled) {
   auto& waiters = short_request ? short_waiters_ : regular_waiters_;
   const auto waiter = waiters.emplace(waiters.end());
+  UpdateQueuePriority();
   const auto remove = [&] {
     waiters.erase(waiter);
-    if (regular_waiters_.empty()) short_bypasses_ = 0;
-    if (HasFreeSlot()) available_.notify_all();
+    UpdateQueuePriority();
+    if (HasFreeSlot()) WakeSlotWaiters(priority_active_);
   };
   try {
     while (true) {
@@ -233,7 +255,8 @@ bool UserKvSlots::WaitForQueuedSlot(std::unique_lock<std::mutex>& lock, bool sho
       // requests are waiting, at most two short grants can precede one.
       const bool choose_short = !short_waiters_.empty() &&
           (regular_waiters_.empty() || short_bypasses_ < 2);
-      if (choose_short == short_request && waiter == waiters.begin() && HasFreeSlot()) break;
+      if (HasFreeSlot() && (!priority_active_ ||
+          (choose_short == short_request && waiter == waiters.begin()))) break;
       // Socket shutdown cannot signal this condition variable.
       if (canceled) available_.wait_for(lock, std::chrono::milliseconds(25));
       else available_.wait(lock);
@@ -242,8 +265,8 @@ bool UserKvSlots::WaitForQueuedSlot(std::unique_lock<std::mutex>& lock, bool sho
     remove();
     throw;
   }
-  if (short_request && !regular_waiters_.empty()) ++short_bypasses_;
-  else short_bypasses_ = 0;
+  if (!short_request || regular_waiters_.empty()) short_bypasses_ = 0;
+  else if (priority_active_) ++short_bypasses_;
   remove();
   return true;
 }

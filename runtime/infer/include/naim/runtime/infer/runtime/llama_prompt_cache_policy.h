@@ -73,6 +73,8 @@ class UserKvSlots final {
 
   Slot& SelectEvictionSlot();
   bool HasFreeSlot() const;
+  void UpdateQueuePriority();
+  void WakeSlotWaiters(bool prioritize);
   bool WaitForQueuedSlot(std::unique_lock<std::mutex>& lock, bool short_request,
                          const std::function<bool()>& canceled);
 
@@ -80,6 +82,7 @@ class UserKvSlots final {
   std::list<Waiter> short_waiters_;
   std::list<Waiter> regular_waiters_;
   int short_bypasses_ = 0;
+  bool priority_active_ = false;
 
   std::mutex mutex_;
   std::condition_variable available_;

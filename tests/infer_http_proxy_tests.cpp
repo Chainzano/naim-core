@@ -273,13 +273,16 @@ void TestColdShortFirstOrder() {
   using nlohmann::ordered_json;
   const std::string key(64, '1');
   const std::string owner(64, 'a');
-  UserKvSlots pool(1, key);
+  UserKvSlots pool(2, key);
   const auto messages = ordered_json::array({{{"role", "user"}, {"content", "fixture"}}});
   const ordered_json cold{{"messages", messages}, {"cache_prompt", false}, {"max_tokens", 16}};
   auto initial = cold;
+  auto untouched = initial;
   auto holder = pool.Acquire(initial, {}, 512);
-  Check(holder && initial.at("id_slot") == 0 && !initial.at("cache_prompt"),
-        "the first cold request must take the idle slot");
+  auto held_for_test = pool.Acquire(untouched, {}, 512);
+  Check(holder && held_for_test && initial.at("id_slot") == 0 &&
+            untouched.at("id_slot") == 1 && !initial.at("cache_prompt"),
+        "both cold requests must take idle slots immediately");
   std::mutex grant_mutex;
   std::vector<int> granted;
   std::vector<std::future<void>> requests;
@@ -298,6 +301,11 @@ void TestColdShortFirstOrder() {
       {512, {{"messages", messages}, {"cache_prompt", true}, {"max_completion_tokens", 128},
              {"__naim_kv_scope", owner},
              {"__naim_kv_proof", naim::ComputeHmacSha256Hex(key, owner)}}},
+      {512, cold},
+      {512, cold},
+      {512, cold},
+      {512, cold},
+      {512, cold},
       {512, cold},
       {512, cold},
       {512, cold},
@@ -325,10 +333,12 @@ void TestColdShortFirstOrder() {
     Check(waiting.wait_for(std::chrono::seconds(2)) == std::future_status::ready,
           "the fixture request failed to enter the full queue");
   }
+  // Keep the second lease. Each observed grant consumes the sole free slot,
+  // so thread execution after acquisition cannot reorder the observation.
   holder.reset();
   for (auto& request : requests) request.get();
-  Check(granted == std::vector<int>{6, 7, 0, 8, 9, 1, 10, 11, 2, 3, 4, 5},
-        "each class keeps FIFO order with at most two short grants before the next regular grant");
+  Check(granted == std::vector<int>{6, 7, 0, 8, 9, 1, 10, 11, 2, 12, 13, 3, 14, 15, 4, 16, 5},
+        "deep priority keeps two short turns per regular grant through a shallow mixed tail");
 }
 
 void TestColdShortFirstCancelAndRefill() {
@@ -406,6 +416,59 @@ void TestColdShortFirstCancelAndRefill() {
             next_second.wait_for(std::chrono::seconds(2)) == std::future_status::ready,
         "both freed slots must wake a live waiter");
   Check(next_first.get() && next_second.get(), "both slots must be occupied");
+}
+
+void TestColdShortFirstDepthOscillation() {
+  using naim::infer::UserKvSlots;
+  using nlohmann::ordered_json;
+  UserKvSlots pool(2, "");
+  const ordered_json cold{{"cache_prompt", false}, {"max_tokens", 16},
+      {"messages", ordered_json::array({{{"role", "user"}, {"content", "fixture"}}})}};
+  auto first = cold;
+  auto second = cold;
+  auto held_for_test = pool.Acquire(first, {}, 512);
+  auto holder = pool.Acquire(second, {}, 512);
+  Check(held_for_test && holder, "hold both slots before each threshold transition");
+
+  const auto enqueue = [&](std::size_t bytes) {
+    std::promise<void> entered;
+    auto waiting = entered.get_future();
+    auto granted = std::async(std::launch::async,
+        [&, bytes, entered = std::move(entered)]() mutable {
+          auto request = cold;
+          bool reported = false;
+          return pool.Acquire(request, [&] {
+            if (!reported) {
+              entered.set_value();
+              reported = true;
+            }
+            return false;
+          }, bytes);
+        });
+    Check(waiting.wait_for(std::chrono::seconds(2)) == std::future_status::ready,
+          "the fixture request failed to enter the full queue");
+    return granted;
+  };
+  const auto release_to = [&](auto& request) {
+    holder.reset();
+    Check(request.wait_for(std::chrono::seconds(2)) == std::future_status::ready,
+          "depth changes must preserve the next regular grant");
+    holder = request.get();
+    Check(holder != nullptr, "a live waiter must acquire the released slot");
+  };
+
+  // Each short raises the backlog from two to three waiters. Its admission
+  // takes the queue back below the trigger, with no other short waiting.
+  auto first_regular = enqueue(2048);
+  auto second_regular = enqueue(2048);
+  auto first_short = enqueue(512);
+  release_to(first_short);
+  auto second_short = enqueue(512);
+  release_to(second_short);
+  auto third_short = enqueue(512);
+  release_to(first_regular);
+  release_to(third_short);
+  release_to(second_regular);
 }
 
 void TestProtectedWorkerDiagnostics() {
@@ -935,6 +998,9 @@ int main() {
     });
     passed = RunForkedCase("cold short-first cancellation and refill", [](const auto&) {
       TestColdShortFirstCancelAndRefill();
+    }) && passed;
+    passed = RunForkedCase("cold short-first depth oscillation", [](const auto&) {
+      TestColdShortFirstDepthOscillation();
     }) && passed;
     std::cout << (passed ? "PASS" : "FAIL") << " infer-worker-cold-short-first" << std::endl;
     TestNativeTokenCount();
