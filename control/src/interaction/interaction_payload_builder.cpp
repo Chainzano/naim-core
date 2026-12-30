@@ -219,9 +219,10 @@ std::string BuildInteractionUpstreamBodyPayload(
   // The stream executor resolves auto to standard or high. Any other
   // path runs auto with the standard budget.
   if (reasoning_mode != "instant" && reasoning_mode != "standard" &&
-      reasoning_mode != "high" && reasoning_mode != "auto")
+      reasoning_mode != "high" && reasoning_mode != "xhigh" &&
+      reasoning_mode != "auto")
     throw std::invalid_argument(
-        "reasoning_mode must be instant, standard, high or auto");
+        "reasoning_mode must be instant, standard, high, xhigh or auto");
   payload.erase("reasoning_mode");
   payload.erase("__naim_max_prompt_tokens");
   if (resolution.desired_state.interaction &&
@@ -269,13 +270,20 @@ std::string BuildInteractionUpstreamBodyPayload(
         {"json", payload.at("response_format").at("json_schema").at("schema")}};
   }
   const InteractionModelIdentityBuilder model_identity_builder;
+  const auto identity = model_identity_builder.BuildStatusPreferred(resolution);
+  const bool muse_xhigh = reasoning_mode == "xhigh";
+  if (muse_xhigh &&
+      (!thinking_enabled || naim::runtime::ModelAdapter::DetectFamily(identity) !=
+                                naim::runtime::ModelFamily::MuseGlimmer))
+    throw std::invalid_argument(
+        "xhigh requires Muse Glimmer with thinking enabled on the plane");
   naim::runtime::ModelAdapter::AdaptInteractionPayload(
-      &payload,
-      model_identity_builder.BuildStatusPreferred(resolution),
+      &payload, identity,
       naim::runtime::ModelAdapterPolicy{
           thinking_enabled,
-          resolution.desired_state.inference.reasoning_parser == "inkling"});
-  // The request mode selects the plane reasoning budget. The mode high has
+          resolution.desired_state.inference.reasoning_parser == "inkling",
+          muse_xhigh});
+  // The request mode selects the plane reasoning budget. High and xhigh have
   // no plane limit, but it keeps room for the answer: without it a long
   // reasoning can use all max_tokens and give no answer. vLLM bounds
   // reasoning only where the model reasons: a plane with a
@@ -290,7 +298,7 @@ std::string BuildInteractionUpstreamBodyPayload(
     const auto &budgets = *resolution.desired_state.interaction->reasoning;
     if (reasoning_mode == "instant")
       plane_budget = budgets.instant;
-    else if (reasoning_mode != "high")
+    else if (reasoning_mode != "high" && !muse_xhigh)
       plane_budget = budgets.standard;
     else if (const int room = policy.max_tokens -
                               std::max(256, policy.max_tokens / 4);

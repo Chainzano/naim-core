@@ -350,6 +350,28 @@ void TestPlaneOwnsThinkingPolicyAndPayload() {
                  "Muse must strip untrusted template and budget controls");
         }
       }
+      for (const bool stream : {true, false}) {
+        const nlohmann::json deep = {
+            {"reasoning_mode", "xhigh"}, {"reasoning_effort", "low"},
+            {"chat_template_kwargs", {{"reasoning_effort", "low"}}}};
+        for (const auto* target : {&muse, &resolution}) {
+          const bool allowed = target == &muse && plane_thinking &&
+                               std::string(protocol) == "default";
+          const auto policy = support.ResolvePolicy(target->desired_state, deep);
+          bool rejected = false;
+          try {
+            const auto sent = nlohmann::json::parse(
+                naim::controller::BuildInteractionUpstreamBodyPayload(
+                    *target, deep, stream, policy, false));
+            Expect(sent.at("chat_template_kwargs").at("reasoning_effort") == "xhigh" &&
+                       !sent.contains("reasoning_effort") && !sent.contains("reasoning_mode"),
+                   "Only the validated mode may request Muse xhigh");
+          } catch (const std::invalid_argument&) {
+            rejected = true;
+          }
+          Expect(rejected == !allowed, "xhigh must respect model and plane policy");
+        }
+      }
       // An Inkling 2 plane gets the same decision as reasoning_effort.
       auto inkling = resolution;
       inkling.desired_state.inference.runtime_engine = "vllm";

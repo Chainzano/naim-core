@@ -318,7 +318,7 @@ void ModelAdapter::AdaptInteractionPayload(
   // Keep the plane boolean for the server and set the template level explicitly.
   if (DetectFamily(identity) == ModelFamily::MuseGlimmer) {
     (*payload)["chat_template_kwargs"]["reasoning_effort"] =
-        policy.thinking_enabled ? "high" : "low";
+        !policy.thinking_enabled ? "low" : (policy.muse_xhigh ? "xhigh" : "high");
     return;
   }
   // Inkling 2 reads only reasoning_effort ("none" is the lowest level, "high"

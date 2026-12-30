@@ -29,6 +29,8 @@ struct ModelAdapterPolicy {
   // The model template reads reasoning_effort (Inkling 2) as its thinking
   // switch. Other templates can reject this variable.
   bool reasoning_effort_control = false;
+  // Set only by the validated interaction mode, never by client template fields.
+  bool muse_xhigh = false;
 };
 
 class ModelAdapter final {
