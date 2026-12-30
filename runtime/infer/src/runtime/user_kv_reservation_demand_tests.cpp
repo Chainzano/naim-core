@@ -73,7 +73,7 @@ class QueuedRequest {
               entered_.set_value();
             }
             return canceled_.load();
-          });
+          }, &queue_ms_);
         })) {}
 
   ~QueuedRequest() {
@@ -92,14 +92,31 @@ class QueuedRequest {
     return work_.get();
   }
 
+  double QueueMs() const { return queue_ms_; }
+
   Json payload;
 
  private:
   std::atomic<bool> canceled_{false};
   std::promise<void> entered_;
   std::future<void> queued_;
+  double queue_ms_ = -1;
   std::future<std::unique_ptr<Pool::Lease>> work_;
 };
+
+void MeasuresOnlySlotWait() {
+  Pool pool(1, kTestKey);
+  auto first = Chat('a', true);
+  double immediate_ms = -1;
+  auto held = pool.Acquire(first, {}, &immediate_ms);
+  Expect(held && immediate_ms == 0, "an immediate slot grant has zero queue wait");
+
+  QueuedRequest next(pool, Chat('b', true));
+  next.WaitUntilQueued();
+  held.reset();
+  auto admitted = next.Take();
+  Expect(admitted && next.QueueMs() > 0, "a blocked slot grant records the queue wait");
+}
 
 void UnverifiedSchedulingFlagsAreIgnored() {
   Pool pool(2, kTestKey);
@@ -374,6 +391,7 @@ void SingleReservationCannotBeBorrowed() {
 }  // namespace
 
 int user_kv_reservation_demand_tests() {
+  MeasuresOnlySlotWait();
   UnverifiedSchedulingFlagsAreIgnored();
   SignedBackgroundBorrowsOnlyOnDemand();
   BulkWaiterWakesAtGraceDeadline();

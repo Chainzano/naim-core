@@ -278,7 +278,8 @@ std::optional<nlohmann::json> UserKvSlots::Query(const nlohmann::ordered_json& q
 }
 
 std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
-    nlohmann::ordered_json& payload, const std::function<bool()>& canceled) {
+    nlohmann::ordered_json& payload, const std::function<bool()>& canceled,
+    double* queue_ms) {
   const auto arrived = Clock::now();
   bool interactive = false;
   auto scope = Scope(payload, interactive);
@@ -341,6 +342,7 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
     }
   };
   const Waiter waiter(*this, interactive, !scope.empty());
+  std::optional<Clock::time_point> first_wait;
   while (true) {
     if (canceled && canceled()) return nullptr;
     const auto now = Clock::now();
@@ -351,6 +353,7 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
       }
       break;
     }
+    if (queue_ms != nullptr && !first_wait) first_wait = Clock::now();
     // Socket shutdown cannot signal available_. The lending deadline can
     // also expire without any lease ending.
     auto wake = canceled ? now + std::chrono::milliseconds(25) : Clock::time_point::max();
@@ -363,6 +366,11 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
     } else {
       available_.wait_until(lock, wake);
     }
+  }
+  if (queue_ms != nullptr) {
+    *queue_ms = first_wait
+                    ? std::chrono::duration<double, std::milli>(Clock::now() - *first_wait).count()
+                    : 0.0;
   }
   const auto index = choice.index;
   auto slot = slots_.begin() + index;
