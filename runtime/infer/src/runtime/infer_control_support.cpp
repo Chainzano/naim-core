@@ -61,6 +61,9 @@ RuntimeProfile ResolveProfile(const json& profiles_json, const std::string& name
   if (profile_json.contains("batch_size")) {
     profile.batch_size = profile_json.at("batch_size").get<int>();
   }
+  if (profile_json.contains("ubatch_size")) {
+    profile.ubatch_size = profile_json.at("ubatch_size").get<int>();
+  }
   if (profile_json.contains("gpu_layers")) {
     profile.gpu_layers = profile_json.at("gpu_layers").get<int>();
   }

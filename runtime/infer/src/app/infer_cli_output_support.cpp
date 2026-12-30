@@ -102,6 +102,9 @@ void PrintListProfiles(const json& profiles_json, std::optional<int> context) {
     if (profile.batch_size.has_value()) {
       std::cout << "    batch_size=" << *profile.batch_size << "\n";
     }
+    if (profile.ubatch_size.has_value()) {
+      std::cout << "    ubatch_size=" << *profile.ubatch_size << "\n";
+    }
     if (profile.gpu_layers.has_value()) {
       std::cout << "    gpu_layers=" << *profile.gpu_layers << "\n";
     }
@@ -125,6 +128,9 @@ void BootstrapRuntime(
   std::cout << "  ctx_size_per_slot=" << config.ContextPerSlot() << "\n";
   if (profile.batch_size.has_value()) {
     std::cout << "  batch_size=" << *profile.batch_size << "\n";
+  }
+  if (profile.ubatch_size.has_value()) {
+    std::cout << "  ubatch_size=" << *profile.ubatch_size << "\n";
   }
   if (profile.gpu_layers.has_value()) {
     std::cout << "  gpu_layers=" << *profile.gpu_layers << "\n";

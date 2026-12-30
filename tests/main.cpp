@@ -200,6 +200,8 @@ int infer_readiness_policy_tests();
 int replica_affinity_router_tests();
 int infer_prewarm_profile_tests();
 int gpu_memory_preflight_tests();
+int llama_prefill_batch_tests();
+int llama_server_launch_tests();
 int plane_link_relay_tests();
 int controller_language_support_tests();
 int knowledge_store_tests();
@@ -341,6 +343,8 @@ int main(int argc, char** argv) {
          interaction_request_contract_support_tests},
         {"infer_prewarm_profile_tests", infer_prewarm_profile_tests},
         {"gpu_memory_preflight_tests", gpu_memory_preflight_tests},
+        {"llama_prefill_batch_tests", llama_prefill_batch_tests},
+        {"llama_server_launch_tests", llama_server_launch_tests},
         {"plane_link_relay_tests", plane_link_relay_tests},
         {"controller_language_support_tests",
          controller_language_support_tests},
@@ -783,6 +787,8 @@ int main(int argc, char** argv) {
     replica_affinity_router_tests();
     infer_prewarm_profile_tests();
     gpu_memory_preflight_tests();
+    llama_prefill_batch_tests();
+    llama_server_launch_tests();
     plane_link_relay_tests();
     controller_language_support_tests();
 

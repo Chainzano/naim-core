@@ -31,9 +31,8 @@
 #include "naim/runtime/infer/runtime/gpu_execution_devices.h"
 #include "naim/runtime/infer/runtime/gpu_memory_preflight.h"
 #include "naim/runtime/infer/runtime/infer_control_support.h"
-#include "naim/runtime/infer/runtime/llama_prompt_cache_policy.h"
+#include "naim/runtime/infer/runtime/llama_server_launch.h"
 #include "naim/runtime/infer/runtime/local_runtime.h"
-#include "naim/runtime/model_adapter.h"
 
 namespace naim::infer {
 
@@ -182,17 +181,6 @@ void ValidateDflash2Launch(const json& config,
   }
 }
 
-std::string ResolveLlamaServerPath(const RuntimeConfig& config) {
-  const char* override_path = std::getenv("NAIM_LLAMA_SERVER_BIN");
-  if (override_path != nullptr && *override_path != '\0') {
-    return override_path;
-  }
-  if (config.runtime_flavor == "turboquant") {
-    return "/runtime/bin/turboquant/llama-server";
-  }
-  return "/runtime/bin/llama-server";
-}
-
 std::string Trim(std::string value) {
   while (!value.empty() && std::isspace(static_cast<unsigned char>(value.front()))) {
     value.erase(value.begin());
@@ -249,15 +237,6 @@ std::optional<std::uint64_t> ParseKvCacheBytesLine(std::string_view line) {
   return static_cast<std::uint64_t>(std::llround(amount * multiplier));
 }
 
-int ResolveParallelSlots(const RuntimeConfig& config) {
-  return std::max(1, config.max_num_seqs);
-}
-
-int ResolveServerCtxSize(const RuntimeConfig& config) {
-  const int parallel_slots = ResolveParallelSlots(config);
-  return config.ContextPerSlot() * parallel_slots;
-}
-
 }  // namespace
 
 LlamaServerRuntime::LlamaServerRuntime(
@@ -278,67 +257,19 @@ int LlamaServerRuntime::Run() {
   // The arguments are built before fork, so that a configuration error stops
   // the runtime with a clear message.
   const json active_model = LoadActiveModel(config_);
-  naim::runtime::ModelIdentity model_identity =
-      naim::runtime::ModelAdapter::IdentityFromActiveModelJson(active_model);
-  if (model_identity.cached_runtime_model_path.empty()) {
-    model_identity.cached_runtime_model_path = model_path;
-  }
   const bool turboquant = config_.runtime_flavor == "turboquant";
-  std::vector<std::string> args = {
-      ResolveLlamaServerPath(config_),
-      "--host",
-      "127.0.0.1",
-      "--port",
-      std::to_string(config_.llama_port),
-      "--model",
-      model_path,
-      "--ctx-size",
-      std::to_string(ResolveServerCtxSize(config_)),
-  };
-  if (turboquant || config_.llama_threads != 0) {
-    args.insert(args.end(), {"--threads", std::to_string(config_.LlamaThreadsOrDefault())});
-  }
-  args.insert(args.end(), {
-      "--gpu-layers",
-      std::to_string(std::max(0, config_.llama_gpu_layers)),
-      "--parallel",
-      std::to_string(ResolveParallelSlots(config_)),
-      "--cont-batching",
-      "--fit",
-      "off",
-  });
-  const auto prompt_cache_args = LlamaPromptCachePolicy{}.LaunchArgs(config_);
-  args.insert(args.end(), prompt_cache_args.begin(), prompt_cache_args.end());
-  // The vendored TurboQuant fork predates --moe-cache-fit.
-  naim::runtime::ModelAdapter::AdaptLaunchArgs(&args, model_identity, !turboquant);
-  naim::runtime::ModelAdapter::AppendSpeculativeLaunchArgs(&args, config_.speculative_config);
-  ValidateDflash2Launch(config_.speculative_config, model_path, args);
-  // llama-server writes this message before its end-of-thinking tag when a
-  // request reasoning budget is spent.
-  if (!config_.reasoning_end_text.empty()) {
-    args.push_back("--reasoning-budget-message");
-    args.push_back(config_.reasoning_end_text);
-  }
-  if (const auto served_model_name = OptionalString(active_model, "served_model_name");
-      served_model_name.has_value() && !served_model_name->empty()) {
-    args.push_back("--alias");
-    args.push_back(*served_model_name);
-  }
-  {
-    std::ostringstream command_line;
-    for (std::size_t index = 0; index < args.size(); ++index) {
-      if (index > 0) {
-        command_line << ' ';
-      }
-      command_line << args[index];
-    }
-    std::cerr << "[naim-inferctl] launching llama-server: "
-              << command_line.str() << std::endl;
-  }
-  if (const auto shortage = GpuMemoryPreflight::CheckLlamaServer(config_, args)) {
+  std::vector<std::string> args;
+  try {
+    args = ResolveLlamaServerArgs(
+        config_, active_model, model_path, turboquant,
+        [](const json& speculative_config, const fs::path& target,
+           const std::vector<std::string>& built) {
+          ValidateDflash2Launch(speculative_config, target, built);
+        });
+  } catch (const std::runtime_error& shortage) {
     status_support::SaveDoctorFailureStatus(
-        config_, "llama-server", GpuMemoryPreflight::kStatusReason, *shortage, started_at_);
-    throw std::runtime_error(*shortage);
+        config_, "llama-server", GpuMemoryPreflight::kStatusReason, shortage.what(), started_at_);
+    throw;
   }
 
   int stderr_pipe[2] = {-1, -1};

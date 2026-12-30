@@ -179,10 +179,12 @@ if(NAIM_ENABLE_TESTS AND NOT WIN32)
       naim-tests
       PRIVATE
         "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/gpu_memory_preflight.cpp"
+        "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/llama_prefill_batch.cpp"
         "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/infer_control_support.cpp"
         "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/infer_prewarm_profile.cpp"
         "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/infer_replica_support.cpp"
         "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/llama_prompt_cache_policy.cpp"
+        "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/llama_server_launch.cpp"
         "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/replica_affinity_router.cpp"
         "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/vllm_launch_argument_builder.cpp"
     )
@@ -238,6 +240,32 @@ if(NAIM_ENABLE_TESTS AND NOT WIN32)
       "${CMAKE_SOURCE_DIR}/control/include")
     target_link_libraries(naim-interaction-dispatch-benchmark PRIVATE
       nlohmann_json::nlohmann_json CURL::libcurl Threads::Threads)
+    add_executable(naim-llama-prefill-benchmark
+      llama_prefill_benchmark.cpp)
+    target_link_libraries(naim-llama-prefill-benchmark PRIVATE
+      CURL::libcurl nlohmann_json::nlohmann_json Threads::Threads)
+    target_compile_definitions(naim-llama-prefill-benchmark PRIVATE
+      "NAIM_SOURCE_DIR=\"${CMAKE_SOURCE_DIR}\"")
+    if(NAIM_ENABLE_LLAMA_RUNTIME)
+      target_link_libraries(naim-llama-prefill-benchmark PRIVATE naim-infer-runtime)
+    else()
+      # The launch path does not use llama symbols, so the CPU test build
+      # compiles it straight into the benchmark like the other infer units.
+      target_include_directories(naim-llama-prefill-benchmark PRIVATE
+        "${CMAKE_SOURCE_DIR}/runtime/infer/include"
+        "${CMAKE_SOURCE_DIR}/common/include")
+      target_sources(naim-llama-prefill-benchmark PRIVATE
+        "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/llama_server_launch.cpp"
+        "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/llama_prompt_cache_policy.cpp"
+        "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/llama_prefill_batch.cpp"
+        "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/gpu_memory_preflight.cpp"
+        "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/replica_affinity_router.cpp")
+      target_link_libraries(naim-llama-prefill-benchmark PRIVATE naim-common)
+    endif()
+    naim_enable_strict_warnings(naim-llama-prefill-benchmark)
+    add_test(NAME llama-prefill-benchmark
+      COMMAND naim-llama-prefill-benchmark)
+    set_tests_properties(llama-prefill-benchmark PROPERTIES TIMEOUT 1200 SKIP_RETURN_CODE 77)
     add_executable(naim-transfer-benchmark
       file_transfer_benchmark.cpp)
     target_link_libraries(

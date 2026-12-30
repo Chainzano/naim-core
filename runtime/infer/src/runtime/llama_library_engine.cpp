@@ -1,4 +1,5 @@
 #include "naim/runtime/infer/runtime/llama_library_engine.h"
+#include "naim/runtime/infer/runtime/llama_prefill_batch.h"
 
 #include <algorithm>
 #include <array>
@@ -94,7 +95,11 @@ LlamaLibraryEngine::GenerationResult LlamaLibraryEngine::GenerateTextStream(
       std::max(
           config_.llama_ctx_size,
           static_cast<int>(prompt_tokens.size()) + bounded_max_tokens + 16));
-  ctx_params.n_batch = static_cast<uint32_t>(std::min<std::size_t>(prompt_tokens.size(), 512));
+  const LlamaPrefillBatch prefill = LlamaPrefillBatchPolicy::DefaultBatch();
+  ctx_params.n_batch = static_cast<uint32_t>(
+      std::min<std::size_t>(static_cast<std::size_t>(prefill.batch_size), prompt_tokens.size()));
+  ctx_params.n_ubatch = static_cast<uint32_t>(
+      std::min<std::size_t>(static_cast<std::size_t>(prefill.ubatch_size), ctx_params.n_batch));
   ctx_params.n_threads = static_cast<uint32_t>(config_.LlamaThreadsOrDefault());
   ctx_params.n_threads_batch = ctx_params.n_threads;
   ctx_params.no_perf = true;

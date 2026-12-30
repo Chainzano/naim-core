@@ -18,6 +18,7 @@ struct RuntimeProfile {
   std::string name;
   std::vector<std::string> llama_args;
   std::optional<int> batch_size;
+  std::optional<int> ubatch_size;
   std::optional<int> gpu_layers;
 };
 
