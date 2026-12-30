@@ -110,6 +110,36 @@ void EarlyDecodeGuardIsBounded() {
   }
 }
 
+void SinglePrefillAdmissionRequiresActualRows() {
+  using Batch = server_naim_single_prefill_batch;
+  Batch batch;
+  if (!batch.can_add_prompt() || batch.record_rows(0) || !batch.can_add_prompt()) {
+    throw std::runtime_error("a prompt that adds no rows leaves the batch available");
+  }
+  if (!batch.record_rows(64) || batch.can_add_prompt() || batch.record_rows(1)) {
+    throw std::runtime_error("the first prompt with rows claims the batch");
+  }
+  if (!Batch{}.can_add_prompt()) {
+    throw std::runtime_error("the next batch can accept a prompt");
+  }
+}
+
+void SinglePrefillPreservesProgressAndFairness() {
+  using Batch = server_naim_single_prefill_batch;
+  using Stage = Batch::stage;
+  const auto oldest = Batch::order(Stage::waiting, false, 1, 3);
+  const auto running = Batch::order(Stage::running, false, 2, 0);
+  const auto loan_due = Batch::order(Stage::waiting, true, 3, 1);
+  const auto young = Batch::order(Stage::waiting, false, 4, 2);
+  const auto inactive = Batch::order(Stage::idle, false, 0, 0);
+  if (!(loan_due < running && running < oldest && oldest < young && young < inactive)) {
+    throw std::runtime_error("fairness, partial prefill, and older waiting prompts retain priority");
+  }
+  if (Batch::can_reorder(1) || !Batch::can_reorder(0) || !Batch::can_reorder(-1)) {
+    throw std::runtime_error("a positive wall-clock limit keeps the native prefill order");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -119,6 +149,8 @@ int main() {
     WallClockBudgetCannotPause();
     PrefillDeferralIsBounded();
     EarlyDecodeGuardIsBounded();
+    SinglePrefillAdmissionRequiresActualRows();
+    SinglePrefillPreservesProgressAndFairness();
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;

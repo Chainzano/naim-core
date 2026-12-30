@@ -1,5 +1,5 @@
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 0be126f..e2d8ad2 100644
+index 0be126f..b5bb51e 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -7,4 +7,5 @@
@@ -8,28 +8,27 @@ index 0be126f..e2d8ad2 100644
 +#include "server-naim-interactive-lending.h"
  #include "server-task.h"
  #include "server-queue.h"
-@@ -36,4 +37,8 @@
+@@ -36,4 +37,7 @@
  #include <utility>
  #include <fstream>
 +#include <cstdlib>
 +#include <limits>
 +#include <string_view>
-+#include <tuple>
  
  // fix problem with std::min and std::max
-@@ -418,4 +423,5 @@ struct server_slot {
+@@ -418,4 +422,5 @@ struct server_slot {
  
      server_prompt prompt;
 +    server_naim_decode_guard naim_decode_guard;
  
      // the slot waits for the task of another slot to process the start of the prompt, then copies it
-@@ -560,4 +566,5 @@ struct server_slot {
+@@ -560,4 +565,5 @@ struct server_slot {
          // note: callback_on_reset() must have run before this, see release()
          stats = {};
 +        naim_decode_guard = {};
          n_accepted_per_pos.clear();
  
-@@ -1140,4 +1147,8 @@ public:
+@@ -1140,4 +1146,8 @@ public:
      }
  
 +    bool accepts_naim_lending_flags() const {
@@ -38,7 +37,7 @@ index 0be126f..e2d8ad2 100644
 +
      server_decision_context decision;
  
-@@ -1214,4 +1225,24 @@ private:
+@@ -1214,4 +1224,24 @@ private:
      std::vector<server_slot> slots;
  
 +    const bool naim_interactive_lending = [] {
@@ -63,7 +62,7 @@ index 0be126f..e2d8ad2 100644
 +
      int trace = 0;        // env: LLAMA_TRACE
      int slots_debug = 0;  // env: LLAMA_SERVER_SLOTS_DEBUG
-@@ -1846,4 +1877,14 @@ private:
+@@ -1846,4 +1876,14 @@ private:
          GGML_ASSERT(!sleeping);
  
 +        if (naim_interactive_lending) {
@@ -78,7 +77,7 @@ index 0be126f..e2d8ad2 100644
 +
          // wiring up server queues
          queue_tasks.on_new_task([this](server_task && task, bool is_yielding) {
-@@ -3906,4 +3947,15 @@ private:
+@@ -3906,4 +3946,15 @@ private:
  
              if (all_idle) {
 +                naim_log_lending_wave();
@@ -94,7 +93,7 @@ index 0be126f..e2d8ad2 100644
 +                }
                  SRV_TRC("%s", "all slots are idle\n");
  
-@@ -3984,4 +4036,14 @@ private:
+@@ -3984,4 +4035,14 @@ private:
  
                  if (ok) {
 +                    if (naim_lending.awaiting_progress) {
@@ -109,7 +108,7 @@ index 0be126f..e2d8ad2 100644
 +
                      // move the head of the batch forward with the number of tokens we just processed
                      off_next = off + n_tokens;
-@@ -4100,4 +4162,139 @@ private:
+@@ -4100,4 +4161,157 @@ private:
      }
  
 +    void naim_log_lending_wave() {
@@ -196,28 +195,46 @@ index 0be126f..e2d8ad2 100644
 +        return action;
 +    }
 +
++    bool naim_iterate_single_prefill(server_naim_lending_action action,
++                                     std::function<void(server_slot &)> & callback) {
++        using stage = server_naim_single_prefill_batch::stage;
++        const auto prefill_stage = [](const server_slot & slot) {
++            if (slot.state == SLOT_STATE_PROCESSING_PROMPT) {
++                return stage::running;
++            }
++            return slot.state == SLOT_STATE_STARTED ? stage::waiting : stage::idle;
++        };
++        const auto is_prompt = [&](const server_slot & slot) {
++            return prefill_stage(slot) != stage::idle;
++        };
++        const auto prompt = std::find_if(slots.begin(), slots.end(), is_prompt);
++        if (prompt == slots.end() || std::find_if(prompt + 1, slots.end(), is_prompt) == slots.end()) {
++            return false; // Native iteration and borrowed fairness handle zero or one prompt.
++        }
++
++        std::vector<server_slot *> ordered;
++        ordered.reserve(slots.size());
++        for (auto & slot : slots) {
++            ordered.push_back(&slot);
++        }
++        // Finish an admitted prompt before starting older waiting work.
++        // A borrowed slot keeps its existing turn when fairness is due.
++        const auto key = [&](const server_slot * slot) {
++            const auto current = prefill_stage(*slot);
++            const bool prompting = current != stage::idle;
++            const bool borrowed_due = prompting &&
++                action == server_naim_lending_action::fairness && slot->task->naim_borrowed;
++            return server_naim_single_prefill_batch::order(current, borrowed_due,
++                                                          prompting ? slot->task->id : 0, slot->id);
++        };
++        std::sort(ordered.begin(), ordered.end(), [&](const auto * a, const auto * b) { return key(a) < key(b); });
++        iterate(ordered, std::move(callback));
++        return true;
++    }
++
 +    void naim_iterate_prefill(server_naim_lending_action action, bool single_prefill,
 +                              std::function<void(server_slot &)> callback, std::size_t first = 0) {
-+        if (single_prefill) {
-+            std::vector<server_slot *> ordered;
-+            ordered.reserve(slots.size());
-+            for (auto & slot : slots) {
-+                ordered.push_back(&slot);
-+            }
-+            // Finish an admitted prompt before starting older waiting work.
-+            // A borrowed slot keeps its existing turn when fairness is due.
-+            const auto key = [&](const server_slot * slot) {
-+                const bool prompting = slot->state == SLOT_STATE_PROCESSING_PROMPT;
-+                const bool waiting = slot->state == SLOT_STATE_STARTED;
-+                if (!prompting && !waiting) {
-+                    return std::tuple{3, 0, slot->id};
-+                }
-+                const auto priority = action == server_naim_lending_action::fairness && slot->task->naim_borrowed
-+                    ? 0 : (prompting ? 1 : 2);
-+                return std::tuple{priority, slot->task->id, slot->id};
-+            };
-+            std::sort(ordered.begin(), ordered.end(), [&](const auto * a, const auto * b) { return key(a) < key(b); });
-+            iterate(ordered, std::move(callback));
++        if (single_prefill && naim_iterate_single_prefill(action, callback)) {
 +            return;
 +        }
 +        if (action == server_naim_lending_action::fairness) {
@@ -249,14 +266,14 @@ index 0be126f..e2d8ad2 100644
 +
      void pre_decode() {
          start_waiting_slots();
-@@ -4189,4 +4386,6 @@ private:
+@@ -4189,4 +4403,6 @@ private:
          // start populating the batch for this iteration
          batch.clear();
 +        bool naim_lending_supported = false;
 +        const auto naim_lending_action = naim_choose_lending_action(naim_lending_supported);
  
          // track if given slot can be batched with slots already in the batch
-@@ -4202,4 +4401,9 @@ private:
+@@ -4202,4 +4418,9 @@ private:
              }
  
 +            if (naim_lending_action == server_naim_lending_action::pause && slot.task->naim_borrowed) {
@@ -266,7 +283,7 @@ index 0be126f..e2d8ad2 100644
 +
              if (slot.audio_stream && !slot_audio_step(slot)) {
                  return; // waiting for audio, or the stream ended
-@@ -4328,4 +4532,17 @@ private:
+@@ -4328,4 +4549,17 @@ private:
          });
  
 +        int64_t naim_guard_now = 0;
@@ -284,14 +301,18 @@ index 0be126f..e2d8ad2 100644
 +
          // process in chunks of params.n_batch
          int32_t n_batch  = llama_n_batch(ctx_tgt);
-@@ -4341,3 +4558,5 @@ private:
+@@ -4341,3 +4575,9 @@ private:
 -            iterate(slots, [&](server_slot & slot) {
-+            const bool single_prefill = naim_lending_supported && naim_single_prefill;
-+            bool prefill_added = false;
++            const bool single_prefill = naim_lending_supported && naim_single_prefill &&
++                std::all_of(slots.begin(), slots.end(), [](const auto & slot) {
++                    return !slot.is_processing() ||
++                        server_naim_single_prefill_batch::can_reorder(slot.task->params.t_max_predict_ms);
++                });
++            server_naim_single_prefill_batch prefill;
 +            naim_iterate_prefill(naim_lending_action, single_prefill, [&](server_slot & slot) {
                  if (!add_ok || batch.size() >= n_batch) {
                      return; // batch is full, skip remaining slots
-@@ -4386,5 +4605,31 @@ private:
+@@ -4386,5 +4626,31 @@ private:
                  }
  
 +                if (slot.task->naim_borrowed &&
@@ -318,21 +339,21 @@ index 0be126f..e2d8ad2 100644
 +
                  // this slot still has a prompt to be processed
                  if (slot.state == SLOT_STATE_PROCESSING_PROMPT || slot.state == SLOT_STATE_STARTED) {
-+                    if (single_prefill && prefill_added) {
++                    if (single_prefill && !prefill.can_add_prompt()) {
 +                        ++naim_single_prefill_deferrals;
 +                        return;
 +                    }
                      const auto & input_tokens = slot.task->tokens;
-@@ -4903,3 +5148,8 @@ private:
+@@ -4902,4 +5168,8 @@ private:
+                     }
  
-+                    if (single_prefill && batch.size() > n_tokens_prev) {
-+                        prefill_added = true;
++                    if (single_prefill && prefill.record_rows(batch.size() - n_tokens_prev)) {
 +                        ++naim_single_prefill_batches;
 +                    }
 +
                      // the number of tokens added to the batch for the current slot
                      const auto n_tokens_cur = batch.size() - n_tokens_prev;
-@@ -5855,4 +6104,13 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
+@@ -5855,4 +6125,13 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
  
              task.id_slot = json_value(data, "id_slot", -1);
 +            // NAIM starts this private listener only behind its slot-verifying worker.
@@ -348,14 +369,15 @@ index 0be126f..e2d8ad2 100644
  
 diff --git a/tools/server/server-naim-interactive-lending.h b/tools/server/server-naim-interactive-lending.h
 new file mode 100644
-index 0000000..fcbc374
+index 0000000..c29e5a9
 --- /dev/null
 +++ b/tools/server/server-naim-interactive-lending.h
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,119 @@
 +#pragma once
 +
 +#include <cstddef>
 +#include <cstdint>
++#include <tuple>
 +
 +enum class server_naim_lending_action {
 +    run,
@@ -367,6 +389,36 @@ index 0000000..fcbc374
 +inline bool server_naim_can_pause_borrowed(int64_t prediction_limit_ms) {
 +    return prediction_limit_ms <= 0;
 +}
++
++struct server_naim_single_prefill_batch {
++    enum class stage { idle, waiting, running };
++
++    static auto order(stage current, bool borrowed_due, int task_id, int slot_id) {
++        if (current == stage::idle) {
++            return std::tuple{3, 0, slot_id};
++        }
++        return std::tuple{borrowed_due ? 0 : (current == stage::running ? 1 : 2), task_id, slot_id};
++    }
++
++    static bool can_reorder(int64_t prediction_limit_ms) {
++        return prediction_limit_ms <= 0;
++    }
++
++    bool can_add_prompt() const {
++        return !has_rows;
++    }
++
++    bool record_rows(int rows) {
++        if (!can_add_prompt() || rows <= 0) {
++            return false;
++        }
++        has_rows = true;
++        return true;
++    }
++
++private:
++    bool has_rows = false;
++};
 +
 +struct server_naim_decode_guard {
 +    static constexpr int64_t max_delay_us = 40000;
