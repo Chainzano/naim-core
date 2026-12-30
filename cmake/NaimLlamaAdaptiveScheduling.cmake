@@ -1,5 +1,4 @@
 function(naim_stage_llama_adaptive_scheduling source out)
-  find_package(Git REQUIRED)
   set(patch "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../runtime/infer/patches/llama-adaptive-scheduling-b13710.patch")
   set(draft_patch "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../runtime/infer/patches/llama-draft-compute-b13710.patch")
   set(gpu_patch "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../runtime/infer/patches/llama-draft-gpu-b13710.patch")
@@ -8,30 +7,62 @@ function(naim_stage_llama_adaptive_scheduling source out)
   set(prefill_patch "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../runtime/infer/patches/llama-mmq-prefill-b13710.patch")
   set(staged "${CMAKE_CURRENT_BINARY_DIR}/naim-llama-adaptive-src")
   set(work "${CMAKE_CURRENT_BINARY_DIR}/naim-llama-adaptive-work")
+  set(require_patch ${NAIM_LLAMA_CPP_ADAPTIVE_SCHEDULING})
+  if(NOT NAIM_LLAMA_CPP_SOURCE_DIR AND
+     NAIM_LLAMA_CPP_GIT_TAG STREQUAL "5090ef2882aa8c665218b633b840ef48afd186c0" AND
+     NAIM_LLAMA_CPP_GIT_REPOSITORY STREQUAL "https://github.com/ggml-org/llama.cpp.git")
+    set(require_patch ON)
+  endif()
+  if(NOT NAIM_LLAMA_CPP_ADAPTIVE_SCHEDULING)
+    set(patch "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../runtime/infer/patches/llama-phase-timings-b13710.patch")
+    set(staged "${CMAKE_CURRENT_BINARY_DIR}/naim-llama-timings-src")
+    set(work "${CMAKE_CURRENT_BINARY_DIR}/naim-llama-timings-work")
+  endif()
   file(REAL_PATH "${source}" source)
   file(REAL_PATH "${CMAKE_CURRENT_BINARY_DIR}" build)
+  set(${out} "${source}" PARENT_SCOPE)
+  if(require_patch)
+    find_package(Git REQUIRED)
+  else()
+    find_package(Git QUIET)
+    if(NOT Git_FOUND)
+      return()
+    endif()
+  endif()
   cmake_path(IS_PREFIX source "${build}" NORMALIZE build_in_source)
   if(build_in_source)
     message(FATAL_ERROR "Put the NAIM build directory outside the llama.cpp source directory.")
   endif()
 
   set(original_files
-    src/llama-context.cpp
-    src/llama-context.h
-    src/llama-ext.h
-    src/models/dflash2.cpp
-    ggml/src/ggml-cpu/ops.cpp
-    ggml/src/ggml-cuda/internal-ops.cu
-    ggml/src/ggml-cuda/mmq.cuh
-    common/speculative.cpp
-    ggml/src/ggml-cuda/top-k.cu
     tools/server/server-common.cpp
     tools/server/server-common.h
     tools/server/server-context.cpp
     tools/server/server-queue.cpp
-    tools/server/server-task.h
-    tests/CMakeLists.txt)
-  set(added_files tools/server/server-adaptive-scheduling.h tests/test-server-adaptive-scheduling.cpp)
+    tools/server/server-task.h)
+  set(added_files "")
+  if(NAIM_LLAMA_CPP_ADAPTIVE_SCHEDULING)
+    list(APPEND original_files
+      src/llama-context.cpp
+      src/llama-context.h
+      src/llama-ext.h
+      src/models/dflash2.cpp
+      ggml/src/ggml-cpu/ops.cpp
+      ggml/src/ggml-cuda/internal-ops.cu
+      ggml/src/ggml-cuda/mmq.cuh
+      common/speculative.cpp
+      ggml/src/ggml-cuda/top-k.cu
+      tests/CMakeLists.txt)
+    set(added_files tools/server/server-adaptive-scheduling.h tests/test-server-adaptive-scheduling.cpp)
+  endif()
+  foreach(path IN LISTS original_files)
+    if(NOT EXISTS "${source}/${path}")
+      if(require_patch)
+        message(FATAL_ERROR "Missing llama.cpp source file ${path}. Use llama.cpp b13710.")
+      endif()
+      return()
+    endif()
+  endforeach()
   foreach(root IN ITEMS "${source}" "${staged}" "${work}")
     foreach(path IN ITEMS "" "/src" "/src/models" "/ggml/src/ggml-cpu" "/common" "/ggml" "/ggml/src" "/ggml/src/ggml-cuda" "/tools" "/tools/server" "/tests")
       if(IS_SYMLINK "${root}${path}")
@@ -87,13 +118,24 @@ function(naim_stage_llama_adaptive_scheduling source out)
     WORKING_DIRECTORY "${work}"
     RESULT_VARIABLE result ERROR_VARIABLE error)
   if(NOT result STREQUAL "0")
-    message(FATAL_ERROR "Cannot apply the adaptive scheduling patch. Use llama.cpp b13710.\n${error}")
+    if(require_patch)
+      message(FATAL_ERROR "Cannot apply the llama.cpp patch. Use llama.cpp b13710.\n${error}")
+    endif()
+    message(STATUS "NAIM phase timings are unavailable for this llama.cpp source")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${patch}")
+    foreach(path IN LISTS original_files)
+      set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}/${path}")
+    endforeach()
+    return()
   endif()
 
   # Preserve timestamps when the source bytes do not change.
+  set(exclude_files "${original_files}")
+  list(TRANSFORM exclude_files REPLACE "[.]" "[.]")
+  list(JOIN exclude_files "|" exclude_pattern)
   file(COPY "${source}/" DESTINATION "${staged}"
     PATTERN ".git" EXCLUDE
-    REGEX "/(src/llama-(context[.](cpp|h)|ext[.]h)|src/models/dflash2[.]cpp|ggml/src/ggml-cpu/ops[.]cpp|ggml/src/ggml-cuda/(internal-ops[.]cu|mmq[.]cuh)|common/speculative[.]cpp|ggml/src/ggml-cuda/top-k[.]cu|tools/server/server-(common[.](cpp|h)|context[.]cpp|queue[.]cpp|task[.]h)|tests/CMakeLists[.]txt)$" EXCLUDE)
+    REGEX "/(${exclude_pattern})$" EXCLUDE)
   foreach(path IN LISTS original_files added_files)
     file(COPY_FILE "${work}/${path}" "${staged}/${path}" ONLY_IF_DIFFERENT)
   endforeach()

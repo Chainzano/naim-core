@@ -1395,6 +1395,8 @@ bool ProxyHttpRequest(
     return true;
   }
   std::unique_ptr<naim::infer::UserKvSlots::Lease> kv_lease;
+  double worker_queue_ms = 0.0;
+  bool report_worker_queue = false;
   const bool read_request = request.method == "GET" || request.method == "HEAD";
   const bool protected_worker = config.protected_plane && config.runtime_engine == "llama.cpp" &&
                                 config.replica_upstreams.empty();
@@ -1481,12 +1483,23 @@ bool ProxyHttpRequest(
     }
     // A rejected preflight never touches the generation slot.
     if (config.user_kv_slots) {
+      if (protected_worker && payload.contains("stream") && payload.at("stream") == true) {
+        const char* value = std::getenv("NAIM_INFER_QUEUE_TIMINGS");
+        report_worker_queue = value != nullptr && std::string_view(value) == "1";
+      }
       kv_lease = config.user_kv_slots->Acquire(payload, [client_fd] {
         pollfd event{client_fd, POLLRDHUP, 0};
         return poll(&event, 1, 0) > 0 &&
                (event.revents & (POLLRDHUP | POLLHUP | POLLERR | POLLNVAL)) != 0;
-      });
+      }, report_worker_queue ? &worker_queue_ms : nullptr);
       if (!kv_lease) return false;
+      if (report_worker_queue) {
+        const auto expect = request.headers.find("expect");
+        if (expect != request.headers.end() && Lowercase(Trim(expect->second)) == "100-continue") {
+          // The proxy already read the complete body. Read the final status.
+          request.headers.erase(expect);
+        }
+      }
     }
     naim::infer::LlamaPromptCachePolicy{}.ApplyToRequest(config, &payload);
     request.body = payload.dump();
@@ -1563,6 +1576,7 @@ bool ProxyHttpRequest(
   std::array<char, 8192> buffer{};
   bool received_any_response = false;
   std::string stream_tail;
+  std::string response_line;
   int watched_client_fd = client_fd;
   while (true) {
     if (!WaitForUpstreamWhileClientConnected(upstream_fd, &watched_client_fd)) {
@@ -1584,7 +1598,6 @@ bool ProxyHttpRequest(
     if (read_count == 0) {
       break;
     }
-    received_any_response = true;
     if (timings_json != nullptr || kv_lease) {
       // The last stream chunk has the timings; keep a bounded tail.
       stream_tail.append(buffer.data(), static_cast<std::size_t>(read_count));
@@ -1592,8 +1605,22 @@ bool ProxyHttpRequest(
         stream_tail.erase(0, stream_tail.size() - 32768);
       }
     }
+    std::string reply(buffer.data(), static_cast<std::size_t>(read_count));
+    if (report_worker_queue) {
+      // The first read can stop anywhere in the HTTP status line.
+      response_line += reply;
+      const auto end = response_line.find("\r\n");
+      if (end == std::string::npos && response_line.size() < buffer.size()) continue;
+      if (end != std::string::npos && response_line.starts_with("HTTP/")) {
+        response_line.insert(end + 2, "X-NAIM-Worker-Queue-Ms: " +
+                                 std::to_string(worker_queue_ms) + "\r\n");
+      }
+      reply = std::move(response_line);
+      report_worker_queue = false;
+    }
+    received_any_response = true;
     mark_response_started();
-    if (!SendAll(client_fd, std::string(buffer.data(), static_cast<std::size_t>(read_count)))) {
+    if (!SendAll(client_fd, reply)) {
       std::cerr << "[naim-infer] proxy send-to-client failed upstream="
                 << upstream.host << ":" << upstream.port << std::endl;
       shutdown(upstream_fd, SHUT_RDWR);

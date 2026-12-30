@@ -415,16 +415,11 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
   configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/maglev-service/Dockerfile")
   configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/connector-server/Dockerfile")
 
-  set(_naim_llama_populate_args "")
-  if(NAIM_LLAMA_CPP_ADAPTIVE_SCHEDULING)
-    # Fetch the source without adding its CMakeLists.txt.
-    list(APPEND _naim_llama_populate_args SOURCE_SUBDIR .naim-source-only)
-  endif()
   if(NAIM_LLAMA_CPP_SOURCE_DIR AND EXISTS "${NAIM_LLAMA_CPP_SOURCE_DIR}/CMakeLists.txt")
     FetchContent_Declare(
       llama_cpp
       SOURCE_DIR "${NAIM_LLAMA_CPP_SOURCE_DIR}"
-      ${_naim_llama_populate_args}
+      SOURCE_SUBDIR .naim-source-only
     )
   else()
     FetchContent_Declare(
@@ -433,15 +428,15 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
       GIT_TAG ${NAIM_LLAMA_CPP_GIT_TAG}
       GIT_SHALLOW TRUE
       GIT_PROGRESS TRUE
-      ${_naim_llama_populate_args}
+      SOURCE_SUBDIR .naim-source-only
     )
   endif()
   FetchContent_MakeAvailable(llama_cpp)
 
+  include(cmake/NaimLlamaAdaptiveScheduling.cmake)
+  naim_stage_llama_adaptive_scheduling("${llama_cpp_SOURCE_DIR}" llama_cpp_SOURCE_DIR)
+  add_subdirectory("${llama_cpp_SOURCE_DIR}" "${llama_cpp_BINARY_DIR}")
   if(NAIM_LLAMA_CPP_ADAPTIVE_SCHEDULING)
-    include(cmake/NaimLlamaAdaptiveScheduling.cmake)
-    naim_stage_llama_adaptive_scheduling("${llama_cpp_SOURCE_DIR}" llama_cpp_SOURCE_DIR)
-    add_subdirectory("${llama_cpp_SOURCE_DIR}" "${llama_cpp_BINARY_DIR}")
     if(TARGET server-context AND CMAKE_DL_LIBS)
       # The optional GPU load probe resolves NVML at runtime.
       target_link_libraries(server-context PRIVATE ${CMAKE_DL_LIBS})

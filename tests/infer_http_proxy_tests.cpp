@@ -379,6 +379,113 @@ void TestWorkerStopDrainsProxy(const std::filesystem::path&) {
         "worker stop must return the lease to its KV slot pool");
 }
 
+void TestWorkerQueueHeader(const std::filesystem::path& root, bool enabled, bool stream) {
+  using namespace std::chrono_literals;
+  using namespace naim::infer::runtime_support;
+  Check(setenv("NAIM_INFER_QUEUE_TIMINGS", enabled ? "1" : "0", 1) == 0,
+        "queue timing test environment failed");
+  const auto port = [](const Socket& listener) {
+    sockaddr_in address{};
+    socklen_t size = sizeof(address);
+    Check(getsockname(listener.get(), reinterpret_cast<sockaddr*>(&address), &size) == 0,
+          "queue timing listener address unavailable");
+    return ntohs(address.sin_port);
+  };
+  const Socket engine(CreateListenSocket("127.0.0.1", 0));
+  const Socket worker_listener(CreateListenSocket("127.0.0.1", 0));
+  naim::infer::RuntimeConfig config;
+  config.control_root = root.string();
+  config.runtime_engine = "llama.cpp";
+  config.protected_plane = true;
+  config.enable_prefix_caching = true;
+  config.user_kv_slots = std::make_shared<naim::infer::UserKvSlots>(1, std::string(64, '1'));
+  auto worker = std::async(std::launch::async, [&] {
+    WaitReadable(worker_listener.get(), Clock::now() + 2s);
+    const Socket peer(accept(worker_listener.get(), nullptr, nullptr));
+    return ProxyHttpRequest(config, peer.get(), ReadRequest(peer.get()),
+                            naim::infer::UpstreamTarget{"127.0.0.1", port(engine)});
+  });
+
+  const std::string events = "data: {\"choices\":[]}\n\ndata: [DONE]\n\n";
+  const std::string reply = stream ? events : R"({"choices":[{"finish_reason":"stop"}]})";
+  auto upstream = std::async(std::launch::async, [&] {
+    WaitReadable(engine.get(), Clock::now() + 2s);
+    const Socket peer(accept(engine.get(), nullptr, nullptr));
+    const auto request = ParseHttpRequest(ReadRequest(peer.get()));
+    Check(request.headers.contains("expect") != (enabled && stream),
+          "only timing-enabled streams must omit the upstream request for HTTP 100");
+    Check(json::parse(request.body).at("stream") == stream, "the proxy changed stream mode");
+    const std::string content_type = stream ? "text/event-stream" : "application/json";
+    SendAll(peer.get(), "HTTP/1.1 2");
+    std::this_thread::sleep_for(20ms);
+    SendAll(peer.get(), "00 OK\r\nContent-Type: " + content_type + "\r\nContent-Length: " +
+        std::to_string(reply.size()) + "\r\nConnection: close\r\n\r\n" + reply);
+  });
+  int pair[2];
+  Check(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0, "queue timing socketpair failed");
+  const Socket gateway(pair[0]), client(pair[1]);
+  const auto body =
+      json{{"stream", stream},
+           {"messages", json::array({{{"role", "user"}, {"content", "fixture"}}})}}.dump();
+  const auto request = "POST /v1/chat/completions HTTP/1.1\r\nHost: infer.test\r\n"
+      "Expect: 100-continue\r\nContent-Length: " + std::to_string(body.size()) +
+      "\r\nConnection: close\r\n\r\n" + body;
+  naim::infer::RuntimeConfig gateway_config;
+  gateway_config.control_root = root.string();
+  const bool forwarded = ProxyHttpRequest(
+      gateway_config, gateway.get(), request,
+      naim::infer::UpstreamTarget{"127.0.0.1", port(worker_listener)});
+  shutdown(gateway.get(), SHUT_WR);
+  upstream.get();
+  const auto response = ReadResponse(client.get());
+  Check(worker.get() && forwarded && response.starts_with("HTTP/1.1 200"),
+        "the final response must reach the client");
+  const auto header = response.find("X-NAIM-Worker-Queue-Ms:");
+  Check((header != std::string::npos) == (enabled && stream),
+        "queue timing response header is incorrect");
+  if (enabled && stream) {
+    Check(response.find("X-NAIM-Worker-Queue-Ms: 0.000000\r\n") == header,
+          "an immediate slot grant must report zero queue time");
+  }
+  const auto headers_end = response.find("\r\n\r\n");
+  Check(headers_end != std::string::npos, "response headers are incomplete");
+  const auto returned = response.substr(headers_end + 4);
+  if (stream) {
+    Check(returned == events, "queue timing changed the SSE data");
+  } else {
+    Check(json::parse(returned).at("choices").at(0).at("finish_reason") == "stop",
+          "queue timing changed the non-streaming response");
+  }
+}
+
+void TestWorkerQueueDuration() {
+  using namespace std::chrono_literals;
+  naim::infer::UserKvSlots pool(1, std::string(64, '1'));
+  nlohmann::ordered_json first = nlohmann::ordered_json::object();
+  double immediate_ms = -1;
+  auto held = pool.Acquire(first, {}, &immediate_ms);
+  Check(held && immediate_ms == 0, "an immediate slot grant has zero queue wait");
+
+  std::promise<void> entered;
+  auto waiting = entered.get_future();
+  auto next = std::async(std::launch::async, [&] {
+    nlohmann::ordered_json request = nlohmann::ordered_json::object();
+    bool seen = false;
+    double blocked_ms = -1;
+    auto lease = pool.Acquire(request, [&] {
+      if (!seen) {
+        entered.set_value();
+        seen = true;
+      }
+      return false;
+    }, &blocked_ms);
+    return lease ? blocked_ms : -1;
+  });
+  const bool entered_with_slot_held = waiting.wait_for(2s) == std::future_status::ready;
+  held.reset();
+  Check(entered_with_slot_held && next.get() > 0, "a blocked slot grant records the queue wait");
+}
+
 // With llama_isolated, the plane is llama.cpp without the prompt cache: the
 // proxy must replace a cache_prompt=true of the caller with false.
 void TestProxyPreservesThinking(const std::filesystem::path& root,
@@ -797,8 +904,21 @@ int main() {
     std::cout << "PASS infer-proxy-disconnect-cancels-kv-wait" << std::endl;
     TestLocalHttpFailureResponse();
     std::cout << "PASS infer-local-http-failure-response" << std::endl;
+    TestWorkerQueueDuration();
+    std::cout << "PASS infer-worker-queue-duration" << std::endl;
     bool passed = RunForkedCase("worker shutdown", TestWorkerStopDrainsProxy);
     std::cout << (passed ? "PASS" : "FAIL") << " infer-worker-stop-drains-proxy" << std::endl;
+    for (const bool enabled : {false, true}) {
+      for (const bool stream : {false, true}) {
+        const bool ok = RunForkedCase("worker queue response header",
+            [enabled, stream](const std::filesystem::path& root) {
+              TestWorkerQueueHeader(root, enabled, stream);
+            });
+        std::cout << (ok ? "PASS" : "FAIL") << " infer-worker-queue-header-"
+                  << enabled << "-stream-" << stream << std::endl;
+        passed = passed && ok;
+      }
+    }
     for (const bool stream : {false, true}) {
       for (const bool thinking : {false, true}) {
         const bool ok = RunBoundedCase(thinking, stream);

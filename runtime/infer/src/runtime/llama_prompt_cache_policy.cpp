@@ -201,7 +201,8 @@ std::optional<nlohmann::json> UserKvSlots::Query(const nlohmann::ordered_json& q
 }
 
 std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
-    nlohmann::ordered_json& payload, const std::function<bool()>& canceled) {
+    nlohmann::ordered_json& payload, const std::function<bool()>& canceled,
+    double* queue_ms) {
   bool interactive = false;
   auto scope = Scope(payload, interactive);
   std::vector<std::uint64_t> prefixes;
@@ -230,8 +231,12 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
   payload["n_cache_reuse"] = 0;
   std::unique_lock lock(mutex_);
   Selection choice{slots_.size()};
+  std::optional<std::chrono::steady_clock::time_point> first_wait;
   const auto free_slot = [&] {
     choice = Select(scope, prefixes, interactive, true);
+    if (queue_ms != nullptr && choice.available == 0 && !first_wait) {
+      first_wait = std::chrono::steady_clock::now();
+    }
     return choice.available != 0;
   };
   if (canceled) {
@@ -245,6 +250,12 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
     }
   } else {
     available_.wait(lock, free_slot);
+  }
+  if (queue_ms != nullptr) {
+    *queue_ms = first_wait
+                    ? std::chrono::duration<double, std::milli>(
+                          std::chrono::steady_clock::now() - *first_wait).count()
+                    : 0.0;
   }
   const auto index = choice.index;
   auto slot = slots_.begin() + index;
