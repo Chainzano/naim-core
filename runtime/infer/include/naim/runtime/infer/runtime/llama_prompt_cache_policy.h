@@ -69,6 +69,8 @@ class UserKvSlots final {
       const Slot& slot, const std::string& scope,
       const std::vector<std::uint64_t>& prefixes);
 
+  Slot& SelectEvictionSlot();
+
   std::mutex mutex_;
   std::condition_variable available_;
   std::vector<Slot> slots_;

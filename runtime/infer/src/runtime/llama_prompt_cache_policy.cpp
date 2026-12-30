@@ -152,6 +152,46 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
   } else {
     available_.wait(lock, free_slot);
   }
+  // Warm and empty slots outrank eviction candidates. Compute each free
+  // slot's prefix match once and count copies only when eviction is needed.
+  Slot* warm = nullptr;
+  Slot* empty = nullptr;
+  Slot* only_free = nullptr;
+  std::size_t free_count = 0;
+  std::size_t matched = 0;
+  for (auto& candidate : slots_) {
+    if (candidate.busy) continue;
+    only_free = &candidate;
+    ++free_count;
+    if (candidate.scope.empty()) {
+      if (!empty || candidate.used < empty->used) empty = &candidate;
+      continue;
+    }
+    if (candidate.scope != scope) continue;
+    const auto count = MatchedPrefix(candidate, scope, prefixes);
+    if (!prefixes.empty() && count == 0) continue;
+    if (!warm || count > matched ||
+        (count == matched && clock_ - candidate.used < clock_ - warm->used)) {
+      warm = &candidate;
+      matched = count;
+    }
+  }
+
+  auto* slot = warm ? warm : empty;
+  if (!slot) slot = free_count == 1 ? only_free : &SelectEvictionSlot();
+  const auto index = static_cast<std::size_t>(slot - slots_.data());
+  payload["id_slot"] = index;
+  payload["cache_prompt"] = !scope.empty() && slot->scope == scope;
+  slot->reused = matched > prefixes.size() / 2;
+  slot->busy_prefix_limit = matched;
+  auto lease = std::unique_ptr<Lease>(new Lease(*this, index, std::move(scope)));
+  if (matched == 0) slot->scope.clear();
+  slot->prefixes = std::move(checkpoints);
+  slot->busy = true;
+  return lease;
+}
+
+UserKvSlots::Slot& UserKvSlots::SelectEvictionSlot() {
   // Only free, completed slots can guarantee a second copy. Recompute
   // duplicate counts before eviction so a surviving copy keeps its real age.
   const auto completed_prefix = [](const Slot& slot) {
@@ -182,36 +222,16 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
     cutoff = *first;
   }
 
-  // Continue the closest warm prefix and break ties by recency. A cold
-  // request uses an empty slot, an older duplicate or the least recent slot.
   const auto rank = [&](const Slot& s) {
-    const bool warm = !scope.empty() && s.scope == scope;
-    const auto matched = MatchedPrefix(s, scope, prefixes);
-    const bool hit = warm && (prefixes.empty() || matched > 0);
-    const bool duplicate = !hit && !s.busy && !s.scope.empty() &&
-                           !s.prefixes.empty() &&
+    const bool duplicate = !s.busy && !s.scope.empty() && !s.prefixes.empty() &&
                            copies.at(completed_prefix(s)) > 1;
     // Give a recently reused conversation a second chance during a scan.
-    // Expire the hint after two pool turnovers. Never reserve a slot or
-    // delay an incoming request when all free slots have been reused.
-    const bool recent = !hit && !duplicate && !s.scope.empty() && s.reused &&
-                        s.used >= cutoff && clock_ - s.used < 2 * slots_.size();
-    return std::tuple{s.busy, !hit, !s.scope.empty(), !duplicate, recent,
-                      prefixes.size() - matched, hit ? clock_ - s.used : s.used};
+    const bool recent = !duplicate && s.reused && s.used >= cutoff &&
+                        clock_ - s.used < 2 * slots_.size();
+    return std::tuple{s.busy, !duplicate, recent, s.used};
   };
-  auto slot = std::min_element(slots_.begin(), slots_.end(),
+  return *std::min_element(slots_.begin(), slots_.end(),
       [&](const Slot& a, const Slot& b) { return rank(a) < rank(b); });
-  const auto index = static_cast<std::size_t>(slot - slots_.begin());
-  payload["id_slot"] = index;
-  payload["cache_prompt"] = !scope.empty() && slot->scope == scope;
-  const auto matched = MatchedPrefix(*slot, scope, prefixes);
-  slot->reused = matched > prefixes.size() / 2;
-  slot->busy_prefix_limit = matched;
-  auto lease = std::unique_ptr<Lease>(new Lease(*this, index, std::move(scope)));
-  if (matched == 0) slot->scope.clear();
-  slot->prefixes = std::move(checkpoints);
-  slot->busy = true;
-  return lease;
 }
 
 std::vector<std::string> LlamaPromptCachePolicy::LaunchArgs(

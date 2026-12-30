@@ -595,6 +595,40 @@ void UserKvDuplicatePressure() {
          "a surviving copy no longer has an artificially old age");
 }
 
+void UserKvWarmAndEmptySlots() {
+  const std::string key(64, '1');
+  naim::infer::UserKvSlots pool(3, key);
+  const auto request = [&](char who, const char* text) {
+    const std::string scope(64, who);
+    return nlohmann::ordered_json{
+        {"__naim_kv_scope", scope},
+        {"__naim_kv_proof", naim::ComputeHmacSha256Hex(key, scope)},
+        {"messages", nlohmann::ordered_json::array(
+                         {{{"role", "user"}, {"content", text}}})}};
+  };
+
+  auto original = request('a', "conversation");
+  pool.Acquire(original)->Commit(20);
+  auto replay = request('a', "conversation");
+  auto busy = pool.Acquire(replay);
+  Expect(replay.at("id_slot") == original.at("id_slot") &&
+             replay.at("cache_prompt") == true,
+         "a free warm slot takes priority over an empty slot");
+
+  auto concurrent = request('a', "conversation");
+  auto copy = pool.Acquire(concurrent);
+  Expect(concurrent.at("id_slot") == 1 && concurrent.at("cache_prompt") == false,
+         "a busy warm slot does not displace a free empty slot");
+
+  auto other = request('b', "other owner's conversation");
+  pool.Acquire(other)->Commit(20);
+  auto cold = request('c', "cold request");
+  pool.Acquire(cold)->Commit(20);
+  Expect(cold.at("id_slot") == other.at("id_slot") &&
+             cold.at("cache_prompt") == false,
+         "a cold request takes the single free slot without enabling reuse");
+}
+
 void UserKvLongPrefixRouting() {
   const auto key = naim::ComputeHmacSha256Hex("fixture", "naim-infer-kv-v1");
   const std::string scope(64, 'a');
@@ -751,6 +785,7 @@ int infer_readiness_policy_tests() {
   UserKvIsolation();
   UserKvSlotFeedback();
   UserKvDuplicatePressure();
+  UserKvWarmAndEmptySlots();
   UserKvLongPrefixRouting();
   LlamaPromptCacheFollowsPrefixCaching();
   VllmTurboQuantModeFollowsKvCacheDtype();
