@@ -1,6 +1,7 @@
 #include "naim/runtime/infer/runtime/llama_prompt_cache_policy.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <map>
 #include <string_view>
 #include <tuple>
@@ -289,10 +290,14 @@ std::vector<std::string> LlamaPromptCachePolicy::LaunchArgs(
     const RuntimeConfig& config) const {
   if (config.protected_plane && config.enable_prefix_caching) {
     // No host cache, cross-slot donor or shifted KV in an isolated runtime.
-    // Keep a checkpoint after a stable user context even when the next
-    // user message is closer than the server default of 8192 tokens.
-    return {"--no-cache-prompt", "--cache-ram", "0", "--no-cache-idle-slots",
-            "--no-kv-unified", "--cache-reuse", "0", "--checkpoint-min-step", "16"};
+    std::vector<std::string> args{"--no-cache-prompt", "--cache-ram", "0", "--no-cache-idle-slots",
+                                  "--no-kv-unified", "--cache-reuse", "0"};
+    // llama-server validates its own environment value, but CLI arguments take precedence.
+    const auto* checkpoint_spacing = std::getenv("LLAMA_ARG_CHECKPOINT_MIN_SPACING_NT");
+    if (checkpoint_spacing == nullptr || *checkpoint_spacing == '\0') {
+      args.insert(args.end(), {"--checkpoint-min-step", "16"});
+    }
+    return args;
   }
   if (config.enable_prefix_caching) {
     // Keep an exact token prefix. Never shift a matching fragment across
