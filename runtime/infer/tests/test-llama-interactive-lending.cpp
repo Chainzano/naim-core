@@ -247,6 +247,41 @@ void ShortPrefillRepaysTheDisplacedPromptOnce() {
   }
 }
 
+void LongPrefillAlignmentKeepsTheOriginalLogicalCapacity() {
+  constexpr int batch = 2048;
+  constexpr int microbatch = 512;
+  if (!server_naim_align_long_prefill(1682, 1682, 4, batch, microbatch) ||
+      !server_naim_align_long_prefill(512, 512, 0, batch, microbatch) ||
+      server_naim_align_long_prefill(1682, 1682, 367, batch, microbatch) ||
+      server_naim_align_long_prefill(2049, 100, 4, batch, microbatch) ||
+      server_naim_align_long_prefill(511, 511, 4, batch, microbatch)) {
+    throw std::runtime_error("only long evaluated prompts that fit the original logical batch start aligned");
+  }
+}
+
+void AlignedLongSpansPreserveAbsoluteOutputRows() {
+  server_naim_prefill_spans spans;
+  spans.add(3, 1685);
+  spans.add(1685, 1689);
+  if (spans.rows_to_boundary(0, 1700) != 3 ||
+      spans.rows_to_boundary(3, 1697) != 1682 ||
+      spans.rows_to_boundary(1685, 15) != 4 ||
+      spans.rows_to_boundary(1689, 11) != 11 ||
+      !spans.starts_split_span(3, 1700) || !spans.starts_split_span(1685, 1700)) {
+    throw std::runtime_error("decode, each long prompt span, and following rows keep separate native submissions");
+  }
+  if (spans.rows_to_boundary(3, 256) != 256 ||
+      spans.rows_to_boundary(259, 2048) != 1426 ||
+      spans.starts_split_span(259, 1700)) {
+    throw std::runtime_error("a smaller native retry stays inside the same absolute prompt span");
+  }
+  spans.clear();
+  spans.add(0, 1682);
+  if (spans.rows_to_boundary(0, 1682) != 1682 || spans.starts_split_span(0, 1682)) {
+    throw std::runtime_error("a prompt without peers keeps one native submission");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -263,6 +298,8 @@ int main() {
     AdaptivePrefillEstimatesOnceAndBoundsShortPriority();
     ShortPrefillRequiresMixedRowsAboveThePhysicalBatch();
     ShortPrefillRepaysTheDisplacedPromptOnce();
+    LongPrefillAlignmentKeepsTheOriginalLogicalCapacity();
+    AlignedLongSpansPreserveAbsoluteOutputRows();
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;
