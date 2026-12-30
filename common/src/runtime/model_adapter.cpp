@@ -2,6 +2,7 @@
 #include "naim/runtime/model_adapter.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <sstream>
 #include <stdexcept>
@@ -354,6 +355,27 @@ void ModelAdapter::AdaptLaunchArgs(
     return;
   }
   const auto saved_args = WithoutContextArgs(identity.llama_args);
+  constexpr std::array<std::string_view, 10> cache_flags = {
+      "--cache-type-k", "-ctk", "--cache-type-v", "-ctv",
+      "--spec-draft-type-k", "-ctkd", "--cache-type-k-draft",
+      "--spec-draft-type-v", "-ctvd", "--cache-type-v-draft",
+  };
+  for (std::size_t i = 0; i < saved_args.size(); ++i) {
+    const std::string_view arg = saved_args[i];
+    const auto separator = arg.find('=');
+    const auto flag = arg.substr(0, separator);
+    if (std::find(cache_flags.begin(), cache_flags.end(), flag) == cache_flags.end()) {
+      continue;
+    }
+    const auto value = separator != std::string_view::npos
+                           ? arg.substr(separator + 1)
+                           : (i + 1 < saved_args.size() ? std::string_view(saved_args[i + 1])
+                                                        : std::string_view{});
+    if (value == "turbo3" || value == "turbo4") {
+      throw std::invalid_argument(
+          "active model llama_args use a removed TurboQuant cache type; remove the cache option or select a supported type");
+    }
+  }
   args->insert(args->end(), saved_args.begin(), saved_args.end());
   if (DetectFamily(identity) == ModelFamily::MuseGlimmer) {
     if (!HasArgument(*args, "--jinja") && !HasArgument(*args, "--no-jinja")) {

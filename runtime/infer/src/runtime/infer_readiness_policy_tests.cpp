@@ -182,6 +182,29 @@ void VllmMpRuntimeDoesNotRequireNaimReplicaTopology() {
   std::cout << "ok: infer-readiness-vllm-mp\n";
 }
 
+void VllmLaunchRejectsUnsupportedPersistedCacheTypes() {
+  naim::infer::RuntimeConfig config;
+  for (const auto* dtype : {"turboquant_k8v4", "turboquant_3bit_nc", "invalid-type", ""}) {
+    config.kv_cache_dtype = dtype;
+    bool rejected = false;
+    try {
+      static_cast<void>(naim::infer::VllmLaunchArgumentBuilder{}.Build(
+          config, "/models/qwen", std::nullopt, false));
+    } catch (const std::invalid_argument&) {
+      rejected = true;
+    }
+    Expect(rejected, "unsupported persisted vLLM cache types must be rejected before launch");
+  }
+
+  config.kv_cache_dtype = "fp8_e4m3";
+  const auto args = naim::infer::VllmLaunchArgumentBuilder{}.Build(
+      config, "/models/qwen", std::nullopt, false);
+  const auto option = std::find(args.begin(), args.end(), "--kv-cache-dtype");
+  Expect(option != args.end() && option + 1 != args.end() && option[1] == "fp8_e4m3",
+         "supported persisted vLLM cache types must remain accepted");
+  std::cout << "ok: infer-vllm-persisted-kv-cache-type\n";
+}
+
 void VllmLaunchArgumentsAreUnique() {
   naim::infer::RuntimeConfig config;
   config.runtime_engine = "vllm";
@@ -766,6 +789,7 @@ int infer_readiness_policy_tests() {
   LocalRuntimeRequiresReplicaTopologyByDefault();
   VllmMpRuntimeDoesNotRequireNaimReplicaTopology();
   VllmLaunchArgumentsAreUnique();
+  VllmLaunchRejectsUnsupportedPersistedCacheTypes();
   VllmPrefixCachingCanBeDisabled();
   UserKvIsolation();
   UserKvSlotFeedback();
