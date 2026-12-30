@@ -1,5 +1,5 @@
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 0be126f..c8fc1a3 100644
+index 0be126f..2aae67d 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -7,4 +7,5 @@
@@ -43,7 +43,7 @@ index 0be126f..c8fc1a3 100644
 +
      server_decision_context decision;
  
-@@ -1214,4 +1230,37 @@ private:
+@@ -1214,4 +1230,42 @@ private:
      std::vector<server_slot> slots;
  
 +    const bool naim_interactive_lending = [] {
@@ -64,6 +64,10 @@ index 0be126f..c8fc1a3 100644
 +        const auto * env = std::getenv("NAIM_LLAMA_LONG_PREFILL_ALIGNED");
 +        return env && std::string_view(env) == "1";
 +    }();
++    const bool naim_long_prefill_fold_tails = [] {
++        const auto * env = std::getenv("NAIM_LLAMA_LONG_PREFILL_FOLD_TAILS");
++        return env && std::string_view(env) == "1";
++    }();
 +    server_naim_lending_window naim_lending;
 +    server_naim_prefill_spans naim_long_prefill_spans;
 +    unsigned naim_interactive_paused_batches = 0;
@@ -78,10 +82,11 @@ index 0be126f..c8fc1a3 100644
 +    unsigned naim_short_repaid_batches = 0;
 +    unsigned naim_aligned_long_requests = 0;
 +    unsigned naim_aligned_long_submissions = 0;
++    unsigned naim_folded_tail_submissions = 0;
 +
      int trace = 0;        // env: LLAMA_TRACE
      int slots_debug = 0;  // env: LLAMA_SERVER_SLOTS_DEBUG
-@@ -1846,4 +1895,22 @@ private:
+@@ -1846,4 +1900,25 @@ private:
          GGML_ASSERT(!sleeping);
  
 +        if (naim_interactive_lending) {
@@ -91,6 +96,9 @@ index 0be126f..c8fc1a3 100644
 +            }
 +            if (naim_long_prefill_alignment) {
 +                SRV_INF("%s", "NAIM long prefill alignment enabled\n");
++                if (naim_long_prefill_fold_tails) {
++                    SRV_INF("%s", "NAIM long prefill tail folding enabled\n");
++                }
 +            }
 +            if (naim_prefill_mode == server_naim_prefill_mode::always) {
 +                SRV_INF("%s", "NAIM single prefill enabled\n");
@@ -104,7 +112,7 @@ index 0be126f..c8fc1a3 100644
 +
          // wiring up server queues
          queue_tasks.on_new_task([this](server_task && task, bool is_yielding) {
-@@ -3906,4 +3973,33 @@ private:
+@@ -3906,4 +3981,37 @@ private:
  
              if (all_idle) {
 +                naim_log_lending_wave();
@@ -136,10 +144,27 @@ index 0be126f..c8fc1a3 100644
 +                    naim_aligned_long_requests = 0;
 +                    naim_aligned_long_submissions = 0;
 +                }
++                if (naim_folded_tail_submissions > 0) {
++                    SRV_INF("NAIM long prefill tail folding: submissions=%u\n", naim_folded_tail_submissions);
++                    naim_folded_tail_submissions = 0;
++                }
                  SRV_TRC("%s", "all slots are idle\n");
  
-@@ -3972,5 +4068,7 @@ private:
+@@ -3971,6 +4079,20 @@ private:
+         int32_t off_next = 0;
          int32_t n_batch = llama_n_batch(ctx_tgt);
++        if (naim_long_prefill_fold_tails && naim_long_prefill_alignment &&
++                naim_long_prefill_spans.has_prefix_tail(llama_n_ubatch(ctx_tgt) / 4) &&
++                llama_n_seq_max(ctx_tgt) > 1 && llama_n_ctx_seq(ctx_tgt) < llama_n_ctx(ctx_tgt) &&
++                (llama_model_is_recurrent(model_tgt) || llama_model_is_hybrid(model_tgt)) &&
++                std::none_of(slots.begin(), slots.end(), [](const auto & slot) {
++                    return slot.is_processing() && slot.task->params.sampling.backend_sampling;
++                })) {
++            // The pinned recurrent/hybrid text path uses split_equal with
++            // sequential ids. Keep the end boundary and all checkpoint cuts.
++            naim_long_prefill_spans.try_fold_decode_prefix(llama_n_ubatch(ctx_tgt) / 4,
++                    [&](int i) -> const server_batch::token & { return batch.tokens[i]; });
++        }
          for (int32_t off = 0; off < batch.size(); off = off_next) {
 -            const int32_t n_tokens = std::min(n_batch, batch.size() - off);
 +            // Keep the original absolute row indices used by the sampler.
@@ -147,12 +172,15 @@ index 0be126f..c8fc1a3 100644
 +                    off, std::min(n_batch, batch.size() - off));
              try {
                  scoped_timer t(t_decode, n_decode);
-@@ -3984,4 +4082,22 @@ private:
+@@ -3984,4 +4106,25 @@ private:
  
                  if (ok) {
-+                    if (naim_long_prefill_spans.starts_split_span(off, batch.size())) {
-+                        ++naim_aligned_long_submissions;
-+                        auto & slot = slots[batch.tokens[off].id_slot];
++                    const int folded_prompt = naim_long_prefill_spans.folded_prompt_row(off);
++                    const bool split_span = naim_long_prefill_spans.starts_split_span(off, batch.size());
++                    if (folded_prompt >= 0 || split_span) {
++                        naim_folded_tail_submissions += folded_prompt >= 0;
++                        naim_aligned_long_submissions += split_span;
++                        auto & slot = slots[batch.tokens[folded_prompt >= 0 ? folded_prompt : off].id_slot];
 +                        if (!slot.naim_long_alignment_counted) {
 +                            slot.naim_long_alignment_counted = true;
 +                            ++naim_aligned_long_requests;
@@ -170,7 +198,13 @@ index 0be126f..c8fc1a3 100644
 +
                      // move the head of the batch forward with the number of tokens we just processed
                      off_next = off + n_tokens;
-@@ -4100,4 +4216,252 @@ private:
+@@ -3990,4 +4133,5 @@ private:
+                     n_batch = llama_n_batch(ctx_tgt);
+                 } else {
++                    naim_long_prefill_spans.unfold_decode_prefix();
+                     // try again with the updated n_batch
+                     continue;
+@@ -4100,4 +4244,252 @@ private:
      }
  
 +    void naim_log_lending_wave() {
@@ -423,7 +457,7 @@ index 0be126f..c8fc1a3 100644
 +
      void pre_decode() {
          start_waiting_slots();
-@@ -4189,4 +4553,7 @@ private:
+@@ -4189,4 +4581,7 @@ private:
          // start populating the batch for this iteration
          batch.clear();
 +        naim_long_prefill_spans.clear();
@@ -431,7 +465,7 @@ index 0be126f..c8fc1a3 100644
 +        const auto naim_lending_action = naim_choose_lending_action(naim_lending_supported);
  
          // track if given slot can be batched with slots already in the batch
-@@ -4202,4 +4569,9 @@ private:
+@@ -4202,4 +4597,9 @@ private:
              }
  
 +            if (naim_lending_action == server_naim_lending_action::pause && slot.task->naim_borrowed) {
@@ -441,7 +475,7 @@ index 0be126f..c8fc1a3 100644
 +
              if (slot.audio_stream && !slot_audio_step(slot)) {
                  return; // waiting for audio, or the stream ended
-@@ -4328,7 +4700,33 @@ private:
+@@ -4328,7 +4728,33 @@ private:
          });
  
 +        int64_t naim_guard_now = 0;
@@ -475,7 +509,7 @@ index 0be126f..c8fc1a3 100644
 +            });
  
          auto & alora_scale       = batch.alora_scale;
-@@ -4341,3 +4739,27 @@ private:
+@@ -4341,3 +4767,27 @@ private:
 -            iterate(slots, [&](server_slot & slot) {
 +            const bool prefill_policy = naim_lending_supported && naim_prefill_mode != server_naim_prefill_mode::off &&
 +                std::all_of(slots.begin(), slots.end(), [](const auto & slot) {
@@ -504,7 +538,7 @@ index 0be126f..c8fc1a3 100644
 +            naim_iterate_prefill(naim_lending_action, single_prefill, short_first, urgent, [&](server_slot & slot) {
                  if (!add_ok || batch.size() >= n_batch) {
                      return; // batch is full, skip remaining slots
-@@ -4386,5 +4808,37 @@ private:
+@@ -4386,5 +4836,37 @@ private:
                  }
  
 +                if (slot.task->naim_borrowed &&
@@ -542,7 +576,7 @@ index 0be126f..c8fc1a3 100644
 +                    const bool keep_separate = adaptive_prefill && single_prefill &&
 +                        (slot.naim_prefill.keep_separate || naim_prefill_rows(slot) >= n_ubatch);
                      const auto & input_tokens = slot.task->tokens;
-@@ -4828,3 +5282,9 @@ private:
+@@ -4828,3 +5310,9 @@ private:
                      const int32_t n_decision_first = slot.task->type == SERVER_TASK_TYPE_DECISION ? slot.task->decision.pos_first() : -1;
  
 +                    const bool isolate_long = align_long_prefill && slot.task->naim_interactive &&
@@ -552,7 +586,7 @@ index 0be126f..c8fc1a3 100644
 +                            n_batch, n_ubatch));
 +
                      // add prompt tokens for processing in the current batch
-@@ -4902,4 +5362,31 @@ private:
+@@ -4902,4 +5390,31 @@ private:
                      }
  
 +                    const int rows_added = batch.size() - n_tokens_prev;
@@ -584,7 +618,7 @@ index 0be126f..c8fc1a3 100644
 +
                      // the number of tokens added to the batch for the current slot
                      const auto n_tokens_cur = batch.size() - n_tokens_prev;
-@@ -4970,6 +5457,10 @@ private:
+@@ -4970,6 +5485,10 @@ private:
          }
 +        if (bypassed_long && bypassed_long->state == SLOT_STATE_STARTED &&
 +                bypassed_long->task->id == bypassed_long_id && bypassed_long->naim_prefill.record_short_bypass()) {
@@ -595,7 +629,17 @@ index 0be126f..c8fc1a3 100644
      // see https://github.com/ggml-org/llama.cpp/pull/29969
      // TODO @ngxson : maybe remove this once we use "mixed" batch everywhere
      bool use_mixed_batch() const {
-@@ -5855,4 +6346,13 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
+@@ -5145,4 +5664,9 @@ private:
+ 
+         if (ret != 0) {
++            if (ret == 2 && naim_long_prefill_spans.folded_prompt_row(off) >= 0) {
++                // Earlier physical ubatches may already have run. Do not retry
++                // their sampled rows after an interrupted folded submission.
++                throw std::runtime_error("interrupted folded prefill submission");
++            }
+             // a failing batch is retried in halves, so with a single token the one at `off` is the one that cannot
+             // get a cell and no smaller batch can fit: make room by pausing a request.
+@@ -5855,4 +6379,13 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
  
              task.id_slot = json_value(data, "id_slot", -1);
 +            // NAIM starts this private listener only behind its slot-verifying worker.
@@ -611,10 +655,10 @@ index 0be126f..c8fc1a3 100644
  
 diff --git a/tools/server/server-naim-interactive-lending.h b/tools/server/server-naim-interactive-lending.h
 new file mode 100644
-index 0000000..2f23037
+index 0000000..b3f0b9f
 --- /dev/null
 +++ b/tools/server/server-naim-interactive-lending.h
-@@ -0,0 +1,234 @@
+@@ -0,0 +1,270 @@
 +#pragma once
 +
 +#include <cstddef>
@@ -702,14 +746,50 @@ index 0000000..2f23037
 +        int end;
 +    };
 +    std::vector<span> spans;
++    bool folded_prefix = false;
 +
 +public:
-+    void clear() { spans.clear(); }
++    void clear() {
++        spans.clear();
++        folded_prefix = false;
++    }
++
 +    void add(int first, int end) { spans.push_back({first, end}); }
++
++    bool has_prefix_tail(int max_rows) const {
++        return !spans.empty() && spans.front().first > 0 && spans.front().end - spans.front().first <= max_rows;
++    }
++
++    template <typename RowAt>
++    void try_fold_decode_prefix(int max_rows, RowAt row_at) {
++        if (!has_prefix_tail(max_rows)) {
++            return;
++        }
++        const auto first = spans.front().first;
++        const auto id = row_at(first).id_slot;
++        // The sequential allocator can extend a decoder group with this
++        // sequence only if the group already includes its predecessor.
++        for (int i = 0; i < first; ++i) {
++            const auto & row = row_at(i);
++            if (row.is_prompt || row.id_slot == id || row.id_slot == id - 1) {
++                return;
++            }
++        }
++        folded_prefix = true;
++    }
++
++    int folded_prompt_row(int off) const {
++        return folded_prefix && off == 0 ? spans.front().first : -1;
++    }
++
++    void unfold_decode_prefix() {
++        folded_prefix = false;
++    }
 +
 +    int rows_to_boundary(int off, int rows) const {
 +        for (const auto & span : spans) {
-+            const int end = off < span.first ? span.first : span.end;
++            const bool fold = folded_prefix && &span == &spans.front();
++            const int end = off < span.first && !fold ? span.first : span.end;
 +            if (off < end) {
 +                return rows < end - off ? rows : end - off;
 +            }

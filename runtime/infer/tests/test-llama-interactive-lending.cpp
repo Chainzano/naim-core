@@ -282,6 +282,44 @@ void AlignedLongSpansPreserveAbsoluteOutputRows() {
   }
 }
 
+void FoldOnlyTailBoundariesThatKeepNativeMicrobatchesSeparate() {
+  struct Row {
+    int id_slot;
+    bool is_prompt;
+  };
+  std::vector<Row> rows{{2, false}, {3, false}, {0, true}, {0, true}, {1, true}};
+  const auto row_at = [&](int row) -> const Row& { return rows.at(row); };
+  server_naim_prefill_spans spans;
+  spans.add(2, 4);
+  spans.try_fold_decode_prefix(128, row_at);
+  if (spans.folded_prompt_row(0) != 2 || spans.rows_to_boundary(0, 5) != 4 ||
+      spans.rows_to_boundary(4, 1) != 1 || spans.folded_prompt_row(4) != -1) {
+    throw std::runtime_error("a disjoint decode group can share the native submission through the tail boundary");
+  }
+  spans.unfold_decode_prefix();
+  if (spans.rows_to_boundary(0, 5) != 2 || spans.rows_to_boundary(2, 3) != 2) {
+    throw std::runtime_error("a failed fold restores both original boundaries for retry");
+  }
+
+  // The predecessor can join the protected prompt in a sequential microbatch.
+  rows[2].id_slot = rows[3].id_slot = 3;
+  spans.try_fold_decode_prefix(128, row_at);
+  if (spans.folded_prompt_row(0) != -1) {
+    throw std::runtime_error("an adjacent decoder leaves the protected submission separate");
+  }
+  rows[2].id_slot = rows[3].id_slot = 0;
+  rows[0].is_prompt = true;
+  spans.try_fold_decode_prefix(128, row_at);
+  if (spans.folded_prompt_row(0) != -1) {
+    throw std::runtime_error("only a decode prefix can fold");
+  }
+  rows[0].is_prompt = false;
+  spans.try_fold_decode_prefix(1, row_at);
+  if (spans.folded_prompt_row(0) != -1) {
+    throw std::runtime_error("a prompt span above the tail limit keeps its own submission");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -300,6 +338,7 @@ int main() {
     ShortPrefillRepaysTheDisplacedPromptOnce();
     LongPrefillAlignmentKeepsTheOriginalLogicalCapacity();
     AlignedLongSpansPreserveAbsoluteOutputRows();
+    FoldOnlyTailBoundariesThatKeepNativeMicrobatchesSeparate();
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;
