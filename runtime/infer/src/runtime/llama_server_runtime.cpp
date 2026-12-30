@@ -35,8 +35,6 @@
 #include "naim/runtime/infer/runtime/local_runtime.h"
 #include "naim/runtime/model_adapter.h"
 
-extern char** environ;
-
 namespace naim::infer {
 
 namespace {
@@ -338,24 +336,6 @@ int LlamaServerRuntime::Run() {
     throw std::runtime_error(*shortage);
   }
 
-  std::vector<char*> argv;
-  argv.reserve(args.size() + 1);
-  for (auto& arg : args) {
-    argv.push_back(arg.data());
-  }
-  argv.push_back(nullptr);
-
-  std::string verified_lending = "NAIM_LLAMA_INTERACTIVE_LENDING=1";
-  std::vector<char*> envp;
-  for (char** entry = environ; *entry != nullptr; ++entry) {
-    if (!std::string_view(*entry).starts_with("NAIM_LLAMA_INTERACTIVE_LENDING=")) {
-      envp.push_back(*entry);
-    }
-  }
-  // Only the private worker that verifies slot leases can set the scheduling flags.
-  if (config_.user_kv_slots) envp.push_back(verified_lending.data());
-  envp.push_back(nullptr);
-
   int stderr_pipe[2] = {-1, -1};
   if (pipe(stderr_pipe) != 0) {
     throw std::runtime_error("failed to create llama-server stderr pipe");
@@ -370,14 +350,18 @@ int LlamaServerRuntime::Run() {
   if (child == 0) {
     close(stderr_pipe[0]);
     if (dup2(stderr_pipe[1], STDERR_FILENO) < 0) {
-      constexpr char message[] = "could not capture llama-server stderr\n";
-      (void)write(STDERR_FILENO, message, sizeof(message) - 1);
+      std::perror("dup2 stderr");
       _exit(127);
     }
     close(stderr_pipe[1]);
-    execve(argv.front(), argv.data(), envp.data());
-    constexpr char message[] = "could not execute llama-server\n";
-    (void)write(STDERR_FILENO, message, sizeof(message) - 1);
+    std::vector<char*> argv;
+    argv.reserve(args.size() + 1);
+    for (auto& arg : args) {
+      argv.push_back(arg.data());
+    }
+    argv.push_back(nullptr);
+    execv(argv.front(), argv.data());
+    std::perror("execv llama-server");
     _exit(127);
   }
 

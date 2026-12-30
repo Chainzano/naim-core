@@ -434,24 +434,12 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
   FetchContent_MakeAvailable(llama_cpp)
 
   include(cmake/NaimLlamaAdaptiveScheduling.cmake)
-  naim_stage_llama_scheduling("${llama_cpp_SOURCE_DIR}" llama_cpp_SOURCE_DIR _naim_llama_lending)
+  naim_stage_llama_adaptive_scheduling("${llama_cpp_SOURCE_DIR}" llama_cpp_SOURCE_DIR)
   add_subdirectory("${llama_cpp_SOURCE_DIR}" "${llama_cpp_BINARY_DIR}")
-  if(_naim_llama_lending AND NAIM_ENABLE_TESTS)
-    add_executable(naim-llama-interactive-lending-tests
-      runtime/infer/tests/test-llama-interactive-lending.cpp)
-    target_include_directories(naim-llama-interactive-lending-tests PRIVATE
-      "${llama_cpp_SOURCE_DIR}/tools/server")
-    naim_enable_strict_warnings(naim-llama-interactive-lending-tests)
-    add_test(NAME infer-llama-interactive-lending COMMAND naim-llama-interactive-lending-tests)
-  endif()
-
   if(NAIM_LLAMA_CPP_ADAPTIVE_SCHEDULING)
-    if(TARGET server-context)
-      target_compile_definitions(server-context PRIVATE NAIM_LLAMA_ADAPTIVE_SCHEDULING)
-      if(CMAKE_DL_LIBS)
-        # The optional GPU load probe resolves NVML at runtime.
-        target_link_libraries(server-context PRIVATE ${CMAKE_DL_LIBS})
-      endif()
+    if(TARGET server-context AND CMAKE_DL_LIBS)
+      # The optional GPU load probe resolves NVML at runtime.
+      target_link_libraries(server-context PRIVATE ${CMAKE_DL_LIBS})
     endif()
 
     if(NAIM_ENABLE_TESTS)

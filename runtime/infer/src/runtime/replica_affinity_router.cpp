@@ -91,17 +91,10 @@ ReplicaAffinityRouter::Describe(const std::string& body) const {
 }
 
 std::vector<std::uint64_t> ReplicaAffinityRouter::PrefixHashes(
-    const std::string& body, std::vector<std::size_t>* offsets) const {
-  const auto shape = Describe(body);
+    const std::string& body) const {
   std::vector<std::uint64_t> hashes;
-  hashes.reserve(shape.points.size());
-  if (offsets != nullptr) {
-    offsets->clear();
-    offsets->reserve(shape.points.size());
-  }
-  for (const auto& point : shape.points) {
+  for (const auto& point : Describe(body).points) {
     hashes.push_back(point.hash);
-    if (offsets != nullptr) offsets->push_back(point.bytes);
   }
   return hashes;
 }

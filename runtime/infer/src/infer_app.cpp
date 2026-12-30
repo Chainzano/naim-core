@@ -60,7 +60,6 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <syncstream>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -1258,10 +1257,6 @@ std::string BuildUpstreamRequest(
     if (key == "host" || key == "connection" || key == "content-length") {
       continue;
     }
-    // The proxy already read the complete body before forwarding it.
-    if (key == "expect" && Lowercase(Trim(value)) == "100-continue") {
-      continue;
-    }
     if (key == "content-type") {
       wrote_content_type = true;
     }
@@ -1402,10 +1397,7 @@ bool ProxyHttpRequest(
   std::unique_ptr<naim::infer::UserKvSlots::Lease> kv_lease;
   double worker_queue_ms = 0.0;
   bool report_worker_queue = false;
-  std::size_t worker_queue_preference_distance = 0;
-  bool worker_queue_burst_extension = false;
   const bool read_request = request.method == "GET" || request.method == "HEAD";
-  const bool chat_request = request.method == "POST" && request.path == "/v1/chat/completions";
   const bool protected_worker = config.protected_plane && config.runtime_engine == "llama.cpp" &&
                                 config.replica_upstreams.empty();
   const bool read_route = request.path == "/health" || request.path == "/v1/models" ||
@@ -1418,18 +1410,11 @@ bool ProxyHttpRequest(
     send_response(BuildJsonResponse(403, {{"error", "unsupported protected runtime route"}}));
     return true;
   }
-  constexpr auto queue_wait_key = "__naim_queue_wait_ms";
   bool keep_reasoning = false;
-  bool stream_chat = false;
-  bool rewrite_request = chat_request;
   std::optional<nlohmann::ordered_json> warmup_request;
-  if (chat_request) {
+  if (request.method == "POST" && request.path == "/v1/chat/completions") {
     // Schema property order changes the grammar used for constrained decoding.
     auto payload = nlohmann::ordered_json::parse(request.body);
-    // Only the protected worker can set the engine scheduling flags.
-    payload.erase("__naim_interactive");
-    payload.erase("__naim_borrowed");
-    payload.erase(queue_wait_key);
     if (!config.replica_upstreams.empty() && config.protected_plane &&
         config.runtime_engine == "llama.cpp" && config.enable_prefix_caching &&
         naim::infer::WantsPreparedWarmup(payload)) {
@@ -1496,10 +1481,9 @@ bool ProxyHttpRequest(
         return true;
       }
     }
-    stream_chat = payload.value("stream", false);
     // A rejected preflight never touches the generation slot.
     if (config.user_kv_slots) {
-      if (stream_chat) {
+      if (protected_worker && payload.contains("stream") && payload.at("stream") == true) {
         const char* value = std::getenv("NAIM_INFER_QUEUE_TIMINGS");
         report_worker_queue = value != nullptr && std::string_view(value) == "1";
       }
@@ -1507,41 +1491,23 @@ bool ProxyHttpRequest(
         pollfd event{client_fd, POLLRDHUP, 0};
         return poll(&event, 1, 0) > 0 &&
                (event.revents & (POLLRDHUP | POLLHUP | POLLERR | POLLNVAL)) != 0;
-      }, &worker_queue_ms,
-         report_worker_queue ? &worker_queue_preference_distance : nullptr,
-         report_worker_queue ? &worker_queue_burst_extension : nullptr);
+      }, report_worker_queue ? &worker_queue_ms : nullptr);
       if (!kv_lease) return false;
-      if (protected_worker && config.enable_prefix_caching && kv_lease->HasVerifiedScope()) {
-        constexpr double max_queue_wait_ms = 60000.0;
-        payload[queue_wait_key] = static_cast<int>(std::min(worker_queue_ms, max_queue_wait_ms));
-      }
-      if (worker_queue_preference_distance != 0) {
-        std::osyncstream(std::clog) << "[naim-infer] interactive slot preference grants=1 distance="
-                                   << worker_queue_preference_distance
-                                   << " queue_ms=" << worker_queue_ms
-                                   << " burst_extra=" << (worker_queue_burst_extension ? 1 : 0) << '\n';
+      if (report_worker_queue) {
+        const auto expect = request.headers.find("expect");
+        if (expect != request.headers.end() && Lowercase(Trim(expect->second)) == "100-continue") {
+          // The proxy already read the complete body. Read the final status.
+          request.headers.erase(expect);
+        }
       }
     }
     naim::infer::LlamaPromptCachePolicy{}.ApplyToRequest(config, &payload);
     request.body = payload.dump();
-  } else {
-    // Alternate completion routes can also parse engine task parameters.
-    // Avoid parsing uploads and bodies that cannot contain the reserved key.
-    std::string_view body = request.body;
-    if (body.starts_with("\xef\xbb\xbf")) body.remove_prefix(3);
-    const auto first = body.find_first_not_of(" \t\r\n");
-    if (first != body.npos && body[first] == '{' &&
-        (body.find(queue_wait_key) != body.npos || body.find("\\u") != body.npos)) {
-      auto payload = nlohmann::ordered_json::parse(body, nullptr, false);
-      if (payload.is_object() && payload.erase(queue_wait_key) != 0) {
-        request.body = payload.dump();
-        rewrite_request = true;
-      }
-    }
   }
   // The interaction layer has applied the plane policy for this request.
   // Model launch metadata must not replace that per-request decision here.
-  if (chat_request && !stream_chat) {
+  if (request.method == "POST" && request.path == "/v1/chat/completions" &&
+      !RequestWantsStream(request)) {
     auto response = naim::infer::runtime_support::ForwardHttpRequest(
         request,
         upstream,
@@ -1595,9 +1561,10 @@ bool ProxyHttpRequest(
     return false;
   }
 
-  const std::string proxied_request = rewrite_request
-      ? BuildUpstreamRequest(request, upstream)
-      : ForceConnectionClose(request_data);
+  std::string proxied_request = ForceConnectionClose(request_data);
+  if (request.method == "POST" && request.path == "/v1/chat/completions") {
+    proxied_request = BuildUpstreamRequest(request, upstream);
+  }
   if (!SendAll(upstream_fd, proxied_request)) {
     std::cerr << "[naim-infer] proxy send failed upstream="
               << upstream.host << ":" << upstream.port << std::endl;

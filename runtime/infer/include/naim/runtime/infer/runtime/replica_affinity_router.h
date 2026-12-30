@@ -73,8 +73,7 @@ class ReplicaAffinityRouter final {
 
   // Prefix hashes at message ends and within long messages. Empty for
   // a body that is not a chat request.
-  std::vector<std::uint64_t> PrefixHashes(const std::string& body,
-                                          std::vector<std::size_t>* offsets = nullptr) const;
+  std::vector<std::uint64_t> PrefixHashes(const std::string& body) const;
 
  private:
   // Hash of a message prefix and the request bytes through that message.
