@@ -98,9 +98,9 @@ if kind == "vllm":
         else:
             raise AssertionError("vLLM help did not exit")
     help_text = output.getvalue()
-    assert "--kv-cache-dtype" in help_text and "turboquant_k8v4" in help_text
+    assert "--kv-cache-dtype" in help_text
 print(json.dumps({"inference_role": "passed", "kind": kind, "uid": os.getuid(),
                   "read_only_root": True, "private_cache": True,
                   "shipped_runtime_readable": True,
-                  "torch_and_turboquant_help": kind == "vllm"}))
+                  "torch_and_kv_cache_help": kind == "vllm"}))
 PY

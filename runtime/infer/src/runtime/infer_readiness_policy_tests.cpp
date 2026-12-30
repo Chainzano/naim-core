@@ -200,7 +200,7 @@ void VllmLaunchArgumentsAreUnique() {
       {"cudagraph_mode", "FULL_DECODE_ONLY"},
   };
   const auto args = naim::infer::VllmLaunchArgumentBuilder{}.Build(
-      config, "/models/qwen", std::optional<std::string>("qwen"), false, false);
+      config, "/models/qwen", std::optional<std::string>("qwen"), false);
   Expect(std::count(args.begin(), args.end(), "--enable-prefix-caching") == 1,
          "vLLM prefix caching must be enabled by default");
   Expect(std::find(args.begin(), args.end(), "--no-enable-prefix-caching") ==
@@ -238,7 +238,7 @@ void VllmLaunchArgumentsAreUnique() {
          "vLLM tokenizer mode must be omitted when it is auto");
   config.tokenizer_mode = "inkling";
   const auto inkling_args = naim::infer::VllmLaunchArgumentBuilder{}.Build(
-      config, "/models/inkling", std::optional<std::string>("inkling"), false, false);
+      config, "/models/inkling", std::optional<std::string>("inkling"), false);
   const auto tokenizer_mode =
       std::find(inkling_args.begin(), inkling_args.end(), "--tokenizer-mode");
   Expect(tokenizer_mode != inkling_args.end() &&
@@ -252,8 +252,7 @@ void VllmLaunchArgumentsAreUnique() {
   ended.reasoning_parser = "inkling";
   ended.reasoning_end_text = "I must answer now.";
   const auto ended_args = naim::infer::VllmLaunchArgumentBuilder{}.Build(
-      ended, "/models/inkling", std::optional<std::string>("inkling"), false,
-      false);
+      ended, "/models/inkling", std::optional<std::string>("inkling"), false);
   const auto reasoning =
       std::find(ended_args.begin(), ended_args.end(), "--reasoning-config");
   Expect(reasoning != ended_args.end() &&
@@ -264,8 +263,7 @@ void VllmLaunchArgumentsAreUnique() {
          "vLLM reasoning config should end with the Inkling end marker");
   ended.reasoning_parser = "deepseek_r1";
   const auto think_args = naim::infer::VllmLaunchArgumentBuilder{}.Build(
-      ended, "/models/other", std::optional<std::string>("other"), false,
-      false);
+      ended, "/models/other", std::optional<std::string>("other"), false);
   const auto think = std::find(think_args.begin(), think_args.end(),
                                "--reasoning-config");
   Expect(think != think_args.end() && std::next(think) != think_args.end() &&
@@ -275,8 +273,7 @@ void VllmLaunchArgumentsAreUnique() {
          "vLLM reasoning config should end with the think end marker");
   ended.reasoning_parser.clear();
   const auto plain_args = naim::infer::VllmLaunchArgumentBuilder{}.Build(
-      ended, "/models/other", std::optional<std::string>("other"), false,
-      false);
+      ended, "/models/other", std::optional<std::string>("other"), false);
   Expect(std::find(plain_args.begin(), plain_args.end(),
                   "--reasoning-config") == plain_args.end(),
          "vLLM without a reasoning parser has no reasoning end to close");
@@ -289,7 +286,7 @@ void VllmPrefixCachingCanBeDisabled() {
   config.distributed_backend = "mp";
   config.enable_prefix_caching = false;
   const auto args = naim::infer::VllmLaunchArgumentBuilder{}.Build(
-      config, "/models/qwen", std::optional<std::string>("qwen"), false, false);
+      config, "/models/qwen", std::optional<std::string>("qwen"), false);
   Expect(std::find(args.begin(), args.end(), "--enable-prefix-caching") ==
              args.end(),
          "vLLM prefix caching flag must be omitted when disabled");
@@ -303,7 +300,7 @@ void VllmPrefixCachingCanBeDisabled() {
   config.enable_prefix_caching = true;
   config.prefix_match_unit = 16;
   const auto tuned_args = naim::infer::VllmLaunchArgumentBuilder{}.Build(
-      config, "/models/qwen", std::optional<std::string>("qwen"), false, false);
+      config, "/models/qwen", std::optional<std::string>("qwen"), false);
   const auto unit =
       std::find(tuned_args.begin(), tuned_args.end(), "--prefix-match-unit");
   Expect(unit != tuned_args.end() && std::next(unit) != tuned_args.end() &&
@@ -313,8 +310,7 @@ void VllmPrefixCachingCanBeDisabled() {
   bool rejected_without_cache = false;
   try {
     static_cast<void>(naim::infer::VllmLaunchArgumentBuilder{}.Build(
-        config, "/models/qwen", std::optional<std::string>("qwen"), false,
-        false));
+        config, "/models/qwen", std::optional<std::string>("qwen"), false));
   } catch (const std::invalid_argument &) {
     rejected_without_cache = true;
   }
@@ -714,17 +710,6 @@ void LlamaPromptCacheFollowsPrefixCaching() {
   std::cout << "ok: infer-llama-prompt-cache-isolation\n";
 }
 
-void VllmTurboQuantModeFollowsKvCacheDtype() {
-  Expect(naim::infer::IsVllmTurboQuantKvCacheDtype("turboquant_k8v4"),
-         "vLLM TurboQuant K8V4 should enable the TurboQuant runtime path");
-  Expect(!naim::infer::IsVllmTurboQuantKvCacheDtype("fp8"),
-         "ordinary FP8 KV cache should disable the TurboQuant runtime path");
-  Expect(!naim::infer::IsVllmTurboQuantKvCacheDtype("auto"),
-         "automatic KV cache selection should disable the TurboQuant runtime "
-         "path");
-  std::cout << "ok: infer-vllm-turboquant-runtime-mode\n";
-}
-
 void VllmRuntimeHookPathIsAlwaysPrepended() {
   Expect(naim::infer::BuildVllmRuntimePythonPath("/runtime/hooks", "") ==
              "/runtime/hooks",
@@ -788,7 +773,6 @@ int infer_readiness_policy_tests() {
   UserKvWarmAndEmptySlots();
   UserKvLongPrefixRouting();
   LlamaPromptCacheFollowsPrefixCaching();
-  VllmTurboQuantModeFollowsKvCacheDtype();
   VllmRuntimeHookPathIsAlwaysPrepended();
   VllmFlashInferWorkspaceUsesPersistentModelCache();
   UpstreamHealthWatchStopsAfterFailuresInARow();

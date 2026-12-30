@@ -287,9 +287,6 @@ struct RuntimeStatus {
   std::string vllm_fp8_scale_artifact;
   std::string vllm_fp8_scale_policy = "disabled";
   std::string vllm_tuned_config_folder;
-  bool turboquant_enabled = false;
-  std::string active_cache_type_k;
-  std::string active_cache_type_v;
   std::string status_reason;
   std::string failure_detail;
   std::string cached_local_model_path;

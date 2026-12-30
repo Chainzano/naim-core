@@ -9,15 +9,6 @@
 
 namespace naim::controller {
 
-namespace {
-
-bool IsVllmTurboQuantKvCacheDtype(const std::string& value) {
-  return value == "turboquant_3bit_nc" || value == "turboquant_4bit_nc" ||
-         value == "turboquant_k3v4_nc" || value == "turboquant_k8v4";
-}
-
-}  // namespace
-
 void ApplyReplicaHealth(naim::RuntimeStatus& runtime,
                         const naim::RuntimeProcessStatus& process) {
   if (!process.replica_health) {
@@ -230,19 +221,6 @@ InteractionRuntimeSupportService::BuildPlaneScopedRuntimeStatus(
   runtime.runtime_pid = infer_status->runtime_pid;
   runtime.engine_pid = infer_status->engine_pid;
   runtime.supervisor_pid = infer_status->runtime_pid;
-  if (desired_state.turboquant.has_value() && desired_state.turboquant->enabled) {
-    runtime.turboquant_enabled = true;
-    if (desired_state.inference.runtime_engine == "llama.cpp") {
-      runtime.active_cache_type_k =
-          desired_state.turboquant->cache_type_k.value_or("turbo4");
-      runtime.active_cache_type_v =
-          desired_state.turboquant->cache_type_v.value_or("turbo4");
-    } else if (desired_state.inference.runtime_engine == "vllm" &&
-               IsVllmTurboQuantKvCacheDtype(desired_state.inference.kv_cache_dtype)) {
-      runtime.active_cache_type_k = desired_state.inference.kv_cache_dtype;
-      runtime.active_cache_type_v = desired_state.inference.kv_cache_dtype;
-    }
-  }
   if (desired_state.bootstrap_model.has_value()) {
     runtime.active_model_id = desired_state.bootstrap_model->model_id;
     runtime.active_served_model_name =

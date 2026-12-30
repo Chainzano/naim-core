@@ -17,7 +17,6 @@
 #include "naim/runtime/infer/runtime/llama_prompt_cache_policy.h"
 #include "naim/runtime/infer/runtime/llama_server_runtime.h"
 #include "naim/runtime/infer/runtime/local_runtime.h"
-#include "naim/runtime/infer/runtime/vllm_launch_argument_builder.h"
 #include "naim/runtime/infer/runtime/vllm_runtime.h"
 #include "naim/runtime/model_adapter.h"
 #include "naim/runtime/prompt_token_budget.h"
@@ -81,7 +80,6 @@ using LlamaLibraryEngine = naim::infer::LlamaLibraryEngine;
 using LlamaServerRuntime = naim::infer::LlamaServerRuntime;
 using RuntimeConfig = naim::infer::RuntimeConfig;
 using VllmRuntime = naim::infer::VllmRuntime;
-using naim::infer::IsVllmTurboQuantKvCacheDtype;
 using RuntimeProfile = naim::infer::control_support::RuntimeProfile;
 using HttpRequest = naim::infer::HttpRequest;
 using LocalRuntime = naim::infer::LocalRuntime;
@@ -499,8 +497,6 @@ RuntimeConfig LoadRuntimeConfig(const std::string& path_str) {
       Require<std::string>(inference, "primary_infer_node", "inference");
   config.gpu_backend = inference.value("gpu_backend", config.gpu_backend);
   LoadContextSettings(inference, config);
-  config.runtime_flavor =
-      inference.value("runtime_flavor", config.runtime_flavor);
   config.distributed_backend =
       inference.value("distributed_backend", config.distributed_backend);
   config.data_parallel_mode =
@@ -876,19 +872,6 @@ naim::RuntimeStatus BuildRuntimeStatus(
   status.tool_call_parser = config.tool_call_parser;
   status.enable_auto_tool_choice = config.enable_auto_tool_choice;
   status.language_model_only = config.language_model_only;
-  if (config.runtime_engine == "vllm") {
-    status.turboquant_enabled = IsVllmTurboQuantKvCacheDtype(config.kv_cache_dtype);
-    if (status.turboquant_enabled) {
-      status.active_cache_type_k = config.kv_cache_dtype;
-      status.active_cache_type_v = config.kv_cache_dtype;
-    }
-  } else {
-    status.turboquant_enabled = active_model.value("turboquant_enabled", false);
-    status.active_cache_type_k =
-        active_model.value("active_cache_type_k", std::string{});
-    status.active_cache_type_v =
-        active_model.value("active_cache_type_v", std::string{});
-  }
   status.cached_local_model_path =
       active_model.value(
           "cached_runtime_model_path",

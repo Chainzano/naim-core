@@ -64,10 +64,6 @@ def _run_sitecustomize(modules):
         "naim_vllm_language_model_only": (
             "install_language_model_only_weight_filter",
         ),
-        "naim_vllm_turboquant_compat": (
-            "export_kv_cache_dtype",
-            "install_turboquant_cache_shape_compat",
-        ),
     }
     replaced = dict(modules)
     for name, functions in other_hooks.items():

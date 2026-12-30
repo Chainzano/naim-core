@@ -33,20 +33,6 @@ except Exception as exc:
 
 
 try:
-    from naim_vllm_turboquant_compat import (
-        export_kv_cache_dtype,
-        install_turboquant_cache_shape_compat,
-    )
-
-    export_kv_cache_dtype()
-    if install_turboquant_cache_shape_compat():
-        _log("installed TurboQuant cache allocation compatibility")
-except Exception as exc:
-    _log(f"TurboQuant cache allocation compatibility failed: {exc}")
-    raise
-
-
-try:
     from naim_vllm_inkling_json_whitespace import (
         MAX_WHITESPACE,
         install_inkling_json_whitespace_limit,

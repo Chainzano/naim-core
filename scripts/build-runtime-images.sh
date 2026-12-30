@@ -185,20 +185,12 @@ fi
 
 build_dir="$("${script_dir}/print-build-dir.sh" "${runtime_target_os}" "${runtime_target_arch}")"
 artifact_root="build/${runtime_target_os}/${runtime_target_arch}"
-turboquant_artifact_root="build-turboquant/${runtime_target_os}/${runtime_target_arch}"
-turboquant_build_dir="${NAIM_TURBOQUANT_BUILD_DIR:-${repo_root}/${turboquant_artifact_root}}"
 image_work_root="${NAIM_RUNTIME_IMAGE_CONTEXT_ROOT:-${build_dir}/image-contexts}"
 cmake_exe="$("${script_dir}/find-cmake.sh")"
 
 runtime_backend="$(cat "${build_dir}/naim-runtime-backend.txt")"
 # Every backend builds the full image set; Vulkan resolves PyTorch components
-# to CPU dependencies inside the Dockerfiles. TurboQuant is a CUDA-only
-# llama.cpp variant and is not part of the Vulkan image set.
-if [[ "${runtime_backend}" == vulkan && "${NAIM_REQUIRE_TURBOQUANT:-0}" == "1" ]]; then
-  echo "error: the Vulkan image set does not include TurboQuant (CUDA-only variant)" >&2
-  echo "info: run scripts/build-turboquant-runtime.sh first or unset NAIM_REQUIRE_TURBOQUANT" >&2
-  exit 1
-fi
+# to CPU dependencies inside the Dockerfiles.
 if [[ "${full_release}" == yes && "${inference_only}" == yes ]]; then
   echo "error: a full release cannot publish an inference-only image set (backend=${runtime_backend})" >&2
   exit 1
@@ -218,7 +210,6 @@ cleanup_image_context() {
 trap cleanup_image_context EXIT
 
 mkdir -p "${image_context}/${artifact_root}/bin"
-mkdir -p "${image_context}/${turboquant_artifact_root}/bin"
 cp -R "${repo_root}/runtime" "${image_context}/runtime"
 mkdir -p "${image_context}/scripts"
 cp "${repo_root}/scripts/configure-outbound-issuer.py" "${image_context}/scripts/"
@@ -258,33 +249,6 @@ bash "${script_dir}/stage-runtime-artifact.sh" "${build_dir}/bin/llama-server" \
   "${image_context}/${artifact_root}/bin/llama-server"
 bash "${script_dir}/stage-runtime-artifact.sh" "${build_dir}/bin/llama-fit-params" \
   "${image_context}/${artifact_root}/bin/llama-fit-params"
-copy_turboquant_binary() {
-  local binary="$1"
-  local source_path="${turboquant_build_dir}/bin/${binary}"
-  local target_path="${image_context}/${turboquant_artifact_root}/bin/${binary}"
-
-  if [[ "${runtime_backend}" != vulkan && -x "${source_path}" ]]; then
-    bash "${script_dir}/stage-runtime-artifact.sh" "${source_path}" "${target_path}"
-    return
-  fi
-
-  if [[ "${NAIM_REQUIRE_TURBOQUANT:-0}" == "1" ]]; then
-    echo "error: required TurboQuant binary was not found: ${source_path}" >&2
-    echo "run scripts/build-turboquant-runtime.sh first, or unset NAIM_REQUIRE_TURBOQUANT for local images" >&2
-    exit 1
-  fi
-
-  echo "info: llama.cpp TurboQuant binary not found; adding unsupported-runtime placeholder for ${binary}" >&2
-  echo "info: vLLM TurboQuant uses runtime kv_cache_dtype and does not require this binary" >&2
-  cat > "${target_path}" <<EOF
-#!/usr/bin/env sh
-echo "TurboQuant runtime is not included in this local image. Run scripts/build-turboquant-runtime.sh and rebuild images, or use the default runtime flavor." >&2
-exit 127
-EOF
-  chmod +x "${target_path}"
-}
-
-copy_turboquant_binary llama-server
 
 prepare_vllm_wheelhouse_context() {
   local source_dir="${NAIM_VLLM_WHEELHOUSE:-}"
@@ -641,8 +605,6 @@ artifact_build_args=(
   --build-arg "NAIM_RUNTIME_BACKEND=${runtime_backend}"
   --build-arg "NAIM_ARTIFACT_OS=${runtime_target_os}"
   --build-arg "NAIM_ARTIFACT_ARCH=${runtime_target_arch}"
-  --build-arg "NAIM_TURBOQUANT_ARTIFACT_OS=${runtime_target_os}"
-  --build-arg "NAIM_TURBOQUANT_ARTIFACT_ARCH=${runtime_target_arch}"
 )
 
 verify_image_artifact() {
@@ -878,7 +840,6 @@ echo "  outbound_broker=${outbound_broker_tag}"
 echo "  skill_runner=${skill_runner_tag}"
 echo "  base=${base_tag}"
 echo "  gpu_base=${gpu_base_tag}"
-echo "  turboquant_build=${turboquant_build_dir}"
 echo "  infer=${infer_tag}"
 echo "  worker=${worker_tag}"
 echo "  vllm=${vllm_tag}"

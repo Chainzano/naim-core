@@ -282,8 +282,6 @@ std::vector<std::string> GpuMemoryPreflight::FitArguments(
   static const std::set<std::string> kFlags = {
       "--no-kv-offload", "-nkvo", "--swa-full", "--kv-unified", "-kvu", "--cpu-moe", "-cmoe",
       "--moe-cache-fit"};
-  static const std::set<std::string> kCacheTypes = {
-      "--cache-type-k", "-ctk", "--cache-type-v", "-ctv"};
   const bool fit_moe =
       std::find(server_args.begin(), server_args.end(), "--moe-cache-fit") != server_args.end();
   std::vector<std::string> result;
@@ -292,13 +290,7 @@ std::vector<std::string> GpuMemoryPreflight::FitArguments(
     if ((kWithValue.contains(arg) || (fit_moe && kSpeculativeOptions.contains(arg))) &&
         index + 1 < server_args.size()) {
       result.push_back(arg);
-      std::string value = server_args[++index];
-      // The default llama.cpp does not know the TurboQuant cache types. q4_0
-      // has about the same size (demoapp-stage: 37197 MiB estimate, 37106 MiB used).
-      if (kCacheTypes.contains(arg) && value.starts_with("turbo")) {
-        value = "q4_0";
-      }
-      result.push_back(value);
+      result.push_back(server_args[++index]);
     } else if (kFlags.contains(arg)) {
       result.push_back(arg);
     }

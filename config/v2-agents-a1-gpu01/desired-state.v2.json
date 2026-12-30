@@ -43,7 +43,7 @@
     "flashinfer_sampler": "disabled",
     "flashinfer_autotune": false,
     "quantization": "fp8",
-    "kv_cache_dtype": "turboquant_k8v4",
+    "kv_cache_dtype": "auto",
     "calculate_kv_scales": false,
     "vllm_fp8_scale_policy": "disabled",
     "vllm_tuned_config_folder": "/naim/shared/control/maglev-service-agents-a1/vllm-tuned-configs",
@@ -120,11 +120,6 @@
     ]
   },
   "features": {
-    "turboquant": {
-      "enabled": true,
-      "cache_type_k": "turbo4",
-      "cache_type_v": "turbo4"
-    },
     "maglev_service": {
       "enabled": true,
       "ttl_seconds": 120,

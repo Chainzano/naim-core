@@ -67,24 +67,8 @@ constexpr int kDefaultVoiceMakerGpuPriority = 45;
 constexpr double kGpuFractionEpsilon = 1e-9;
 constexpr double kVllmSharedGpuSafetyFraction = 0.05;
 constexpr double kMinimumWorkerGpuFraction = 0.01;
-constexpr std::string_view kTurboQuantDefaultCacheTypeK = "turbo4";
-constexpr std::string_view kTurboQuantDefaultCacheTypeV = "turbo4";
-constexpr std::string_view kVllmTurboQuantDefaultKvCacheDtype = "turboquant_k8v4";
-
 bool HasExplicitPrivateStorage(const nlohmann::json& service_json) {
   return service_json.contains("storage") && service_json.at("storage").is_object();
-}
-
-std::string LlamaRuntimeFlavor(const DesiredState& state) {
-  const bool llama_turboquant =
-      state.inference.runtime_engine == "llama.cpp" && state.turboquant.has_value() &&
-      state.turboquant->enabled;
-  return llama_turboquant ? "turboquant" : "default";
-}
-
-bool IsVllmTurboQuantKvCacheDtype(const std::string& value) {
-  return value == "turboquant_3bit_nc" || value == "turboquant_4bit_nc" ||
-         value == "turboquant_k3v4_nc" || value == "turboquant_k8v4";
 }
 
 struct VoiceGpuHost {
@@ -447,21 +431,6 @@ void DesiredStateV2Renderer::RenderPlacement() {
 }
 
 void DesiredStateV2Renderer::RenderFeatures() {
-  if (features_json_.contains("turboquant") &&
-      features_json_.at("turboquant").is_object()) {
-    const auto& turboquant_json = features_json_.at("turboquant");
-    if (turboquant_json.value("enabled", false)) {
-      TurboQuantFeatureSpec turboquant;
-      turboquant.enabled = true;
-      turboquant.cache_type_k = turboquant_json.value(
-          "cache_type_k",
-          std::string(kTurboQuantDefaultCacheTypeK));
-      turboquant.cache_type_v = turboquant_json.value(
-          "cache_type_v",
-          std::string(kTurboQuantDefaultCacheTypeV));
-      state_.turboquant = std::move(turboquant);
-    }
-  }
   if (features_json_.contains("context_compression") &&
       features_json_.at("context_compression").is_object()) {
     const auto& context_compression_json = features_json_.at("context_compression");
@@ -974,7 +943,6 @@ void DesiredStateV2Renderer::RenderInferInstance() {
          infer_index == 0 && infer_count > 1 ? "aggregator" : "infer"},
         {"NAIM_NODE_NAME", infer.node_name},
         {"NAIM_INFER_RUNTIME_BACKEND", DefaultInferRuntimeBackend()},
-        {"NAIM_LLAMA_RUNTIME_FLAVOR", LlamaRuntimeFlavor(state_)},
         {"NAIM_CONTROLLER_URL", "http://controller.internal:18080"},
         {"NAIM_CONTROL_ROOT", state_.control_root},
         {"NAIM_INFER_RUNTIME_CONFIG",
@@ -1088,7 +1056,6 @@ void DesiredStateV2Renderer::RenderWorkerInstances() {
         {"NAIM_INFER_INSTANCE_NAME", InferInstanceNameForWorker(worker_index)},
         {"NAIM_CONTROL_ROOT", state_.control_root},
         {"NAIM_DISTRIBUTED_BACKEND", state_.inference.distributed_backend},
-        {"NAIM_LLAMA_RUNTIME_FLAVOR", LlamaRuntimeFlavor(state_)},
         {"NAIM_SHARED_DISK_PATH", "/naim/shared"},
         {"NAIM_PRIVATE_DISK_PATH", "/naim/private"},
         {"NAIM_WORKER_RUNTIME_STATUS_PATH", "/naim/private/worker-runtime-status.json"},
@@ -2604,19 +2571,6 @@ void DesiredStateV2Renderer::NormalizeInferenceSettings() {
     settings.distributed_backend.clear();
   } else if (settings.distributed_backend.empty()) {
     settings.distributed_backend = "mp";
-  }
-  if (settings.runtime_engine == "vllm" && settings.kv_cache_dtype == "auto" &&
-      state_.turboquant.has_value() && state_.turboquant->enabled) {
-    settings.kv_cache_dtype = std::string(kVllmTurboQuantDefaultKvCacheDtype);
-  }
-  if (settings.runtime_engine == "vllm" &&
-      IsVllmTurboQuantKvCacheDtype(settings.kv_cache_dtype)) {
-    settings.calculate_kv_scales = false;
-    settings.vllm_fp8_scale_artifact.clear();
-    settings.vllm_fp8_scale_policy = "disabled";
-    if (settings.attention_backend == "TRITON_ATTN") {
-      settings.attention_backend = "auto";
-    }
   }
   if (settings.quantization == "auto") {
     settings.quantization.clear();

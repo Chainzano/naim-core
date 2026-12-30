@@ -112,16 +112,6 @@ void TestMoeCacheFitLaunchArgs() {
              count(explicit_fit, "--threads") == 1 &&
              count(explicit_fit, "--load-mode") == 1,
          "an existing MoE cache fit flag and operator settings must be preserved");
-
-  std::vector<std::string> turboquant = {"--ctx-size", "4096"};
-  ModelIdentity saved_model = Id("Qwen4-35B-A3B");
-  saved_model.llama_args = {"--moe-cache-fit", "--cache-type-k", "turbo4", "--moe-cache-fit"};
-  ModelAdapter::AdaptLaunchArgs(&turboquant, saved_model, false);
-  const std::vector<std::string> expected_turboquant = {
-      "--ctx-size", "4096", "--cache-type-k", "turbo4", "--jinja",
-      "--lazy-mode", "on", "--override-tensor", "per_layer_token_embd=CPU"};
-  Expect(turboquant == expected_turboquant,
-         "TurboQuant must drop saved MoE cache fit flags and keep the Qwen4 placement override");
 }
 
 void TestInteractionPayloadAdaptation() {

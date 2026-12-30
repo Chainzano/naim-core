@@ -585,9 +585,6 @@ void TestRuntimePayloadIncludesKvCacheBytes() {
   runtime_status.runtime_phase = "running";
   runtime_status.launch_ready = true;
   runtime_status.kv_cache_bytes = 3ULL * 1024ULL * 1024ULL * 1024ULL;
-  runtime_status.turboquant_enabled = true;
-  runtime_status.active_cache_type_k = "turbo4";
-  runtime_status.active_cache_type_v = "turbo4";
   observation.runtime_status_json = naim::SerializeRuntimeStatusJson(runtime_status);
 
   std::map<std::string, naim::NodeInventory> dashboard_nodes;
@@ -641,19 +638,10 @@ void TestRuntimePayloadIncludesKvCacheBytes() {
     nodes_payload.ready_nodes,
     nodes_payload.not_ready_nodes,
     nodes_payload.degraded_gpu_nodes,
-    nodes_payload.kv_cache_bytes,
-    nodes_payload.turboquant_enabled,
-    nodes_payload.active_cache_type_k,
-    nodes_payload.active_cache_type_v);
+    nodes_payload.kv_cache_bytes);
   Expect(
     runtime_payload.at("kv_cache_bytes").get<std::uint64_t>() == *runtime_status.kv_cache_bytes,
     "runtime payload should expose aggregated kv_cache_bytes");
-  Expect(runtime_payload.at("turboquant_enabled").get<bool>(),
-         "runtime payload should expose turboquant_enabled");
-  Expect(runtime_payload.at("active_cache_type_k").get<std::string>() == "turbo4",
-         "runtime payload should expose active_cache_type_k");
-  Expect(runtime_payload.at("active_cache_type_v").get<std::string>() == "turbo4",
-         "runtime payload should expose active_cache_type_v");
 
   std::cout << "ok: runtime-payload-includes-kv-cache-bytes" << '\n';
 }
@@ -744,11 +732,6 @@ void TestPlaneScopedNodesBuildRuntimeFromInstanceStatuses() {
   desired_state.nodes.push_back(node);
   desired_state.gateway.listen_port = 8010;
   desired_state.inference.runtime_engine = "llama.cpp";
-  desired_state.turboquant = naim::TurboQuantFeatureSpec{
-    true,
-    std::string("turbo4"),
-    std::string("turbo4"),
-  };
   naim::InstanceSpec infer_instance;
   infer_instance.name = "infer-maglev";
   infer_instance.role = naim::InstanceRole::Infer;
@@ -767,7 +750,6 @@ void TestPlaneScopedNodesBuildRuntimeFromInstanceStatuses() {
   foreign_runtime_status.runtime_backend = "llama-server";
   foreign_runtime_status.runtime_phase = "running";
   foreign_runtime_status.launch_ready = true;
-  foreign_runtime_status.turboquant_enabled = false;
   observation.runtime_status_json =
     naim::SerializeRuntimeStatusJson(foreign_runtime_status);
 
@@ -828,18 +810,6 @@ void TestPlaneScopedNodesBuildRuntimeFromInstanceStatuses() {
          "selected plane instance runtime should mark node ready");
   Expect(nodes_payload.items.at(0).at("runtime_launch_ready").get<bool>(),
          "selected plane runtime_launch_ready should come from instance runtime");
-  Expect(nodes_payload.items.at(0).at("turboquant_enabled").get<bool>(),
-         "selected plane turboquant flag should come from desired runtime status");
-  Expect(nodes_payload.items.at(0).at("active_cache_type_k").get<std::string>() == "turbo4",
-         "selected plane cache type K should come from desired runtime status");
-  Expect(nodes_payload.items.at(0).at("active_cache_type_v").get<std::string>() == "turbo4",
-         "selected plane cache type V should come from desired runtime status");
-  Expect(nodes_payload.turboquant_enabled,
-         "nodes payload should aggregate selected plane turboquant flag");
-  Expect(nodes_payload.active_cache_type_k == "turbo4",
-         "nodes payload should aggregate selected plane cache type K");
-  Expect(nodes_payload.active_cache_type_v == "turbo4",
-         "nodes payload should aggregate selected plane cache type V");
 
   std::cout << "ok: plane-scoped-nodes-build-runtime-from-instance-statuses" << '\n';
 }

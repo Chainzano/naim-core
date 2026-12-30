@@ -84,30 +84,16 @@ bool LooksLikeQwen4(const ModelIdentity& identity) {
 // about 11.5 GB). --lazy-mode on reads its rows from the mapped file on demand,
 // so the table stays out of GPU memory. The chat template is in the GGUF file.
 //
-// With --moe-cache-fit an explicit --override-tensor marks tensor placement as
-// user-controlled and stops llama.cpp from choosing the MoE expert placement.
-// Keep the override only for a backend without that fitter (TurboQuant).
-void AddQwen4LaunchArgs(
-    std::vector<std::string>* args,
-    bool enable_moe_cache_fit) {
+void AddQwen4LaunchArgs(std::vector<std::string>* args) {
   if (!HasArgument(*args, "--jinja") && !HasArgument(*args, "--no-jinja")) {
     args->push_back("--jinja");
   }
   if (!HasArgument(*args, "--lazy-mode") && !HasArgument(*args, "-lzm")) {
     args->insert(args->end(), {"--lazy-mode", "on"});
   }
-  if (!enable_moe_cache_fit &&
-      !HasArgument(*args, "--override-tensor") && !HasArgument(*args, "-ot")) {
-    args->insert(args->end(), {"--override-tensor", "per_layer_token_embd=CPU"});
-  }
 }
 
-void AddMoeCacheFitLaunchArgs(
-    std::vector<std::string>* args,
-    bool enable_moe_cache_fit) {
-  if (!enable_moe_cache_fit) {
-    return;
-  }
+void AddMoeCacheFitLaunchArgs(std::vector<std::string>* args) {
   if (!HasArgument(*args, "--moe-cache-fit")) {
     args->push_back("--moe-cache-fit");
   }
@@ -364,30 +350,26 @@ std::vector<std::string> ModelAdapter::WithoutContextArgs(const std::vector<std:
 
 void ModelAdapter::AdaptLaunchArgs(
     std::vector<std::string>* args,
-    const ModelIdentity& identity,
-    bool enable_moe_cache_fit) {
+    const ModelIdentity& identity) {
   if (args == nullptr) {
     return;
   }
-  auto saved_args = WithoutContextArgs(identity.llama_args);
-  if (!enable_moe_cache_fit) {
-    std::erase(saved_args, "--moe-cache-fit");
-  }
+  const auto saved_args = WithoutContextArgs(identity.llama_args);
   args->insert(args->end(), saved_args.begin(), saved_args.end());
   if (DetectFamily(identity) == ModelFamily::MuseGlimmer) {
     if (!HasArgument(*args, "--jinja") && !HasArgument(*args, "--no-jinja")) {
       args->push_back("--jinja");
     }
-    AddMoeCacheFitLaunchArgs(args, enable_moe_cache_fit);
+    AddMoeCacheFitLaunchArgs(args);
     return;
   }
   if (LooksLikeQwen4(identity)) {
-    AddQwen4LaunchArgs(args, enable_moe_cache_fit);
-    AddMoeCacheFitLaunchArgs(args, enable_moe_cache_fit);
+    AddQwen4LaunchArgs(args);
+    AddMoeCacheFitLaunchArgs(args);
     return;
   }
   if (DetectFamily(identity) != ModelFamily::Gemma4) {
-    AddMoeCacheFitLaunchArgs(args, enable_moe_cache_fit);
+    AddMoeCacheFitLaunchArgs(args);
     return;
   }
   if (!HasArgument(*args, "--jinja") && !HasArgument(*args, "--no-jinja")) {
@@ -406,7 +388,7 @@ void ModelAdapter::AdaptLaunchArgs(
     args->push_back("--reasoning-format");
     args->push_back("none");
   }
-  AddMoeCacheFitLaunchArgs(args, enable_moe_cache_fit);
+  AddMoeCacheFitLaunchArgs(args);
 }
 
 void ModelAdapter::AppendSpeculativeLaunchArgs(

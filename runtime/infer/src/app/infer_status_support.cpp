@@ -1,9 +1,7 @@
 #include "naim/runtime/infer/app/infer_status_support.h"
 
 #include <algorithm>
-#include <array>
 #include <cctype>
-#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -20,7 +18,6 @@
 #include "naim/runtime/infer/runtime/infer_readiness_policy.h"
 #include "naim/runtime/infer/runtime/infer_replica_support.h"
 #include "naim/runtime/infer/runtime/infer_runtime_support.h"
-#include "naim/runtime/infer/runtime/vllm_launch_argument_builder.h"
 #include "naim/runtime/runtime_status.h"
 
 namespace naim::infer::status_support {
@@ -39,10 +36,6 @@ using nlohmann::json;
 namespace replica_support = naim::infer::replica_support;
 
 namespace {
-
-bool StringContains(const std::string& haystack, const std::string& needle) {
-  return !needle.empty() && haystack.find(needle) != std::string::npos;
-}
 
 std::string Join(const std::vector<std::string>& values, const std::string& delimiter) {
   std::string joined;
@@ -74,17 +67,6 @@ std::vector<std::string> SplitCsv(const std::string& value) {
   return parts;
 }
 
-std::string ResolveLlamaServerPath(const RuntimeConfig& config) {
-  const char* override_path = std::getenv("NAIM_LLAMA_SERVER_BIN");
-  if (override_path != nullptr && *override_path != '\0') {
-    return override_path;
-  }
-  if (config.runtime_flavor == "turboquant") {
-    return "/runtime/bin/turboquant/llama-server";
-  }
-  return "/runtime/bin/llama-server";
-}
-
 bool CommandExists(const std::string& command) {
   const std::string test = "command -v " + command + " >/dev/null 2>&1";
   return std::system(test.c_str()) == 0;
@@ -103,81 +85,6 @@ naim::RuntimeStatus BuildRuntimeStatus(
     int supervisor_pid,
     const std::string& started_at,
     const replica_support::ReplicaHealthSnapshot& health = {});
-
-std::string ShellQuote(const std::string& value) {
-  std::string quoted = "'";
-  for (const char ch : value) {
-    if (ch == '\'') {
-      quoted += "'\\''";
-      continue;
-    }
-    quoted.push_back(ch);
-  }
-  quoted.push_back('\'');
-  return quoted;
-}
-
-std::optional<std::string> CaptureCommandOutput(const std::string& command) {
-  FILE* pipe = popen(command.c_str(), "r");
-  if (pipe == nullptr) {
-    return std::nullopt;
-  }
-  std::string output;
-  std::array<char, 4096> buffer{};
-  while (std::fgets(buffer.data(), static_cast<int>(buffer.size()), pipe) != nullptr) {
-    output += buffer.data();
-  }
-  const int rc = pclose(pipe);
-  if (rc != 0 && output.empty()) {
-    return std::nullopt;
-  }
-  return output;
-}
-
-std::optional<std::string> ValidateTurboQuantSupport(const RuntimeConfig& config) {
-  if (config.runtime_engine == "vllm") {
-    if (!IsVllmTurboQuantKvCacheDtype(config.kv_cache_dtype)) {
-      return std::nullopt;
-    }
-    const auto help_output =
-        CaptureCommandOutput("python3 -m vllm.entrypoints.openai.api_server --help 2>&1");
-    if (!help_output.has_value()) {
-      return "failed to inspect vLLM api_server help";
-    }
-    if (!StringContains(*help_output, config.kv_cache_dtype)) {
-      return "vLLM help does not mention requested KV cache dtype '" +
-             config.kv_cache_dtype + "'";
-    }
-    return std::nullopt;
-  }
-  const json active_model = LoadActiveModel(config);
-  if (!active_model.value("turboquant_enabled", false)) {
-    return std::nullopt;
-  }
-  if (config.runtime_engine != "llama.cpp") {
-    return std::nullopt;
-  }
-  const std::string cache_type_k = active_model.value("active_cache_type_k", std::string{});
-  const std::string cache_type_v = active_model.value("active_cache_type_v", std::string{});
-  const std::string llama_server = ResolveLlamaServerPath(config);
-  const auto help_output =
-      CaptureCommandOutput(ShellQuote(llama_server) + " --help 2>&1");
-  if (!help_output.has_value()) {
-    return "failed to inspect llama-server at " + llama_server;
-  }
-  if (!StringContains(*help_output, "--cache-type-k") ||
-      !StringContains(*help_output, "--cache-type-v")) {
-    return "llama-server does not advertise --cache-type-k/--cache-type-v support: " +
-           llama_server;
-  }
-  if (!cache_type_k.empty() && !StringContains(*help_output, cache_type_k)) {
-    return "llama-server help does not mention requested K cache type '" + cache_type_k + "'";
-  }
-  if (!cache_type_v.empty() && !StringContains(*help_output, cache_type_v)) {
-    return "llama-server help does not mention requested V cache type '" + cache_type_v + "'";
-  }
-  return std::nullopt;
-}
 
 json BuildGatewayPayload(const RuntimeConfig& config) {
   const json active_model = LoadActiveModel(config);
@@ -266,17 +173,6 @@ naim::RuntimeStatus BuildRuntimeStatus(
   status.tool_call_parser = config.tool_call_parser;
   status.enable_auto_tool_choice = config.enable_auto_tool_choice;
   status.language_model_only = config.language_model_only;
-  if (config.runtime_engine == "vllm") {
-    status.turboquant_enabled = IsVllmTurboQuantKvCacheDtype(config.kv_cache_dtype);
-    if (status.turboquant_enabled) {
-      status.active_cache_type_k = config.kv_cache_dtype;
-      status.active_cache_type_v = config.kv_cache_dtype;
-    }
-  } else {
-    status.turboquant_enabled = active_model.value("turboquant_enabled", false);
-    status.active_cache_type_k = active_model.value("active_cache_type_k", std::string{});
-    status.active_cache_type_v = active_model.value("active_cache_type_v", std::string{});
-  }
   status.cached_local_model_path = active_model.value(
       "cached_runtime_model_path",
       active_model.value("cached_local_model_path", std::string{}));
@@ -342,7 +238,6 @@ naim::RuntimeStatus BuildMergedRuntimeStatus(
   if (!observed->runtime_phase.empty()) {
     status.runtime_phase = observed->runtime_phase;
   }
-  status.turboquant_enabled = observed->turboquant_enabled || status.turboquant_enabled;
   if (!observed->runtime_quantization.empty()) {
     status.runtime_quantization = observed->runtime_quantization;
   }
@@ -370,12 +265,6 @@ naim::RuntimeStatus BuildMergedRuntimeStatus(
   }
   if (!observed->vllm_tuned_config_folder.empty()) {
     status.vllm_tuned_config_folder = observed->vllm_tuned_config_folder;
-  }
-  if (!observed->active_cache_type_k.empty()) {
-    status.active_cache_type_k = observed->active_cache_type_k;
-  }
-  if (!observed->active_cache_type_v.empty()) {
-    status.active_cache_type_v = observed->active_cache_type_v;
   }
   if (!observed->status_reason.empty() && (!uses_replica_health || !running)) {
     status.status_reason = observed->status_reason;
@@ -476,7 +365,6 @@ int PrintStatus(const RuntimeConfig& config, const std::string& backend, bool ap
                      "cached_runtime_model_path",
                      active_model.value("cached_local_model_path", std::string{"(empty)"}))
               << "\n";
-    std::cout << "turboquant_enabled=" << (status.turboquant_enabled ? "yes" : "no") << "\n";
     std::cout << "runtime_quantization="
               << (status.runtime_quantization.empty() ? "(empty)" : status.runtime_quantization)
               << "\n";
@@ -489,12 +377,6 @@ int PrintStatus(const RuntimeConfig& config, const std::string& backend, bool ap
     std::cout << "vllm_fp8_scale_artifact="
               << (status.vllm_fp8_scale_artifact.empty() ? "(empty)"
                                                          : status.vllm_fp8_scale_artifact)
-              << "\n";
-    std::cout << "active_cache_type_k="
-              << (status.active_cache_type_k.empty() ? "(empty)" : status.active_cache_type_k)
-              << "\n";
-    std::cout << "active_cache_type_v="
-              << (status.active_cache_type_v.empty() ? "(empty)" : status.active_cache_type_v)
               << "\n";
   } else {
     std::cout << "state=(empty)\n";
@@ -670,27 +552,6 @@ int RunDoctor(const RuntimeConfig& config, const std::string& checks) {
       std::cout << "  " << command << ": " << status << "\n";
       if (status == "FAIL") {
         rc = 1;
-      }
-    }
-    if (const auto turboquant_error = ValidateTurboQuantSupport(config);
-        turboquant_error.has_value()) {
-      std::cout << "  turboquant: FAIL (" << *turboquant_error << ")\n";
-      SaveDoctorFailureStatus(
-          config,
-          "llama-server",
-          "turboquant_unsupported",
-          *turboquant_error);
-      rc = 1;
-    } else {
-      const json active_model = LoadActiveModel(config);
-      if (config.runtime_engine == "vllm" &&
-          IsVllmTurboQuantKvCacheDtype(config.kv_cache_dtype)) {
-        std::cout << "  turboquant: OK (" << config.kv_cache_dtype << ")\n";
-      } else if (config.runtime_engine != "vllm" &&
-                 active_model.value("turboquant_enabled", false)) {
-        std::cout << "  turboquant: OK ("
-                  << active_model.value("active_cache_type_k", std::string{"(empty)"}) << "/"
-                  << active_model.value("active_cache_type_v", std::string{"(empty)"}) << ")\n";
       }
     }
   }

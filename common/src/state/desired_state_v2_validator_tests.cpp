@@ -666,9 +666,6 @@ int desired_state_v2_validator_tests() {
     vulkan["runtime"]["gpu_backend"] = "unknown";
     ExpectInvalid(vulkan, "unsupported-gpu-backend");
     vulkan["runtime"]["gpu_backend"] = "vulkan";
-    vulkan["features"]["turboquant"]["enabled"] = true;
-    ExpectInvalid(vulkan, "vulkan-turboquant-unavailable");
-    vulkan.erase("features");
     vulkan["runtime"]["engine"] = "vllm";
     ExpectInvalid(vulkan, "vulkan-vllm-backend");
   }
@@ -821,93 +818,15 @@ int desired_state_v2_validator_tests() {
     }
 
     {
-      const json turboquant_defaults{
+      const json vllm_runtime_settings{
           {"version", 2},
-          {"plane_name", "turboquant-defaults"},
-          {"plane_mode", "llm"},
-          {"model",
-           {
-               {"source", {{"type", "local"}, {"path", "/models/qwen"}}},
-               {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
-               {"served_model_name", "qwen-turboquant"},
-           }},
-          {"features", {{"turboquant", {{"enabled", true}}}}},
-          {"runtime",
-           {{"engine", "llama.cpp"}, {"workers", 1}}},
-          {"infer", {{"replicas", 1}}},
-          {"app", {{"enabled", false}}},
-      };
-      const auto state = RenderValid(turboquant_defaults, "turboquant-defaults");
-      Expect(state.turboquant.has_value(), "turboquant-defaults: turboquant missing");
-      Expect(state.turboquant->enabled, "turboquant-defaults: turboquant should be enabled");
-      Expect(
-          state.turboquant->cache_type_k == std::optional<std::string>("turbo4"),
-          "turboquant-defaults: cache_type_k should default to turbo4");
-      Expect(
-          state.turboquant->cache_type_v == std::optional<std::string>("turbo4"),
-          "turboquant-defaults: cache_type_v should default to turbo4");
-      Expect(FindInstance(state, "infer-turboquant-defaults")
-                     .environment.at("NAIM_LLAMA_RUNTIME_FLAVOR") == "turboquant",
-             "turboquant-defaults: infer should use turboquant runtime flavor");
-      Expect(FindInstance(state, "worker-turboquant-defaults")
-                     .environment.at("NAIM_LLAMA_RUNTIME_FLAVOR") == "turboquant",
-             "turboquant-defaults: worker should use turboquant runtime flavor");
-      const auto runtime_config = json::parse(
-          naim::RenderInferRuntimeConfigJsonForInstance(state, "infer-turboquant-defaults"));
-      Expect(runtime_config.at("inference").at("runtime_flavor").get<std::string>() ==
-                 "turboquant",
-             "turboquant-defaults: infer runtime config should use turboquant flavor");
-      std::cout << "ok: turboquant-defaults" << '\n';
-    }
-
-    {
-      ExpectInvalid(
-          json{
-              {"version", 2},
-              {"plane_name", "turboquant-invalid-enum"},
-              {"plane_mode", "llm"},
-              {"model",
-               {
-                   {"source", {{"type", "local"}, {"path", "/models/qwen"}}},
-                   {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
-                   {"served_model_name", "qwen-invalid"},
-               }},
-              {"features",
-               {{"turboquant",
-                 {{"enabled", true}, {"cache_type_k", "broken3"}, {"cache_type_v", "f16"}}}}},
-              {"runtime",
-               {{"engine", "llama.cpp"},
-                {"workers", 1}}},
-              {"infer", {{"replicas", 1}}},
-              {"app", {{"enabled", false}}},
-          },
-          "turboquant-invalid-enum");
-    }
-
-    {
-      ExpectInvalid(
-          json{
-              {"version", 2},
-              {"plane_name", "turboquant-compute"},
-              {"plane_mode", "compute"},
-              {"features", {{"turboquant", {{"enabled", true}}}}},
-              {"runtime", {{"engine", "custom"}, {"workers", 1}}},
-              {"app", {{"enabled", false}}},
-          },
-          "turboquant-compute");
-    }
-
-    {
-      const json vllm_turboquant{
-          {"version", 2},
-          {"plane_name", "vllm-turboquant"},
+          {"plane_name", "vllm-runtime-settings"},
           {"plane_mode", "llm"},
           {"model",
            {
                {"source", {{"type", "huggingface"}, {"ref", "Qwen/Qwen3.6-35B-A3B"}}},
                {"served_model_name", "qwen-vllm"},
            }},
-          {"features", {{"turboquant", {{"enabled", true}}}}},
           {"runtime",
            {{"engine", "vllm"},
             {"distributed_backend", "mp"},
@@ -920,6 +839,7 @@ int desired_state_v2_validator_tests() {
             {"flashinfer_sampler", "disabled"},
             {"flashinfer_autotune", false},
             {"quantization", "fp8"},
+            {"kv_cache_dtype", "fp8_e4m3"},
             {"quantization_config", "/naim/shared/control/vllm/fp8-config.json"},
             {"calculate_kv_scales", true},
             {"enable_prefix_caching", false},
@@ -938,149 +858,115 @@ int desired_state_v2_validator_tests() {
             {"kv_cache_memory_bytes", 6442450944LL}}},
           {"app", {{"enabled", false}}},
       };
-      const auto state = RenderValid(vllm_turboquant, "vllm-turboquant");
+      const auto state = RenderValid(vllm_runtime_settings, "vllm-runtime-settings");
       Expect(state.inference.runtime_engine == "vllm",
-             "vllm-turboquant: runtime engine should be vllm");
+             "vllm-runtime-settings: runtime engine should be vllm");
       Expect(state.inference.distributed_backend == "mp",
-             "vllm-turboquant: distributed backend should be mp");
+             "vllm-runtime-settings: distributed backend should be mp");
       Expect(state.inference.enable_expert_parallel,
-             "vllm-turboquant: renderer should keep expert parallel");
-      Expect(state.inference.kv_cache_dtype == "turboquant_k8v4",
-             "vllm-turboquant: TurboQuant should select vLLM TurboQuant KV cache");
-      Expect(!state.inference.calculate_kv_scales,
-             "vllm-turboquant: TurboQuant should disable FP8 KV scale calculation");
+             "vllm-runtime-settings: renderer should keep expert parallel");
+      Expect(state.inference.kv_cache_dtype == "fp8_e4m3",
+             "vllm-runtime-settings: renderer should keep FP8 KV cache dtype");
+      Expect(state.inference.calculate_kv_scales,
+             "vllm-runtime-settings: renderer should keep FP8 KV scale calculation");
       Expect(!state.inference.enable_prefix_caching,
-             "vllm-turboquant: renderer should preserve disabled prefix caching");
+             "vllm-runtime-settings: renderer should preserve disabled prefix caching");
       Expect(state.inference.tokenizer_mode == "inkling",
-             "vllm-turboquant: renderer should keep the tokenizer mode");
+             "vllm-runtime-settings: renderer should keep the tokenizer mode");
       for (const json& value : {json(""), json("Inkling"), json("a b"), json(true)}) {
-        auto invalid_tokenizer_mode = vllm_turboquant;
+        auto invalid_tokenizer_mode = vllm_runtime_settings;
         invalid_tokenizer_mode["runtime"]["tokenizer_mode"] = value;
         ExpectInvalid(invalid_tokenizer_mode, "vllm-tokenizer-mode-invalid");
       }
-      auto invalid_expert_parallel = vllm_turboquant;
+      auto invalid_expert_parallel = vllm_runtime_settings;
       invalid_expert_parallel["runtime"]["enable_expert_parallel"] = "true";
       ExpectInvalid(invalid_expert_parallel, "vllm-expert-parallel-string");
-      auto invalid_compilation = vllm_turboquant;
+      auto invalid_compilation = vllm_runtime_settings;
       invalid_compilation["runtime"]["compilation_config"] = "mode=0";
       ExpectInvalid(invalid_compilation, "vllm-compilation-config-string");
-      invalid_compilation = vllm_turboquant;
+      invalid_compilation = vllm_runtime_settings;
       invalid_compilation["runtime"]["enforce_eager"] = true;
       ExpectInvalid(invalid_compilation, "vllm-compilation-config-with-eager");
       Expect(state.inference.max_num_batched_tokens == 4096,
-             "vllm-turboquant: renderer should preserve batched token limit");
-      Expect(state.inference.vllm_fp8_scale_artifact.empty(),
-             "vllm-turboquant: TurboQuant should clear FP8 scale artifact");
-      Expect(state.inference.vllm_fp8_scale_policy == "disabled",
-             "vllm-turboquant: TurboQuant should disable FP8 scale policy");
-      Expect(FindInstance(state, "infer-vllm-turboquant").image == "naim/vllm-runtime:dev",
-             "vllm-turboquant: infer should use vllm runtime image");
-      Expect(FindInstance(state, "infer-vllm-turboquant")
+             "vllm-runtime-settings: renderer should preserve batched token limit");
+      Expect(state.inference.vllm_fp8_scale_artifact == "/naim/shared/control/vllm/fp8-scales",
+             "vllm-runtime-settings: renderer should keep FP8 scale artifact");
+      Expect(state.inference.vllm_fp8_scale_policy == "required",
+             "vllm-runtime-settings: renderer should keep required FP8 scale policy");
+      Expect(FindInstance(state, "infer-vllm-runtime-settings").image == "naim/vllm-runtime:dev",
+             "vllm-runtime-settings: infer should use vllm runtime image");
+      Expect(FindInstance(state, "infer-vllm-runtime-settings")
                      .environment.at("NAIM_INFER_RUNTIME_BACKEND") == "vllm",
-             "vllm-turboquant: infer should use vllm backend");
-      Expect(FindInstance(state, "infer-vllm-turboquant")
-                     .environment.at("NAIM_LLAMA_RUNTIME_FLAVOR") == "default",
-             "vllm-turboquant: infer should not use llama.cpp turboquant flavor");
+             "vllm-runtime-settings: infer should use vllm backend");
       const auto runtime_config = json::parse(
-          naim::RenderInferRuntimeConfigJsonForInstance(state, "infer-vllm-turboquant"));
+          naim::RenderInferRuntimeConfigJsonForInstance(state, "infer-vllm-runtime-settings"));
       Expect(runtime_config.at("inference").at("runtime_engine").get<std::string>() == "vllm",
-             "vllm-turboquant: runtime config should keep engine");
+             "vllm-runtime-settings: runtime config should keep engine");
       Expect(runtime_config.at("inference").at("enable_expert_parallel").get<bool>(),
-             "vllm-turboquant: runtime config should keep expert parallel");
-      Expect(runtime_config.at("inference").at("runtime_flavor").get<std::string>() == "default",
-             "vllm-turboquant: runtime config should keep default llama flavor");
+             "vllm-runtime-settings: runtime config should keep expert parallel");
       Expect(runtime_config.at("inference").at("kv_cache_dtype").get<std::string>() ==
-                 "turboquant_k8v4",
-             "vllm-turboquant: runtime config should keep vLLM TurboQuant KV cache dtype");
+                 "fp8_e4m3",
+             "vllm-runtime-settings: runtime config should keep FP8 KV cache dtype");
       Expect(runtime_config.at("inference").at("kv_cache_memory_bytes").get<long long>() ==
                  6442450944LL,
-             "vllm-turboquant: runtime config should keep explicit KV cache memory cap");
+             "vllm-runtime-settings: runtime config should keep explicit KV cache memory cap");
       Expect(runtime_config.at("inference").at("max_num_batched_tokens").get<int>() == 4096,
-             "vllm-turboquant: runtime config should keep batched token limit");
+             "vllm-runtime-settings: runtime config should keep batched token limit");
       Expect(runtime_config.at("inference").at("quantization").get<std::string>() == "fp8",
-             "vllm-turboquant: runtime config should keep fp8 weight quantization");
+             "vllm-runtime-settings: runtime config should keep fp8 weight quantization");
       Expect(runtime_config.at("inference").at("quantization_config").get<std::string>() ==
                  "/naim/shared/control/vllm/fp8-config.json",
-             "vllm-turboquant: runtime config should keep quantization config");
+             "vllm-runtime-settings: runtime config should keep quantization config");
       Expect(runtime_config.at("inference").at("speculative_config") ==
                  json{{"method", "mtp"}, {"num_speculative_tokens", 1}},
-             "vllm-turboquant: runtime config should keep speculative decoding config");
+             "vllm-runtime-settings: runtime config should keep speculative decoding config");
       Expect(runtime_config.at("inference").at("compilation_config") ==
                  json{{"mode", 0}, {"cudagraph_mode", "FULL_DECODE_ONLY"}},
-             "vllm-turboquant: runtime config should keep compilation config");
+             "vllm-runtime-settings: runtime config should keep compilation config");
       Expect(naim::DesiredStateV2Projector::Project(state)
                      .at("runtime").at("compilation_config") ==
                  json{{"mode", 0}, {"cudagraph_mode", "FULL_DECODE_ONLY"}},
-             "vllm-turboquant: projection should keep compilation config");
-      Expect(!runtime_config.at("inference").at("calculate_kv_scales").get<bool>(),
-             "vllm-turboquant: runtime config should disable calculate_kv_scales");
+             "vllm-runtime-settings: projection should keep compilation config");
+      Expect(runtime_config.at("inference").at("calculate_kv_scales").get<bool>(),
+             "vllm-runtime-settings: runtime config should enable calculate_kv_scales");
       Expect(!runtime_config.at("inference").at("enable_prefix_caching").get<bool>(),
-             "vllm-turboquant: runtime config should disable prefix caching");
+             "vllm-runtime-settings: runtime config should disable prefix caching");
       Expect(runtime_config.at("inference").at("tokenizer_mode").get<std::string>() == "inkling",
-             "vllm-turboquant: runtime config should keep the tokenizer mode");
+             "vllm-runtime-settings: runtime config should keep the tokenizer mode");
       Expect(naim::DesiredStateV2Projector::Project(state)
                      .at("runtime").at("tokenizer_mode") == "inkling",
-             "vllm-turboquant: projection should keep the tokenizer mode");
+             "vllm-runtime-settings: projection should keep the tokenizer mode");
       Expect(runtime_config.at("inference").at("reasoning_parser").get<std::string>() == "qwen3",
-             "vllm-turboquant: runtime config should keep reasoning parser");
+             "vllm-runtime-settings: runtime config should keep reasoning parser");
       Expect(runtime_config.at("inference").at("tool_call_parser").get<std::string>() == "qwen3_coder",
-             "vllm-turboquant: runtime config should keep tool call parser");
+             "vllm-runtime-settings: runtime config should keep tool call parser");
       Expect(runtime_config.at("inference").at("enable_auto_tool_choice").get<bool>(),
-             "vllm-turboquant: runtime config should keep auto tool choice");
+             "vllm-runtime-settings: runtime config should keep auto tool choice");
       Expect(runtime_config.at("inference").at("language_model_only").get<bool>(),
-             "vllm-turboquant: runtime config should keep language-model-only");
-      Expect(runtime_config.at("inference").at("vllm_fp8_scale_artifact").get<std::string>().empty(),
-             "vllm-turboquant: runtime config should clear FP8 scale artifact path");
+             "vllm-runtime-settings: runtime config should keep language-model-only");
+      Expect(runtime_config.at("inference").at("vllm_fp8_scale_artifact").get<std::string>() ==
+                 "/naim/shared/control/vllm/fp8-scales",
+             "vllm-runtime-settings: runtime config should keep FP8 scale artifact path");
       Expect(runtime_config.at("inference").at("vllm_fp8_scale_policy").get<std::string>() ==
-                 "disabled",
-             "vllm-turboquant: runtime config should disable FP8 scale policy");
+                 "required",
+             "vllm-runtime-settings: runtime config should keep required FP8 scale policy");
       Expect(runtime_config.at("inference").at("vllm_tuned_config_folder").get<std::string>() ==
                  "/naim/shared/control/vllm-tuned-configs",
-             "vllm-turboquant: runtime config should keep tuned config folder");
+             "vllm-runtime-settings: runtime config should keep tuned config folder");
       Expect(runtime_config.at("inference").at("moe_backend").get<std::string>() == "triton",
-             "vllm-turboquant: runtime config should keep MoE backend");
+             "vllm-runtime-settings: runtime config should keep MoE backend");
       Expect(runtime_config.at("inference").at("attention_backend").get<std::string>() ==
                  "auto",
-             "vllm-turboquant: runtime config should keep auto attention backend");
+             "vllm-runtime-settings: runtime config should keep auto attention backend");
       Expect(runtime_config.at("inference").at("gdn_prefill_backend").get<std::string>() ==
                  "triton",
-             "vllm-turboquant: runtime config should keep GDN prefill backend");
+             "vllm-runtime-settings: runtime config should keep GDN prefill backend");
       Expect(runtime_config.at("inference").at("flashinfer_sampler").get<std::string>() ==
                  "disabled",
-             "vllm-turboquant: runtime config should keep FlashInfer sampler mode");
+             "vllm-runtime-settings: runtime config should keep FlashInfer sampler mode");
       Expect(!runtime_config.at("inference").at("flashinfer_autotune").get<bool>(),
-             "vllm-turboquant: runtime config should keep FlashInfer autotune mode");
-      std::cout << "ok: vllm-turboquant" << '\n';
-    }
-
-    {
-      const json vllm_turboquant_explicit{
-          {"version", 2},
-          {"plane_name", "vllm-turboquant-explicit"},
-          {"plane_mode", "llm"},
-          {"model",
-           {
-               {"source", {{"type", "huggingface"}, {"ref", "Qwen/Qwen3.6-35B-A3B"}}},
-               {"served_model_name", "qwen-vllm"},
-           }},
-          {"features", {{"turboquant", {{"enabled", true}}}}},
-          {"runtime",
-           {{"engine", "vllm"},
-            {"distributed_backend", "mp"},
-            {"workers", 1},
-            {"kv_cache_dtype", "turboquant_4bit_nc"},
-            {"max_model_len", 8192}}},
-          {"app", {{"enabled", false}}},
-      };
-      const auto state = RenderValid(vllm_turboquant_explicit, "vllm-turboquant-explicit");
-      Expect(state.inference.kv_cache_dtype == "turboquant_4bit_nc",
-             "vllm-turboquant-explicit: explicit vLLM TurboQuant preset should be kept");
-      const auto runtime_config = json::parse(
-          naim::RenderInferRuntimeConfigJsonForInstance(state, "infer-vllm-turboquant-explicit"));
-      Expect(runtime_config.at("inference").at("kv_cache_dtype").get<std::string>() ==
-                 "turboquant_4bit_nc",
-             "vllm-turboquant-explicit: runtime config should keep explicit preset");
-      std::cout << "ok: vllm-turboquant-explicit" << '\n';
+             "vllm-runtime-settings: runtime config should keep FlashInfer autotune mode");
+      std::cout << "ok: vllm-runtime-settings" << '\n';
     }
 
     {
@@ -1146,23 +1032,22 @@ int desired_state_v2_validator_tests() {
       ExpectInvalid(
           json{
               {"version", 2},
-              {"plane_name", "vllm-turboquant-invalid-kv"},
+              {"plane_name", "vllm-invalid-kv-dtype"},
               {"plane_mode", "llm"},
               {"model",
                {
                    {"source", {{"type", "huggingface"}, {"ref", "Qwen/Qwen3.6-35B-A3B"}}},
                    {"served_model_name", "qwen-vllm"},
                }},
-              {"features", {{"turboquant", {{"enabled", true}}}}},
               {"runtime",
                {{"engine", "vllm"},
                 {"distributed_backend", "mp"},
                 {"workers", 1},
-                {"kv_cache_dtype", "turboquant_broken"},
+                {"kv_cache_dtype", "unknown"},
                 {"max_model_len", 8192}}},
               {"app", {{"enabled", false}}},
           },
-          "vllm-turboquant-invalid-kv");
+          "vllm-invalid-kv-dtype");
     }
 
     {
@@ -1846,9 +1731,6 @@ int desired_state_v2_validator_tests() {
       vllm["runtime"]["engine"] = "vllm";
       vllm["infer"].erase("replicas");
       ExpectInvalid(vllm, "mixed-backend-vllm");
-      auto turboquant = mixed;
-      turboquant["features"]["turboquant"]["enabled"] = true;
-      ExpectInvalid(turboquant, "mixed-backend-vulkan-turboquant");
       auto unknown_node = mixed;
       unknown_node["runtime"]["gpu_backend_by_node"] = {{"strix-hots", "vulkan"}};
       ExpectInvalid(unknown_node, "mixed-backend-unknown-node");
@@ -1896,8 +1778,6 @@ int desired_state_v2_validator_tests() {
              "llama-backend: worker boot mode mismatch");
       Expect(worker_a.environment.count("NAIM_WORKER_RPC_PORT") == 0,
              "llama-backend: worker should not get an rpc port");
-      Expect(worker_a.environment.at("NAIM_LLAMA_RUNTIME_FLAVOR") == "default",
-             "llama-backend: worker runtime flavor mismatch");
       Expect(worker_a.environment.at("NAIM_INFER_INSTANCE_NAME") == "infer-llama-backend-a" &&
                  worker_b.environment.at("NAIM_INFER_INSTANCE_NAME") == "infer-llama-backend-b",
              "llama-backend: each worker should target its own replica infer");
