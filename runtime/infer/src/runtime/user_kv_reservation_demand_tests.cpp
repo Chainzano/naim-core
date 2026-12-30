@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 
 #include "naim/runtime/infer/runtime/replica_affinity_router.h"
 #include "naim/security/crypto_utils.h"
@@ -73,7 +74,7 @@ class QueuedRequest {
               entered_.set_value();
             }
             return canceled_.load();
-          }, &queue_ms_);
+          }, &queue_ms_, &bypassed_);
         })) {}
 
   ~QueuedRequest() {
@@ -87,12 +88,15 @@ class QueuedRequest {
 
   void Cancel() { canceled_.store(true); }
 
+  bool Ready() const { return work_.wait_for(0ms) == std::future_status::ready; }
+
   std::unique_ptr<Pool::Lease> Take() {
     Expect(work_.wait_for(2s) == std::future_status::ready, "slot waiter completed");
     return work_.get();
   }
 
   double QueueMs() const { return queue_ms_; }
+  bool Bypassed() const { return bypassed_; }
 
   Json payload;
 
@@ -101,6 +105,7 @@ class QueuedRequest {
   std::promise<void> entered_;
   std::future<void> queued_;
   double queue_ms_ = -1;
+  bool bypassed_ = false;
   std::future<std::unique_ptr<Pool::Lease>> work_;
 };
 
@@ -116,6 +121,128 @@ void MeasuresOnlySlotWait() {
   held.reset();
   auto admitted = next.Take();
   Expect(admitted && next.QueueMs() > 0, "a blocked slot grant records the queue wait");
+}
+
+Json LongInteractive(char owner) {
+  auto request = Chat(owner, true);
+  request["messages"][0]["content"] = std::string(4096, 'x');
+  return request;
+}
+
+void ShortInteractiveCanPassHeadOnlyOnce() {
+  Pool pool(1, kTestKey);
+  auto existing = Chat('a', false);
+  auto held = pool.Acquire(existing);
+  QueuedRequest long_request(pool, LongInteractive('b'));
+  long_request.WaitUntilQueued();
+  QueuedRequest first_short(pool, Chat('c', true));
+  first_short.WaitUntilQueued();
+  QueuedRequest second_short(pool, Chat('d', true));
+  second_short.WaitUntilQueued();
+
+  held.reset();
+  auto shortest = first_short.Take();
+  Expect(shortest && first_short.Bypassed(), "the next much shorter prompt can pass the oldest");
+  shortest.reset();
+  auto oldest = long_request.Take();
+  Expect(oldest && !long_request.Bypassed(), "one bypass is the maximum for an older prompt");
+  oldest.reset();
+  Expect(second_short.Take() != nullptr, "the next short request still receives a slot");
+}
+
+void SimilarInteractivePromptsUseNormalAdmission() {
+  Pool pool(1, kTestKey);
+  auto existing = Chat('a', false);
+  auto held = pool.Acquire(existing);
+  QueuedRequest first(pool, Chat('b', true));
+  first.WaitUntilQueued();
+  QueuedRequest second(pool, Chat('c', true));
+  second.WaitUntilQueued();
+
+  held.reset();
+  const auto deadline = std::chrono::steady_clock::now() + 2s;
+  while (!first.Ready() && !second.Ready() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(1ms);
+  }
+  Expect(first.Ready() || second.Ready(), "a comparable prompt can acquire the free slot");
+  auto* admitted = first.Ready() ? &first : &second;
+  auto* waiting = admitted == &first ? &second : &first;
+  auto lease = admitted->Take();
+  Expect(lease && !admitted->Bypassed(), "similar prompts do not use the preference");
+  lease.reset();
+  Expect(waiting->Take() != nullptr && !waiting->Bypassed(), "both requests receive a slot");
+}
+
+void SameOwnerPrefixMakesAnInteractivePromptShorter() {
+  Pool pool(1, kTestKey);
+  auto warm_input = LongInteractive('a');
+  auto held = pool.Acquire(warm_input);
+  held->Commit(900);
+  QueuedRequest cold(pool, LongInteractive('b'));
+  cold.WaitUntilQueued();
+  QueuedRequest warm(pool, LongInteractive('a'));
+  warm.WaitUntilQueued();
+
+  held.reset();
+  auto warm_lease = warm.Take();
+  Expect(warm_lease && warm.Bypassed() && warm.payload.at("cache_prompt") == true,
+         "the verified owner's reusable prefix can justify the one preference");
+  warm_lease.reset();
+  const auto cold_lease = cold.Take();
+  Expect(cold_lease && cold.payload.at("cache_prompt") == false,
+         "a different owner cannot receive the prefix");
+}
+
+void AgedInteractiveCannotBePassed() {
+  Pool pool(1, kTestKey);
+  auto existing = Chat('a', false);
+  auto held = pool.Acquire(existing);
+  QueuedRequest oldest(pool, LongInteractive('b'));
+  oldest.WaitUntilQueued();
+  QueuedRequest younger(pool, Chat('c', true));
+  younger.WaitUntilQueued();
+  std::this_thread::sleep_for(1050ms);
+
+  held.reset();
+  auto oldest_lease = oldest.Take();
+  Expect(oldest_lease && !oldest.Bypassed(), "an aged request takes the next eligible slot");
+  oldest_lease.reset();
+  const auto younger_lease = younger.Take();
+  Expect(younger_lease && !younger.Bypassed(), "a short request must wait behind an aged one");
+}
+
+void InteractivePreferenceAllowsTwoActiveLeases() {
+  Pool pool(2, kTestKey);
+  auto a = Chat('a', false);
+  auto b = Chat('b', false);
+  auto held_first = pool.Acquire(a);
+  auto held_second = pool.Acquire(b);
+  QueuedRequest first(pool, LongInteractive('c'));
+  first.WaitUntilQueued();
+  QueuedRequest second(pool, Chat('d', true));
+  second.WaitUntilQueued();
+
+  held_first.reset();
+  held_second.reset();
+  const auto first_lease = first.Take();
+  const auto second_lease = second.Take();
+  Expect(first_lease && second_lease, "the queue can use both slots at once");
+}
+
+void CancelingInteractiveHeadLeavesNextWaiterEligible() {
+  Pool pool(1, kTestKey);
+  auto existing = Chat('a', false);
+  auto held = pool.Acquire(existing);
+  QueuedRequest head(pool, LongInteractive('b'));
+  head.WaitUntilQueued();
+  QueuedRequest next(pool, Chat('c', true));
+  next.WaitUntilQueued();
+
+  head.Cancel();
+  Expect(!head.Take(), "a canceled request leaves the interactive queue");
+  held.reset();
+  const auto next_lease = next.Take();
+  Expect(next_lease && !next.Bypassed(), "the next waiter is the head after cancellation");
 }
 
 void UnverifiedSchedulingFlagsAreIgnored() {
@@ -392,6 +519,12 @@ void SingleReservationCannotBeBorrowed() {
 
 int user_kv_reservation_demand_tests() {
   MeasuresOnlySlotWait();
+  ShortInteractiveCanPassHeadOnlyOnce();
+  SimilarInteractivePromptsUseNormalAdmission();
+  SameOwnerPrefixMakesAnInteractivePromptShorter();
+  AgedInteractiveCannotBePassed();
+  InteractivePreferenceAllowsTwoActiveLeases();
+  CancelingInteractiveHeadLeavesNextWaiterEligible();
   UnverifiedSchedulingFlagsAreIgnored();
   SignedBackgroundBorrowsOnlyOnDemand();
   BulkWaiterWakesAtGraceDeadline();

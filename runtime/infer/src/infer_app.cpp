@@ -60,6 +60,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <syncstream>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -1401,6 +1402,7 @@ bool ProxyHttpRequest(
   std::unique_ptr<naim::infer::UserKvSlots::Lease> kv_lease;
   double worker_queue_ms = 0.0;
   bool report_worker_queue = false;
+  bool worker_queue_bypass = false;
   const bool read_request = request.method == "GET" || request.method == "HEAD";
   const bool chat_request = request.method == "POST" && request.path == "/v1/chat/completions";
   const bool protected_worker = config.protected_plane && config.runtime_engine == "llama.cpp" &&
@@ -1501,8 +1503,12 @@ bool ProxyHttpRequest(
         pollfd event{client_fd, POLLRDHUP, 0};
         return poll(&event, 1, 0) > 0 &&
                (event.revents & (POLLRDHUP | POLLHUP | POLLERR | POLLNVAL)) != 0;
-      }, report_worker_queue ? &worker_queue_ms : nullptr);
+      }, report_worker_queue ? &worker_queue_ms : nullptr,
+         report_worker_queue ? &worker_queue_bypass : nullptr);
       if (!kv_lease) return false;
+      if (worker_queue_bypass) {
+        std::osyncstream(std::clog) << "[naim-infer] interactive slot preference grants=1\n";
+      }
     }
     naim::infer::LlamaPromptCachePolicy{}.ApplyToRequest(config, &payload);
     request.body = payload.dump();

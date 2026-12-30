@@ -1,6 +1,7 @@
 #include "naim/runtime/infer/runtime/llama_prompt_cache_policy.h"
 
 #include <algorithm>
+#include <iterator>
 #include <map>
 #include <string_view>
 #include <tuple>
@@ -14,6 +15,8 @@ namespace naim::infer {
 
 namespace {
 constexpr std::size_t kMaxForegroundPriorityGrants = 4;
+constexpr std::size_t kMinPromptPreferenceSavings = 1024;
+constexpr auto kMaxPromptPreferenceAge = std::chrono::seconds(1);
 }
 
 UserKvSlots::UserKvSlots(int count, std::string key)
@@ -171,7 +174,8 @@ UserKvSlots::Selection UserKvSlots::Select(
   bool ordinary_available = true;
   const bool background_turn = waiting_background_ != 0 &&
       foreground_priority_grants_ >= kMaxForegroundPriorityGrants;
-  if ((!interactive && waiting_interactive_ != 0 && !background_turn) ||
+  const auto interactive_waiters = waiting_interactive_.size();
+  if ((!interactive && interactive_waiters != 0 && !background_turn) ||
       (interactive && background_turn)) {
     std::size_t idle_ordinary = 0;
     std::size_t idle_reserved = 0;
@@ -182,7 +186,7 @@ UserKvSlots::Selection UserKvSlots::Select(
     }
     // Reserve ordinary slots only for queued requests that cannot use a reserve.
     const auto needed = interactive ? 1 :
-        waiting_interactive_ - std::min(waiting_interactive_, idle_reserved);
+        interactive_waiters - std::min(interactive_waiters, idle_reserved);
     withheld_ordinary = std::min(needed, idle_ordinary);
     ordinary_available = idle_ordinary > withheld_ordinary;
   }
@@ -191,7 +195,7 @@ UserKvSlots::Selection UserKvSlots::Select(
   // includes the signed caller that would join the queue.
   const auto signed_background = waiting_signed_background_ + (acquiring ? 0 : 1);
   const Slot* retained = !interactive && !scope.empty() && active_interactive_ == 0 &&
-                                 waiting_interactive_ == 0 &&
+                                 interactive_waiters == 0 &&
                                  Clock::now() >= LendAfter(signed_background)
                              ? IdleReservationToKeep() : nullptr;
   for (std::size_t i = 0; i < slots_.size(); ++i) {
@@ -277,16 +281,62 @@ std::optional<nlohmann::json> UserKvSlots::Query(const nlohmann::ordered_json& q
                         {"previous_prompt_tokens", measured}};
 }
 
+struct UserKvSlots::Waiter {
+  UserKvSlots& pool;
+  const bool interactive;
+  const bool signed_background;
+  const std::string& scope;
+  const std::vector<std::uint64_t>& prefixes;
+  const std::vector<std::size_t>& offsets;
+  const Clock::time_point queued_at = Clock::now();
+  WaiterQueue::iterator position{};
+  bool overtaken = false;
+
+  Waiter(UserKvSlots& pool, bool interactive, const std::string& scope,
+         const std::vector<std::uint64_t>& prefixes, const std::vector<std::size_t>& offsets)
+      : pool(pool), interactive(interactive), signed_background(!interactive && !scope.empty()),
+        scope(scope), prefixes(prefixes), offsets(offsets) {
+    if (interactive) {
+      position = pool.waiting_interactive_.insert(pool.waiting_interactive_.end(), this);
+    } else {
+      ++pool.waiting_background_;
+      if (signed_background) ++pool.waiting_signed_background_;
+    }
+  }
+
+  Waiter(const Waiter&) = delete;
+  Waiter& operator=(const Waiter&) = delete;
+
+  ~Waiter() {
+    if (interactive) {
+      pool.waiting_interactive_.erase(position);
+    } else {
+      if (--pool.waiting_background_ == 0) pool.foreground_priority_grants_ = 0;
+      if (signed_background) --pool.waiting_signed_background_;
+    }
+    // A grant can leave more free slots. Cancellation can expose a new head.
+    if (!pool.waiting_interactive_.empty() || pool.waiting_background_ != 0) {
+      pool.available_.notify_all();
+    }
+  }
+
+  std::size_t UncachedBytes(std::size_t matched) const {
+    if (offsets.empty()) return 0;
+    return offsets.back() - (matched == 0 ? 0 : offsets[matched - 1]);
+  }
+};
+
 std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
     nlohmann::ordered_json& payload, const std::function<bool()>& canceled,
-    double* queue_ms) {
+    double* queue_ms, bool* bypassed) {
   const auto arrived = Clock::now();
   bool interactive = false;
   auto scope = Scope(payload, interactive);
   std::vector<std::uint64_t> prefixes;
+  std::vector<std::size_t> offsets;
   std::vector<PrefixCheckpoint> checkpoints;
   if (!scope.empty() && payload.contains("messages")) {
-    prefixes = ReplicaAffinityRouter{}.PrefixHashes(payload.dump());
+    prefixes = ReplicaAffinityRouter{}.PrefixHashes(payload.dump(), interactive ? &offsets : nullptr);
     constexpr std::size_t max_points = 1024;
     constexpr std::size_t dense_points = max_points / 2;
     checkpoints.reserve(std::min(prefixes.size(), max_points));
@@ -308,45 +358,44 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
   payload.erase("__naim_kv_proof");
   payload["n_cache_reuse"] = 0;
   std::unique_lock lock(mutex_);
+  Waiter waiter(*this, interactive, scope, prefixes, offsets);
   Selection choice{slots_.size()};
-  const auto free_slot = [&] {
+  Waiter* passed = nullptr;
+  auto preference_deadline = Clock::time_point::max();
+  const auto free_slot = [&](Clock::time_point now) {
     choice = Select(scope, prefixes, interactive, true);
-    return choice.available != 0;
-  };
-  struct Waiter {
-    UserKvSlots& pool;
-    const bool interactive;
-    const bool signed_background;
-
-    Waiter(UserKvSlots& pool, bool interactive, bool scoped)
-        : pool(pool), interactive(interactive), signed_background(!interactive && scoped) {
-      if (interactive) {
-        ++pool.waiting_interactive_;
-      } else {
-        ++pool.waiting_background_;
-        if (signed_background) ++pool.waiting_signed_background_;
-      }
+    if (choice.available == 0) return false;
+    // If several slots are free, a grant still leaves capacity for the head.
+    if (!interactive || choice.available > 1 || waiting_interactive_.size() == 1) return true;
+    const auto head_it = waiting_interactive_.begin();
+    auto* head = *head_it;
+    const auto age_limit = head->queued_at + kMaxPromptPreferenceAge;
+    if (head->overtaken || now >= age_limit) return &waiter == head;
+    const auto* next = *std::next(head_it);
+    if (head->offsets.empty() || next->offsets.empty()) return true;
+    const auto remaining = [&](const Waiter& queued) {
+      const auto matched = &queued == &waiter ? choice.matched :
+          Select(queued.scope, queued.prefixes, true).matched;
+      return queued.UncachedBytes(matched);
+    };
+    const auto oldest_bytes = remaining(*head);
+    const auto next_bytes = remaining(*next);
+    if (next_bytes > oldest_bytes / 2 || oldest_bytes - next_bytes < kMinPromptPreferenceSavings) {
+      return true;
     }
-
-    ~Waiter() {
-      if (interactive) {
-        --pool.waiting_interactive_;
-      } else {
-        if (--pool.waiting_background_ == 0) pool.foreground_priority_grants_ = 0;
-        if (signed_background) --pool.waiting_signed_background_;
-      }
-      // Leaving either queue can make an idle slot available to another waiter.
-      if (pool.waiting_interactive_ != 0 || pool.waiting_background_ != 0) {
-        pool.available_.notify_all();
-      }
+    if (&waiter != next) {
+      preference_deadline = age_limit;
+      return false;
     }
+    passed = head;
+    return true;
   };
-  const Waiter waiter(*this, interactive, !scope.empty());
   std::optional<Clock::time_point> first_wait;
   while (true) {
     if (canceled && canceled()) return nullptr;
     const auto now = Clock::now();
-    if (free_slot()) {
+    preference_deadline = Clock::time_point::max();
+    if (free_slot(now)) {
       if (canceled && canceled()) {
         available_.notify_all();
         return nullptr;
@@ -356,7 +405,8 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
     if (queue_ms != nullptr && !first_wait) first_wait = Clock::now();
     // Socket shutdown cannot signal available_. The lending deadline can
     // also expire without any lease ending.
-    auto wake = canceled ? now + std::chrono::milliseconds(25) : Clock::time_point::max();
+    auto wake = canceled ? std::min(now + std::chrono::milliseconds(25), preference_deadline)
+                         : preference_deadline;
     const auto lend_after = LendAfter(waiting_signed_background_);
     if (waiter.signed_background && lend_after > now) {
       wake = std::min(wake, lend_after);
@@ -413,6 +463,8 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
   if (choice.matched == 0) slot->scope.clear();
   slot->prefixes = std::move(checkpoints);
   slot->busy = true;
+  if (passed != nullptr) passed->overtaken = true;
+  if (bypassed != nullptr) *bypassed = passed != nullptr;
   return lease;
 }
 

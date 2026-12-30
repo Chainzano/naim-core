@@ -2,11 +2,12 @@
 
 #include <chrono>
 #include <condition_variable>
-#include <functional>
-#include <optional>
 #include <cstdint>
+#include <functional>
+#include <list>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -47,7 +48,7 @@ class UserKvSlots final {
   UserKvSlots(int count, std::string key);
   std::unique_ptr<Lease> Acquire(nlohmann::ordered_json& payload,
                                  const std::function<bool()>& canceled = {},
-                                 double* queue_ms = nullptr);
+                                 double* queue_ms = nullptr, bool* bypassed = nullptr);
   std::optional<nlohmann::json> Query(const nlohmann::ordered_json& query);
   // Only a verified owner may query its own prefix. No slot handle or
   // checkpoint leaves the worker.
@@ -57,6 +58,9 @@ class UserKvSlots final {
   friend struct UserKvSlotsTestAccess;
   using Clock = std::chrono::steady_clock;
   UserKvSlots(int count, std::string key, std::chrono::milliseconds burst_grace);
+
+  struct Waiter;
+  using WaiterQueue = std::list<Waiter*>;
 
   struct PrefixCheckpoint {
     std::size_t index;
@@ -102,7 +106,7 @@ class UserKvSlots final {
   std::chrono::milliseconds next_burst_grace_;
   Clock::time_point burst_ended_at_ = Clock::time_point::min();
   std::size_t active_interactive_ = 0;
-  std::size_t waiting_interactive_ = 0;
+  WaiterQueue waiting_interactive_;
   std::size_t waiting_background_ = 0;
   std::size_t waiting_signed_background_ = 0;
   std::size_t foreground_priority_grants_ = 0;
