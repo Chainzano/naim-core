@@ -12,8 +12,14 @@
 
 namespace naim::infer {
 
+UserKvSlots::UserKvSlots(int count, std::string key)
+    : UserKvSlots(count, std::move(key), std::chrono::milliseconds(500)) {}
+
 UserKvSlots::UserKvSlots(int count, std::string key, std::chrono::milliseconds burst_grace)
-    : slots_(std::max(1, count)), burst_grace_(burst_grace), key_(std::move(key)) {}
+    : slots_(std::max(1, count)),
+      burst_grace_(std::max(burst_grace, std::chrono::milliseconds::zero())),
+      next_burst_grace_(burst_grace_),
+      key_(std::move(key)) {}
 
 UserKvSlots::Lease::~Lease() {
   {
@@ -34,16 +40,32 @@ UserKvSlots::Lease::~Lease() {
     slot.borrowed = false;
     if (interactive_) {
       slot.interactive_use = complete_ ? slot.used : 0;
-      if (--pool_.active_interactive_ == 0) {
+      if (--pool_.active_interactive_ == 0 && pool_.interactive_burst_) {
         // Protect the short gap after overlapping interactive requests.
-        // A single follow-up ends the protection when its generation finishes.
-        pool_.lend_after_ = pool_.interactive_burst_
-                                ? Clock::now() + pool_.burst_grace_ : Clock::time_point::min();
+        pool_.burst_ended_at_ = Clock::now();
         pool_.interactive_burst_ = false;
       }
     }
   }
   pool_.available_.notify_all();
+}
+
+void UserKvSlots::ObserveInteractiveArrival(Clock::time_point now) {
+  // The next lease protects the reserve until the request is complete.
+  const auto ended = std::exchange(burst_ended_at_, Clock::time_point::min());
+  if (ended == Clock::time_point::min() || now < ended) return;
+  const auto elapsed = std::chrono::ceil<std::chrono::milliseconds>(now - ended);
+  const auto limit = 2 * burst_grace_;
+  if (elapsed > limit) {
+    next_burst_grace_ = burst_grace_;
+  } else if (elapsed <= burst_grace_) {
+    next_burst_grace_ = std::max(burst_grace_, next_burst_grace_ - burst_grace_ / 8);
+  } else if (std::any_of(slots_.begin(), slots_.end(),
+                         [](const Slot& slot) { return slot.borrowed; })) {
+    // A follow-up reached the worker after a loan started. Allow for
+    // variation in its next arrival time without extending a long idle gap.
+    next_burst_grace_ = std::clamp(elapsed + burst_grace_ / 4, next_burst_grace_, limit);
+  }
 }
 
 std::string UserKvSlots::Scope(const nlohmann::ordered_json& payload, bool& interactive) const {
@@ -144,7 +166,7 @@ UserKvSlots::Selection UserKvSlots::Select(
   // Wait for bulk capacity before borrowing a reservation. The newest
   // reservation stays free for a verified interactive arrival.
   const Slot* retained = !interactive && !scope.empty() && active_interactive_ == 0 &&
-                                 waiting_interactive_ == 0 && Clock::now() >= lend_after_
+                                 waiting_interactive_ == 0 && Clock::now() >= LendAfter()
                              ? IdleReservationToKeep() : nullptr;
   for (std::size_t i = 0; i < slots_.size(); ++i) {
     const auto& s = slots_[i];
@@ -229,6 +251,7 @@ std::optional<nlohmann::json> UserKvSlots::Query(const nlohmann::ordered_json& q
 
 std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
     nlohmann::ordered_json& payload, const std::function<bool()>& canceled) {
+  const auto arrived = Clock::now();
   bool interactive = false;
   auto scope = Scope(payload, interactive);
   std::vector<std::uint64_t> prefixes;
@@ -290,8 +313,8 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
     // Socket shutdown cannot signal available_. The lending deadline can
     // also expire without any lease ending.
     auto wake = canceled ? now + std::chrono::milliseconds(25) : Clock::time_point::max();
-    if (!interactive && !scope.empty() && lend_after_ > now) {
-      wake = std::min(wake, lend_after_);
+    if (!interactive && !scope.empty() && LendAfter() > now) {
+      wake = std::min(wake, LendAfter());
     }
     if (wake == Clock::time_point::max()) {
       available_.wait(lock);
@@ -306,7 +329,10 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
   payload["id_slot"] = index;
   payload["cache_prompt"] = !scope.empty() && slot->scope == scope;
   auto lease = std::unique_ptr<Lease>(new Lease(*this, index, std::move(scope), interactive));
-  if (interactive && ++active_interactive_ > 1) interactive_burst_ = true;
+  if (interactive) {
+    if (active_interactive_ == 0) ObserveInteractiveArrival(arrived);
+    if (++active_interactive_ > 1) interactive_burst_ = true;
+  }
   slot->borrowed = !interactive && slot->reserved;
   if (slot->borrowed) slot->interactive_use = 0;
   // Reserve at most half the pool. Rotate the oldest reservation when

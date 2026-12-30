@@ -9,10 +9,36 @@
 #include "naim/runtime/infer/runtime/replica_affinity_router.h"
 #include "naim/security/crypto_utils.h"
 
+namespace naim::infer {
+
+struct UserKvSlotsTestAccess {
+  static auto WithGrace(int count, std::string key, std::chrono::milliseconds grace) {
+    return UserKvSlots(count, std::move(key), grace);
+  }
+
+  static auto ObserveAfterBurst(UserKvSlots& pool, std::chrono::milliseconds elapsed) {
+    const std::lock_guard lock(pool.mutex_);
+    pool.burst_ended_at_ = UserKvSlots::Clock::now();
+    pool.ObserveInteractiveArrival(pool.burst_ended_at_ + elapsed);
+    return pool.next_burst_grace_;
+  }
+
+  static void AgeBurst(UserKvSlots& pool, std::chrono::milliseconds elapsed) {
+    const std::lock_guard lock(pool.mutex_);
+    if (pool.burst_ended_at_ == UserKvSlots::Clock::time_point::min()) {
+      throw std::logic_error("expected a completed interactive burst");
+    }
+    pool.burst_ended_at_ -= elapsed;
+  }
+};
+
+}  // namespace naim::infer
+
 namespace {
 
 using Json = nlohmann::ordered_json;
 using Pool = naim::infer::UserKvSlots;
+using Timing = naim::infer::UserKvSlotsTestAccess;
 using namespace std::chrono_literals;
 const std::string kTestKey(64, '1');
 
@@ -35,7 +61,7 @@ Json Probe(const Json& chat, const char* hash_field) {
 }
 
 void SignedBackgroundBorrowsOnlyOnDemand() {
-  Pool pool(4, kTestKey, 5s);
+  auto pool = Timing::WithGrace(4, kTestKey, 5s);
   const auto ordinary = Chat('c', false);
   const auto newest_chat = Chat('b', true);
   auto oldest = Chat('a', true);
@@ -112,7 +138,7 @@ void SignedBackgroundBorrowsOnlyOnDemand() {
 }
 
 void BulkWaiterWakesAtGraceDeadline() {
-  Pool pool(4, kTestKey, 100ms);
+  auto pool = Timing::WithGrace(4, kTestKey, 100ms);
   auto a = Chat('a', true);
   auto b = Chat('b', true);
   auto first = pool.Acquire(a);
@@ -135,7 +161,7 @@ void BulkWaiterWakesAtGraceDeadline() {
 }
 
 void OnlyOneReservationCanBeBorrowed() {
-  Pool pool(6, kTestKey, 0ms);
+  auto pool = Timing::WithGrace(6, kTestKey, 0ms);
   auto a = Chat('a', true);
   auto b = Chat('b', true);
   auto c = Chat('c', true);
@@ -173,6 +199,46 @@ void OnlyOneReservationCanBeBorrowed() {
          "the rotated slot becomes ordinary capacity after the old loan ends");
 }
 
+void LateForegroundExtendsNextBurstProtection() {
+  Pool pool(4, kTestKey);
+  const auto prime = [&] {
+    auto a = Chat('a', true);
+    auto b = Chat('b', true);
+    auto first = pool.Acquire(a);
+    auto second = pool.Acquire(b);
+    first->Commit();
+    second->Commit();
+  };
+  Expect(Timing::ObserveAfterBurst(pool, 700ms) == 500ms,
+         "a late arrival without a loan leaves the base grace in effect");
+  prime();
+  auto c = Chat('c', false);
+  auto d = Chat('d', false);
+  auto ordinary = pool.Acquire(c);
+  auto other = pool.Acquire(d);
+  auto e = Chat('e', false);
+  const auto bulk = Probe(e, "hashes");
+  Timing::AgeBurst(pool, 700ms);
+  Expect(pool.Match(bulk).at("available") == 1, "the base grace has expired");
+  auto loan = pool.Acquire(e);
+  Expect(Timing::ObserveAfterBurst(pool, 700ms) == 825ms,
+         "a late arrival during a loan extends the next grace");
+  Expect(Timing::ObserveAfterBurst(pool, 980ms) == 1s,
+         "adaptive grace cannot exceed twice the base grace");
+  loan.reset();
+
+  prime();
+  Timing::AgeBurst(pool, 700ms);
+  Expect(pool.Match(bulk).at("available") == 0,
+         "the next burst keeps both reservations through the observed arrival");
+  Expect(Timing::ObserveAfterBurst(pool, 700ms) == 1s,
+         "a late arrival inside the extended window leaves it in place");
+  Expect(Timing::ObserveAfterBurst(pool, 100ms) == 938ms,
+         "an early arrival moves the window towards the base grace");
+  Expect(Timing::ObserveAfterBurst(pool, 1500ms) == 500ms,
+         "an arrival after a long gap restores the base grace");
+}
+
 void SingleReservationCannotBeBorrowed() {
   for (const int size : {1, 2}) {
     Pool pool(size, kTestKey);
@@ -194,6 +260,7 @@ int user_kv_reservation_demand_tests() {
   SignedBackgroundBorrowsOnlyOnDemand();
   BulkWaiterWakesAtGraceDeadline();
   OnlyOneReservationCanBeBorrowed();
+  LateForegroundExtendsNextBurstProtection();
   SingleReservationCannotBeBorrowed();
   return 0;
 }

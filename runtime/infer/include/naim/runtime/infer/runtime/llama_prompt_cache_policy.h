@@ -44,8 +44,7 @@ class UserKvSlots final {
     std::int64_t prompt_tokens_ = 0;
   };
 
-  UserKvSlots(int count, std::string key,
-              std::chrono::milliseconds burst_grace = std::chrono::milliseconds(500));
+  UserKvSlots(int count, std::string key);
   std::unique_ptr<Lease> Acquire(nlohmann::ordered_json& payload,
                                  const std::function<bool()>& canceled = {});
   std::optional<nlohmann::json> Query(const nlohmann::ordered_json& query);
@@ -54,6 +53,10 @@ class UserKvSlots final {
   nlohmann::json Match(const nlohmann::ordered_json& query);
 
  private:
+  friend struct UserKvSlotsTestAccess;
+  using Clock = std::chrono::steady_clock;
+  UserKvSlots(int count, std::string key, std::chrono::milliseconds burst_grace);
+
   struct PrefixCheckpoint {
     std::size_t index;
     std::uint64_t hash;
@@ -86,13 +89,15 @@ class UserKvSlots final {
   // Called with mutex_ held. A non-null result allows a signed bulk caller
   // to borrow idle reservations other than this one.
   const Slot* IdleReservationToKeep() const;
+  void ObserveInteractiveArrival(Clock::time_point now);
+  Clock::time_point LendAfter() const { return burst_ended_at_ + next_burst_grace_; }
   std::mutex mutex_;
   std::condition_variable available_;
   std::vector<Slot> slots_;
   std::uint64_t clock_ = 0;
-  using Clock = std::chrono::steady_clock;
   const std::chrono::milliseconds burst_grace_;
-  Clock::time_point lend_after_ = Clock::time_point::min();
+  std::chrono::milliseconds next_burst_grace_;
+  Clock::time_point burst_ended_at_ = Clock::time_point::min();
   std::size_t active_interactive_ = 0;
   std::size_t waiting_interactive_ = 0;
   bool interactive_burst_ = false;
