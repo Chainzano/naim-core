@@ -61,6 +61,8 @@ class UserKvSlots final {
     std::vector<PrefixCheckpoint> prefixes;
     std::uint64_t used = 0;
     std::int64_t prompt_tokens = 0;
+    std::size_t busy_prefix_limit = 0;
+    bool reused = false;
     bool busy = false;
     bool reserved = false;
   };
@@ -71,8 +73,11 @@ class UserKvSlots final {
     std::size_t available = 0;
   };
   std::string Scope(const nlohmann::ordered_json& payload, bool& interactive) const;
+  static std::size_t MatchedPrefix(const Slot& slot, const std::string& scope,
+                                   const std::vector<std::uint64_t>& hashes);
+  std::size_t SelectEvictionSlot(bool reserved, const Slot* retained) const;
   Selection Select(const std::string& scope, const std::vector<std::uint64_t>& hashes,
-                   bool interactive) const;
+                   bool interactive, bool rank_eviction = false) const;
   // Called with mutex_ held. A non-null result allows a signed bulk caller
   // to borrow idle reservations other than this one.
   const Slot* IdleReservationToKeep() const;
