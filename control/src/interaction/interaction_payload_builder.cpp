@@ -6,6 +6,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "naim/control/browsing/interaction_browsing_service.h"
@@ -83,6 +84,20 @@ void MergeSystemInstruction(nlohmann::json* payload,
 
 }  // namespace
 
+bool AllowsInstantToolGuidance(const DesiredState& desired_state,
+                               const nlohmann::json& payload,
+                               bool structured_output_json) {
+  const auto& interaction = desired_state.interaction;
+  const bool explicit_instant =
+      payload.value("reasoning_mode", nlohmann::json{}) == "instant" &&
+      desired_state.inference.runtime_engine == "llama.cpp" &&
+      (!interaction || interaction->response_protocol == "default") &&
+      !InteractionThinkingEnabled(desired_state);
+  return !structured_output_json && ProvidedContextPolicy{}.IsProvidedOnly(payload) &&
+         payload.value("tool_choice", nlohmann::json("auto")) == "auto" &&
+         (explicit_instant || InteractionUsesInstantAuto(desired_state, payload));
+}
+
 std::string BuildInteractionUpstreamBodyPayload(
     const PlaneInteractionResolution& resolution,
     nlohmann::json payload,
@@ -98,15 +113,27 @@ std::string BuildInteractionUpstreamBodyPayload(
   if (provided_only) {
     ProvidedContextPolicy{}.ValidateControllerPayload(payload);
     // The client gives the whole context. The plane adds only the explicit
-    // skill_ids instructions and the program skill index of its plane tools.
+    // skill_ids instructions and its plane tool instructions.
     // They come in one system message before the messages of the client,
     // which stay unchanged and in their order.
+    const auto tools = payload.find("tools");
+    const bool guide_tool_choice =
+        tools != payload.end() && tools->is_array() && !tools->empty() &&
+        AllowsInstantToolGuidance(resolution.desired_state, payload,
+                                  structured_output_json);
     std::string plane_text;
     for (const auto* key : {PlaneSkillsService::kSystemInstructionPayloadKey,
                             kPlaneToolsSystemInstructionPayloadKey}) {
       if (payload.contains(key) && payload.at(key).is_string() &&
           !payload.at(key).get_ref<const std::string&>().empty()) {
         plane_text += (plane_text.empty() ? "" : "\n\n") + payload.at(key).get<std::string>();
+        if (guide_tool_choice &&
+            std::string_view(key) == kPlaneToolsSystemInstructionPayloadKey) {
+          plane_text +=
+              "\n\nAnswer directly when the conversation contains all the "
+              "information you need. Use tools only for missing information "
+              "or requested actions.";
+        }
       }
     }
     if (!plane_text.empty() && payload.contains("messages") && payload.at("messages").is_array()) {
@@ -214,14 +241,16 @@ std::string BuildInteractionUpstreamBodyPayload(
   payload.erase("application_result_schema");
   payload.erase("interaction_profile");
   payload.erase("interaction_profile_revision");
-  const auto reasoning_mode =
-      payload.value("reasoning_mode", std::string("standard"));
-  // The stream executor resolves auto to standard or high. Any other
-  // path runs auto with the standard budget.
+  // The stream executor promotes automatic requests that can need thinking.
+  // Other callers retain the standard budget unless the request is simple.
+  const auto reasoning_mode = InteractionUsesInstantAuto(resolution.desired_state, payload)
+                                  ? "instant"
+                                  : payload.value("reasoning_mode", std::string("standard"));
   if (reasoning_mode != "instant" && reasoning_mode != "standard" &&
-      reasoning_mode != "high" && reasoning_mode != "auto")
+      reasoning_mode != "high" && reasoning_mode != "xhigh" &&
+      reasoning_mode != "auto")
     throw std::invalid_argument(
-        "reasoning_mode must be instant, standard, high or auto");
+        "reasoning_mode must be instant, standard, high, xhigh or auto");
   payload.erase("reasoning_mode");
   payload.erase("__naim_max_prompt_tokens");
   if (resolution.desired_state.interaction &&
@@ -269,14 +298,18 @@ std::string BuildInteractionUpstreamBodyPayload(
         {"json", payload.at("response_format").at("json_schema").at("schema")}};
   }
   const InteractionModelIdentityBuilder model_identity_builder;
+  const bool extra_high = reasoning_mode == "xhigh";
+  if (extra_high && !thinking_enabled)
+    throw std::invalid_argument(
+        "xhigh requires an interaction profile with thinking enabled");
   naim::runtime::ModelAdapter::AdaptInteractionPayload(
-      &payload,
-      model_identity_builder.BuildStatusPreferred(resolution),
+      &payload, model_identity_builder.BuildStatusPreferred(resolution),
       naim::runtime::ModelAdapterPolicy{
           thinking_enabled,
-          resolution.desired_state.inference.reasoning_parser == "inkling"});
-  // The request mode selects the plane reasoning budget. The mode high has
-  // no plane limit, but it keeps room for the answer: without it a long
+          resolution.desired_state.inference.reasoning_parser == "inkling",
+          extra_high});
+  // The request mode selects the plane reasoning budget. High and xhigh reserve
+  // a quarter and an eighth respectively for the answer: without it a long
   // reasoning can use all max_tokens and give no answer. vLLM bounds
   // reasoning only where the model reasons: a plane with a
   // reasoning parser and thinking on, or Inkling 2, which reasons also at
@@ -290,10 +323,10 @@ std::string BuildInteractionUpstreamBodyPayload(
     const auto &budgets = *resolution.desired_state.interaction->reasoning;
     if (reasoning_mode == "instant")
       plane_budget = budgets.instant;
-    else if (reasoning_mode != "high")
+    else if (reasoning_mode != "high" && !extra_high)
       plane_budget = budgets.standard;
     else if (const int room = policy.max_tokens -
-                              std::max(256, policy.max_tokens / 4);
+                              std::max(256, policy.max_tokens / (extra_high ? 8 : 4));
              room > budgets.standard)
       plane_budget = room;
   }
@@ -305,8 +338,13 @@ std::string BuildInteractionUpstreamBodyPayload(
       payload["thinking_token_budget"] = *policy.thinking_token_budget;
     else if (plane_budget)
       payload["thinking_token_budget"] = *plane_budget;
-  } else if (engine == "llama.cpp" && plane_budget) {
-    payload["thinking_budget_tokens"] = *plane_budget;
+  } else if (engine == "llama.cpp") {
+    // Muse can generate reasoning even at the lowest template effort.
+    // An instant request with thinking disabled uses the budget for the answer.
+    if (reasoning_mode == "instant" && !thinking_enabled)
+      payload["thinking_budget_tokens"] = 0;
+    else if (plane_budget)
+      payload["thinking_budget_tokens"] = *plane_budget;
   }
   payload["stream"] = force_stream;
   if (force_stream &&

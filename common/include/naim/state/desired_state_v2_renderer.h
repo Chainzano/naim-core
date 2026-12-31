@@ -6,9 +6,25 @@
 
 namespace naim {
 
+struct AppGpuPlacementDevice {
+  std::string node_name;
+  std::string gpu_device;
+  std::string backend;
+  int total_memory_mb = 0;
+  int free_memory_mb = -1;
+  double allocated_fraction = 0.0;
+  int allocated_memory_mb = 0;
+  int utilization_pct = 0;
+};
+
 class DesiredStateV2Renderer final {
  public:
   static DesiredState Render(const nlohmann::json& value);
+  static void ResolveAppGpuPlacements(
+      DesiredState* state, const std::vector<AppGpuPlacementDevice>& inventory);
+  static void ApplyAppGpuPlacement(
+      DesiredState* state, InstanceSpec* instance, const std::string& node_name,
+      const std::string& gpu_device, double gpu_fraction);
 
  private:
   explicit DesiredStateV2Renderer(const nlohmann::json& value);

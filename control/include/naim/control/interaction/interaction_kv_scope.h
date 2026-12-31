@@ -19,7 +19,7 @@ std::string BuildInteractionKvScope(const DesiredState& state,
                                     std::optional<int> owner_user_id);
 std::string SignInteractionKvScope(const DesiredState& state,
                                    const std::string& runtime_token,
-                                   const std::string& scope);
+                                   const std::string& scope, bool interactive = false);
 void RemoveInteractionKvScope(nlohmann::json& payload);
 void ApplyInteractionKvScope(nlohmann::json& payload, const DesiredState& state,
                              const std::string& trusted_scope,

@@ -36,6 +36,24 @@ std::optional<std::string> LoadLatestPlaneName(sqlite3* db) {
   return ToColumnText(statement.raw(), 0);
 }
 
+void RestoreAppGpuPlacements(sqlite3* db, DesiredState* state) {
+  for (auto& instance : state->instances) {
+    if (instance.role != InstanceRole::App || !instance.app_gpu_placement.has_value() ||
+        instance.gpu_device.has_value()) {
+      continue;
+    }
+    Statement statement(db, "SELECT node_name, gpu_device, gpu_fraction FROM instances "
+                            "WHERE plane_name = ?1 AND name = ?2 AND gpu_device <> '';");
+    statement.BindText(1, state->plane_name);
+    statement.BindText(2, instance.name);
+    if (statement.StepRow()) {
+      DesiredStateV2Renderer::ApplyAppGpuPlacement(
+          state, &instance, ToColumnText(statement.raw(), 0), ToColumnText(statement.raw(), 1),
+          sqlite3_column_double(statement.raw(), 2));
+    }
+  }
+}
+
 std::optional<DesiredState> LoadDesiredStateFromJson(
     sqlite3* db,
     const std::string& plane_name) {
@@ -54,6 +72,7 @@ std::optional<DesiredState> LoadDesiredStateFromJson(
   auto state = value.is_object() && value.value("version", 0) == 2
                    ? DesiredStateV2Renderer::Render(value)
                    : DeserializeDesiredStateJson(desired_state_json);
+  RestoreAppGpuPlacements(db, &state);
   // Only the plane row can supply the namespace, including the empty legacy value.
   const auto storage_namespace = ToColumnText(statement.raw(), 1);
   for (auto& disk : state.disks) {

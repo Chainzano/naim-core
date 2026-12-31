@@ -31,6 +31,7 @@ class ReplicaServer(ThreadingHTTPServer):
         self.probe_arrived = threading.Event()
         self.release_probe = threading.Event()
         self.interrupted_streams = {marker: threading.Event() for marker in ("cut-a", "reset-a")}
+        self.release_parallel = threading.Event()
         super().__init__((HOST, port), ReplicaHandler)
         self.thread = threading.Thread(
             target=self.serve_forever, kwargs={"poll_interval": 0.02})
@@ -44,6 +45,7 @@ class ReplicaServer(ThreadingHTTPServer):
         self.shutdown()
         self.server_close()
         self.release_probe.set()
+        self.release_parallel.set()
         for release in self.interrupted_streams.values():
             release.set()
         self.thread.join()
@@ -91,7 +93,15 @@ class ReplicaHandler(BaseHTTPRequestHandler):
             self.send_json({"error": "unknown fixture path"}, 404)
             return
         if not data["stream"]:
-            reply = {"replica": replica, "choices": [{"finish_reason": "stop"}]}
+            # Successful requests commit their routing hints when the engine
+            # confirms processing. Keep these samples below the rate threshold
+            # so this test isolates availability and affinity.
+            reply = {
+                "replica": replica,
+                "choices": [{"finish_reason": "stop"}],
+                "timings": {"prompt_n": 12, "prompt_ms": 8, "cache_n": 0,
+                            "predicted_n": 1, "predicted_ms": 10},
+            }
             if "json_schema" in data.get("response_format", {}):
                 schema = data["response_format"]["json_schema"]["schema"]
                 reply["property_order"] = list(schema["properties"])
@@ -113,6 +123,8 @@ class ReplicaHandler(BaseHTTPRequestHandler):
                 self.rfile.close()
                 self.connection.close()
         else:
+            if marker == "parallel-first":
+                self.server.release_parallel.wait(30)
             self.chunk(b'data: {"finish_reason":"stop"}\n\ndata: [DONE]\n\n')
             self.wfile.write(b"0\r\n\r\n")
             self.wfile.flush()
@@ -301,12 +313,39 @@ def check_transitions(inferctl, gateway, root, process, replicas, ledger):
             break
     assert set(prompts) == {"A", "B"}, prompts
 
+    # These requests share a long prefix but the first response remains open.
+    # Read its first chunk before sending the second request to test the lease.
+    shared = "common prompt " * 900
+    connection = http.client.HTTPConnection(HOST, gateway, timeout=4)
+    try:
+        response = chat(connection, "parallel-first", shared + "first question", stream=True)
+        assert response.status == 200
+        first = json.loads(response.readline().removeprefix(b"data: "))["replica"]
+        forwarded["parallel-first"] = first
+        other = "B" if first == "A" else "A"
+        send("parallel-second", shared + "independent question", other)
+        (a if first == "A" else b).release_parallel.set()
+        assert response.read().count(b"[DONE]") == 1
+    finally:
+        a.release_parallel.set()
+        b.release_parallel.set()
+        connection.close()
+
+    def prime_a(label):
+        # The single slot can be overwritten by the parallel request or
+        # invalidated by an interrupted stream. Establish a fresh match.
+        for attempt in range(4):
+            marker = f"prime-{label}-{attempt}"
+            if send(marker, marker) == "A":
+                return marker
+        raise AssertionError("A was not available to prime the interruption test")
+
     if sys.platform == "linux":
-        assert_interrupted_stream(gateway, "reset-a", prompts["A"],
+        assert_interrupted_stream(gateway, "reset-a", prime_a("reset"),
                                   a.interrupted_streams["reset-a"].set)
         forwarded["reset-a"] = "A"
 
-    assert_interrupted_stream(gateway, "cut-a", prompts["A"], a.stop)
+    assert_interrupted_stream(gateway, "cut-a", prime_a("cut"), a.stop)
     replicas[0] = None
     forwarded["cut-a"] = "A"
 

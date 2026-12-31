@@ -47,9 +47,10 @@ class UserKvSlots final {
   std::unique_ptr<Lease> Acquire(
       nlohmann::ordered_json& payload, const std::function<bool()>& canceled = {},
       std::size_t request_bytes = 0);
-  // A signed owner can inspect only its own matching checkpoints. The
-  // response has counts and availability. It has no slot IDs or hashes.
   std::optional<nlohmann::json> Query(const nlohmann::ordered_json& query);
+  // Only a verified owner may query its own prefix. No slot handle or
+  // checkpoint leaves the worker.
+  nlohmann::json Match(const nlohmann::ordered_json& query);
 
  private:
   struct PrefixCheckpoint {
@@ -65,20 +66,29 @@ class UserKvSlots final {
     std::size_t busy_prefix_limit = 0;
     bool reused = false;
     bool busy = false;
+    bool reserved = false;
   };
-  std::string VerifiedScope(const nlohmann::ordered_json& payload) const;
-  static std::size_t MatchedPrefix(
-      const Slot& slot, const std::string& scope,
-      const std::vector<std::uint64_t>& prefixes);
-
-  Slot& SelectEvictionSlot();
-  bool HasFreeSlot() const;
+  struct Selection {
+    std::size_t index;
+    std::size_t matched = 0;
+    std::size_t busy = 0;
+    std::size_t available = 0;
+  };
+  std::string Scope(const nlohmann::ordered_json& payload, bool& interactive) const;
+  static std::size_t MatchedPrefix(const Slot& slot, const std::string& scope,
+                                   const std::vector<std::uint64_t>& hashes);
+  std::size_t SelectEvictionSlot(bool reserved) const;
+  Selection Select(const std::string& scope, const std::vector<std::uint64_t>& hashes,
+                   bool interactive, bool rank_eviction = false) const;
+  bool HasFreeSlot(bool interactive) const;
   void UpdateQueuePriority();
-  void WakeSlotWaiters(bool prioritize);
+  void WakeSlotWaiters();
   bool WaitForQueuedSlot(std::unique_lock<std::mutex>& lock, bool short_request,
-                         const std::function<bool()>& canceled);
+                         bool interactive, const std::function<bool()>& canceled);
 
-  struct Waiter {};
+  struct Waiter {
+    bool interactive;
+  };
   std::list<Waiter> short_waiters_;
   std::list<Waiter> regular_waiters_;
   int short_bypasses_ = 0;

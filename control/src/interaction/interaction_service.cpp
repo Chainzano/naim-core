@@ -2494,7 +2494,8 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
     const std::string &session_id, const std::string &request_id,
     const nlohmann::json &payload, int segment_index, SendDeltaFn send_delta,
     SendEventFn send_event, std::function<bool()> context_acknowledged) const {
-  if (payload.value("reasoning_mode", nlohmann::json{}) != "auto")
+  if (payload.value("reasoning_mode", nlohmann::json{}) != "auto" ||
+      InteractionUsesInstantAuto(resolution.desired_state, payload))
     return ExecuteAttempt(resolution, request_context, resolved_policy,
                           session_id, request_id, payload, segment_index,
                           send_delta, send_event, context_acknowledged, 0);

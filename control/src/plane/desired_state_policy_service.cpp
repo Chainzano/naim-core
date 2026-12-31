@@ -6,6 +6,7 @@
 #include <string_view>
 
 #include "naim/state/desired_state_placement_resolver.h"
+#include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/plane_request_refused.h"
 #include "naim/state/worker_group_topology.h"
 
@@ -636,6 +637,87 @@ DesiredStatePolicyService::SelectAutoPlacement(
   return best;
 }
 
+namespace {
+
+std::vector<AppGpuPlacementDevice> AppGpuInventory(
+    ControllerStore& store, const DesiredState& state,
+    const ControllerRuntimeSupportService& runtime) {
+  std::vector<AppGpuPlacementDevice> inventory;
+  const auto fresh = [&](const std::string& timestamp) {
+    const auto age = runtime.HeartbeatAgeSeconds(timestamp);
+    return age && *age >= -5 && *age <= 60;
+  };
+  for (const auto& observation : store.LoadHostObservations()) {
+    const auto& name = observation.node_name;
+    if (observation.status == HostObservationStatus::Failed ||
+        !fresh(observation.heartbeat_at) ||
+        std::none_of(state.nodes.begin(), state.nodes.end(), [&](const auto& node) {
+          return node.name == name &&
+                 naim::NodeAllowsInstanceRole(node.execution_mode, InstanceRole::App);
+        })) {
+      continue;
+    }
+    const auto host = store.LoadRegisteredHost(name);
+    const auto availability = store.LoadNodeAvailabilityOverride(name);
+    if (!host || host->registration_state != "registered" ||
+        host->session_state != "connected" || !fresh(host->last_heartbeat_at) ||
+        (availability && availability->availability != NodeAvailability::Active)) {
+      continue;
+    }
+    const auto snapshot = runtime.ParseGpuTelemetry(observation);
+    if (!snapshot || snapshot->degraded || !fresh(snapshot->collected_at)) {
+      continue;
+    }
+    for (const auto& gpu : snapshot->devices) {
+      if (gpu.total_vram_mb <= 0 || gpu.free_vram_mb <= 0 ||
+          gpu.gpu_utilization_pct < 0 || gpu.gpu_utilization_pct > 100) {
+        continue;
+      }
+      inventory.push_back({name, gpu.gpu_device, snapshot->ReportedBackend(),
+                           gpu.total_vram_mb, gpu.free_vram_mb, 0.0, 0,
+                           gpu.gpu_utilization_pct});
+    }
+  }
+
+  // Free VRAM does not account for reservations that have yet to start.
+  for (const auto& plane : store.LoadPlanes()) {
+    if (plane.name == state.plane_name || plane.state == "stopped") {
+      continue;
+    }
+    const auto other = store.LoadDesiredState(plane.name);
+    if (!other) {
+      continue;
+    }
+    for (const auto& instance : other->instances) {
+      if (!instance.gpu_device || instance.role == InstanceRole::Infer) {
+        continue;
+      }
+      for (auto& gpu : inventory) {
+        if (gpu.node_name != instance.node_name || gpu.gpu_device != *instance.gpu_device) {
+          continue;
+        }
+        if (instance.share_mode == GpuShareMode::Exclusive ||
+            !std::isfinite(instance.gpu_fraction) || instance.gpu_fraction <= 0.0 ||
+            instance.gpu_fraction > 1.0) {
+          gpu.allocated_fraction = 1.0;
+          continue;
+        }
+        gpu.allocated_fraction += instance.gpu_fraction;
+        const int cap = instance.memory_cap_mb.value_or(
+            static_cast<int>(std::ceil(gpu.total_memory_mb * instance.gpu_fraction)));
+        if (cap <= 0 || cap >= gpu.total_memory_mb - gpu.allocated_memory_mb) {
+          gpu.allocated_memory_mb = gpu.total_memory_mb;
+        } else {
+          gpu.allocated_memory_mb += cap;
+        }
+      }
+    }
+  }
+  return inventory;
+}
+
+}  // namespace
+
 void DesiredStatePolicyService::ResolveDesiredStateDynamicPlacements(
     naim::ControllerStore& store,
     naim::DesiredState* desired_state) const {
@@ -754,6 +836,36 @@ void DesiredStatePolicyService::ResolveDesiredStateDynamicPlacements(
     ReservePlacement(&placement_usage, instance);
   }
 
+  if (std::any_of(desired_state->instances.begin(), desired_state->instances.end(),
+                  [](const auto& instance) {
+                    return instance.app_gpu_placement && !instance.gpu_device;
+                  })) {
+    // A re-render must not move an existing private disk. Limit the search
+    // to its owner host without turning this decision into a user pin.
+    auto candidate = *desired_state;
+    const auto previous = store.LoadDesiredState(candidate.plane_name);
+    if (previous) {
+      for (auto& app : candidate.instances) {
+        if (!app.app_gpu_placement || app.app_gpu_placement->node || app.gpu_device) {
+          continue;
+        }
+        const auto existing = std::find_if(
+            previous->instances.begin(), previous->instances.end(), [&](const auto& old) {
+              return old.role == InstanceRole::App && old.name == app.name &&
+                     !old.node_name.empty() && old.private_disk_name == app.private_disk_name;
+            });
+        if (existing != previous->instances.end()) {
+          app.app_gpu_placement->node = existing->node_name;
+        }
+      }
+    }
+    DesiredStateV2Renderer::ResolveAppGpuPlacements(
+        &candidate, AppGpuInventory(store, candidate, runtime_support_));
+    for (std::size_t i = 0; i < candidate.instances.size(); ++i) {
+      candidate.instances[i].app_gpu_placement = desired_state->instances[i].app_gpu_placement;
+    }
+    *desired_state = std::move(candidate);
+  }
   RefreshDerivedWorkerMetadata(desired_state);
 }
 

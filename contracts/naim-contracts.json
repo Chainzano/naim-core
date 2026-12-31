@@ -617,6 +617,15 @@
        }
       ],
       "name": "two",
+      "placement": {
+       "backends": [
+        "vulkan",
+        "cuda"
+       ],
+       "memory_mb": 4096,
+       "node": "node-a",
+       "policy": "spread"
+      },
       "primary": false,
       "publish": [
        {
@@ -2221,6 +2230,7 @@
        "type": "string"
       },
       "node": false,
+      "placement": false,
       "primary": {
        "description": "The main application. Its instance has the name app-<plane>. Set it together with features.maglev_service.",
        "type": "boolean"
@@ -2237,6 +2247,46 @@
       "volumes": false
      },
      "then": {},
+     "type": "object"
+    },
+    "app_gpu_placement": {
+     "additionalProperties": false,
+     "description": "GPU placement for a named app. NAIM selects a compatible GPU on a plane node.",
+     "properties": {
+      "backends": {
+       "description": "GPU backends the app image supports.",
+       "items": {
+        "enum": [
+         "cuda",
+         "rocm",
+         "vulkan"
+        ]
+       },
+       "minItems": 1,
+       "type": "array",
+       "uniqueItems": true
+      },
+      "memory_mb": {
+       "description": "Required GPU memory in MiB.",
+       "maximum": 2147483647,
+       "minimum": 1,
+       "type": "integer"
+      },
+      "node": {
+       "description": "Run only on this plane node. The GPU and memory requirements still apply.",
+       "minLength": 1,
+       "type": "string"
+      },
+      "policy": {
+       "const": "spread",
+       "description": "Spread these apps across eligible GPUs."
+      }
+     },
+     "required": [
+      "policy",
+      "memory_mb",
+      "backends"
+     ],
      "type": "object"
     },
     "app_model": {
@@ -4652,6 +4702,9 @@
        "type": "string"
       },
       "node": false,
+      "placement": {
+       "$ref": "#/definitions/app_gpu_placement"
+      },
       "primary": {
        "default": false,
        "description": "The main application. At most one.",

@@ -49,9 +49,10 @@ std::string BuildInteractionKvScope(const DesiredState& state,
 
 std::string SignInteractionKvScope(const DesiredState& state,
                                    const std::string& runtime_token,
-                                   const std::string& scope) {
+                                   const std::string& scope, bool interactive) {
   if (!ScopeEnabled(state) || runtime_token.empty() || !IsInteractionKvScope(scope)) return {};
-  return ComputeHmacSha256Hex(ComputeHmacSha256Hex(runtime_token, "naim-infer-kv-v1"), scope);
+  const auto key = ComputeHmacSha256Hex(runtime_token, "naim-infer-kv-v1");
+  return ComputeHmacSha256Hex(key, interactive ? "interactive:" + scope : scope);
 }
 
 void RemoveInteractionKvScope(nlohmann::json& payload) {

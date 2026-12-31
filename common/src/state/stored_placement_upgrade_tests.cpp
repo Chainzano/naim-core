@@ -117,6 +117,15 @@ void TestAppsAndPrimaryNode() {
   Expect(upgraded.at("apps").at(0) ==
              json({{"name", "chat"}, {"storage", {{"size_gb", 4}, {"mount_path", "/data"}}}}),
          "apps[].volumes must become apps[].storage");
+  auto with_gpu_placement = legacy;
+  const json gpu_placement{{"policy", "spread"}, {"memory_mb", 4096},
+                           {"backends", {"vulkan", "cuda"}}, {"node", "buildhost"}};
+  with_gpu_placement["apps"][0]["node"] = "buildhost";
+  with_gpu_placement["apps"][0]["placement"] = gpu_placement;
+  const auto upgraded_gpu = naim::StoredPlacementUpgrade::UpgradeState(with_gpu_placement);
+  Expect(!upgraded_gpu.at("apps").at(0).contains("node") &&
+             upgraded_gpu.at("apps").at(0).at("placement") == gpu_placement,
+         "the upgrade must remove the old node field and keep the GPU placement request");
   std::cout << "ok: apps and primary node\n";
 }
 

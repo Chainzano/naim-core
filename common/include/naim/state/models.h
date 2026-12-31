@@ -163,6 +163,13 @@ struct AppModelMountSpec {
   bool required = true;
 };
 
+struct AppGpuPlacement {
+  int memory_mb = 0;
+  std::vector<std::string> backends;
+  std::optional<std::string> node;
+  std::string fallback_node;
+};
+
 struct InstanceSpec {
   std::string name;
   InstanceRole role = InstanceRole::Infer;
@@ -187,6 +194,7 @@ struct InstanceSpec {
   std::optional<int> memory_swap_limit_mb;
   int private_disk_size_gb = 0;
   std::vector<AppModelMountSpec> app_model_mounts;
+  std::optional<AppGpuPlacement> app_gpu_placement;
 };
 
 struct NodeInventory {
@@ -439,8 +447,8 @@ struct InteractionSettings {
   std::optional<CompletionPolicy> analysis_completion_policy;
   std::optional<CompletionPolicy> analysis_long_completion_policy;
   // interaction.dispatch: the controller admits at most active_generations
-  // model generations of the plane at the same time. Mode off (the default)
-  // sends each request to the plane at once.
+  // model generations of the plane at the same time. Omit dispatch for
+  // automatic priority and capacity. Explicit off bypasses admission.
   struct Dispatch {
     std::string mode = "off";
     int active_generations = 1;

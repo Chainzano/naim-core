@@ -707,7 +707,6 @@ naim::interaction_runtime::InteractionRuntimeServer BuildServer(
   naim::interaction_runtime::InteractionRuntimeConfig config;
   config.plane_name = "test-plane";
   config.control_root = control_root.string();
-  config.controller_url = "http://controller.internal:18080";
   config.upstream_base = "http://infer-test-plane:18084/v1";
   return naim::interaction_runtime::InteractionRuntimeServer(std::move(config));
 }
@@ -720,7 +719,14 @@ HttpRequest RawChatRequest(const std::string& body) {
   return request;
 }
 
-void TestRawRequestUsesLocalSnapshot() {
+void AuthenticateRuntimeFixture(
+    naim::interaction_runtime::InteractionRuntimeServer& runtime, HttpRequest& request) {
+  runtime.config_.direct_proxy_token = "internal-auth";
+  request.headers["x-naim-interaction-direct-proxy-token"] =
+      runtime.config_.direct_proxy_token;
+}
+
+void TestStandaloneRawRequestUsesLocalSnapshot() {
   TempDir temp;
   WriteSnapshot(temp.path(), BuildDesiredState());
   auto server = BuildServer(temp.path());
@@ -930,29 +936,32 @@ std::array<int, 2> ProvidedDownstreamTcpPair() {
   return {server, client};
 }
 
+std::string ExchangeRuntimeRequest(
+    naim::interaction_runtime::InteractionRuntimeServer& runtime,
+    const std::string& request) {
+  const auto sockets = ProvidedDownstreamTcpPair();
+  std::thread worker([&] { runtime.HandleClient(sockets[0]); });
+  const char* data = request.data();
+  std::size_t remaining = request.size();
+  while (remaining > 0) {
+    const auto count = send(sockets[1], data, remaining, 0);
+    if (count <= 0) break;
+    data += count;
+    remaining -= static_cast<std::size_t>(count);
+  }
+  std::string response;
+  char buffer[4096];
+  for (;;) {
+    const auto count = recv(sockets[1], buffer, sizeof(buffer), 0);
+    if (count <= 0) break;
+    response.append(buffer, static_cast<std::size_t>(count));
+  }
+  close(sockets[1]);
+  worker.join();
+  return response;
+}
+
 void TestRuntimeHttpTokenGateCoversAllExecutionPaths() {
-  const auto exchange = [](auto& runtime, const std::string& request) {
-    const auto sockets = ProvidedDownstreamTcpPair();
-    std::thread worker([&] { runtime.HandleClient(sockets[0]); });
-    const char* data = request.data();
-    std::size_t remaining = request.size();
-    while (remaining > 0) {
-      const auto count = send(sockets[1], data, remaining, 0);
-      if (count <= 0) break;
-      data += count;
-      remaining -= static_cast<std::size_t>(count);
-    }
-    std::string response;
-    char buffer[4096];
-    for (;;) {
-      const auto count = recv(sockets[1], buffer, sizeof(buffer), 0);
-      if (count <= 0) break;
-      response.append(buffer, static_cast<std::size_t>(count));
-    }
-    close(sockets[1]);
-    worker.join();
-    return response;
-  };
   for (const bool wrapped : {false, true}) {
     for (const bool streaming : {false, true}) {
       for (const int token_case : {0, 1, 2, 3}) {
@@ -1005,8 +1014,8 @@ void TestRuntimeHttpTokenGateCoversAllExecutionPaths() {
                << (token_case == 1 ? "wrong-test-token" : "expected-test-token")
                << "\r\n";
         wire << "\r\n" << body;
-        const auto response = exchange(runtime, wire.str());
-        if (token_case < 2) {
+        const auto response = ExchangeRuntimeRequest(runtime, wire.str());
+        if (token_case < 2 || (wrapped && token_case == 3)) {
           Expect(response.starts_with("HTTP/1.1 401") &&
                      response.find("unauthorized") != std::string::npos,
                  "missing or wrong runtime token must return 401 on raw/wrapped "
@@ -1045,14 +1054,79 @@ void TestRuntimeHttpTokenGateCoversAllExecutionPaths() {
   config.upstream_base =
       "http://127.0.0.1:" + std::to_string(upstream.port()) + "/v1";
   naim::interaction_runtime::InteractionRuntimeServer runtime(config);
-  const auto health = exchange(runtime, "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n");
+  const auto health = ExchangeRuntimeRequest(runtime, "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n");
   Expect(health.starts_with("HTTP/1.1 200"), "health must stay available without a token");
-  const auto malformed = exchange(runtime,
+  const auto malformed = ExchangeRuntimeRequest(runtime,
       "POST /v1/chat/completions/stream HTTP/1.1\r\nHost: localhost\r\n"
       "Content-Length: 1\r\nx-naim-interaction-direct-proxy-token: wrong-test-token\r\n\r\n{");
   Expect(malformed.starts_with("HTTP/1.1 401"),
          "explicit stream must reject wrong token before execution parsing");
   Expect(!upstream.connection_pending(), "health or denied malformed stream reached upstream");
+}
+
+void TestRawGenerationsUseControllerWithLocalSnapshot() {
+  for (const int mode : {0, 2, 5}) {
+    TempDir temp;
+    WriteSnapshot(temp.path(), BuildDesiredState());
+    ProvidedPayloadCaptureServer controller(mode);
+    ProvidedPayloadCaptureServer infer;
+    auto runtime = BuildServer(temp.path());
+    runtime.config_.controller_url = "http://127.0.0.1:" + std::to_string(controller.port());
+    runtime.config_.upstream_base = "http://127.0.0.1:" + std::to_string(infer.port()) + "/v1";
+    runtime.config_.direct_proxy_token = "internal-auth";
+    auto payload = ProvidedPayload();
+    const bool streaming = mode != 0;
+    payload["stream"] = streaming;
+    const auto body = payload.dump();
+    const std::string request =
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\n"
+        "x-naim-interaction-direct-proxy-token: internal-auth\r\n"
+        "x-naim-session-token: client-auth\r\nContent-Length: " +
+        std::to_string(body.size()) + "\r\n\r\n" + body;
+    const auto response = ExchangeRuntimeRequest(runtime, request);
+    controller.Wait();
+    const auto endpoint =
+        "/api/v1/planes/test-plane/interaction/chat/completions" +
+        std::string(streaming ? "/stream" : "");
+    Expect(controller.request_line() == "POST " + endpoint + " HTTP/1.1" &&
+               controller.request_body() == body && !infer.connection_pending(),
+           "raw provided context must go to Controller without local inference");
+    Expect(response.starts_with("HTTP/1.1 200") &&
+               response.find("x-naim-local-raw-execution: false") != std::string::npos &&
+               (!streaming || response.find("data: [DONE]") != std::string::npos),
+           "Controller response must be relayed as JSON or complete SSE");
+    if (mode == 5) {
+      Expect(response.find("x-naim-context-mode: provided_only") != std::string::npos,
+             "SSE proxy must preserve the Controller context acknowledgement");
+    }
+  }
+}
+
+void TestWrappedGenerationDoesNotReenterController() {
+  for (const bool streaming : {false, true}) {
+    TempDir temp;
+    ProvidedPayloadCaptureServer controller;
+    ProvidedPayloadCaptureServer infer(streaming ? 1 : 0);
+    auto runtime = BuildServer(temp.path());
+    runtime.config_.controller_url = "http://127.0.0.1:" + std::to_string(controller.port());
+    runtime.config_.upstream_base = "http://127.0.0.1:" + std::to_string(infer.port()) + "/v1";
+    runtime.config_.direct_proxy_token = "internal-auth";
+    naim::controller::InteractionRuntimeExecutionRequest execution;
+    execution.desired_state = BuildDesiredState();
+    execution.desired_state.interaction->max_prompt_tokens = 0;
+    execution.payload = ProvidedPayload();
+    execution.force_stream = streaming;
+    const auto body = naim::controller::InteractionRuntimeRequestCodec{}.Serialize(execution);
+    const std::string request =
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\n"
+        "x-naim-interaction-direct-proxy-token: internal-auth\r\n"
+        "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+    const auto response = ExchangeRuntimeRequest(runtime, request);
+    infer.Wait();
+    Expect(response.starts_with("HTTP/1.1 200") && infer.chat_requests() == 1 &&
+               !controller.connection_pending(),
+           "authenticated Controller generation must reach Infer exactly once");
+  }
 }
 
 void TestProvidedContextRejectsInvalidWrappedRequestsBeforeConnect() {
@@ -1087,12 +1161,17 @@ void TestProvidedContextRejectsInvalidWrappedRequestsBeforeConnect() {
               execution);
         }
         bool rejected = false;
+        auto request = RawChatRequest(body);
+        if (wrapped)
+          AuthenticateRuntimeFixture(runtime, request);
+        else
+          runtime.config_.direct_proxy_token.clear();
         const auto downstream = ProvidedDownstreamTcpPair();
         try {
           if (streaming)
-            runtime.ExecuteStream(downstream[0], RawChatRequest(body));
+            runtime.ExecuteStream(downstream[0], request);
           else
-            (void)runtime.ExecuteNonStream(RawChatRequest(body));
+            (void)runtime.ExecuteNonStream(request);
         } catch (const std::invalid_argument&) {
           rejected = true;
         }
@@ -1145,11 +1224,14 @@ void TestProvidedStreamFinalPayloadAndCancellation() {
           body = naim::controller::InteractionRuntimeRequestCodec{}.Serialize(
               request);
         }
+        auto request = RawChatRequest(body);
+        if (wrapped)
+          AuthenticateRuntimeFixture(runtime, request);
         const auto downstream = ProvidedDownstreamTcpPair();
         std::exception_ptr runtime_failure;
         std::thread relay([&] {
           try {
-            runtime.ExecuteStream(downstream[0], RawChatRequest(body));
+            runtime.ExecuteStream(downstream[0], request);
           } catch (...) {
             runtime_failure = std::current_exception();
             naim::platform::CloseSocket(downstream[0]);
@@ -1406,6 +1488,7 @@ void TestStructuredOutputBrowsingReviewIsMetadataOnly() {
 void TestRawRequestFallsBackWithoutSnapshot() {
   TempDir temp;
   auto server = BuildServer(temp.path());
+  server.config_.controller_url = "http://controller.internal:18080";
   const HttpRequest request = RawChatRequest(
       R"({"messages":[{"role":"user","content":"Answer OK"}]})");
   Expect(server.ShouldProxyRawRequestThroughController(request),
@@ -1431,9 +1514,13 @@ void TestRawRequestOfPlaneWithSkillsUsesController() {
       R"({"messages":[{"role":"user","content":"Answer OK"}]})");
   Expect(server.ShouldProxyRawRequestThroughController(request),
          "a direct request of a plane with skills must get the controller skill index");
-  Expect(!server.ShouldProxyRawRequestThroughController(
+  Expect(server.ShouldProxyRawRequestThroughController(
              RawChatRequest(ProvidedPayload().dump())),
-         "a provided-only request of a plane with skills stays in the runtime");
+         "a provided-only generation uses the Controller");
+  auto preparation = RawChatRequest(ProvidedPayload().dump());
+  preparation.path = "/v1/chat/completions/prepare";
+  Expect(!server.ShouldProxyRawRequestThroughController(preparation),
+         "provided-only tokenizer preparation can still run locally");
 
   std::vector<std::pair<std::string, std::string>> headers;
   server.AddControllerProxyCredentials(request, &headers);
@@ -1545,10 +1632,24 @@ void TestWrappedRequestNeverUsesRawProxy() {
 
   TempDir temp;
   auto server = BuildServer(temp.path());
-  const HttpRequest request = RawChatRequest(
-      encoded);
+  server.config_.controller_url = "http://controller.internal:18080";
+  server.config_.direct_proxy_token = "internal-auth";
+  auto request = RawChatRequest(encoded);
   Expect(!server.ShouldProxyRawRequestThroughController(request),
          "wrapped runtime request should never use raw controller proxy");
+  Expect(server.HandlePost(request).status_code == 401,
+         "raw callers cannot submit a Controller envelope");
+  request.headers["x-naim-interaction-direct-proxy-token"] = "internal-auth";
+  Expect(server.AuthorizeChatRequest(request), "Controller envelope must use the internal token");
+  request.headers["x-naim-session-token"] = "client-auth";
+  Expect(server.HandlePost(request).status_code == 401,
+         "the raw client session must not authorize a Controller envelope");
+  request.headers.erase("x-naim-session-token");
+  auto wrong_plane = nlohmann::json::parse(encoded);
+  wrong_plane["desired_state"]["plane_name"] = "other-plane";
+  request.body = wrong_plane.dump();
+  Expect(server.HandlePost(request).status_code == 401,
+         "Controller envelope must belong to this runtime's plane");
 }
 
 void TestPlaneNetworkSkillsTargetUsesContainerPort() {
@@ -1861,6 +1962,7 @@ void TestProvidedPreparationUsesOnlyActualTokenizer() {
         request.body =
             naim::controller::InteractionRuntimeRequestCodec{}.Serialize(
                 envelope);
+        AuthenticateRuntimeFixture(runtime, request);
       }
       request.path = "/v1/chat/completions/prepare";
       const auto response = runtime.HandlePost(request);
@@ -2014,6 +2116,7 @@ void TestProvidedOnlyProgramSkillsEnvelope() {
     runtime.config_.upstream_base =
         "http://127.0.0.1:" + std::to_string(upstream.port()) + "/v1";
     auto request = RawChatRequest(body);
+    AuthenticateRuntimeFixture(runtime, request);
     if (preparation) request.path = "/v1/chat/completions/prepare";
     const auto response = runtime.HandlePost(request);
     upstream.Wait();
@@ -2032,11 +2135,13 @@ int interaction_runtime_server_tests() {
   TestProvidedOnlyProgramSkillsEnvelope();
   TestProvidedPreparationRejectsGenerationOptions();
   TestQuietStreamCancellation();
-  TestRawRequestUsesLocalSnapshot();
+  TestStandaloneRawRequestUsesLocalSnapshot();
   TestRuntimePreservesPlaneThinking();
   TestProvidedOnlyFinalInferencePayloadAndGenerationPolicy();
 #if !defined(_WIN32)
   TestRuntimeHttpTokenGateCoversAllExecutionPaths();
+  TestRawGenerationsUseControllerWithLocalSnapshot();
+  TestWrappedGenerationDoesNotReenterController();
   TestProvidedContextRejectsInvalidWrappedRequestsBeforeConnect();
   TestProvidedStreamFinalPayloadAndCancellation();
   TestControllerProvidedStreamAcknowledgementBeforePublication();

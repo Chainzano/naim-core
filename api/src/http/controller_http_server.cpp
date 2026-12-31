@@ -79,8 +79,22 @@ ControllerHttpServer::ControllerHttpServer(Deps deps, TelemetryLiveStore& teleme
 bool ControllerHttpServer::StopsWithClient(const RoutedRequest& request) {
   static const RouteList<bool> completion{{"chat.complete", true}};
   if (completion.Find(request) != nullptr) {
-    return InteractionDispatchRegistry::Instance().Find(request.Argument("id")) != nullptr ||
+    // A cold plane or a parent that routes to members has no queue yet.
+    return !InteractionDispatchRegistry::Instance().IsDisabled(request.Argument("id")) ||
            request.http().headers.contains("x-naim-managed-inference");
+  }
+  static const RouteList<InstanceRole> voice{
+      {"voice.listener.forward", InstanceRole::VoiceModule},
+      {"voice.maker.forward", InstanceRole::VoiceMaker}};
+  if (const auto* role = voice.Find(request)) {
+    return InteractionDispatchRegistry::IsVoiceWork(*role, request.http().method,
+                                                     request.Argument("path"));
+  }
+  static const RouteList<bool> apps{{"apps.forward", true}};
+  if (apps.Find(request) != nullptr &&
+      InteractionDispatchRegistry::IsModelApp(request.http().method,
+                                                      request.Argument("path"))) {
+    return true;
   }
   return ManagedOperationsHttpService::IsInvocation(request);
 }

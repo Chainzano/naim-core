@@ -57,6 +57,7 @@ class InteractionRuntimeServer final {
   HttpResponse ExecuteNonStream(const HttpRequest& request);
   HttpResponse PrepareConversation(const HttpRequest &request);
   void ExecuteStream(naim::platform::SocketHandle client_fd, const HttpRequest& request);
+  bool AuthorizeChatRequest(const HttpRequest& request) const;
   bool ShouldProxyRawRequestThroughController(const HttpRequest& request) const;
   bool PlaneHasSkills() const;
   void AddControllerProxyCredentials(

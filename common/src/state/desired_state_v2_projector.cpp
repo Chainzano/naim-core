@@ -116,8 +116,17 @@ void DesiredStateV2Projector::ProjectPlacement() {
   // A service on another node than its default node goes to placement.services.
   // Skills and webgateway follow the app; interaction and office follow infer.
   nlohmann::json services = nlohmann::json::object();
-  const std::string app_node =
-      app_instance_ != nullptr ? app_instance_->node_name : execution_node;
+  std::string app_node = execution_node;
+  if (app_instance_ != nullptr) {
+    if (app_instance_->app_gpu_placement.has_value()) {
+      const auto& fallback = app_instance_->app_gpu_placement->fallback_node;
+      if (!fallback.empty()) {
+        app_node = fallback;
+      }
+    } else {
+      app_node = app_instance_->node_name;
+    }
+  }
   if (app_node != execution_node && !state_.app_host.has_value()) {
     services["app"] = app_node;
   }
@@ -667,7 +676,11 @@ void DesiredStateV2Projector::ProjectApp() {
   }
 
   nlohmann::json apps = nlohmann::json::array();
-  const bool multi_app = app_instances_.size() > 1;
+  const bool has_gpu_placement = std::any_of(
+      app_instances_.begin(), app_instances_.end(), [](const auto* instance) {
+        return instance != nullptr && instance->app_gpu_placement.has_value();
+      });
+  const bool named_apps = app_instances_.size() > 1 || has_gpu_placement;
   const auto build_app_json = [&](const InstanceSpec& instance, bool primary) {
     nlohmann::json app = {
         {"enabled", true},
@@ -679,11 +692,21 @@ void DesiredStateV2Projector::ProjectApp() {
     if (instance.memory_swap_limit_mb.has_value()) {
       app["memory_swap_limit_mb"] = *instance.memory_swap_limit_mb;
     }
-    if (multi_app || !primary) {
+    if (named_apps || !primary) {
       app["name"] = instance.environment.contains("NAIM_APP_NAME")
                         ? instance.environment.at("NAIM_APP_NAME")
                         : instance.name;
       app["primary"] = primary;
+    }
+    if (instance.app_gpu_placement.has_value()) {
+      const auto& request = *instance.app_gpu_placement;
+      auto& placement = app["placement"];
+      placement = {{"policy", "spread"},
+                   {"memory_mb", request.memory_mb},
+                   {"backends", request.backends}};
+      if (request.node.has_value()) {
+        placement["node"] = *request.node;
+      }
     }
     const auto start = ProjectorSupport::ProjectServiceStart(instance, std::string{});
     if (!start.is_null()) {
@@ -749,7 +772,7 @@ void DesiredStateV2Projector::ProjectApp() {
       break;
     }
   }
-  if (primary_app == nullptr) {
+  if (primary_app == nullptr && !has_gpu_placement) {
     primary_app = app_instances_.front();
   }
 
@@ -760,7 +783,7 @@ void DesiredStateV2Projector::ProjectApp() {
     apps.push_back(build_app_json(*instance, instance == primary_app));
   }
 
-  if (apps.size() == 1) {
+  if (!named_apps) {
     value_["app"] = apps.front();
     return;
   }

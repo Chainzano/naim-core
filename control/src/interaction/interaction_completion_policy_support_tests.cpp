@@ -7,6 +7,8 @@
 #include "naim/control/interaction/interaction_payload_builder.h"
 #include "naim/control/interaction/interaction_public_response.h"
 #include "naim/control/interaction/interaction_response_features.h"
+#include "naim/control/skills/plane_skills_service.h"
+#include "naim/control/skills/plane_tools_service.h"
 #include "naim/state/desired_state_sqlite_codec.h"
 #include "naim/state/state_json_settings_codecs.h"
 
@@ -345,9 +347,39 @@ void TestPlaneOwnsThinkingPolicyAndPayload() {
                  "Muse effort must follow the effective plane policy in all budget modes");
           Expect(!upstream.contains("reasoning_effort") && !upstream.contains("reasoning_mode") &&
                      !upstream.contains("reasoning_format") && !upstream.contains("reasoning_control") &&
-                     !upstream.contains("reasoning_budget_tokens") &&
-                     !upstream.contains("thinking_budget_tokens"),
+                     !upstream.contains("reasoning_budget_tokens"),
                  "Muse must strip untrusted template and budget controls");
+          const bool instant = mode == "instant" ||
+                               (mode == "auto" && std::string(protocol) == "default");
+          if (instant && !enabled) {
+            Expect(upstream.value("thinking_budget_tokens", -1) == 0,
+                   "instant and simple automatic Muse text should skip thinking without a plane budget");
+          } else {
+            Expect(!upstream.contains("thinking_budget_tokens"),
+                   "a client cannot set the Muse budget");
+          }
+        }
+      }
+      for (const bool stream : {true, false}) {
+        const nlohmann::json deep = {
+            {"reasoning_mode", "xhigh"}, {"reasoning_effort", "low"},
+            {"chat_template_kwargs", {{"reasoning_effort", "low"}}}};
+        for (const auto* target : {&muse, &resolution}) {
+          const bool allowed = plane_thinking &&
+                               (target != &muse || std::string(protocol) == "default");
+          const auto policy = support.ResolvePolicy(target->desired_state, deep);
+          bool rejected = false;
+          try {
+            const auto sent = nlohmann::json::parse(
+                naim::controller::BuildInteractionUpstreamBodyPayload(
+                    *target, deep, stream, policy, false));
+            Expect(sent.at("chat_template_kwargs").at("reasoning_effort") == "xhigh" &&
+                       !sent.contains("reasoning_effort") && !sent.contains("reasoning_mode"),
+                   "Only the validated mode may request xhigh");
+          } catch (const std::invalid_argument&) {
+            rejected = true;
+          }
+          Expect(rejected == !allowed, "xhigh must respect model and plane policy");
         }
       }
       // An Inkling 2 plane gets the same decision as reasoning_effort.
@@ -409,6 +441,22 @@ void TestPlaneOwnsThinkingPolicyAndPayload() {
                      large_policy, false))
                      .value("thinking_token_budget", 0) == 1536,
              "high with max_tokens 2048 must end the reasoning at 1536");
+      if (plane_thinking) {
+        for (const auto* engine : {"vllm", "llama.cpp"}) {
+          auto plane = bounded;
+          plane.desired_state.inference.runtime_engine = engine;
+          const auto request = nlohmann::json{{"reasoning_mode", "xhigh"}};
+          const auto upstream = nlohmann::json::parse(
+              naim::controller::BuildInteractionUpstreamBodyPayload(
+                  plane, request, false, large_policy, false));
+          const auto* field = std::string(engine) == "vllm"
+                                  ? "thinking_token_budget"
+                                  : "thinking_budget_tokens";
+          Expect(upstream.at(field) == 1792 &&
+                     upstream.at("chat_template_kwargs").at("reasoning_effort") == 0.99,
+                 "xhigh should preserve answer room with numeric effort on both engines");
+        }
+      }
       const auto automatic = budget_for({{"reasoning_mode", "auto"}});
       Expect(automatic.value("thinking_token_budget", 0) == 192 &&
                  !automatic.contains("reasoning_mode"),
@@ -447,18 +495,49 @@ void TestPlaneOwnsThinkingPolicyAndPayload() {
               false));
       Expect(!plain_upstream.contains("thinking_token_budget"),
              "a plane without a reasoning parser must not get a budget");
-      // llama-server takes the plane budget of the request mode.
-      auto llama = plain;
-      llama.desired_state.inference.runtime_engine = "llama.cpp";
-      const auto llama_upstream = nlohmann::json::parse(
+      // llama-server takes the plane budget when the request allows thinking.
+      auto llama = muse;
+      llama.desired_state.interaction->reasoning =
+          naim::InteractionSettings::ReasoningBudgets{128, 192};
+      const bool llama_thinking = plane_thinking && std::string(protocol) == "default";
+      const auto llama_budget_for = [&](const nlohmann::json& request, bool stream) {
+        return nlohmann::json::parse(
+            naim::controller::BuildInteractionUpstreamBodyPayload(
+                llama, request, stream,
+                support.ResolvePolicy(llama.desired_state, request), false));
+      };
+      for (const bool stream : {true, false}) {
+        const auto instant = llama_budget_for({{"reasoning_mode", "instant"}}, stream);
+        Expect(instant.value("thinking_budget_tokens", -1) ==
+                       (llama_thinking ? 128 : 0) &&
+                   !instant.contains("thinking_token_budget"),
+               "instant text should use the configured budget only with thinking on");
+        for (const auto& request : {nlohmann::json::object(),
+                                    nlohmann::json{{"reasoning_mode", "standard"}},
+                                    nlohmann::json{{"reasoning_mode", "auto"},
+                                                   {"repository_analysis", true}},
+                                    nlohmann::json{{"reasoning_mode", "auto"},
+                                                   {"response_mode", "very_long"}}}) {
+          Expect(llama_budget_for(request, stream).value("thinking_budget_tokens", -1) == 192,
+                 "default, standard and complex automatic requests should keep the standard budget");
+        }
+        const int expected_auto_budget =
+            !llama_thinking && std::string(protocol) == "default" ? 0 : 192;
+        Expect(llama_budget_for({{"reasoning_mode", "auto"}, {"max_tokens", 16000}}, stream)
+                       .value("thinking_budget_tokens", -1) == expected_auto_budget,
+               "simple automatic requests should skip thinking only when the default profile disables it");
+      }
+      const nlohmann::json selection{
+          {"reasoning_mode", "instant"},
+          {"response_format", {{"type", "json_schema"},
+                               {"json_schema", {{"name", "choice"},
+                                                {"schema", {{"type", "object"}}}}}}}};
+      const auto selected = nlohmann::json::parse(
           naim::controller::BuildInteractionUpstreamBodyPayload(
-              llama, {{"reasoning_mode", "instant"}}, false,
-              support.ResolvePolicy(llama.desired_state,
-                                    nlohmann::json::object()),
-              false));
-      Expect(llama_upstream.value("thinking_budget_tokens", 0) == 128 &&
-                 !llama_upstream.contains("thinking_token_budget"),
-             "a llama.cpp plane should send the instant budget to llama-server");
+              llama, selection, false,
+              support.ResolvePolicy(llama.desired_state, selection), true));
+      Expect(selected.value("thinking_budget_tokens", -1) == (llama_thinking ? 128 : 0),
+             "an instant schema on a non-thinking plane must start with the answer");
     }
   }
   naim::controller::PlaneInteractionResolution resolution;
@@ -590,6 +669,59 @@ void TestIndependentInteractionProfiles() {
               4096 &&
           !persisted->profiles.at("assistant").knowledge_context_token_budget,
       "SQLite reload preserves the background-only Knowledge budget");
+  auto deep = original;
+  const nlohmann::json extra = {{"reasoning_mode", "xhigh"}};
+  const auto missing = SelectInteractionProfile(deep, extra);
+  Expect(missing && missing->code == "thinking_profile_required",
+         "xhigh cannot turn on a disabled plane without an enabled profile");
+  deep.desired_state.interaction->profiles.emplace("verification", assistant);
+  for (const auto* mode : {"instant", "standard", "auto", "high", "xhigh"}) {
+    auto task = deep;
+    const bool needs_thinking = std::string(mode) == "high" || std::string(mode) == "xhigh";
+    Expect(!SelectInteractionProfile(task, {{"reasoning_mode", mode}}) &&
+               InteractionThinkingEnabled(task.desired_state) == needs_thinking &&
+               !InteractionThinkingEnabled(deep.desired_state),
+           "thinking must be isolated to the selected deep task");
+  }
+  for (const auto& request : {nlohmann::json{{"repository_analysis", true}},
+                              nlohmann::json{{"response_mode", "long"}},
+                              nlohmann::json{{"reasoning_mode", "auto"},
+                                             {"response_mode", "Very-Long"}}}) {
+    auto task = deep;
+    Expect(!SelectInteractionProfile(task, request) &&
+               InteractionThinkingEnabled(task.desired_state) &&
+               task.status_payload.at("interaction_profile") == "verification",
+           "the system selects thinking for analysis without a profile hint");
+    auto next = deep;
+    Expect(!SelectInteractionProfile(next, {{"max_tokens", 16000}}) &&
+               !InteractionThinkingEnabled(next.desired_state),
+           "the next ordinary request must keep the original policy");
+  }
+  auto quick = deep;
+  Expect(!SelectInteractionProfile(quick, {{"reasoning_mode", "instant"},
+                                          {"response_mode", "long"}}) &&
+             !InteractionThinkingEnabled(quick.desired_state),
+         "explicit instant must override automatic selection");
+  auto requested_auto = deep;
+  requested_auto.desired_state.inference.runtime_engine = "llama.cpp";
+  requested_auto.desired_state.interaction->profiles.at("assistant").response_protocol =
+      "default";
+  const nlohmann::json selected_auto{{"reasoning_mode", "auto"},
+                                    {"interaction_profile", "assistant"}};
+  Expect(!SelectInteractionProfile(requested_auto, selected_auto) &&
+             InteractionThinkingEnabled(requested_auto.desired_state) &&
+             !InteractionUsesInstantAuto(requested_auto.desired_state, selected_auto),
+         "automatic reasoning must honor the named thinking profile");
+  auto pinned = deep;
+  const auto blocked = SelectInteractionProfile(
+      pinned, {{"interaction_profile", "background"}, {"reasoning_mode", "xhigh"}});
+  Expect(blocked && blocked->code == "thinking_profile_required" &&
+             !InteractionThinkingEnabled(pinned.desired_state),
+         "an explicit profile must not be overridden");
+  deep.desired_state.interaction->profiles.emplace("thinking", assistant);
+  Expect(!SelectInteractionProfile(deep, extra) &&
+             deep.status_payload.at("interaction_profile") == "thinking",
+         "a dedicated thinking profile takes priority");
   auto a = original, b = original;
   Expect(
       !SelectInteractionProfile(a, {{"interaction_profile", "assistant"}}) &&
@@ -778,6 +910,107 @@ void TestProvidedTranscriptKeepsRolesAndOneInference() {
             << '\n';
 }
 
+void TestProvidedInstantToolChoiceGuidance() {
+  using nlohmann::json;
+  using naim::controller::kPlaneToolsSystemInstructionPayloadKey;
+  using naim::controller::PlaneSkillsService;
+  naim::controller::PlaneInteractionResolution resolution;
+  resolution.desired_state.inference.runtime_engine = "llama.cpp";
+  resolution.desired_state.interaction.emplace().thinking_enabled = false;
+  const json messages = json::array({
+      {{"role", "system"}, {"content", "Use a single sentence."}},
+      {{"role", "user"}, {"content", "Invite everybody for Tuesday at 14:30."}},
+  });
+  const json tools = json::array({
+      {{"type", "function"}, {"function", {{"name", "calendar_search"}}}},
+  });
+  constexpr auto* guidance =
+      "Answer directly when the conversation contains all the information you "
+      "need. Use tools only for missing information or requested actions.";
+  const json payload{
+      {"context_mode", "provided_only"},
+      {"store", false},
+      {"web_lookup_disabled", true},
+      {"reasoning_mode", "instant"},
+      {"messages", messages},
+      {"tools", tools},
+      {PlaneSkillsService::kSystemInstructionPayloadKey, "Plane skills."},
+      {kPlaneToolsSystemInstructionPayloadKey, "Plane tools."},
+  };
+  const auto build = [](const auto& target, const json& request,
+                        bool stream = false, bool structured = false) {
+    const auto policy =
+        naim::controller::InteractionCompletionPolicySupport{}.ResolvePolicy(
+            target.desired_state, request);
+    return json::parse(naim::controller::BuildInteractionUpstreamBodyPayload(
+        target, request, stream, policy, structured));
+  };
+  for (const auto* mode : {"instant", "auto"}) {
+    for (const bool stream : {true, false}) {
+      for (const bool explicit_auto : {true, false}) {
+        auto request = payload;
+        request["reasoning_mode"] = mode;
+        if (explicit_auto)
+          request["tool_choice"] = "auto";
+        const auto body = build(resolution, request, stream);
+        auto expected_messages = messages;
+        expected_messages.insert(expected_messages.begin(),
+            json{{"role", "system"},
+                 {"content", std::string("Plane skills.\n\nPlane tools.\n\n") + guidance}});
+        Expect(body.at("messages") == expected_messages && body.at("tools") == tools,
+               "guidance should follow plane instructions and preserve the transcript and tools");
+        Expect(body.contains("tool_choice") == explicit_auto &&
+                   body.value("tool_choice", json("auto")) == "auto",
+               "guidance must preserve the tool policy");
+      }
+    }
+  }
+
+  const auto expect_no_guidance = [](const json& body) {
+    Expect(body.at("messages").dump().find(guidance) == std::string::npos,
+           "guidance must be limited to provided text with automatic tools in fast modes");
+  };
+  for (const auto* mode : {"standard", "high"}) {
+    auto request = payload;
+    request["reasoning_mode"] = mode;
+    expect_no_guidance(build(resolution, request));
+  }
+  for (const json& choice : {json("none"), json("required"),
+                              json{{"type", "function"},
+                                   {"function", {{"name", "calendar_search"}}}}}) {
+    auto request = payload;
+    request["tool_choice"] = choice;
+    const auto body = build(resolution, request);
+    expect_no_guidance(body);
+    Expect(body.at("tool_choice") == choice && body.at("tools") == tools,
+           "explicit tool choice and descriptors must reach inference unchanged");
+  }
+  for (const auto* field : {"reasoning_mode", "context_mode", "tools",
+                            kPlaneToolsSystemInstructionPayloadKey}) {
+    auto request = payload;
+    request.erase(field);
+    expect_no_guidance(build(resolution, request));
+  }
+  auto request = payload;
+  request["tools"] = json::array();
+  expect_no_guidance(build(resolution, request));
+  request = payload;
+  request[kPlaneToolsSystemInstructionPayloadKey] = "";
+  expect_no_guidance(build(resolution, request));
+  request = payload;
+  request["response_format"] = {{"type", "json_object"}};
+  expect_no_guidance(build(resolution, request, false, true));
+  auto changed = resolution;
+  changed.desired_state.interaction->response_protocol = "public-v1";
+  expect_no_guidance(build(changed, payload));
+  changed = resolution;
+  changed.desired_state.interaction->thinking_enabled = true;
+  expect_no_guidance(build(changed, payload));
+  changed = resolution;
+  changed.desired_state.inference.runtime_engine = "vllm";
+  expect_no_guidance(build(changed, payload));
+}
+
 // Infer keeps the non-stream reasoning text only for a trace that the plane
 // allows and the request asks for. The client field never reaches inference.
 void TestReasoningTraceUpstreamFlag() {
@@ -814,6 +1047,7 @@ void TestReasoningTraceUpstreamFlag() {
 
 int interaction_completion_policy_support_tests() {
   TestProvidedTranscriptKeepsRolesAndOneInference();
+  TestProvidedInstantToolChoiceGuidance();
   TestReasoningTraceUpstreamFlag();
   TestNormalizesConfiguredPolicy();
   TestLargeThinkingBudget();

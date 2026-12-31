@@ -471,6 +471,63 @@ void TestColdShortFirstDepthOscillation() {
   release_to(second_regular);
 }
 
+void TestPriorityDoesNotBlockAReservedSlot() {
+  using naim::infer::UserKvSlots;
+  using nlohmann::ordered_json;
+  const std::string key(64, '1');
+  const std::string owner(64, 'a');
+  UserKvSlots pool(2, key);
+  const ordered_json cold{{"max_tokens", 16},
+      {"messages", ordered_json::array({{{"role", "user"}, {"content", "fixture"}}})}};
+  auto foreground = cold;
+  foreground["__naim_kv_scope"] = owner;
+  foreground["__naim_kv_proof"] = naim::ComputeHmacSha256Hex(key, "interactive:" + owner);
+  auto interactive_holder = foreground;
+  auto bulk_holder = cold;
+  auto hold_interactive = pool.Acquire(interactive_holder, {}, 512);
+  auto hold_bulk = pool.Acquire(bulk_holder, {}, 512);
+  Check(hold_interactive && hold_bulk && interactive_holder.at("id_slot") == 0 &&
+            bulk_holder.at("id_slot") == 1, "both reservation tiers must be occupied");
+
+  std::atomic<bool> stop{false};
+  const auto enqueue = [&](ordered_json payload, std::size_t bytes) {
+    std::promise<void> entered;
+    auto queued = entered.get_future();
+    auto result = std::async(std::launch::async,
+        [&, payload = std::move(payload), bytes, entered = std::move(entered)]() mutable {
+          bool reported = false;
+          auto lease = pool.Acquire(payload, [&] {
+            if (!reported) {
+              entered.set_value();
+              reported = true;
+            }
+            return stop.load();
+          }, bytes);
+          if (!lease) return -1;
+          lease->Commit();
+          return payload.at("id_slot").get<int>();
+        });
+    if (queued.wait_for(std::chrono::seconds(2)) != std::future_status::ready) {
+      stop.store(true);
+      Check(false, "the request must enter the full queue");
+    }
+    return result;
+  };
+
+  auto short_bulk = enqueue(cold, 512);
+  auto regular_bulk = enqueue(cold, 2048);
+  auto regular_interactive = enqueue(foreground, 2048);
+  hold_interactive->Commit();
+  hold_interactive.reset();
+  const bool ready =
+      regular_interactive.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+  stop.store(true);
+  Check(regular_interactive.get() == 0 && ready,
+        "an eligible regular request can bypass ineligible waiters for a reserved slot");
+  Check(short_bulk.get() == -1 && regular_bulk.get() == -1,
+        "bulk work cannot acquire a reserved slot");
+}
+
 void TestProtectedWorkerDiagnostics() {
   using naim::infer::runtime_support::ProxyHttpRequest;
   naim::infer::RuntimeConfig config;
@@ -1001,6 +1058,7 @@ int main() {
     }) && passed;
     passed = RunForkedCase("cold short-first depth oscillation", [](const auto&) {
       TestColdShortFirstDepthOscillation();
+    TestPriorityDoesNotBlockAReservedSlot();
     }) && passed;
     std::cout << (passed ? "PASS" : "FAIL") << " infer-worker-cold-short-first" << std::endl;
     TestNativeTokenCount();
