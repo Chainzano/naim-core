@@ -42,7 +42,6 @@ std::optional<std::string> ValueOf(const std::vector<std::string>& args,
 RuntimeConfig BaseConfig() {
   RuntimeConfig config;
   config.runtime_engine = "llama.cpp";
-  config.runtime_flavor = "default";
   config.llama_port = 18099;
   config.llama_ctx_size = 32768;
   config.max_model_len = 0;
@@ -62,7 +61,7 @@ json ActiveModel(const std::string& model_id, const std::string& path) {
 void CheckGemmaAdaptation() {
   const auto args = BuildLlamaServerArgs(
       BaseConfig(), ActiveModel("gemma-4-31b-it", "/models/gemma-4-31b-it.gguf"),
-      "/models/gemma-4-31b-it.gguf", false, LlamaPrefillBatch{4096, 2048});
+      "/models/gemma-4-31b-it.gguf", LlamaPrefillBatch{4096, 2048});
   Expect(ValueOf(args, "--ctx-size") == std::optional<std::string>("32768"), "gemma ctx size");
   Expect(ValueOf(args, "--parallel") == std::optional<std::string>("1"), "gemma parallel");
   Expect(ValueOf(args, "--batch-size") == std::optional<std::string>("4096"), "gemma batch");
@@ -84,7 +83,7 @@ void CheckGemma3UsesEmbeddedTemplate() {
   // template lives in the GGUF. This is the model the prefill benchmark uses.
   const auto args = BuildLlamaServerArgs(
       BaseConfig(), ActiveModel("gemma-3-270m-it", "/models/gemma-3-270m-it.gguf"),
-      "/models/gemma-3-270m-it.gguf", false, LlamaPrefillBatch{4096, 2048});
+      "/models/gemma-3-270m-it.gguf", LlamaPrefillBatch{4096, 2048});
   Expect(!HasFlag(args, "--jinja"), "gemma 3 gets no jinja flag");
   Expect(!HasFlag(args, "--chat-template-file"), "gemma 3 gets no chat template file");
   Expect(HasFlag(args, "--moe-cache-fit"), "gemma 3 gets moe cache fit");
@@ -94,14 +93,14 @@ void CheckGemma3UsesEmbeddedTemplate() {
 void CheckGenericAndQwen4() {
   const auto generic = BuildLlamaServerArgs(BaseConfig(),
                                             ActiveModel("some-dense-7b", "/models/dense.gguf"),
-                                            "/models/dense.gguf", false, LlamaPrefillBatch{2048, 1024});
+                                            "/models/dense.gguf", LlamaPrefillBatch{2048, 1024});
   Expect(!HasFlag(generic, "--chat-template-file"), "generic gets no chat template");
   Expect(HasFlag(generic, "--moe-cache-fit"), "generic gets moe cache fit");
   Expect(ValueOf(generic, "--ubatch-size") == std::optional<std::string>("1024"), "generic ubatch");
 
   const auto qwen4 = BuildLlamaServerArgs(BaseConfig(),
                                            ActiveModel("qwen4-35b", "/models/qwen4.gguf"),
-                                           "/models/qwen4.gguf", false, LlamaPrefillBatch{2048, 1024});
+                                           "/models/qwen4.gguf", LlamaPrefillBatch{2048, 1024});
   Expect(HasFlag(qwen4, "--jinja"), "qwen4 jinja");
   Expect(ValueOf(qwen4, "--lazy-mode") == std::optional<std::string>("on"), "qwen4 lazy mode");
   Expect(!HasFlag(qwen4, "--override-tensor"), "qwen4 with moe cache fit needs no tensor override");
@@ -112,8 +111,7 @@ void CheckGenericAndQwen4() {
 void CheckTierWinsOverSavedArgs() {
   json active = ActiveModel("gemma-3-270m-it", "/models/gemma.gguf");
   active["llama_args"] = json::array({"--batch-size", "512", "--ubatch-size", "256"});
-  const auto args = BuildLlamaServerArgs(BaseConfig(), active, "/models/gemma.gguf", false,
-                                         LlamaPrefillBatch{2048, 1024});
+  const auto args = BuildLlamaServerArgs(BaseConfig(), active, "/models/gemma.gguf", LlamaPrefillBatch{2048, 1024});
   Expect(CountFlag(args, "--batch-size") == 1 && ValueOf(args, "--batch-size") == std::optional<std::string>("2048"),
          "tier replaces a saved batch size");
   Expect(CountFlag(args, "--ubatch-size") == 1 && ValueOf(args, "--ubatch-size") == std::optional<std::string>("1024"),
