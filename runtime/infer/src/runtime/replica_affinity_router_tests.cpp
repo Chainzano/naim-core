@@ -541,6 +541,72 @@ std::string ScopedChat(const std::string& text) {
   return request.dump();
 }
 
+void StaleProbeCannotOverfillReplica() {
+  using Router = naim::infer::ReplicaAffinityRouter;
+  const auto turn = ScopedChat(std::string(4000, 'f'));
+  Router::SlotStates live{{"a", {0, 0, 2, 2, true, 1}},
+                          {"b", {0, 0, 2, 2, true, 1}}};
+  Router router;
+  router.Observe("a", 4000, {1000, 0, 1000, 1, 1});
+  router.Observe("b", 4000, {1000, 0, 12000, 1, 1});
+  std::uint64_t first = 0, second = 0, ticket = 0;
+  router.Acquire({"a"}, turn, 2, &first, nullptr, true, true, &live);
+  router.Acquire({"a"}, turn, 2, &second, nullptr, true, true, &live);
+  live.at("a").matched = router.PrefixHashes(turn).size();
+  live.at("a").busy = 1;
+  live.at("a").available = 1;
+
+  Router::RouteEstimate info;
+  auto target = router.Acquire({"a", "b"}, turn, 2, &ticket, &info, true, true, &live);
+  Expect(target == "b" && info.prefix_bytes == 0,
+         "a stale warm probe cannot route past a newer slot grant");
+  router.Release(target, ticket, false);
+  router.Release("a", second, false);
+
+  target = router.Acquire({"a", "b"}, turn, 2, &ticket, &info, true, true, &live);
+  Expect(target == "a" && info.prefix_bytes > 0,
+         "the warm slot may accept work after the newer grant is released");
+  router.Release(target, ticket, false);
+  router.Release("a", first, false);
+  std::cout << "ok: replica-stale-probe-capacity\n";
+}
+
+void ColdPrefillsAccountForSharedCompute() {
+  using Router = naim::infer::ReplicaAffinityRouter;
+  const std::vector<std::string> workers{"a", "b"};
+  for (const bool scoped : {false, true}) {
+    const auto turn = scoped ? ScopedChat(std::string(8000, 'f'))
+                             : Chat({std::string(8000, 'f')});
+    const auto bulk = scoped ? ScopedChat(std::string(36000, 'b'))
+                             : Chat({std::string(36000, 'b')});
+    Router::SlotStates live;
+    if (scoped) live = {{"a", {0, 0, 4, 4, true, 2}},
+                        {"b", {0, 0, 4, 4, true, 2}}};
+    Router router;
+    router.Observe("a", 4000, {1000, 0, 1000, 1, 1});
+    router.Observe("b", 4000, {1000, 0, 3500, 1, 1});
+    std::uint64_t running = 0;
+    router.Acquire({"a"}, bulk, 4, &running, nullptr, true, true, &live);
+
+    const auto route = [&](const Router::SlotStates& probes) {
+      std::uint64_t ticket = 0;
+      const auto target = router.Acquire(workers, turn, 4, &ticket, nullptr, true, true, &probes);
+      router.Release(target, ticket, false);
+      return target;
+    };
+    Expect(route(live) == "b", "long cold prefills spread while a replica has outstanding work");
+    if (scoped) {
+      live.at("a").matched = router.PrefixHashes(turn).size();
+      Expect(route(live) == "a", "a substantial confirmed warm prefix still saves compute");
+      live.at("a").matched = 0;
+    }
+    router.Observe("b", 4000, {1000, 0, 14000, 1, 1});
+    Expect(route(live) == "a", "a substantially faster replica can still win with work in flight");
+    router.Release("a", running, false);
+  }
+  std::cout << "ok: replica-shared-prefill-compute\n";
+}
+
 void WarmInteractiveTrafficBootstrapsWithoutBackgroundDecode() {
   using Router = naim::infer::ReplicaAffinityRouter;
   Router router;
@@ -895,6 +961,8 @@ int replica_affinity_router_tests() {
   InteractiveColdTiesRequireAgreementAndSuccess();
   LongBackgroundPrefillChangesInteractiveCost();
   LongBackgroundPrefillsPreferAvailableCompute();
+  StaleProbeCannotOverfillReplica();
+  ColdPrefillsAccountForSharedCompute();
   WarmInteractiveTrafficBootstrapsWithoutBackgroundDecode();
   ColdInteractiveAvoidsAnOutstandingLongPrefill();
   InteractiveDecodeUsesLocalElapsedTime();

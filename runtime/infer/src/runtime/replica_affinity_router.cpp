@@ -384,6 +384,23 @@ std::string ReplicaAffinityRouter::Acquire(
     }
   }
   const bool measured = total_bytes > 0 && prior != nullptr;
+  const auto has_free_slot = [&](const std::string& upstream, const SlotState& state) {
+    const auto leases = open_.find(upstream);
+    const auto pending = leases == open_.end() ? 0 : leases->second.size();
+    // An earlier probe may precede newer grants from this router.
+    const auto unseen = pending - std::min(pending, state.busy);
+    return state.available > unseen;
+  };
+  const bool idle_alternative =
+      require_signed_scope && (!shape.has_scope || verified_interactive) &&
+      std::any_of(routable.begin(), routable.end(), [&](const auto& upstream) {
+        const auto leases = open_.find(upstream);
+        if (leases != open_.end() && !leases->second.empty()) return false;
+        if (!live) return true;
+        const auto state = live->find(upstream);
+        if (state == live->end()) return !shape.has_scope;
+        return state->second.busy == 0 && state->second.available > 0;
+      });
   // Reserve compute, not just a sequence slot. A healthy alternative
   // can take its first bulk sample even if all recent turns used one worker.
   std::string protected_worker;
@@ -399,7 +416,7 @@ std::string ReplicaAffinityRouter::Acquire(
   if (verified_background && measured) {
     for (const auto& upstream : routable) {
       const auto& state = live->at(upstream);
-      if (state.available == 0) continue;
+      if (!has_free_slot(upstream, state)) continue;
       const auto leases = open_.find(upstream);
       const bool pending = leases != open_.end() && !leases->second.empty();
       const bool active = pending && state.busy <= leases->second.size() &&
@@ -445,7 +462,7 @@ std::string ReplicaAffinityRouter::Acquire(
   const bool free_worker = live && std::any_of(routable.begin(), routable.end(),
       [&](const auto& url) {
         const auto it = live->find(url);
-        return it != live->end() && it->second.available > 0;
+        return it != live->end() && has_free_slot(url, it->second);
       });
   // A probe reports matching serialized messages, not the number of
   // tokens that the engine can actually reuse. For a busy worker without
@@ -481,18 +498,19 @@ std::string ReplicaAffinityRouter::Acquire(
       const auto probe = live->find(upstream);
       if (probe != live->end()) {
         const auto& state = probe->second;
-        if (free_worker && state.available == 0) continue;
+        const bool available = has_free_slot(upstream, state);
+        if (free_worker && !available) continue;
         active = std::max(pending, state.busy);
-        idle = active == 0 && state.available > 0;
+        idle = active == 0 && available;
         // A protected interactive slot can preempt background batches.
         // Never discount an unclassified lease or a full worker.
-        if (verified_interactive && state.reserved > 0 && state.available > 0 &&
+        if (verified_interactive && state.reserved > 0 && available &&
             pending > 0 && state.busy <= pending && pending < state.slots &&
             std::all_of(found->second.begin(), found->second.end(),
                         [](const Work& w) { return w.verified_background; })) {
           priority_slots = state.slots;
         }
-        if (allow_affinity && state.available && state.matched > 0 &&
+        if (allow_affinity && available && state.matched > 0 &&
             state.matched <= points.size() && active < state.slots)
           match.bytes = points[state.matched - 1].bytes;
         if (interactive_cold_order && pending) {
@@ -555,6 +573,21 @@ std::string ReplicaAffinityRouter::Acquire(
         const double ratio = calibrated_speed->protected_overlap_ratio;
         if (ratio > 0)
           wait = std::min(wait, service * std::max(ratio, 1.0 / priority_slots));
+      }
+      if (idle_alternative && pending && known <= total_bytes / 2 &&
+          total_bytes / bytes_per_token >= kMinSpeedSampleTokens) {
+        // The general queue estimate accounts for work in flight. Two long
+        // prefills also compete for batches. Include their shared interval
+        // when there is no substantial resident prefix.
+        double prefill_overlap = 0;
+        for (const auto& work : found->second) {
+          const auto age =
+              std::chrono::duration<double, std::milli>(now - work.started).count();
+          const auto work_prefill = work.prefill_ms > 0 ? work.prefill_ms
+                                                       : work.uncached_bytes * prefill_ms_per_byte;
+          prefill_overlap = std::max(prefill_overlap, work_prefill - age);
+        }
+        wait += std::min(prefill, prefill_overlap);
       }
       if (verified_background && pending) {
         wait += EstimateBackgroundHeadroom(found->second, now, prefill, prefill_ms_per_byte);
