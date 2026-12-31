@@ -2263,6 +2263,41 @@ int desired_state_v2_validator_tests() {
       auto invalid = llm_with_app;
       invalid["app"]["memory_swap_limit_mb"] = 65535;
       ExpectInvalid(invalid, "llm-with-app-swap-below-ram");
+
+      const json gpu_placement{
+          {"policy", "spread"},
+          {"memory_mb", 4096},
+          {"backends", {"vulkan", "cuda"}},
+      };
+      invalid = llm_with_app;
+      invalid["app"]["placement"] = gpu_placement;
+      ExpectInvalid(invalid, "legacy-app-gpu-placement");
+
+      auto named = llm_with_app;
+      named.erase("app");
+      named["apps"] = json::array({{{"name", "render"}, {"image", "example/gpu-app:dev"},
+                                     {"placement", gpu_placement}}});
+      naim::DesiredStateV2Validator::ValidateOrThrow(named);
+      named["apps"][0]["placement"]["node"] = "gpu-node";
+      naim::DesiredStateV2Validator::ValidateOrThrow(named);
+      for (const auto& [field, value] : std::vector<std::pair<std::string, json>>{
+               {"policy", "pack"}, {"memory_mb", 0}, {"memory_mb", 1.5},
+               {"memory_mb", 4000000000LL}, {"backends", json::array()},
+               {"backends", {"cuda", "cuda"}}, {"backends", {"cpu"}},
+               {"backends", {false}}, {"node", ""}, {"node", 7}, {"extra", true}}) {
+        invalid = named;
+        invalid["apps"][0]["placement"][field] = value;
+        ExpectInvalid(invalid, "named-app-gpu-placement-" + field + "-" + value.dump());
+      }
+      for (const char* required : {"policy", "memory_mb", "backends"}) {
+        invalid = named;
+        invalid["apps"][0]["placement"].erase(required);
+        ExpectInvalid(invalid, std::string("named-app-gpu-placement-missing-") + required);
+      }
+      invalid = named;
+      invalid["apps"][0]["enabled"] = false;
+      invalid["apps"][0]["placement"] = json::array();
+      ExpectInvalid(invalid, "disabled-named-app-gpu-placement-is-not-an-object");
       std::cout << "ok: llm-with-app" << '\n';
     }
 

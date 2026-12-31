@@ -604,6 +604,36 @@ R"SCHEMA({
       },
       "required": ["name", "source", "mount_path"]
     },
+    "app_gpu_placement": {
+      "type": "object",
+      "description": "GPU placement for a named app. NAIM selects a compatible GPU on a plane node.",
+      "properties": {
+        "policy": {
+          "const": "spread",
+          "description": "Spread these apps across eligible GPUs."
+        },
+        "memory_mb": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647,
+          "description": "Required GPU memory in MiB."
+        },
+        "backends": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"enum": ["cuda", "rocm", "vulkan"]},
+          "description": "GPU backends the app image supports."
+        },
+        "node": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Run only on this plane node. The GPU and memory requirements still apply."
+        }
+      },
+      "required": ["policy", "memory_mb", "backends"],
+      "additionalProperties": false
+    },
     "app": {
       "type": "object",
       "description": "Application of the plane.",
@@ -636,6 +666,7 @@ R"SCHEMA({
           "description": "Models that the application gets as files. Each has its own name and mount_path.",
           "items": {"$ref": "#/definitions/app_model"}
         },
+        "placement": false,
         "node": false,
         "volumes": false
       },
@@ -680,6 +711,7 @@ R"SCHEMA({
           "description": "Models that the application gets as files. Each has its own name and mount_path.",
           "items": {"$ref": "#/definitions/app_model"}
         },
+        "placement": {"$ref": "#/definitions/app_gpu_placement"},
         "node": false,
         "volumes": false
       },

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <regex>
 #include <set>
@@ -30,6 +31,47 @@ void ValidateEnvironmentNames(const nlohmann::json& service_json) {
 
 bool FieldEnabledByDefault(const nlohmann::json& service_json, bool default_value) {
   return service_json.value("enabled", default_value);
+}
+
+void ValidateAppGpuPlacement(const nlohmann::json& placement) {
+  const auto fail = [](const std::string& reason) {
+    throw std::runtime_error("desired-state v2 apps[].placement" + reason);
+  };
+  if (!placement.is_object()) {
+    fail(" must be an object");
+  }
+  for (const auto& field : placement.items()) {
+    if (field.key() != "policy" && field.key() != "memory_mb" &&
+        field.key() != "backends" && field.key() != "node") {
+      fail(" has unsupported field '" + field.key() + "'");
+    }
+  }
+  if (!placement.contains("policy") || placement.at("policy") != "spread") {
+    fail(".policy must be spread");
+  }
+  if (!placement.contains("memory_mb") || !placement.at("memory_mb").is_number_integer() ||
+      placement.at("memory_mb") <= 0 ||
+      placement.at("memory_mb") > std::numeric_limits<int>::max()) {
+    fail(".memory_mb must be a positive integer no greater than 2147483647");
+  }
+  if (!placement.contains("backends") || !placement.at("backends").is_array() ||
+      placement.at("backends").empty()) {
+    fail(".backends must be a non-empty array");
+  }
+  std::set<std::string> seen_backends;
+  for (const auto& backend : placement.at("backends")) {
+    if (backend != "cuda" && backend != "rocm" && backend != "vulkan") {
+      fail(".backends items must be cuda, rocm or vulkan");
+    }
+    if (!seen_backends.insert(backend.get<std::string>()).second) {
+      fail(".backends must be unique");
+    }
+  }
+  if (placement.contains("node") &&
+      (!placement.at("node").is_string() ||
+       placement.at("node").get_ref<const std::string&>().empty())) {
+    fail(".node must be a non-empty string");
+  }
 }
 
 bool IsSupportedRuntimeEngine(const std::string& value) {
@@ -1692,7 +1734,11 @@ void DesiredStateV2Validator::ValidateApp() const {
 
   if (has_legacy_app) {
     RequireObject("app");
-    ValidateSingleAppSpec(value_.at("app"), "app", false);
+    const auto& app = value_.at("app");
+    if (app.contains("placement")) {
+      throw std::runtime_error("desired-state v2 app.placement requires the apps array");
+    }
+    ValidateSingleAppSpec(app, "app", false);
     return;
   }
 
@@ -1704,6 +1750,9 @@ void DesiredStateV2Validator::ValidateApp() const {
   for (const auto& app : value_.at("apps")) {
     if (!app.is_object()) {
       throw std::runtime_error("desired-state v2 apps entries must be objects");
+    }
+    if (app.contains("placement")) {
+      ValidateAppGpuPlacement(app.at("placement"));
     }
     ValidateSingleAppSpec(app, "apps[]", true);
     if (app.value("primary", false)) {

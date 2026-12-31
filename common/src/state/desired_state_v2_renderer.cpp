@@ -9,11 +9,13 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 
 #include "naim/runtime/infer_runtime_config.h"
 #include "naim/state/desired_state_v2_validator.h"
+#include "naim/state/plane_request_refused.h"
 #include "naim/state/state_json_settings_codecs.h"
 #include "naim/state/worker_group_topology.h"
 
@@ -67,6 +69,8 @@ constexpr int kDefaultVoiceMakerGpuPriority = 45;
 constexpr double kGpuFractionEpsilon = 1e-9;
 constexpr double kVllmSharedGpuSafetyFraction = 0.05;
 constexpr double kMinimumWorkerGpuFraction = 0.01;
+constexpr int kAppGpuMinimumHeadroomMb = 256;
+constexpr double kAppGpuHeadroomFraction = 0.05;
 bool HasExplicitPrivateStorage(const nlohmann::json& service_json) {
   return service_json.contains("storage") && service_json.at("storage").is_object();
 }
@@ -160,6 +164,63 @@ std::optional<int> GpuMemoryCapacityMb(
   return memory_it->second;
 }
 
+struct AppGpuCapacity {
+  const AppGpuPlacementDevice* device;
+  std::int64_t available_memory_mb;
+  double available_fraction;
+};
+
+std::vector<AppGpuCapacity> AppGpuCapacities(
+    const DesiredState& state, const std::vector<AppGpuPlacementDevice>& inventory) {
+  std::vector<AppGpuCapacity> capacities;
+  for (const auto& device : inventory) {
+    const auto node = std::find_if(
+        state.nodes.begin(), state.nodes.end(),
+        [&](const NodeInventory& entry) { return entry.name == device.node_name; });
+    if (node == state.nodes.end() ||
+        !NodeAllowsInstanceRole(node->execution_mode, InstanceRole::App) ||
+        device.gpu_device.empty() ||
+        (device.backend != "cuda" && device.backend != "rocm" && device.backend != "vulkan") ||
+        device.backend != EffectiveNodeGpuBackend(state.inference, device.node_name) ||
+        device.total_memory_mb <= 0 ||
+        device.free_memory_mb < 0 || device.free_memory_mb > device.total_memory_mb ||
+        device.allocated_memory_mb < 0 ||
+        !std::isfinite(device.allocated_fraction) || device.allocated_fraction < 0.0) {
+      continue;
+    }
+
+    std::int64_t planned_memory_mb = device.allocated_memory_mb;
+    double allocated_fraction = device.allocated_fraction;
+    for (const auto& instance : state.instances) {
+      // Infer also receives the workers' devices at render time. The workers
+      // hold those allocations.
+      if (instance.role == InstanceRole::Infer ||
+          instance.node_name != device.node_name || instance.gpu_device != device.gpu_device) {
+        continue;
+      }
+      if (instance.share_mode == GpuShareMode::Exclusive ||
+          !std::isfinite(instance.gpu_fraction) ||
+          instance.gpu_fraction <= 0.0 || instance.gpu_fraction > 1.0) {
+        allocated_fraction = 1.0;
+        break;
+      }
+      allocated_fraction += instance.gpu_fraction;
+      planned_memory_mb += instance.memory_cap_mb.value_or(static_cast<int>(
+          std::ceil(device.total_memory_mb * instance.gpu_fraction)));
+    }
+
+    const int live_free_mb = device.free_memory_mb;
+    const int headroom_mb = std::max(kAppGpuMinimumHeadroomMb, static_cast<int>(
+        std::ceil(live_free_mb * kAppGpuHeadroomFraction)));
+    const auto available_memory_mb = std::min<std::int64_t>(
+        device.total_memory_mb - planned_memory_mb, live_free_mb - headroom_mb);
+    if (available_memory_mb > 0 && allocated_fraction < 1.0) {
+      capacities.push_back({&device, available_memory_mb, 1.0 - allocated_fraction});
+    }
+  }
+  return capacities;
+}
+
 // a to z, then aa, ab and so on.
 std::string BuildLetterSuffix(int index) {
   std::string suffix;
@@ -174,6 +235,102 @@ std::string BuildLetterSuffix(int index) {
 DesiredState DesiredStateV2Renderer::Render(const nlohmann::json& value) {
   DesiredStateV2Validator::ValidateOrThrow(value);
   return DesiredStateV2Renderer(value).RenderState();
+}
+
+void DesiredStateV2Renderer::ResolveAppGpuPlacements(
+    DesiredState* state, const std::vector<AppGpuPlacementDevice>& inventory) {
+  std::vector<InstanceSpec*> pending;
+  for (auto& instance : state->instances) {
+    if (instance.role == InstanceRole::App && instance.app_gpu_placement.has_value() &&
+        !instance.gpu_device.has_value()) {
+      pending.push_back(&instance);
+    }
+  }
+  if (pending.empty()) {
+    return;
+  }
+
+  // Give explicit pins first access to the capacity on their one candidate host.
+  std::stable_partition(pending.begin(), pending.end(), [](const InstanceSpec* instance) {
+    return instance->app_gpu_placement->node.has_value();
+  });
+  auto capacities = AppGpuCapacities(*state, inventory);
+  const auto primary = std::find_if(state->instances.begin(), state->instances.end(),
+                                    [](const InstanceSpec& instance) {
+    return instance.role == InstanceRole::Infer;
+  });
+  const std::string primary_node = primary != state->instances.end()
+      ? primary->node_name
+      : state->inference.primary_infer_node;
+
+  const auto rank = [&](const AppGpuCapacity& capacity) {
+    const auto& device = *capacity.device;
+    return std::tuple(device.node_name == primary_node, -capacity.available_fraction,
+                      -capacity.available_memory_mb,
+                      device.utilization_pct < 0 ? 100 : device.utilization_pct,
+                      std::string_view(device.node_name), std::string_view(device.gpu_device));
+  };
+  std::vector<const AppGpuPlacementDevice*> placements;
+  for (const auto* instance : pending) {
+    const auto& request = *instance->app_gpu_placement;
+    AppGpuCapacity* best = nullptr;
+    for (auto& capacity : capacities) {
+      const auto& device = *capacity.device;
+      if ((request.node.has_value() && *request.node != device.node_name) ||
+          std::find(request.backends.begin(), request.backends.end(), device.backend) ==
+              request.backends.end() ||
+          request.memory_mb <= 0 || request.memory_mb > capacity.available_memory_mb ||
+          static_cast<double>(request.memory_mb) / device.total_memory_mb >
+              capacity.available_fraction + kGpuFractionEpsilon) {
+        continue;
+      }
+      if (best == nullptr || rank(capacity) < rank(*best)) {
+        best = &capacity;
+      }
+    }
+    if (best == nullptr) {
+      const std::string location = request.node.has_value()
+          ? " on node '" + *request.node + "'"
+          : " on the plane's nodes";
+      throw PlaneRequestRefused(
+          "App '" + instance->name + "' needs " + std::to_string(request.memory_mb) +
+          " MiB on a compatible GPU" + location +
+          "; no GPU has live capacity after reservations and memory headroom");
+    }
+    best->available_memory_mb -= request.memory_mb;
+    best->available_fraction -=
+        static_cast<double>(request.memory_mb) / best->device->total_memory_mb;
+    placements.push_back(best->device);
+  }
+
+  for (std::size_t index = 0; index < pending.size(); ++index) {
+    auto* instance = pending[index];
+    const auto& device = *placements[index];
+    ApplyAppGpuPlacement(
+        state, instance, device.node_name, device.gpu_device,
+        static_cast<double>(instance->app_gpu_placement->memory_mb) / device.total_memory_mb);
+  }
+}
+
+void DesiredStateV2Renderer::ApplyAppGpuPlacement(
+    DesiredState* state, InstanceSpec* instance, const std::string& node_name,
+    const std::string& gpu_device, double gpu_fraction) {
+  instance->node_name = node_name;
+  instance->gpu_device = gpu_device;
+  instance->share_mode = GpuShareMode::Shared;
+  instance->gpu_fraction = gpu_fraction;
+  instance->memory_cap_mb = instance->app_gpu_placement->memory_mb;
+  instance->labels["naim.node"] = node_name;
+  instance->labels["naim.placement"] = "spread";
+  instance->environment["NAIM_NODE_NAME"] = node_name;
+  instance->environment["NAIM_GPU_DEVICE"] = gpu_device;
+  instance->environment["NAIM_GPU_BACKEND"] =
+      EffectiveNodeGpuBackend(state->inference, node_name);
+  for (auto& disk : state->disks) {
+    if (disk.kind == DiskKind::AppPrivate && disk.owner_name == instance->name) {
+      disk.node_name = node_name;
+    }
+  }
 }
 
 DesiredStateV2Renderer::DesiredStateV2Renderer(const nlohmann::json& value)
@@ -1162,6 +1319,17 @@ void DesiredStateV2Renderer::RenderAppInstance() {
     app.plane_name = state_.plane_name;
     app.node_name = ResolveAppNodeName();
     app.image = app_entry.value("image", std::string{});
+    if (const auto placement = app_entry.find("placement");
+        placement != app_entry.end() && placement->value("policy", std::string{}) == "spread") {
+      AppGpuPlacement request;
+      request.memory_mb = placement->at("memory_mb").get<int>();
+      request.backends = placement->at("backends").get<std::vector<std::string>>();
+      request.fallback_node = app.node_name;
+      if (placement->contains("node")) {
+        request.node = placement->at("node").get<std::string>();
+      }
+      app.app_gpu_placement = std::move(request);
+    }
     if (app_entry.contains("memory_limit_mb")) {
       app.memory_limit_mb = app_entry.at("memory_limit_mb").get<int>();
     }

@@ -163,6 +163,13 @@ struct AppModelMountSpec {
   bool required = true;
 };
 
+struct AppGpuPlacement {
+  int memory_mb = 0;
+  std::vector<std::string> backends;
+  std::optional<std::string> node;
+  std::string fallback_node;
+};
+
 struct InstanceSpec {
   std::string name;
   InstanceRole role = InstanceRole::Infer;
@@ -187,6 +194,7 @@ struct InstanceSpec {
   std::optional<int> memory_swap_limit_mb;
   int private_disk_size_gb = 0;
   std::vector<AppModelMountSpec> app_model_mounts;
+  std::optional<AppGpuPlacement> app_gpu_placement;
 };
 
 struct NodeInventory {

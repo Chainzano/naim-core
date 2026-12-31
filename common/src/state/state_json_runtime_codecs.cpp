@@ -210,6 +210,17 @@ json StateJsonRuntimeCodecs::ToJson(const InstanceSpec& instance) {
   if (instance.gpu_device.has_value()) {
     result["gpu_device"] = *instance.gpu_device;
   }
+  if (instance.app_gpu_placement.has_value()) {
+    const auto& placement = *instance.app_gpu_placement;
+    result["app_gpu_placement"] = {
+        {"memory_mb", placement.memory_mb},
+        {"backends", placement.backends},
+        {"fallback_node", placement.fallback_node},
+    };
+    if (placement.node.has_value()) {
+      result["app_gpu_placement"]["node"] = *placement.node;
+    }
+  }
   if (instance.memory_cap_mb.has_value()) {
     result["memory_cap_mb"] = *instance.memory_cap_mb;
   }
@@ -379,6 +390,17 @@ InstanceSpec StateJsonRuntimeCodecs::InstanceSpecFromJson(
   }
   if (value.contains("gpu_device") && !value.at("gpu_device").is_null()) {
     instance.gpu_device = value.at("gpu_device").get<std::string>();
+  }
+  if (value.contains("app_gpu_placement")) {
+    const auto& placement = value.at("app_gpu_placement");
+    AppGpuPlacement request;
+    request.memory_mb = placement.at("memory_mb").get<int>();
+    request.backends = placement.at("backends").get<std::vector<std::string>>();
+    request.fallback_node = placement.value("fallback_node", std::string{});
+    if (placement.contains("node")) {
+      request.node = placement.at("node").get<std::string>();
+    }
+    instance.app_gpu_placement = std::move(request);
   }
   instance.placement_mode =
       value.contains("placement_mode")

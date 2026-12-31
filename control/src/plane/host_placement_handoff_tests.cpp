@@ -20,7 +20,9 @@
 #include <vector>
 
 #include "naim/control/infra/controller_time_support.h"
+#include "naim/planning/planner.h"
 #include "naim/runtime/runtime_status.h"
+#include "naim/state/plane_request_refused.h"
 #include "naim/state/sqlite_store.h"
 
 namespace {
@@ -48,7 +50,8 @@ struct HostGpuSpec {
 // a heartbeat older than the 60 s freshness window makes the host stale.
 naim::HostObservation MakeHostObservation(
     const std::string& host_name, const std::string& heartbeat_at,
-    const std::vector<std::pair<std::string, HostGpuSpec>>& gpus) {
+    const std::vector<std::pair<std::string, HostGpuSpec>>& gpus,
+    const std::string& backend = "") {
   naim::HostObservation observation;
   observation.node_name = host_name;
   observation.plane_name = "golden-plane";
@@ -56,6 +59,7 @@ naim::HostObservation MakeHostObservation(
   observation.heartbeat_at = heartbeat_at;
   naim::GpuTelemetrySnapshot telemetry;
   telemetry.source = "test";
+  telemetry.backend = backend;
   telemetry.collected_at = heartbeat_at;
   for (const auto& [device, spec] : gpus) {
     naim::GpuDeviceTelemetry device_telemetry;
@@ -296,6 +300,84 @@ void TestS7LeastLoadedHostCannotFitWorker() {
   std::cout << "ok: host-placement-handoff-s7-least-loaded-host-too-small\n";
 }
 
+void TestMixedBackendAppPlacement() {
+  naim::ControllerStore store(":memory:");
+  store.Initialize();
+  const auto now = naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
+  const std::string drm = "/dev/dri/renderD128";
+  naim::DesiredState state;
+  state.plane_name = "golden-plane";
+  state.nodes = {MakeHost("primary", {"0"}, 0), MakeHost("second", {drm}, 75093)};
+  state.inference.primary_infer_node = "primary";
+  state.inference.gpu_backend = "cuda";
+  state.inference.gpu_backend_by_node["second"] = "vulkan";
+  for (const auto& node : state.nodes) {
+    naim::RegisteredHostRecord host;
+    host.node_name = node.name;
+    host.registration_state = "registered";
+    host.session_state = "connected";
+    host.last_heartbeat_at = now;
+    store.UpsertRegisteredHost(host);
+    auto worker = MakeWorker("worker-" + node.name, node.name, 0.8, 70000);
+    worker.gpu_device = node.gpu_devices.front();
+    naim::DiskSpec disk;
+    disk.name = "golden-artifacts";
+    disk.node_name = node.name;
+    disk.kind = naim::DiskKind::PlaneShared;
+    disk.container_path = "/naim/shared";
+    disk.host_path = "/tmp/golden-artifacts";
+    state.disks.push_back(disk);
+    worker.shared_disk_name = disk.name;
+    worker.share_mode = naim::GpuShareMode::Shared;
+    state.instances.push_back(worker);
+  }
+  store.UpsertHostObservation(MakeHostObservation("primary", now, {{"0", {0, 0, 93}}}, "cuda"));
+  const auto report = [&](const std::string& timestamp) {
+    store.UpsertHostObservation(MakeHostObservation(
+        "second", timestamp, {{drm, {75093, 24347, 0}}}, "vulkan"));
+  };
+  naim::InstanceSpec app;
+  app.name = "covers";
+  app.role = naim::InstanceRole::App;
+  app.node_name = "primary";
+  app.app_gpu_placement = naim::AppGpuPlacement{4096, {"cuda", "vulkan"}, std::nullopt, "primary"};
+  state.instances.push_back(app);
+  const naim::controller::DesiredStatePolicyService policy;
+  const auto expect_refusal = [&]() {
+    auto candidate = state;
+    try {
+      policy.ResolveDesiredStateDynamicPlacements(store, &candidate);
+    } catch (const naim::PlaneRequestRefused&) {
+      return;
+    }
+    throw std::runtime_error("spread accepted a GPU without fresh capacity");
+  };
+  report("2000-01-01 00:00:00");
+  expect_refusal();
+  report(now);
+  naim::NodeAvailabilityOverride availability;
+  availability.node_name = "second";
+  availability.availability = naim::NodeAvailability::Draining;
+  store.UpsertNodeAvailabilityOverride(availability);
+  expect_refusal();
+  availability.availability = naim::NodeAvailability::Active;
+  store.UpsertNodeAvailabilityOverride(availability);
+  state.instances.back().app_gpu_placement->memory_mb = 5094;
+  expect_refusal();
+  state.instances.back().app_gpu_placement->memory_mb = 4096;
+  policy.ResolveDesiredStateDynamicPlacements(store, &state);
+  const auto& choice = state.instances.back();
+  Expect(choice.node_name == "second" && choice.gpu_device == drm &&
+             state.instances.front().node_name == "primary",
+         "spread must preserve the primary worker and select the second GPU");
+  const auto plan = naim::FindNodeComposePlan(state, "second", {});
+  Expect(plan && std::any_of(plan->services.begin(), plan->services.end(),
+                             [&](const auto& service) {
+    return service.name == app.name && service.gpu_backend == "vulkan" &&
+           service.gpu_device == drm && !service.use_nvidia_runtime;
+  }), "the app must receive the Vulkan render device");
+}
+
 }  // namespace
 
 int host_placement_handoff_tests() {
@@ -306,6 +388,7 @@ int host_placement_handoff_tests() {
   TestS5DrainingHostSkipped();
   TestS6AllHostsStaleFallsBackToLegacy();
   TestS7LeastLoadedHostCannotFitWorker();
+  TestMixedBackendAppPlacement();
   std::cout << "host_placement_handoff_tests ok\n";
   return 0;
 }
