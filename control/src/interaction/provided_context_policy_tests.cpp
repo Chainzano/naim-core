@@ -40,6 +40,11 @@ int provided_context_policy_tests() {
   policy.Validate(json{{"messages", json::array()}});
   auto payload = Request();
   policy.Validate(payload);
+  auto deep = payload;
+  deep["reasoning_mode"] = "xhigh";
+  policy.Validate(deep);
+  deep["reasoning_mode"] = "unknown";
+  Rejected(deep);
   auto profiled = payload;
   profiled["interaction_profile"] = "analysis";
   policy.Validate(profiled);

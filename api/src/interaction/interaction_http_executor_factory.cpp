@@ -1,11 +1,13 @@
 #include "naim/api/interaction/interaction_http_executor_factory.h"
 
+#include "naim/control/interaction/durable_dispatch.h"
 #include "naim/control/interaction/interaction_completion_policy_support.h"
 #include "naim/control/interaction/interaction_continuation_payload_builder.h"
 #include "naim/control/interaction/interaction_dispatch_registry.h"
 #include "naim/control/interaction/interaction_text_post_processor.h"
 #include "naim/control/interaction/interaction_upstream_event_parser.h"
 #include "naim/http/controller_http_transport.h"
+#include "naim/http/controller_request_context.h"
 #include "naim/http/scoped_interaction_client_cancellation.h"
 
 #include <algorithm>
@@ -17,11 +19,12 @@ namespace naim::controller {
 
 InteractionHttpExecutorFactory::InteractionHttpExecutorFactory(
     const InteractionHttpSupport &support, InteractionRequestClass request_class,
-    int timeout_ms)
+    int timeout_ms, const HttpRequest* stream_request)
     : support_(support), request_class_(request_class),
       deadline_(std::chrono::steady_clock::now() +
                 std::chrono::milliseconds(std::clamp(timeout_ms, 1, 180000))),
-      timeout_ms_(std::clamp(timeout_ms, 1, 180000)) {}
+      timeout_ms_(std::clamp(timeout_ms, 1, 180000)),
+      stream_request_(stream_request) {}
 
 InteractionHttpExecutorFactory::InteractionHttpExecutorFactory(
     const InteractionHttpSupport &support, int timeout_ms,
@@ -44,10 +47,8 @@ AcquireDispatch(const PlaneInteractionResolution &resolution,
                 std::chrono::steady_clock::time_point deadline) {
   const auto queue =
       InteractionDispatchRegistry::Instance().ForPlane(resolution.desired_state);
-  return queue ? queue->Acquire(
-                     request_class, deadline,
-                     [] { ScopedInteractionClientCancellation::Check(); })
-               : nullptr;
+  return AcquireDurable(queue, resolution.db_path, resolution.desired_state.plane_name,
+                        request_class, deadline);
 }
 json DispatchErrorPayload(const InteractionDispatchError &error) {
   return {{"error",
@@ -86,6 +87,10 @@ InteractionHttpExecutorFactory::OpenWithDispatch(
     const std::string &body) const {
   std::shared_ptr<InteractionDispatchQueue::Permit> permit;
   try {
+    // The durable queue needs the original request. Keep this scope out of
+    // JSON response construction to preserve the interaction stream contract.
+    std::optional<ControllerRequestContext::Scope> dispatch_context;
+    if (stream_request_) dispatch_context.emplace(*stream_request_);
     permit = AcquireDispatch(resolution, request_class_, DispatchDeadline());
   } catch (const InteractionDispatchError &error) {
     throw InteractionUpstreamHttpError(error.status,

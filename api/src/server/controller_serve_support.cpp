@@ -1,3 +1,4 @@
+#include "naim/control/interaction/durable_dispatch.h"
 #include "naim/api/server/controller_serve_support.h"
 #include "naim/api/campus/campus_http_service.h"
 #include "naim/api/training/training_controller_http.h"
@@ -463,6 +464,7 @@ int ServeControllerHttp(
 
   // The streams of the first requests start with the stored history.
   telemetry.Configure(db_path, settings.control.telemetry);
+  auto recovery = RecoverDispatch(db_path, settings.control.node_names, stop);
   const auto serve_result = server.Serve({
       db_path,
       artifacts_root,

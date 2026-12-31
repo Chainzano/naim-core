@@ -43,6 +43,10 @@ int DispatchServer(int port) {
   synthetic.interaction->dispatch =
       naim::InteractionSettings::Dispatch{"interactive_priority", 1};
   state->queue = InteractionDispatchRegistry::Instance().ForPlane(synthetic);
+  // Missing dispatch now means automatic priority. Test an explicit opt-out.
+  synthetic.plane_name = "off-plane";
+  synthetic.interaction->dispatch->mode = "off";
+  InteractionDispatchRegistry::Instance().ForPlane(synthetic);
   if (!state->queue)
     throw std::runtime_error("Configure the isolated dispatch fixture");
   ControllerHttpServer::Deps deps;

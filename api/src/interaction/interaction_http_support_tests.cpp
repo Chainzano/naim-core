@@ -621,10 +621,15 @@ void TestStreamSegmentMergesToolCallDeltas(bool streaming) {
 }
 
 void TestAutoReasoningRaisesAtBudget() {
-  // Auto runs one request with the high budget. A reasoning that passes the
-  // standard budget (3 deltas here) reports the raise; a shorter one does
-  // not.
-  for (const bool long_reasoning : {true, false}) {
+  struct Scenario {
+    bool thinking_enabled;
+    bool complex_request;
+    int reasoning_deltas;
+  };
+  // Simple requests on a non-thinking plane skip the high budget. Requests
+  // that can need thinking report a raise after the standard budget.
+  for (const auto& scenario : {Scenario{true, false, 4}, Scenario{true, false, 2},
+                               Scenario{false, true, 4}, Scenario{false, false, 0}}) {
     const naim::controller::InteractionUpstreamEventParser parser;
     const naim::controller::InteractionTextPostProcessor text_processor;
     std::vector<std::string> modes;
@@ -637,7 +642,7 @@ void TestAutoReasoningRaisesAtBudget() {
         [&](const auto&, const auto&, const auto&, const auto&) {
           naim::controller::InteractionStreamingUpstreamConnection stream;
           std::string wire;
-          for (int index = 0; index < (long_reasoning ? 4 : 2); ++index)
+          for (int index = 0; index < scenario.reasoning_deltas; ++index)
             wire += "data: " +
                     nlohmann::json{
                         {"model", "inkling"},
@@ -679,8 +684,12 @@ void TestAutoReasoningRaisesAtBudget() {
     naim::controller::InteractionRequestContext context;
     context.payload = nlohmann::json{{"messages", nlohmann::json::array()},
                                      {"reasoning_mode", "auto"}};
+    if (scenario.complex_request)
+      context.payload["response_mode"] = "long";
     naim::controller::ResolvedInteractionPolicy policy;
     auto resolution = BuildToolTestResolution();
+    resolution.desired_state.inference.runtime_engine = "llama.cpp";
+    resolution.desired_state.interaction->thinking_enabled = scenario.thinking_enabled;
     resolution.desired_state.interaction->reasoning =
         naim::InteractionSettings::ReasoningBudgets{};
     resolution.desired_state.interaction->reasoning->standard = 3;
@@ -698,11 +707,12 @@ void TestAutoReasoningRaisesAtBudget() {
             ++raised_events;
           return true;
         });
-    Expect(modes == std::vector<std::string>{"high"} && closed == 1 &&
-               sent == "right" && result.cleaned_text == "right",
-           "auto must run one request with the high budget");
-    Expect(result.summary.reasoning_raised == long_reasoning &&
-               raised_events == (long_reasoning ? 1 : 0),
+    const bool uses_high_budget = scenario.thinking_enabled || scenario.complex_request;
+    const bool raised = scenario.reasoning_deltas > 3;
+    Expect(modes == std::vector<std::string>{uses_high_budget ? "high" : "auto"} &&
+               closed == 1 && sent == "right" && result.cleaned_text == "right",
+           "auto must run one request with a budget that follows the selected policy");
+    Expect(result.summary.reasoning_raised == raised && raised_events == (raised ? 1 : 0),
            "auto must report the raise once, only past the standard budget");
   }
   std::cout << "ok: interaction-auto-reasoning-raises-at-budget" << '\n';

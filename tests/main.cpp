@@ -39,6 +39,7 @@ int interaction_conversation_payload_builder_tests();
 int interaction_conversation_record_builder_tests() ;
 int interaction_http_support_tests();
 int interaction_dispatch_tests();
+int durable_dispatch_tests();
 int interaction_model_identity_builder_tests();
 int interaction_plane_resolver_tests();
 int interaction_replica_group_summary_builder_tests();
@@ -165,6 +166,7 @@ int node_load_tests();
 int node_freshness_tests();
 int desired_state_v2_projector_tests();
 int desired_state_v2_model_members_tests();
+int app_gpu_placement_tests();
 int plane_model_members_tests();
 int plane_approval_guard_tests();
 int plane_app_service_tests();
@@ -281,6 +283,7 @@ int main(int argc, char** argv) {
         {"desired_state_v2_projector_tests", desired_state_v2_projector_tests},
         {"desired_state_v2_model_members_tests",
          desired_state_v2_model_members_tests},
+        {"app_gpu_placement_tests", app_gpu_placement_tests},
         {"plane_model_members_tests", plane_model_members_tests},
         {"plane_approval_guard_tests", plane_approval_guard_tests},
         {"plane_app_service_tests", plane_app_service_tests},
@@ -335,6 +338,7 @@ int main(int argc, char** argv) {
          interaction_text_post_processor_tests},
         {"interaction_http_support_tests", interaction_http_support_tests},
         {"interaction_dispatch_tests", interaction_dispatch_tests},
+        {"durable_dispatch_tests", durable_dispatch_tests},
         {"interaction_context_compression_service_tests",
          interaction_context_compression_service_tests},
         {"interaction_request_contract_support_tests",
@@ -592,6 +596,7 @@ int main(int argc, char** argv) {
     model_adapter_tests();
     desired_state_v2_projector_tests();
     desired_state_v2_model_members_tests();
+    app_gpu_placement_tests();
     plane_model_members_tests();
     plane_approval_guard_tests();
     plane_app_service_tests();
@@ -658,6 +663,7 @@ int main(int argc, char** argv) {
     interaction_conversation_record_builder_tests() ;
     interaction_http_support_tests();
     interaction_dispatch_tests();
+    durable_dispatch_tests();
     interaction_model_identity_builder_tests();
     interaction_plane_resolver_tests();
     interaction_public_response_tests();

@@ -407,7 +407,8 @@ ComposeService BuildComposeService(
     AppendUniquePublishedPort(&service.published_ports, port);
   }
   if (instance.role == InstanceRole::Infer ||
-      instance.role == InstanceRole::Worker)
+      instance.role == InstanceRole::Worker ||
+      (instance.role == InstanceRole::App && instance.app_gpu_placement))
     service.gpu_backend = EffectiveNodeGpuBackend(state.inference, instance.node_name);
   service.gpu_device = instance.gpu_device;
   if (use_vllm && instance.role == InstanceRole::Infer) {

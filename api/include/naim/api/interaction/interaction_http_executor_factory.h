@@ -20,7 +20,7 @@ class InteractionHttpExecutorFactory final {
   explicit InteractionHttpExecutorFactory(
       const InteractionHttpSupport &support,
       InteractionRequestClass request_class = InteractionRequestClass::Background,
-      int timeout_ms = 90000);
+      int timeout_ms = 90000, const HttpRequest* stream_request = nullptr);
   // A background job: each model call waits for dispatch at most
   // `timeout_ms`, and never past `job_deadline`.
   InteractionHttpExecutorFactory(const InteractionHttpSupport &support, int timeout_ms,
@@ -41,6 +41,7 @@ class InteractionHttpExecutorFactory final {
   InteractionRequestClass request_class_;
   std::chrono::steady_clock::time_point deadline_;
   int timeout_ms_ = 90000;
+  const HttpRequest* stream_request_ = nullptr;
   std::optional<std::chrono::steady_clock::time_point> job_deadline_;
   // The dispatch deadline of the next model call.
   std::chrono::steady_clock::time_point DispatchDeadline() const;

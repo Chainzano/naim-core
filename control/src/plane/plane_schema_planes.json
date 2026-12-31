@@ -322,6 +322,12 @@
         "storage": {"size_gb": 8, "mount_path": "/naim/private"},
         "memory_limit_mb": 1024,
         "memory_swap_limit_mb": 2048,
+        "placement": {
+          "policy": "spread",
+          "memory_mb": 4096,
+          "backends": ["vulkan", "cuda"],
+          "node": "node-a"
+        },
         "models": [
           {
             "name": "m",

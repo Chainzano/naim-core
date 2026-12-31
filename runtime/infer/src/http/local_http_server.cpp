@@ -1,16 +1,16 @@
+#include "cache_warmup.h"
 #include "naim/runtime/draft_policy.h"
 #include "naim/runtime/infer/http/local_http_server.h"
 
-#include <cerrno>
-#include <cstdlib>
-#include <string_view>
-#include <exception>
-#include <iostream>
-#include <syncstream>
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
+#include <exception>
+#include <functional>
+#include <future>
+#include <iostream>
 #include <string>
-#include <system_error>
+#include <syncstream>
 #include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
@@ -21,6 +21,50 @@
 #include "naim/runtime/infer/runtime/infer_runtime_support.h"
 
 namespace naim::infer {
+namespace {
+ReplicaAffinityRouter::SlotStates ReadSlots(
+    const ReplicaAffinityRouter& router, const std::vector<std::string>& workers,
+    const std::string& body) {
+  using Json = nlohmann::ordered_json;
+  const auto payload = Json::parse(body, nullptr, false);
+  ReplicaAffinityRouter::SlotStates states;
+  if (!payload.is_object() || payload.value("cache_prompt", Json(true)) != true) return states;
+  Json query = Json::object();
+  for (const auto* key : {"__naim_kv_scope", "__naim_kv_proof"}) {
+    const auto field = payload.find(key);
+    if (field == payload.end() || !field->is_string() ||
+        field->get_ref<const std::string&>().size() != 64) return states;
+    query[key] = *field;
+  }
+  auto hashes = router.PrefixHashes(body);
+  if (hashes.size() > ReplicaAffinityRouter::kMaxProbePoints)
+    hashes.clear();
+  query["hashes"] = hashes;
+  const auto wire = query.dump();
+  std::vector<std::future<std::string>> replies;
+  for (const auto& worker : workers)
+    replies.push_back(std::async(std::launch::async, runtime_support::ProbeKvMatch,
+                                 worker, std::cref(wire)));
+  for (std::size_t i = 0; i < replies.size(); ++i) {
+    const auto result = Json::parse(replies[i].get(), nullptr, false);
+    if (!result.is_object()) continue;
+    const auto number = [&](const char* key) {
+      auto value = result.find(key);
+      return value != result.end() && value->is_number_unsigned()
+                 ? value->get<std::size_t>() : std::size_t(-1);
+    };
+    ReplicaAffinityRouter::SlotState state{number("matched"), number("busy"),
+                                           number("slots"), number("available"),
+                                           result.value("interactive", Json(false)) == true,
+                                           number("reserved")};
+    if (state.slots && state.slots <= 65536 && state.busy <= state.slots &&
+        state.reserved <= state.slots &&
+        state.available <= state.slots - state.busy && state.matched <= hashes.size())
+      states.emplace(workers[i], state);
+  }
+  return states;
+}
+}  // namespace
 
 std::optional<SimpleResponse> runtime_support::LocalHttpFailureResponse(
     std::exception_ptr error, bool response_started) {
@@ -162,30 +206,24 @@ void LocalHttpServer::ServeClient(int client_fd, bool& response_started) {
         return headers_end + 4 + body_bytes;
       });
   if (read_result.status == naim::core::BoundedHttpReadStatus::complete) {
-    if (!running_) return;
     const std::string &request_data = read_result.request_data;
-    using Clock = std::chrono::steady_clock;
-    const auto started = Clock::now();
-    HttpRequest request = runtime_support::ParseHttpRequest(request_data);
+    const HttpRequest request = runtime_support::ParseHttpRequest(request_data);
+    if (dynamic_upstream_ && request.path == "/internal/kv-match") {
+      response_started = true;
+      runtime_support::SendErrorResponse(client_fd, 403, "worker route only");
+      return;
+    }
     if (dynamic_upstream_) {
-      // A chat request goes to the replica that has its prompt prefix
-      // (ReplicaAffinityRouter). Other requests take the replicas in turn.
-      const auto bytes = request.body.size();
-      nlohmann::ordered_json parsed;
-      const auto path = request.path;
-      const auto micros = [](auto a, auto b) {
-        return std::chrono::duration_cast<std::chrono::microseconds>(b - a).count();
-      };
-      std::int64_t probe_us = 0;
-      std::int64_t queue_us = 0;
-      std::size_t feedback_count = 0;
-      std::size_t devices = 1;
-      std::size_t observed_devices = 0;
-      std::size_t cold_bytes = 0;
-      std::size_t dispatch_limit = 0;
-      std::optional<PrefillAdmission::Permit> permit;
+      // Rank healthy replicas that support this request by expected
+      // completion time. Other calls take the replicas in turn.
       std::string lease;
-      std::optional<std::uint64_t> active_prompt;
+      std::uint64_t ticket = 0;
+      ReplicaAffinityRouter::RouteEstimate estimate;
+      std::size_t eligible = 0;
+      ReplicaAffinityRouter::SlotStates live;
+      std::int64_t probe_ms = 0;
+      const bool isolated = config_.protected_plane && config_.runtime_engine == "llama.cpp";
+      const auto slots = isolated && config_.enable_prefix_caching ? config_.max_num_seqs : 1;
       std::optional<UpstreamTarget> upstream;
       const bool auto_draft = config_.runtime_engine == "llama.cpp" &&
                               config_.speculative_config.is_object() &&
@@ -193,63 +231,31 @@ void LocalHttpServer::ServeClient(int client_fd, bool& response_started) {
       if (!config_.replica_upstreams.empty() && request.method == "POST" &&
           (request.path.rfind("/v1/chat/completions", 0) == 0 ||
            (auto_draft && request.path.rfind("/v1/completions", 0) == 0))) {
-        parsed = nlohmann::ordered_json::parse(request.body, nullptr, false);
-        const auto points = affinity_router_.PrefixPointsFromJson(parsed);
-        std::size_t detected = 1;
-        const auto ready_candidates = [&] {
-          auto snapshot = runtime_support::SnapshotReplicaHealth(config_);
-          auto candidates = std::move(snapshot.ready_upstreams);
-          if (auto_draft) {
-            candidates = naim::runtime::DraftCandidates(
-                config_.speculative_config, config_.replica_upstreams, candidates, request.body);
-          }
-          detected = replica_support::CountReplicaGpuGroups(snapshot, candidates);
-          devices = config_.prefill_devices > 0 ? config_.prefill_devices : detected;
-          observed_devices = std::count_if(candidates.begin(), candidates.end(), [&](const auto& url) {
-            const auto entry = snapshot.gpu_devices.find(url);
-            return entry != snapshot.gpu_devices.end() && !entry->second.empty();
-          });
-          return candidates;
-        };
-        auto candidates = ready_candidates();
-        const int slots = config_.protected_plane && config_.enable_prefix_caching
-                              ? config_.max_num_seqs : 1;
-        const auto before_probe = Clock::now();
-        auto feedback = runtime_support::QueryReplicaKvSlots(config_, parsed, candidates, points);
-        const auto before_queue = Clock::now();
-        probe_us = micros(before_probe, before_queue);
-        if (!points.empty() && !candidates.empty()) {
-          std::size_t warm = 0;
-          for (const auto& entry : feedback) warm = std::max(warm, entry.second.warm_bytes);
-          cold_bytes = points.back().bytes - std::min(points.back().bytes, warm);
-          const bool decision = PrefillAdmission::Interactive(parsed, bytes);
-          if (decision || affinity_router_.LargePrefill(points, &feedback)) {
-            static const bool coordinated = [] {
-              const auto* value = std::getenv("NAIM_LLAMA_COORDINATED_ADMISSION");
-              return value && std::string_view(value) == "1";
-            }();
-            if (coordinated && !decision && devices == 1 && candidates.size() == 1 &&
-                feedback.size() == 1 && feedback.contains(candidates.front())) {
-              dispatch_limit = PrefillAdmission::DispatchLimit(
-                  slots, feedback.at(candidates.front()).free_slots);
-            }
-            permit.emplace(admission_, decision, devices, cold_bytes, dispatch_limit);
+        const auto snapshot = runtime_support::SnapshotReplicaHealth(config_);
+        auto candidates = snapshot.ready_upstreams;
+        if (auto_draft) {
+          candidates = naim::runtime::DraftCandidates(
+              config_.speculative_config, config_.replica_upstreams, candidates, request.body);
+        }
+        eligible = candidates.size();
+        const bool verify = isolated && config_.enable_prefix_caching;
+        if (verify && !candidates.empty()) {
+          const auto start = std::chrono::steady_clock::now();
+          live = ReadSlots(affinity_router_, candidates, request.body);
+          probe_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+              std::chrono::steady_clock::now() - start).count();
+        }
+        if (verify && request.path == "/v1/chat/completions") {
+          if (auto hit = ResidentWarmup(affinity_router_, live, request.body)) {
+            response_started = true;
+            runtime_support::SendResponse(client_fd, *hit);
+            std::osyncstream(std::clog) << "infer warmup resident probe_ms=" << probe_ms << '\n';
+            return;
           }
         }
-        queue_us = micros(before_queue, Clock::now());
-        if (!running_) return;
-        // A slot can be evicted during admission. Refresh health and ownership.
-        if (queue_us > 10000) {
-          candidates = ready_candidates();
-          const auto refresh = Clock::now();
-          feedback = runtime_support::QueryReplicaKvSlots(config_, parsed, candidates, points);
-          probe_us += micros(refresh, Clock::now());
-        }
-        feedback_count = feedback.size();
-        const bool shared = detected == 1 && candidates.size() > 1 &&
-                            observed_devices == candidates.size();
-        lease = affinity_router_.AcquirePrepared(candidates, points, slots, &active_prompt,
-                                                 &feedback, shared);
+        lease = affinity_router_.Acquire(candidates, request.body, slots, &ticket, &estimate,
+                                         isolated, config_.enable_prefix_caching,
+                                         verify ? &live : nullptr);
         if (!lease.empty()) {
           try {
             upstream = runtime_support::ParseUpstreamUrl(lease);
@@ -260,46 +266,60 @@ void LocalHttpServer::ServeClient(int client_fd, bool& response_started) {
       } else {
         upstream = runtime_support::ResolveRuntimeUpstreamTarget(config_);
       }
-      const auto dispatch = Clock::now();
       bool proxied = false;
       std::string timings;
+      const auto dispatch = std::chrono::steady_clock::now();
       std::optional<ReplicaAffinityRouter::PromptTiming> timing;
       try {
         proxied = upstream.has_value() &&
                   runtime_support::ProxyHttpRequest(
                       config_, client_fd, request_data, *upstream,
-                      lease.empty() ? nullptr : &timings, &response_started,
-                      &request, parsed.is_object() ? &parsed : nullptr);
-        // A telemetry failure must also release the in-flight prompt.
-        if (!timings.empty()) timing = ReplicaAffinityRouter::ParseTimings(timings);
-        if (timing) {
-          affinity_router_.Observe(lease, bytes, *timing);
-          if (timing->cached_tokens == 0 && timing->prompt_tokens >= 256)
-            admission_.Observe(cold_bytes, timing->prompt_ms);
+                      lease.empty() ? nullptr : &timings, &response_started);
+        if (proxied && !timings.empty()) {
+          timing = ReplicaAffinityRouter::ParseTimings(timings);
+          if (timing) {
+            const auto elapsed =
+                std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - dispatch).count();
+            affinity_router_.Observe(lease, request.body.size(), *timing, elapsed, ticket);
+          }
         }
       } catch (...) {
-        affinity_router_.Release(lease, active_prompt);
+        affinity_router_.Release(lease, ticket, false);
         throw;
       }
-      affinity_router_.Release(lease, active_prompt);
-      if (!lease.empty() && config_.trace_inference) {
-        const auto metrics = timing.value_or(ReplicaAffinityRouter::PromptTiming{});
-        std::osyncstream(std::clog) << "[naim-perf] "
-            << nlohmann::json{{"prepare_us", micros(started, dispatch) - probe_us - queue_us},
-                              {"probe_us", probe_us}, {"queue_us", queue_us},
-                              {"dispatch_limit", dispatch_limit},
-                              {"gpu_groups", devices}, {"mapped_replicas", observed_devices},
-                              {"replica_count", feedback_count}, {"proxied", proxied},
-                              {"timings_present", timing.has_value()},
-                              {"generated_tokens", metrics.predicted_tokens},
-                              {"proxy_us", micros(dispatch, Clock::now())},
-                              {"prompt_tokens", metrics.prompt_tokens},
-                              {"cached_tokens", metrics.cached_tokens},
-                              {"prefill_ms", metrics.prompt_ms},
-                              {"decode_ms", metrics.predicted_ms}}.dump() << std::endl;
+      affinity_router_.Release(lease, ticket, timing.has_value());
+      if (!lease.empty()) {
+        // Compare routing hints with engine measurements. Never log the body,
+        // user scope, proof, URL or prefix hashes.
+        const auto& workers = config_.replica_upstreams;
+        const auto worker = std::find(workers.begin(), workers.end(), lease) - workers.begin();
+        std::osyncstream(std::clog)
+            << "[naim-infer] route ticket=" << ticket << " worker=" << worker
+            << " eligible=" << eligible << " slots=" << slots
+            << " probes=" << live.size() << " probe_ms=" << probe_ms
+            << " busy=" << (live.contains(lease) ? static_cast<int>(live.at(lease).busy) : -1)
+            << " interactive=" << (live.contains(lease) ? int(live.at(lease).interactive) : -1)
+            << " reserved=" << (live.contains(lease) ? static_cast<int>(live.at(lease).reserved) : -1)
+            << " available=" << (live.contains(lease) ? static_cast<int>(live.at(lease).available) : -1)
+            << " prefix_bytes=" << estimate.prefix_bytes
+            << " service_ms=" << estimate.service_ms
+            << " wait_ms=" << estimate.wait_ms
+            << " idle_workers=" << std::count_if(live.begin(), live.end(), [](const auto& entry) {
+                 return entry.second.busy == 0 && entry.second.available > 0;
+               })
+            << " cost_ms=" << estimate.cost_ms.value_or(-1)
+            << " calibrated_idle_cost_ms=" << estimate.idle_cost_ms.value_or(-1)
+            << " considered_reservation_ms=" << estimate.reserved_compute_ms
+            << " cached=" << (timing ? timing->cached_tokens : -1)
+            << " evaluated=" << (timing ? timing->prompt_tokens : -1)
+            << " elapsed_ms="
+            << std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now() - dispatch).count()
+            << '\n';
       }
       if (!proxied) {
-        std::cerr << "[naim-infer] dynamic proxy failed path=" << path;
+        std::cerr << "[naim-infer] dynamic proxy failed path=" << request.path;
         if (upstream.has_value()) {
           std::cerr << " upstream=" << upstream->host << ":" << upstream->port;
         } else {
@@ -323,7 +343,7 @@ void LocalHttpServer::ServeClient(int client_fd, bool& response_started) {
         }
       }
       if (!runtime_support::ProxyHttpRequest(
-              config_, client_fd, request_data, *upstream_, nullptr, &response_started, &request) &&
+              config_, client_fd, request_data, *upstream_, nullptr, &response_started) &&
           !response_started) {
         response_started = true;
         runtime_support::SendErrorResponse(client_fd, 503, "upstream runtime is unavailable");

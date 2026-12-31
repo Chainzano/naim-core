@@ -399,6 +399,9 @@ bool HostdRuntimeHttpProxy::IsAllowedProxyPath(
          route == "/v1/discovery/nodes")) {
       return true;
     }
+    if (method == "POST" && path == "/v1/images/generations") {
+      return true;
+    }
     if (method == "POST" && route == "/v1/discovery/announce") {
       return true;
     }

@@ -259,7 +259,7 @@ class PlaneTools final {
 
   // The skill index and the rules of skill creation for the system prompt.
   // Empty when no skill is available and the model cannot create skills.
-  std::string SystemInstruction() const;
+  std::string SystemInstruction(bool compact_catalog = false) const;
   // The tool definitions for the next model call: skill_read for the
   // available skills, skill_run for the program skills, and the tools of
   // skill creation.

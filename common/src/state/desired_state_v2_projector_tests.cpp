@@ -9,6 +9,7 @@
 #include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/desired_state_v2_validator.h"
 #include "naim/state/desired_state_sqlite_codec.h"
+#include "naim/state/state_json.h"
 #include "naim/state/state_json_settings_codecs.h"
 
 namespace {
@@ -846,6 +847,39 @@ int desired_state_v2_projector_tests() {
       Expect(!collector_app.value("primary", false),
              "multi-app-plane: collector should not be primary");
       ExpectRoundTrip(multi_app_plane, "multi-app-plane");
+
+      for (const bool pinned : {false, true}) {
+        auto gpu_plane = multi_app_plane;
+        auto app = gpu_plane.at("apps").at(1);
+        app["primary"] = pinned;
+        json placement{{"policy", "spread"}, {"memory_mb", 4096},
+                       {"backends", {"vulkan", "cuda"}}};
+        if (pinned) {
+          placement["node"] = "node-a";
+        }
+        app["placement"] = placement;
+        gpu_plane["apps"] = json::array({app});
+        gpu_plane["placement"] = {{"execution_node", "node-a"}, {"services", {{"app", "node-b"}}}};
+
+        auto saved = naim::DeserializeDesiredStateJson(gpu_plane.dump());
+        const auto instance = std::find_if(
+            saved.instances.begin(), saved.instances.end(), [](const auto& value) {
+              return value.role == naim::InstanceRole::App;
+            });
+        Expect(instance != saved.instances.end(), "GPU app must render");
+        // A selected GPU changes the instance's execution node, not the desired state.
+        instance->node_name = "node-a";
+        const auto restored = naim::DeserializeDesiredStateJson(naim::SerializeDesiredStateJson(saved));
+        const auto normalized = json::parse(naim::SerializeDesiredStateV2Json(restored));
+        Expect(!normalized.contains("app"), "a single GPU app must keep the apps array");
+        const auto& projected_app = normalized.at("apps").at(0);
+        Expect(projected_app.at("placement") == placement, "GPU placement must round-trip unchanged");
+        Expect(projected_app.at("name") == "market-ingest" && projected_app.at("primary") == pinned,
+               "the single GPU app must retain its name and primary flag");
+        Expect(normalized.at("placement").at("services").at("app") == "node-b",
+               "GPU selection must not replace the default app node");
+        ExpectRoundTrip(normalized, "single GPU app");
+      }
     }
 
     return 0;

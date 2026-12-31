@@ -6,10 +6,13 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <list>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace naim::controller {
 
@@ -32,22 +35,49 @@ class InteractionDispatchError : public std::runtime_error {
 // first, a lower class starts after three higher grants in a row, and one
 // slot of a queue with more than one slot stays free for interactive work.
 class InteractionDispatchQueue {
+  using Clock = std::chrono::steady_clock;
+  struct State;
   struct Ticket {
     InteractionRequestClass request_class;
+    State* lane;
+    Clock::time_point started;
+    Clock::time_point enqueued;
+    bool idle_only;
+    // A grant keeps the actual placement even if the plane changes later.
+    std::vector<std::string> placement;
   };
+  using Entry = std::shared_ptr<Ticket>;
   struct State {
-    std::mutex mutex;
-    std::condition_variable changed;
-    std::deque<std::shared_ptr<Ticket>> waiting;
+    InteractionDispatchMode mode = InteractionDispatchMode::Off;
+    int capacity = 0;
+    std::vector<std::string> resources;
+    std::deque<Entry> waiting;
     std::size_t active = 0;
     std::size_t active_non_interactive = 0;
     unsigned higher_class_run = 0;
+    Clock::time_point idle_only_until{};
   };
 
  public:
+  // All lanes in one scheduler share a lock. A grant never holds one
+  // device while waiting for a second device.
+  class Domain {
+    friend class InteractionDispatchQueue;
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::list<Entry> waiting;
+    std::list<Entry> running;
+    struct QuietPeriod {
+      Clock::time_point idle_only_until{};
+      Clock::time_point background_until{};
+    };
+    std::map<std::string, QuietPeriod> quiet_periods;
+  };
+
   class Permit {
    public:
-    Permit(std::shared_ptr<State> state, bool interactive, std::int64_t wait_ms);
+    Permit(std::shared_ptr<Domain> domain, std::shared_ptr<State> state,
+           Entry ticket, std::int64_t wait_ms);
     ~Permit();
     Permit(const Permit&) = delete;
     Permit& operator=(const Permit&) = delete;
@@ -57,31 +87,53 @@ class InteractionDispatchQueue {
    private:
     std::mutex release_mutex_;
     std::shared_ptr<State> state_;
-    bool interactive_;
+    std::shared_ptr<Domain> domain_;
+    Entry ticket_;
     std::int64_t wait_ms_;
   };
 
   static constexpr std::size_t kMaxWaiting = 32;
   static constexpr int kMaxCapacity = 64;
 
-  explicit InteractionDispatchQueue(InteractionDispatchMode mode, int capacity = 1);
+  explicit InteractionDispatchQueue(
+      InteractionDispatchMode mode, int capacity = 1,
+      std::shared_ptr<Domain> domain = std::make_shared<Domain>(),
+      std::vector<std::string> resources = {});
+  void Configure(InteractionDispatchMode mode, int capacity,
+                 std::vector<std::string> resources);
 
+  enum class BackgroundPolicy { AllowAging, IdleOnly };
+  // Restored wait restores queue order. IdleOnly still waits from this enqueue.
   std::shared_ptr<Permit> Acquire(
       InteractionRequestClass request_class,
       std::chrono::steady_clock::time_point deadline,
-      const std::function<void()>& check_cancelled = [] {});
+      const std::function<void()>& check_cancelled = [] {},
+      BackgroundPolicy policy = BackgroundPolicy::AllowAging,
+      std::chrono::milliseconds prior_wait = {});
+  struct Snapshot {
+    int capacity;
+    std::size_t active;
+    std::size_t waiting;
+    std::int64_t oldest_wait_ms;
+    std::string reason;
+  };
+  Snapshot Inspect() const;
   std::size_t Pending() const;
   std::size_t Active() const;
-  InteractionDispatchMode mode() const { return mode_; }
-  int capacity() const { return capacity_; }
+  InteractionDispatchMode mode() const;
+  int capacity() const;
 
  private:
-  // The waiting ticket that may start next, or end() when no ticket may start.
-  std::deque<std::shared_ptr<Ticket>>::iterator SelectNext(State& state) const;
-  bool HasFreeSlot(const State& state, InteractionRequestClass request_class) const;
+  Entry SelectNext(const State& state, Clock::time_point now,
+                   bool skip_background = false,
+                   bool reserve_for_aged = false) const;
+  static bool HasFreeSlot(const State& state,
+                          InteractionRequestClass request_class);
+  static bool HasAged(const Entry& ticket, Clock::time_point now);
+  bool ResourcesReady(const Entry& ticket, Clock::time_point now) const;
+  bool CanStart(const Entry& ticket, Clock::time_point now) const;
 
-  InteractionDispatchMode mode_;
-  int capacity_;
+  std::shared_ptr<Domain> domain_;
   std::shared_ptr<State> state_ = std::make_shared<State>();
 };
 

@@ -2,7 +2,9 @@
 #include "naim/api/interaction/managed_operations_http_service.h"
 #include "naim/control/interaction/interaction_dispatch_identity.h"
 #include "naim/control/interaction/interaction_dispatch_queue.h"
+#include "naim/control/interaction/interaction_dispatch_registry.h"
 #include <atomic>
+#include <barrier>
 #include <future>
 #include <iostream>
 #include <thread>
@@ -99,8 +101,20 @@ void CancellationAndBounds() {
          "An expired request retained a ticket");
   std::atomic<unsigned> completed = 0;
   for (unsigned i = 0; i < 32; ++i) {
-    threads.emplace_back([&] {
-      auto permit = queue.Acquire(InteractionRequestClass::Background,
+    if (i == 31) {
+      bool reserved = false;
+      try {
+        queue.Acquire(InteractionRequestClass::Background,
+                      Clock::now() + std::chrono::milliseconds(100));
+      } catch (const InteractionDispatchError &error) {
+        reserved = error.status == 429;
+      }
+      Expect(reserved, "A background burst took the last waiting position");
+    }
+    threads.emplace_back([&, i] {
+      const auto kind = i == 31 ? InteractionRequestClass::Interactive
+                                : InteractionRequestClass::Background;
+      auto permit = queue.Acquire(kind,
                                   Clock::now() + std::chrono::seconds(30));
       ++completed;
     });
@@ -153,6 +167,249 @@ void CapacityAndReserve() {
   Expect(!off.Acquire(InteractionRequestClass::Background, deadline()),
          "A disabled queue admitted work");
 }
+void SharedScheduling() {
+  using Class = InteractionRequestClass;
+  using namespace std::chrono_literals;
+  InteractionDispatchRegistry registry;
+  naim::DesiredState state;
+  state.plane_name = "office--model-a";
+  state.inference.max_num_seqs = 2;
+  state.inference.gpu_backend = "cuda";
+  naim::InstanceSpec model;
+  model.node_name = "node-a";
+  model.gpu_device = "0";
+  auto router = model;
+  router.labels["naim.subrole"] = "aggregator";
+  state.instances = {model, router, model};
+  const auto primary = registry.ForPlane(state);
+  Expect(primary && primary->capacity() == 4, "Gateway counted as a model");
+  auto second = state;
+  second.plane_name = "other--model-b";
+  second.inference.runtime_engine = "vllm";
+  const auto shared = registry.ForPlane(second);
+  Expect(shared && shared != primary && shared->capacity() == 2,
+         "Wrong capacity for a second model");
+  auto app = model;
+  app.role = naim::InstanceRole::App;
+  app.environment["NAIM_APP_NAME"] = "image";
+  second.instances.push_back(app);
+  const auto images = registry.ForImageApp(second, "image");
+  Expect(images && images->capacity() == 1 && !registry.ForImageApp(second, "unknown"),
+         "Application identity or capacity lost");
+  const auto deadline = [] { return Clock::now() + 2s; };
+  const auto blocked = [](const auto& queue) {
+    try {
+      queue->Acquire(Class::Background, Clock::now() + 40ms);
+    } catch (const InteractionDispatchError& error) {
+      return error.status == 504 && queue->Pending() == 0;
+    }
+    return false;
+  };
+  auto running = primary->Acquire(Class::Interactive, deadline());
+  Expect(blocked(shared) && blocked(images), "Shared device ignored a live user");
+  auto other = state;
+  other.plane_name = "other-device";
+  for (auto& instance : other.instances) instance.node_name = "node-b";
+  auto independent = registry.ForPlane(other)->Acquire(Class::Background, deadline());
+  Expect(independent && independent->wait_ms() < 500, "Independent GPU stalled");
+
+  state.interaction.emplace();
+  state.interaction->dispatch = naim::InteractionSettings::Dispatch{"interactive_priority", 1};
+  Expect(registry.ForPlane(state) == primary && primary->Active() == 1 &&
+             primary->capacity() == 1, "Resize lost an active permit");
+  auto waiting = std::async(std::launch::async, [&] {
+    return primary->Acquire(Class::Interactive, deadline());
+  });
+  WaitPending(*primary, 1);
+  Expect(primary->Inspect().reason == "capacity", "Missing capacity report");
+  running->Release();
+  waiting.get()->Release();
+  Expect(blocked(images), "Image generation skipped the quiet interval");
+
+  // A deferred background request must not hold the user slot after three grants.
+  std::atomic<bool> stop{false};
+  auto background = std::async(std::launch::async, [&] {
+    try {
+      shared->Acquire(Class::Background, deadline(), [&] {
+        if (stop) throw std::runtime_error("stop");
+      });
+    } catch (const std::runtime_error& error) {
+      return std::string(error.what()) == "stop";
+    }
+    return false;
+  });
+  WaitPending(*shared, 1);
+  const auto snapshot = shared->Inspect();
+  Expect(snapshot.waiting == 1 && snapshot.reason == "device_or_quiet_interval",
+         "Missing device wait report");
+  for (int i = 0; i < 5; ++i)
+    shared->Acquire(Class::Interactive, deadline())->Release();
+  stop = true;
+  Expect(background.get() && shared->Pending() == 0, "Cancellation leaked a waiter");
+
+  auto other_app = other;
+  app.node_name = "node-b";
+  other_app.instances.push_back(app);
+  const auto same_device = registry.ForImageApp(other_app, "image");
+  Expect(blocked(same_device), "Two background lanes occupied the same GPU");
+  independent->Release();
+  Expect(same_device->Acquire(Class::Background, deadline()) != nullptr,
+         "Released GPU stayed blocked");
+  state.interaction->dispatch->mode = "off";
+  Expect(!registry.ForPlane(state) && !registry.Find(state.plane_name),
+         "Explicit off ignored");
+}
+void IdleOnlyAndSimultaneousChat() {
+  using Class = InteractionRequestClass;
+  using Policy = InteractionDispatchQueue::BackgroundPolicy;
+  using namespace std::chrono_literals;
+  InteractionDispatchQueue idle(InteractionDispatchMode::Fifo);
+  auto idle_permit = idle.Acquire(Class::Background, Clock::now() + 2s,
+                                 [] {}, Policy::IdleOnly, 60s);
+  Expect(idle_permit && idle_permit->wait_ms() >= 60500,
+         "Restoring wait time skipped idle-only's initial quiet window");
+  idle_permit->Release();
+
+  auto domain = std::make_shared<InteractionDispatchQueue::Domain>();
+  InteractionDispatchQueue covers(InteractionDispatchMode::InteractivePriority, 1,
+                                  domain, {"gpu-0"});
+  InteractionDispatchQueue chat(InteractionDispatchMode::InteractivePriority, 1,
+                                domain, {"gpu-0"});
+  std::barrier start(3);
+  auto cover = std::async(std::launch::async, [&] {
+    start.arrive_and_wait();
+    return covers.Acquire(Class::Background, Clock::now() + 8s, [] {},
+                          Policy::IdleOnly, 60s);
+  });
+  auto dialog = std::async(std::launch::async, [&] {
+    start.arrive_and_wait();
+    return chat.Acquire(Class::Interactive, Clock::now() + 2s);
+  });
+  start.arrive_and_wait();
+  auto user = dialog.get();
+  const bool cover_waited = cover.wait_for(600ms) == std::future_status::timeout;
+  // Release even if the assertion below fails, so the cover future can finish.
+  const auto released = Clock::now();
+  user->Release();
+  auto image = cover.get();
+  Expect(cover_waited && image && Clock::now() - released >= 4s,
+         "A simultaneous idle-only job ran before the dialog's quiet window");
+}
+
+void IdleOnlyRechecksSharedActivityAndPendingChat() {
+  using Class = InteractionRequestClass;
+  using Policy = InteractionDispatchQueue::BackgroundPolicy;
+  using namespace std::chrono_literals;
+  auto domain = std::make_shared<InteractionDispatchQueue::Domain>();
+  InteractionDispatchQueue covers(InteractionDispatchMode::InteractivePriority, 1,
+                                  domain, {"gpu-0"});
+  InteractionDispatchQueue chat(InteractionDispatchMode::InteractivePriority, 1,
+                                domain, {"gpu-1"});
+  auto other = chat.Acquire(Class::Orchestrator, Clock::now() + 2s);
+  chat.Configure(InteractionDispatchMode::InteractivePriority, 1, {"gpu-0"});
+  std::atomic<bool> cancel{false};
+  auto waiting = std::async(std::launch::async, [&] {
+    try {
+      chat.Acquire(Class::Interactive, Clock::now() + 3s, [&] {
+        if (cancel) throw std::runtime_error("stop");
+      });
+    } catch (const std::runtime_error& error) {
+      return std::string(error.what()) == "stop";
+    }
+    return false;
+  });
+  WaitPending(chat, 1);
+  auto cover = std::async(std::launch::async, [&] {
+    return covers.Acquire(Class::Background, Clock::now() + 3s, [] {},
+                          Policy::IdleOnly);
+  });
+  const bool blocked_by_waiter = cover.wait_for(600ms) == std::future_status::timeout;
+  cancel = true;
+  Expect(waiting.get(), "The test could not cancel the pending chat");
+  auto image = cover.get();
+  Expect(blocked_by_waiter && image, "Idle-only ignored pending chat on the shared GPU");
+  image->Release();
+
+  other->Release();
+  auto work = chat.Acquire(Class::Orchestrator, Clock::now() + 2s);
+  auto after_work = std::async(std::launch::async, [&] {
+    return covers.Acquire(Class::Background, Clock::now() + 3s, [] {},
+                          Policy::IdleOnly);
+  });
+  const bool blocked_by_active = after_work.wait_for(600ms) == std::future_status::timeout;
+  work->Release();
+  const bool quiet = after_work.wait_for(250ms) == std::future_status::timeout;
+  Expect(after_work.get() && blocked_by_active && quiet,
+         "Idle-only did not restart its quiet window after shared activity");
+}
+
+void RestoredWaitKeepsLaneAndDeviceOrder() {
+  using Class = InteractionRequestClass;
+  using Policy = InteractionDispatchQueue::BackgroundPolicy;
+  using namespace std::chrono_literals;
+  auto domain = std::make_shared<InteractionDispatchQueue::Domain>();
+  InteractionDispatchQueue holder(InteractionDispatchMode::InteractivePriority, 1,
+                                  domain, {"gpu-0"});
+  InteractionDispatchQueue first(InteractionDispatchMode::InteractivePriority, 1,
+                                 domain, {"gpu-0"});
+  InteractionDispatchQueue second(InteractionDispatchMode::InteractivePriority, 1,
+                                  domain, {"gpu-0"});
+  auto active = holder.Acquire(Class::Background, Clock::now() + 3s);
+  std::mutex mutex;
+  std::vector<std::string> order;
+  const auto submit = [&](InteractionDispatchQueue& queue, const char* name,
+                          std::chrono::milliseconds prior_wait) {
+    return std::async(std::launch::async, [&, name, prior_wait] {
+      auto permit = queue.Acquire(Class::Background, Clock::now() + 3s,
+                                  [] {}, Policy::AllowAging, prior_wait);
+      std::lock_guard lock(mutex);
+      order.emplace_back(name);
+    });
+  };
+  auto current = submit(first, "first", 0ms);
+  WaitPending(first, 1);
+  auto other = submit(second, "second", 0ms);
+  WaitPending(second, 1);
+  auto restored = submit(first, "restored", 2s);
+  WaitPending(first, 2);
+  Expect(first.Inspect().oldest_wait_ms >= 2000, "Restored wait time was lost");
+  active->Release();
+  restored.get();
+  current.get();
+  other.get();
+  Expect(order == std::vector<std::string>{"restored", "first", "second"},
+         "The restored ticket lost its place in a lane or shared device");
+}
+
+void AgedRequestCollectsSharedDevices() {
+  using Class = InteractionRequestClass;
+  using Policy = InteractionDispatchQueue::BackgroundPolicy;
+  using namespace std::chrono_literals;
+  auto domain = std::make_shared<InteractionDispatchQueue::Domain>();
+  InteractionDispatchQueue first(InteractionDispatchMode::InteractivePriority, 1,
+                                 domain, {"gpu-0"});
+  InteractionDispatchQueue second(InteractionDispatchMode::InteractivePriority, 1,
+                                  domain, {"gpu-1"});
+  InteractionDispatchQueue both(InteractionDispatchMode::InteractivePriority, 1,
+                                domain, {"gpu-0", "gpu-1"});
+  auto active = first.Acquire(Class::Background, Clock::now() + 2s);
+  auto aged = std::async(std::launch::async, [&] {
+    return both.Acquire(Class::Background, Clock::now() + 3s, [] {},
+                        Policy::AllowAging, 31s);
+  });
+  WaitPending(both, 1);
+  auto younger = std::async(std::launch::async, [&] {
+    return second.Acquire(Class::Background, Clock::now() + 3s);
+  });
+  const bool reserved = younger.wait_for(100ms) == std::future_status::timeout;
+  active->Release();
+  auto combined = aged.get();
+  // Read the result before releasing the two-device permit.
+  const bool still_waiting = younger.wait_for(100ms) == std::future_status::timeout;
+  combined->Release();
+  Expect(younger.get() && reserved && still_waiting,
+         "A newer lane starved a background request that had aged on two devices");
+}
 void IdentityAndPolicy() {
   HttpRequest managed;
   managed.method = "POST";
@@ -172,6 +429,12 @@ void IdentityAndPolicy() {
   }
   HttpRequest chat;
   chat.method = "POST";
+  chat.path = "/api/v1/planes/synthetic/apps/image/v1/images/generations";
+  Expect(ControllerHttpServer::StopsWithClient(RoutedRequest(chat)),
+         "Image generation lost disconnect cancellation");
+  chat.path = "/api/v1/planes/cold-parent/interaction/chat/completions";
+  Expect(ControllerHttpServer::StopsWithClient(RoutedRequest(chat)),
+         "Cold parent model requests lost cancellation");
   chat.headers["x-naim-managed-inference"] = "required";
   chat.path = "/api/v1/planes/synthetic/interaction/chat/completions";
   Expect(ControllerHttpServer::StopsWithClient(RoutedRequest(chat)),
@@ -223,6 +486,11 @@ void IdentityAndPolicy() {
 } // namespace
 int interaction_dispatch_tests() {
   IdentityAndPolicy();
+  SharedScheduling();
+  IdleOnlyAndSimultaneousChat();
+  IdleOnlyRechecksSharedActivityAndPendingChat();
+  RestoredWaitKeepsLaneAndDeviceOrder();
+  AgedRequestCollectsSharedDevices();
   Ordering(naim::controller::InteractionDispatchMode::Fifo);
   Ordering(naim::controller::InteractionDispatchMode::InteractivePriority);
   CancellationAndBounds();
