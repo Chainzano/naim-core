@@ -18,6 +18,8 @@ target_link_libraries(
     naim-common
   PRIVATE
     llama-common
+    naim-http-decoder-headers
+    Threads::Threads
 )
 naim_enable_strict_warnings(naim-worker-runtime)
 # llama.cpp is built in this tree and is not part of the installed package,
@@ -30,6 +32,13 @@ if(NOT WIN32)
   naim_enable_strict_warnings(naim-workerd)
 
   if(NAIM_ENABLE_TESTS)
+    add_executable(naim-worker-plane-gateway-tests tests/plane_gateway.cpp)
+    target_link_libraries(naim-worker-plane-gateway-tests PRIVATE
+      naim-worker-runtime naim-http-decoder-headers Threads::Threads)
+    naim_enable_strict_warnings(naim-worker-plane-gateway-tests)
+    add_test(NAME worker-plane-gateway COMMAND naim-worker-plane-gateway-tests)
+    set_tests_properties(worker-plane-gateway PROPERTIES TIMEOUT 20)
+
     find_package(Python3 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
       add_test(NAME worker-local-engine

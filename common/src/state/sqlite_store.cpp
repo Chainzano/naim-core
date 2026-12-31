@@ -949,6 +949,10 @@ void DeleteExpiredTickets(sqlite3 *db, const std::string &table) {
 
 } // namespace
 
+void sqlite_store_schema::InitializeControllerSchema(sqlite3* db) {
+  InitializeSchema(db, kBootstrapSql);
+}
+
 ControllerStore::ControllerStore(std::string db_path)
     : db_path_(std::move(db_path)) {
   const std::filesystem::path path(db_path_);
@@ -996,7 +1000,7 @@ ControllerStore::~ControllerStore() {
 
 void ControllerStore::Initialize() {
   skills_factory_repository_->Initialize([&] {
-    sqlite_store_schema::InitializeSchema(AsSqlite(db_), kBootstrapSql);
+    sqlite_store_schema::InitializeControllerSchema(AsSqlite(db_));
   });
 }
 

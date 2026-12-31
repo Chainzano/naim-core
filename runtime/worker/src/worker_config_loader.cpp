@@ -38,6 +38,14 @@ WorkerConfig WorkerConfigLoader::Load() const {
   config.graceful_stop_timeout_sec =
       GetEnvIntOr("NAIM_WORKER_GRACEFUL_STOP_TIMEOUT_SEC", 15);
   if (config.boot_mode == "llama-local") {
+    config.job_plane_name = GetEnvOr("NAIM_JOB_PLANE");
+    if (!config.job_plane_name.empty()) {
+      config.plane_name = config.job_plane_name;
+      config.instance_name = "infer-" + config.job_plane_name;
+      config.instance_role = "infer";
+      config.node_name = "local-worker";
+      config.job_plane_self_test = GetEnvOr("NAIM_WORKER_PLANE_SELF_TEST") == "1";
+    }
     config.model_alias = GetEnvOr("NAIM_WORKER_MODEL_ALIAS");
     config.ready_path = GetEnvOr("NAIM_WORKER_READY_PATH", config.ready_path);
     config.llama_server_bin = GetEnvOr("NAIM_LLAMA_SERVER_BIN", config.llama_server_bin);

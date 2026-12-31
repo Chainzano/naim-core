@@ -18,10 +18,14 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string_view>
 #include <thread>
 #include <vector>
+
+#include "naim/runtime/worker/worker_job_plane.h"
+#include "naim/runtime/worker/worker_plane_gateway.h"
 
 namespace naim::worker {
 
@@ -187,19 +191,25 @@ class LocalEngineProcess final {
 }  // namespace
 
 int WorkerEngineHost::RunLocalWorker() {
-  status_service_.MarkStarting(config_, started_at_, std::nullopt);
+  std::unique_ptr<WorkerJobPlane> plane;
   try {
     if (!config_.control_root.empty() ||
         config_.distributed_backend != "local") {
       throw std::runtime_error("llama-local requires standalone operation");
     }
-    if (config_.llama_http_port < 1 || config_.llama_http_port > 65535 ||
+    const bool job = !config_.job_plane_name.empty();
+    const int max_port = job ? 65534 : 65535;
+    if (config_.llama_http_port < 1 || config_.llama_http_port > max_port ||
         config_.model_alias.empty() || config_.llama_ctx_size < 1 ||
         !config_.gpu_device.starts_with("GPU-") ||
         config_.gpu_device.find(',') != std::string::npos) {
       throw std::runtime_error(
           "invalid llama-local GPU, HTTP port, model alias or context size");
     }
+    if (job) {
+      plane = std::make_unique<WorkerJobPlane>(config_);
+    }
+    status_service_.MarkStarting(config_, started_at_, std::nullopt);
     // Require one explicit file. The caller verifies its content before
     // startup.
     const std::filesystem::path configured_path(config_.model_path);
@@ -212,7 +222,9 @@ int WorkerEngineHost::RunLocalWorker() {
     if (!loaded_model_path_.has_value()) {
       throw std::runtime_error("could not resolve the local GGUF model");
     }
-    if (!PortAvailable(config_.llama_http_port)) {
+    const int engine_port = config_.llama_http_port + (job ? 1 : 0);
+    if (!PortAvailable(config_.llama_http_port) ||
+        (job && !PortAvailable(engine_port))) {
       throw std::runtime_error("the local inference port is unavailable");
     }
     LocalEngineProcess engine({config_.llama_server_bin,
@@ -223,7 +235,7 @@ int WorkerEngineHost::RunLocalWorker() {
                                "--host",
                                "127.0.0.1",
                                "--port",
-                               std::to_string(config_.llama_http_port),
+                               std::to_string(engine_port),
                                "--parallel",
                                "1",
                                "--ctx-size",
@@ -239,6 +251,7 @@ int WorkerEngineHost::RunLocalWorker() {
                               config_.gpu_device,
                               config_.graceful_stop_timeout_sec);
 
+    std::unique_ptr<WorkerPlaneGateway> gateway;
     const auto deadline = Clock::now() + 5min;
     bool serving = false;
     int failed_probes = 0;
@@ -246,9 +259,16 @@ int WorkerEngineHost::RunLocalWorker() {
       if (!engine.Running()) {
         throw std::runtime_error("the local model engine stopped");
       }
-      if (EngineReady(config_.llama_http_port)) {
+      if (EngineReady(engine_port)) {
         failed_probes = 0;
         if (!serving) {
+          if (plane) {
+            gateway = std::make_unique<WorkerPlaneGateway>(
+                config_.llama_http_port, engine_port, config_.model_alias,
+                config_.job_plane_self_test);
+            gateway->Start();
+            plane->MarkRunning();
+          }
           std::cout << "[naim-workerd] local inference is ready" << std::endl;
         }
         serving = true;
@@ -263,10 +283,17 @@ int WorkerEngineHost::RunLocalWorker() {
       }
       std::this_thread::sleep_for(serving ? 1s : 250ms);
     }
+    gateway.reset();
     engine.Stop();
+    if (plane) {
+      plane->StopAndDelete();
+    }
     status_service_.MarkStopped(config_, started_at_, loaded_model_path_);
     return 0;
   } catch (const std::exception&) {
+    if (plane) {
+      plane->StopAndDelete();
+    }
     status_service_.MarkFailed(config_, started_at_, loaded_model_path_);
     throw;
   }

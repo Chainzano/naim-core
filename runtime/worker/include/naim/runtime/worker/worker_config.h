@@ -6,6 +6,8 @@ namespace naim::worker {
 
 struct WorkerConfig {
   std::string plane_name;
+  std::string job_plane_name;
+  bool job_plane_self_test = false;
   std::string instance_name;
   std::string instance_role = "worker";
   std::string node_name;

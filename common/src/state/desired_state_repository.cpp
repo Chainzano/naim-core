@@ -455,7 +455,8 @@ DesiredStateRepository::DesiredStateRepository(sqlite3* db) : db_(db) {}
 void DesiredStateRepository::ReplaceDesiredState(
     const DesiredState& state,
     int generation,
-    int rebalance_iteration) {
+    int rebalance_iteration,
+    DesiredStateStorageFormat format) {
   {
     Statement statement(
         db_,
@@ -516,7 +517,9 @@ void DesiredStateRepository::ReplaceDesiredState(
     statement.BindText(
         5,
         DesiredStateSqliteCodec::SerializeBootstrapModelSpec(state.bootstrap_model));
-    statement.BindText(6, SerializeDesiredStateV2Json(state));
+    statement.BindText(6, format == DesiredStateStorageFormat::ResolvedRuntime
+                              ? SerializeDesiredStateJson(state)
+                              : SerializeDesiredStateV2Json(state));
     statement.BindText(7, DesiredStateSqliteCodec::SerializeInferenceSettings(state.inference));
     statement.BindText(8, DesiredStateSqliteCodec::SerializeGatewaySettings(state.gateway));
     statement.BindText(
