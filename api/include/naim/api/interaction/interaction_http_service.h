@@ -143,7 +143,8 @@ class InteractionHttpService {
   // finish before this method is called. It is not an HTTP route.
   void StreamPreparedInteractionSse(naim::platform::SocketHandle client_fd,
       const std::string& db_path, const std::string& request_id,
-      naim::controller::InteractionStreamSetup setup) const;
+      naim::controller::InteractionStreamSetup setup,
+      const HttpRequest* stream_request = nullptr) const;
 
  private:
   InteractionHttpSupport support_;

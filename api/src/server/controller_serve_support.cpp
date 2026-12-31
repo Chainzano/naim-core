@@ -420,7 +420,6 @@ int ServeControllerHttp(
       [&](SocketHandle client_fd,
          const std::string& interaction_db_path,
          const HttpRequest& request) {
-        const ControllerRequestContext::Scope scoped_request(request);
         interaction_http_service.StreamPlaneInteractionSse(
             client_fd,
             interaction_db_path,
