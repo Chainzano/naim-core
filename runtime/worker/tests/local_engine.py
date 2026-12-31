@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 ENGINE = r'''
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -80,20 +81,21 @@ def port_available(port):
             return False
 
 
-def fixture(root, job_plane=False):
+def fixture(root, job_plane=False, port=None):
     root.mkdir()
-    for _ in range(10):
-        with socket.socket() as listener, socket.socket() as next_listener:
-            listener.bind(("127.0.0.1", 0))
-            port = listener.getsockname()[1]
-            if job_plane:
-                try:
-                    next_listener.bind(("127.0.0.1", port + 1))
-                except OSError:
-                    continue
-            break
-    else:
-        raise AssertionError("no consecutive fixture ports available")
+    if port is None:
+        for _ in range(10):
+            with socket.socket() as listener, socket.socket() as next_listener:
+                listener.bind(("127.0.0.1", 0))
+                port = listener.getsockname()[1]
+                if job_plane:
+                    try:
+                        next_listener.bind(("127.0.0.1", port + 1))
+                    except OSError:
+                        continue
+                break
+        else:
+            raise AssertionError("no consecutive fixture ports available")
     model = root / "example.gguf"
     model.touch()
     engine = root / "llama-server"
@@ -190,9 +192,9 @@ def check_rejected(binary, root, failure):
             assert not (root / "invocation.json").exists()
 
 
-def check_order(binary, root, failure):
-    port, env = fixture(root, job_plane=True)
-    job_id = "rc-" + "0" * 31 + str(failure + 1)
+def check_order(binary, root, failure, port=None):
+    port, env = fixture(root, job_plane=True, port=port)
+    job_id = "rc-" + uuid.uuid4().hex
     if failure == 3:
         job_id = "rc-INVALID"
     tmpfs = "/dev/shm" if sys.platform == "linux" else None
@@ -252,8 +254,10 @@ def check_order(binary, root, failure):
             assert "synthetic private request" not in output, output
             assert read_json(status_path)["runtime_phase"] == expected_phase, output
             assert journal_path.read_text().splitlines() == ["applying", "running", "stopped", "deleted"]
-            assert port_available(port) and port_available(port + 1)
+            assert port_available(port), f"gateway port {port} is still in use"
+            assert port_available(port + 1), f"engine port {port + 1} is still in use"
             assert not list(job_dir.glob("*.db*"))
+    return port
 
 
 @contextmanager
@@ -284,7 +288,12 @@ if __name__ == "__main__":
         for failure in ("port", "control", "file"):
             check_rejected(sys.argv[1], root / failure, failure)
             print(f"PASS reject {failure}", flush=True)
-        for failure, name in enumerate(("complete", "engine-crash", "missing-model", "invalid-id")):
+        job_port = int(os.environ["NAIM_TEST_JOB_PORT"]) if "NAIM_TEST_JOB_PORT" in os.environ else None
+        job_port = check_order(sys.argv[1], root / "complete", 0, job_port)
+        print("PASS job complete", flush=True)
+        check_order(sys.argv[1], root / "reused-ports", 0, job_port)
+        print("PASS job restart on the same ports", flush=True)
+        for failure, name in enumerate(("engine-crash", "missing-model", "invalid-id"), start=1):
             check_order(sys.argv[1], root / name, failure)
             print(f"PASS job {name}", flush=True)
         if sys.platform == "linux":

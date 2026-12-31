@@ -1,5 +1,8 @@
 #include "naim/runtime/worker/worker_plane_gateway.h"
 
+#include <sys/socket.h>
+#include <unistd.h>
+
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -64,6 +67,15 @@ class WorkerPlaneGateway::Impl final {
     server_.set_read_timeout(3s);
     server_.set_write_timeout(3s);
     server_.set_tcp_nodelay(true);
+    // A fresh job uses the same port after the previous gateway closes.
+    // On Linux its completed connections can still be in TIME_WAIT.
+    server_.set_socket_options([](socket_t fd) {
+      const int reuse = 1;
+      if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) != 0) {
+        close(fd);
+        throw std::runtime_error("could not configure the NAIM plane gateway socket");
+      }
+    });
     server_.new_task_queue = [] { return new httplib::ThreadPool(4, 16); };
     server_.set_pre_routing_handler([](const auto& req, auto& res) {
       if (req.remote_addr != kLoopback || req.local_addr != kLoopback) {
