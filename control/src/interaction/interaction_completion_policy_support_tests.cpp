@@ -908,6 +908,8 @@ void TestProvidedInstantToolChoiceGuidance() {
       "need. Use tools only for missing information or requested actions.";
   const json payload{
       {"context_mode", "provided_only"},
+      {"store", false},
+      {"web_lookup_disabled", true},
       {"reasoning_mode", "instant"},
       {"messages", messages},
       {"tools", tools},
