@@ -345,9 +345,15 @@ void TestPlaneOwnsThinkingPolicyAndPayload() {
                  "Muse effort must follow the effective plane policy in all budget modes");
           Expect(!upstream.contains("reasoning_effort") && !upstream.contains("reasoning_mode") &&
                      !upstream.contains("reasoning_format") && !upstream.contains("reasoning_control") &&
-                     !upstream.contains("reasoning_budget_tokens") &&
-                     !upstream.contains("thinking_budget_tokens"),
+                     !upstream.contains("reasoning_budget_tokens"),
                  "Muse must strip untrusted template and budget controls");
+          if (mode == "instant" && !enabled) {
+            Expect(upstream.value("thinking_budget_tokens", -1) == 0,
+                   "instant Muse text must skip thinking even without a plane budget");
+          } else {
+            Expect(!upstream.contains("thinking_budget_tokens"),
+                   "a client cannot set the Muse budget");
+          }
         }
       }
       for (const bool stream : {true, false}) {
@@ -485,18 +491,29 @@ void TestPlaneOwnsThinkingPolicyAndPayload() {
               false));
       Expect(!plain_upstream.contains("thinking_token_budget"),
              "a plane without a reasoning parser must not get a budget");
-      // llama-server takes the plane budget of the request mode.
-      auto llama = plain;
-      llama.desired_state.inference.runtime_engine = "llama.cpp";
-      const auto llama_upstream = nlohmann::json::parse(
-          naim::controller::BuildInteractionUpstreamBodyPayload(
-              llama, {{"reasoning_mode", "instant"}}, false,
-              support.ResolvePolicy(llama.desired_state,
-                                    nlohmann::json::object()),
-              false));
-      Expect(llama_upstream.value("thinking_budget_tokens", 0) == 128 &&
-                 !llama_upstream.contains("thinking_token_budget"),
-             "a llama.cpp plane should send the instant budget to llama-server");
+      // llama-server takes the plane budget when the request allows thinking.
+      auto llama = muse;
+      llama.desired_state.interaction->reasoning =
+          naim::InteractionSettings::ReasoningBudgets{128, 192};
+      const bool llama_thinking = plane_thinking && std::string(protocol) == "default";
+      const auto llama_budget_for = [&](const nlohmann::json& request, bool stream) {
+        return nlohmann::json::parse(
+            naim::controller::BuildInteractionUpstreamBodyPayload(
+                llama, request, stream,
+                support.ResolvePolicy(llama.desired_state, request), false));
+      };
+      for (const bool stream : {true, false}) {
+        const auto instant = llama_budget_for({{"reasoning_mode", "instant"}}, stream);
+        Expect(instant.value("thinking_budget_tokens", -1) ==
+                       (llama_thinking ? 128 : 0) &&
+                   !instant.contains("thinking_token_budget"),
+               "instant text should use the configured budget only with thinking on");
+        for (const auto* mode : {"standard", "auto"}) {
+          Expect(llama_budget_for({{"reasoning_mode", mode}}, stream)
+                         .value("thinking_budget_tokens", -1) == 192,
+                 "standard and unresolved auto should keep the standard budget");
+        }
+      }
       const nlohmann::json selection{
           {"reasoning_mode", "instant"},
           {"response_format", {{"type", "json_schema"},
@@ -506,7 +523,7 @@ void TestPlaneOwnsThinkingPolicyAndPayload() {
           naim::controller::BuildInteractionUpstreamBodyPayload(
               llama, selection, false,
               support.ResolvePolicy(llama.desired_state, selection), true));
-      Expect(selected.value("thinking_budget_tokens", -1) == (plane_thinking && std::string(protocol) == "default" ? 128 : 0),
+      Expect(selected.value("thinking_budget_tokens", -1) == (llama_thinking ? 128 : 0),
              "an instant schema on a non-thinking plane must start with the answer");
     }
   }
