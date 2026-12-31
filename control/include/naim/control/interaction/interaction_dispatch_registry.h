@@ -22,9 +22,14 @@ class InteractionDispatchRegistry final {
   std::shared_ptr<InteractionDispatchQueue> Find(const std::string& plane_name) const;
 
   bool IsDisabled(const std::string& plane_name) const;
+  static bool IsModelApp(const std::string& method, const std::string& path);
   static bool IsImageGeneration(const std::string& method, const std::string& path);
   std::shared_ptr<InteractionDispatchQueue> ForImageApp(const DesiredState& state,
                                                        const std::string& name);
+  std::shared_ptr<InteractionDispatchQueue> ForVoice(const DesiredState& state,
+                                                     InstanceRole role);
+  static bool IsVoiceWork(InstanceRole role, const std::string& method,
+                          const std::string& path);
 
   static InteractionDispatchMode ParseMode(const std::string& mode);
 

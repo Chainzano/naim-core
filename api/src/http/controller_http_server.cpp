@@ -83,9 +83,16 @@ bool ControllerHttpServer::StopsWithClient(const RoutedRequest& request) {
     return !InteractionDispatchRegistry::Instance().IsDisabled(request.Argument("id")) ||
            request.http().headers.contains("x-naim-managed-inference");
   }
+  static const RouteList<InstanceRole> voice{
+      {"voice.listener.forward", InstanceRole::VoiceModule},
+      {"voice.maker.forward", InstanceRole::VoiceMaker}};
+  if (const auto* role = voice.Find(request)) {
+    return InteractionDispatchRegistry::IsVoiceWork(*role, request.http().method,
+                                                     request.Argument("path"));
+  }
   static const RouteList<bool> apps{{"apps.forward", true}};
   if (apps.Find(request) != nullptr &&
-      InteractionDispatchRegistry::IsImageGeneration(request.http().method,
+      InteractionDispatchRegistry::IsModelApp(request.http().method,
                                                       request.Argument("path"))) {
     return true;
   }

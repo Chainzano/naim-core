@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <set>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -111,6 +112,17 @@ std::shared_ptr<InteractionDispatchQueue> InteractionDispatchRegistry::ForPlane(
   return ConfigureLane(state.plane_name, mode, capacity, ModelResources(state));
 }
 
+bool InteractionDispatchRegistry::IsModelApp(const std::string& method,
+                                               const std::string& path) {
+  if (method != "POST") return false;
+  std::string_view endpoint(path);
+  if (endpoint.starts_with('/')) endpoint.remove_prefix(1);
+  return endpoint == "v1/chat/completions" || endpoint == "v1/completions" ||
+         endpoint == "v1/embeddings" || endpoint == "v1/rerank" ||
+         endpoint == "v1/responses" || endpoint == "v1/audio/transcriptions" ||
+         endpoint == "v1/audio/speech" || IsImageGeneration(method, path);
+}
+
 bool InteractionDispatchRegistry::IsImageGeneration(const std::string& method,
                                                      const std::string& path) {
   return method == "POST" &&
@@ -139,6 +151,57 @@ std::shared_ptr<InteractionDispatchQueue> InteractionDispatchRegistry::ForImageA
                          1, std::move(devices));
   }
   return nullptr;
+}
+
+std::shared_ptr<InteractionDispatchQueue> InteractionDispatchRegistry::ForVoice(
+    const DesiredState& state, InstanceRole role) {
+  if (role != InstanceRole::VoiceModule && role != InstanceRole::VoiceMaker) {
+    return nullptr;
+  }
+  const auto instance = std::find_if(
+      state.instances.begin(), state.instances.end(),
+      [&](const InstanceSpec& item) { return item.role == role; });
+  if (instance == state.instances.end()) {
+    return nullptr;
+  }
+  std::vector<std::string> resources;
+  if (!instance->node_name.empty()) {
+    if (instance->gpu_device && !instance->gpu_device->empty()) {
+      resources.push_back("gpu:" + instance->node_name + ":" + *instance->gpu_device);
+    } else {
+      resources.push_back("cpu:" + instance->node_name);
+    }
+  }
+  const char* lane = role == InstanceRole::VoiceModule ? "/voice-listener" : "/voice-maker";
+  const bool disabled = state.interaction && state.interaction->dispatch &&
+                        state.interaction->dispatch->mode == "off";
+  return ConfigureLane(state.plane_name + lane,
+                       disabled ? InteractionDispatchMode::Off
+                                : InteractionDispatchMode::InteractivePriority,
+                       1, std::move(resources));
+}
+
+bool InteractionDispatchRegistry::IsVoiceWork(InstanceRole role, const std::string& method,
+                                               const std::string& path) {
+  if (method != "POST") {
+    return false;
+  }
+  std::string_view endpoint(path);
+  if (endpoint.starts_with('/')) {
+    endpoint.remove_prefix(1);
+  }
+  if (role == InstanceRole::VoiceModule) {
+    return endpoint == "transcribe" || endpoint == "transcribe/pcm" ||
+           endpoint == "v1/transcribe" || endpoint == "v1/transcribe/pcm" ||
+           endpoint == "api/asr/transcribe";
+  }
+  if (role == InstanceRole::VoiceMaker) {
+    return endpoint == "synthesize" || endpoint == "audio/speech" ||
+           endpoint == "v1/audio/speech" || endpoint == "audio/alignment" ||
+           endpoint == "v1/audio/alignment" || endpoint == "audio/voices" ||
+           endpoint == "v1/audio/voices";
+  }
+  return false;
 }
 
 std::shared_ptr<InteractionDispatchQueue> InteractionDispatchRegistry::ConfigureLane(

@@ -7,6 +7,17 @@ namespace naim::controller {
 
 namespace {
 
+constexpr auto kIdleStartDelay = std::chrono::milliseconds(500);
+constexpr auto kInteractiveQuietTime = std::chrono::seconds(4);
+constexpr auto kBackgroundAge = std::chrono::seconds(30);
+
+bool Overlaps(const std::vector<std::string>& left,
+              const std::vector<std::string>& right) {
+  return std::any_of(left.begin(), left.end(), [&](const auto& device) {
+    return std::find(right.begin(), right.end(), device) != right.end();
+  });
+}
+
 int Rank(InteractionRequestClass request_class) {
   switch (request_class) {
     case InteractionRequestClass::Interactive:
@@ -43,13 +54,19 @@ void InteractionDispatchQueue::Permit::Release() {
   auto state = std::move(state_);
   {
     std::lock_guard lock(domain_->mutex);
+    const auto now = Clock::now();
+    const bool interactive =
+        ticket_->request_class == InteractionRequestClass::Interactive;
     --state->active;
-    if (ticket_->request_class != InteractionRequestClass::Interactive) {
+    if (!interactive) {
       --state->active_non_interactive;
-    } else {
-      const auto until = Clock::now() + std::chrono::seconds(4);
-      for (const auto& device : ticket_->placement) {
-        domain_->quiet_until.at(device) = until;
+    }
+    state->idle_only_until = now + kIdleStartDelay;
+    for (const auto& device : ticket_->placement) {
+      auto& quiet = domain_->quiet_periods.at(device);
+      quiet.idle_only_until = now + kIdleStartDelay;
+      if (interactive) {
+        quiet.background_until = now + kInteractiveQuietTime;
       }
     }
     domain_->running.remove(ticket_);
@@ -96,114 +113,138 @@ bool InteractionDispatchQueue::HasFreeSlot(
 }
 
 InteractionDispatchQueue::Entry InteractionDispatchQueue::SelectNext(
-    const State& state, bool skip_background) {
-  auto& waiting = state.waiting;
-  if (waiting.empty()) {
+    const State& state, Clock::time_point now, bool skip_background,
+    bool reserve_for_aged) const {
+  if (state.mode == InteractionDispatchMode::Off) {
     return {};
   }
-  if (state.mode != InteractionDispatchMode::InteractivePriority) {
-    return HasFreeSlot(state, waiting.front()->request_class) ? waiting.front()
-                                                              : nullptr;
+  const auto eligible = [&](const Entry& ticket) {
+    return (!skip_background ||
+            ticket->request_class != InteractionRequestClass::Background) &&
+           HasFreeSlot(state, ticket->request_class) &&
+           (ResourcesReady(ticket, now) ||
+            (reserve_for_aged && HasAged(ticket, now)));
+  };
+  if (state.mode == InteractionDispatchMode::Fifo) {
+    // An idle-only request can wait for a later interactive request to run.
+    // Keep FIFO order among all other requests.
+    for (const auto& ticket : state.waiting) {
+      if (eligible(ticket)) {
+        return ticket;
+      }
+      if (!ticket->idle_only) {
+        break;
+      }
+    }
+    return {};
   }
-  // The oldest ticket of the highest waiting class.
-  auto best = waiting.begin();
-  for (auto it = waiting.begin(); it != waiting.end(); ++it) {
-    if (Rank((*it)->request_class) < Rank((*best)->request_class)) {
-      best = it;
+  Entry best;
+  for (const auto& ticket : state.waiting) {
+    if (eligible(ticket) &&
+        (!best || Rank(ticket->request_class) < Rank(best->request_class))) {
+      best = ticket;
     }
   }
-  // After three grants to a higher class, the oldest lower ticket goes first.
-  const auto lower =
-      std::find_if(waiting.begin(), waiting.end(), [&](const auto& ticket) {
-        return (!skip_background ||
-                ticket->request_class != InteractionRequestClass::Background) &&
-               Rank(ticket->request_class) > Rank((*best)->request_class);
-      });
-  if (lower != waiting.end() && state.higher_class_run >= 3 &&
-      HasFreeSlot(state, (*lower)->request_class)) {
-    return *lower;
+  if (best && state.higher_class_run >= 3) {
+    const auto lower = std::find_if(
+        state.waiting.begin(), state.waiting.end(), [&](const auto& ticket) {
+          return Rank(ticket->request_class) > Rank(best->request_class) &&
+                 eligible(ticket);
+        });
+    if (lower != state.waiting.end()) {
+      return *lower;
+    }
   }
-  if (HasFreeSlot(state, (*best)->request_class)) {
-    return *best;
-  }
-  return {};
+  return best;
+}
+
+bool InteractionDispatchQueue::HasAged(const Entry& ticket,
+                                       Clock::time_point now) {
+  return !ticket->idle_only &&
+         ticket->request_class == InteractionRequestClass::Background &&
+         now - ticket->started >= kBackgroundAge;
 }
 
 bool InteractionDispatchQueue::ResourcesReady(const Entry& ticket,
                                               Clock::time_point now) const {
-  const auto& resources = ticket->lane->resources;
-  if (ticket->request_class != InteractionRequestClass::Background ||
-      ticket->lane->mode != InteractionDispatchMode::InteractivePriority ||
-      resources.empty())
+  const auto& lane = *ticket->lane;
+  const auto& resources = lane.resources;
+  const bool background_on_device =
+      ticket->request_class == InteractionRequestClass::Background &&
+      lane.mode == InteractionDispatchMode::InteractivePriority &&
+      !resources.empty();
+  if (!ticket->idle_only && !background_on_device) {
     return true;
+  }
+  if (ticket->idle_only &&
+      (now - ticket->enqueued < kIdleStartDelay || lane.active != 0 ||
+       lane.idle_only_until > now)) {
+    return false;
+  }
 
-  // Limit deferral under continuous traffic. The plane slot limit and
-  // reservation still apply after aging.
-  const bool aged =
-      !ticket->idle_only && now - ticket->started >= std::chrono::seconds(30);
-  const auto overlaps = [&](const auto& placement) {
-    return std::any_of(
-        placement.begin(), placement.end(), [&](const auto& device) {
-          return std::find(resources.begin(), resources.end(), device) !=
-                 resources.end();
-        });
-  };
+  // Aging can bypass the interactive quiet period for ordinary background
+  // work. Idle-only work always waits for a quiet device.
+  const bool aged = HasAged(ticket, now);
   if (!aged) {
     for (const auto& device : resources) {
-      const auto idle = domain_->quiet_until.find(device);
-      if (idle != domain_->quiet_until.end() && idle->second > now)
+      const auto quiet = domain_->quiet_periods.find(device);
+      if (quiet != domain_->quiet_periods.end() &&
+          (quiet->second.background_until > now ||
+           (ticket->idle_only && quiet->second.idle_only_until > now))) {
         return false;
+      }
     }
   }
   for (const auto& other : domain_->running) {
-    if (!overlaps(other->placement)) continue;
-    if (!aged && other->request_class == InteractionRequestClass::Interactive)
+    if (!Overlaps(other->placement, resources)) {
+      continue;
+    }
+    if (ticket->idle_only ||
+        (!aged && other->request_class == InteractionRequestClass::Interactive) ||
+        (other->request_class == InteractionRequestClass::Background &&
+         other->lane != ticket->lane)) {
       return false;
-    if (other->request_class == InteractionRequestClass::Background &&
-        other->lane != ticket->lane)
-      return false;
+    }
   }
   return aged ||
          std::none_of(domain_->waiting.begin(), domain_->waiting.end(),
                       [&](const auto& other) {
-                        return other->lane != ticket->lane &&
-                               other->request_class ==
-                                   InteractionRequestClass::Interactive &&
-                               overlaps(other->lane->resources);
+                        return other != ticket &&
+                               other->lane->mode != InteractionDispatchMode::Off &&
+                               other->request_class == InteractionRequestClass::Interactive &&
+                               ((ticket->idle_only && other->lane == ticket->lane) ||
+                                (other->lane != ticket->lane &&
+                                 Overlaps(other->lane->resources, resources)));
                       });
 }
 
 bool InteractionDispatchQueue::CanStart(const Entry& ticket,
                                         Clock::time_point now) const {
-  auto selected = SelectNext(*state_);
-  if (!selected) return false;
-  if (selected->request_class != InteractionRequestClass::Background ||
-      state_->mode != InteractionDispatchMode::InteractivePriority ||
-      state_->resources.empty())
-    return selected == ticket;
-
-  // Do not let a deferred fairness grant block a foreground request.
-  if (!ResourcesReady(selected, now)) {
-    return ticket->request_class != InteractionRequestClass::Background &&
-           SelectNext(*state_, true) == ticket;
+  const auto selected = SelectNext(*state_, now);
+  if (!selected) {
+    return false;
   }
-  // Serve the oldest eligible lane on a shared device. Skip a lane that
-  // is blocked on another device in its placement.
+  if (state_->resources.empty() ||
+      (!selected->idle_only &&
+       (selected->request_class != InteractionRequestClass::Background ||
+        state_->mode != InteractionDispatchMode::InteractivePriority))) {
+    return selected == ticket;
+  }
   for (const auto& other : domain_->waiting) {
-    if (other == selected) break;
+    if (other == selected) {
+      break;
+    }
     if (other->lane == state_.get() ||
         other->request_class != InteractionRequestClass::Background ||
-        SelectNext(*other->lane) != other)
+        !Overlaps(state_->resources, other->lane->resources)) {
       continue;
-    const auto& devices = other->lane->resources;
-    if (std::any_of(state_->resources.begin(), state_->resources.end(),
-                    [&](const auto& key) {
-                      return std::find(devices.begin(), devices.end(), key) !=
-                             devices.end();
-                    }) &&
-        ResourcesReady(other, now)) {
+    }
+    // A younger lane can use a free device while an older lane waits for
+    // another device. After aging, let the older lane collect all its
+    // devices before starting another overlapping background request.
+    if (SelectNext(*other->lane, now, false, true) == other) {
       return ticket->request_class != InteractionRequestClass::Background &&
-             SelectNext(*state_, true) == ticket;
+             SelectNext(*state_, now, true) == ticket;
     }
   }
   return selected == ticket;
@@ -213,14 +254,8 @@ std::shared_ptr<InteractionDispatchQueue::Permit>
 InteractionDispatchQueue::Acquire(
     InteractionRequestClass request_class,
     std::chrono::steady_clock::time_point deadline,
-    const std::function<void()>& check_cancelled, BackgroundPolicy policy) {
-  const auto started = std::chrono::steady_clock::now();
-  const auto ticket =
-      std::make_shared<Ticket>(Ticket{request_class,
-                                      state_.get(),
-                                      started,
-                                      policy == BackgroundPolicy::IdleOnly,
-                                      {}});
+    const std::function<void()>& check_cancelled, BackgroundPolicy policy,
+    std::chrono::milliseconds prior_wait) {
   auto state = state_;
   std::unique_lock lock(domain_->mutex);
   if (state->mode == InteractionDispatchMode::Off) return {};
@@ -231,9 +266,23 @@ InteractionDispatchQueue::Acquire(
   if (state->waiting.size() >= kMaxWaiting - (reserve ? 1 : 0)) {
     throw InteractionDispatchError("interaction_queue_full", 429);
   }
-  state->waiting.push_back(ticket);
+  const auto enqueued = Clock::now();
+  const auto max_wait = std::chrono::duration_cast<std::chrono::milliseconds>(
+      Clock::duration::max() / 2);
+  const auto started =
+      enqueued - std::clamp(prior_wait, std::chrono::milliseconds{0}, max_wait);
+  const auto ticket = std::make_shared<Ticket>(Ticket{
+      request_class, state.get(), started, enqueued, policy == BackgroundPolicy::IdleOnly, {}});
+  const auto by_started = [](const Entry& left, const Entry& right) {
+    return left->started < right->started;
+  };
+  const auto lane_position = std::upper_bound(
+      state->waiting.begin(), state->waiting.end(), ticket, by_started);
+  state->waiting.insert(lane_position, ticket);
   try {
-    domain_->waiting.push_back(ticket);
+    const auto domain_position = std::upper_bound(
+        domain_->waiting.begin(), domain_->waiting.end(), ticket, by_started);
+    domain_->waiting.insert(domain_position, ticket);
     for (;;) {
       lock.unlock();
       check_cancelled();
@@ -251,9 +300,8 @@ InteractionDispatchQueue::Acquire(
       }
       if (CanStart(ticket, now)) {
         ticket->placement = state->resources;
-        if (request_class == InteractionRequestClass::Interactive) {
-          for (const auto& device : ticket->placement)
-            domain_->quiet_until.try_emplace(device);
+        for (const auto& device : ticket->placement) {
+          domain_->quiet_periods.try_emplace(device);
         }
         const bool interactive =
             request_class == InteractionRequestClass::Interactive;
@@ -307,12 +355,17 @@ InteractionDispatchQueue::Snapshot InteractionDispatchQueue::Inspect() const {
   result.oldest_wait_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                               now - lane.waiting.front()->started)
                               .count();
-  if (const auto next = SelectNext(lane)) {
+  if (const auto next = SelectNext(lane, now)) {
     result.reason = CanStart(next, now) ? "ready" : "device_or_quiet_interval";
+  } else if (lane.active >= static_cast<std::size_t>(lane.capacity)) {
+    result.reason = "capacity";
+  } else if (std::any_of(lane.waiting.begin(), lane.waiting.end(),
+                         [&](const auto& ticket) {
+                           return HasFreeSlot(lane, ticket->request_class);
+                         })) {
+    result.reason = "device_or_quiet_interval";
   } else {
-    result.reason = lane.active >= static_cast<std::size_t>(lane.capacity)
-                        ? "capacity"
-                        : "interactive_reserve";
+    result.reason = "interactive_reserve";
   }
   return result;
 }

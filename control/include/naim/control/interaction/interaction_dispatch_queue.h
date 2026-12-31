@@ -41,6 +41,7 @@ class InteractionDispatchQueue {
     InteractionRequestClass request_class;
     State* lane;
     Clock::time_point started;
+    Clock::time_point enqueued;
     bool idle_only;
     // A grant keeps the actual placement even if the plane changes later.
     std::vector<std::string> placement;
@@ -54,6 +55,7 @@ class InteractionDispatchQueue {
     std::size_t active = 0;
     std::size_t active_non_interactive = 0;
     unsigned higher_class_run = 0;
+    Clock::time_point idle_only_until{};
   };
 
  public:
@@ -65,7 +67,11 @@ class InteractionDispatchQueue {
     std::condition_variable changed;
     std::list<Entry> waiting;
     std::list<Entry> running;
-    std::map<std::string, Clock::time_point> quiet_until;
+    struct QuietPeriod {
+      Clock::time_point idle_only_until{};
+      Clock::time_point background_until{};
+    };
+    std::map<std::string, QuietPeriod> quiet_periods;
   };
 
   class Permit {
@@ -97,11 +103,13 @@ class InteractionDispatchQueue {
                  std::vector<std::string> resources);
 
   enum class BackgroundPolicy { AllowAging, IdleOnly };
+  // Restored wait restores queue order. IdleOnly still waits from this enqueue.
   std::shared_ptr<Permit> Acquire(
       InteractionRequestClass request_class,
       std::chrono::steady_clock::time_point deadline,
       const std::function<void()>& check_cancelled = [] {},
-      BackgroundPolicy policy = BackgroundPolicy::AllowAging);
+      BackgroundPolicy policy = BackgroundPolicy::AllowAging,
+      std::chrono::milliseconds prior_wait = {});
   struct Snapshot {
     int capacity;
     std::size_t active;
@@ -116,9 +124,12 @@ class InteractionDispatchQueue {
   int capacity() const;
 
  private:
-  static Entry SelectNext(const State& state, bool skip_background = false);
+  Entry SelectNext(const State& state, Clock::time_point now,
+                   bool skip_background = false,
+                   bool reserve_for_aged = false) const;
   static bool HasFreeSlot(const State& state,
                           InteractionRequestClass request_class);
+  static bool HasAged(const Entry& ticket, Clock::time_point now);
   bool ResourcesReady(const Entry& ticket, Clock::time_point now) const;
   bool CanStart(const Entry& ticket, Clock::time_point now) const;
 

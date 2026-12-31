@@ -1,3 +1,4 @@
+#include "naim/control/interaction/durable_dispatch.h"
 #include "naim/api/interaction/interaction_http_executor_factory.h"
 
 #include "naim/control/interaction/interaction_completion_policy_support.h"
@@ -44,10 +45,8 @@ AcquireDispatch(const PlaneInteractionResolution &resolution,
                 std::chrono::steady_clock::time_point deadline) {
   const auto queue =
       InteractionDispatchRegistry::Instance().ForPlane(resolution.desired_state);
-  return queue ? queue->Acquire(
-                     request_class, deadline,
-                     [] { ScopedInteractionClientCancellation::Check(); })
-               : nullptr;
+  return AcquireDurable(queue, resolution.db_path, resolution.desired_state.plane_name,
+                        request_class, deadline);
 }
 json DispatchErrorPayload(const InteractionDispatchError &error) {
   return {{"error",
