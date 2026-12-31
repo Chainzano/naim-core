@@ -1485,7 +1485,7 @@ bool ProxyHttpRequest(
         pollfd event{client_fd, POLLRDHUP, 0};
         return poll(&event, 1, 0) > 0 &&
                (event.revents & (POLLRDHUP | POLLHUP | POLLERR | POLLNVAL)) != 0;
-      });
+      }, request.body.size());
       if (!kv_lease) return false;
     }
     naim::infer::LlamaPromptCachePolicy{}.ApplyToRequest(config, &payload);

@@ -174,6 +174,14 @@ int desired_state_v2_validator_tests() {
            {"runtime", {{"engine", "llama.cpp"}, {"workers", 1}}},
            {"infer", {{"replicas", 1}}},
            {"app", {{"enabled", false}}}};
+
+  {
+    auto legacy = llama_state;
+    legacy["features"]["turboquant"] = {{"enabled", false}};
+    RenderValid(legacy, "disabled-obsolete-feature");
+    legacy["features"]["turboquant"]["enabled"] = true;
+    ExpectInvalid(legacy, "enabled-obsolete-feature");
+  }
   RenderValid(llama_state, "llama-backend-empty");
   for (const auto* legacy_backend : {"llama_rpc", "local"}) {
     auto legacy = llama_state;

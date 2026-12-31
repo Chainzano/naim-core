@@ -1,5 +1,7 @@
 #include "naim/runtime/infer/runtime/vllm_launch_argument_builder.h"
 
+#include "naim/runtime/infer_runtime_config.h"
+
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
@@ -43,6 +45,10 @@ std::vector<std::string> VllmLaunchArgumentBuilder::Build(
     const RuntimeConfig &config, const std::string &model_ref,
     const std::optional<std::string> &served_model_name,
     bool use_fp8_scale_artifact) const {
+  if (!IsSupportedVllmKvCacheDtype(config.kv_cache_dtype)) {
+    throw std::invalid_argument(
+        "vLLM kv_cache_dtype must be auto, fp8, fp8_e4m3, or fp8_e5m2");
+  }
   std::vector<std::string> args = {"python3"};
   if (use_fp8_scale_artifact) {
     args.push_back("/runtime/infer/vllm/naim_vllm_entrypoint.py");

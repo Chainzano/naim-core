@@ -1,6 +1,7 @@
 #include "naim/runtime/infer/runtime/llama_prompt_cache_policy.h"
 
 #include <algorithm>
+#include <chrono>
 #include <map>
 #include <string_view>
 #include <tuple>
@@ -12,27 +13,53 @@
 
 namespace naim::infer {
 
+namespace {
+
+bool IsShortRequest(const nlohmann::ordered_json& payload, std::size_t request_bytes) {
+  if (request_bytes == 0 || request_bytes > 1024 ||
+      payload.contains("n_predict") || payload.contains("chat_template")) {
+    return false;
+  }
+  const auto messages = payload.find("messages");
+  if (messages == payload.end() || !messages->is_array() || messages->empty()) return false;
+  const auto max_tokens = payload.find("max_tokens");
+  const auto max_completion_tokens = payload.find("max_completion_tokens");
+  if (max_tokens != payload.end() && max_completion_tokens != payload.end()) return false;
+  const auto output = max_tokens != payload.end() ? max_tokens : max_completion_tokens;
+  if (output == payload.end() || !output->is_number_integer() ||
+      (!output->is_number_unsigned() && output->get<std::int64_t>() <= 0)) {
+    return false;
+  }
+  const auto limit = output->get<std::uint64_t>();
+  const auto single = [&](const char* key) {
+    const auto count = payload.find(key);
+    return count == payload.end() ||
+        (count->is_number_integer() && count->get<std::uint64_t>() == 1);
+  };
+  return limit > 0 && limit <= 128 && single("n") && single("n_cmpl");
+}
+
+}  // namespace
+
 UserKvSlots::UserKvSlots(int count, std::string key)
     : slots_(std::max(1, count)), key_(std::move(key)) {}
 
 UserKvSlots::Lease::~Lease() {
-  {
-    std::lock_guard lock(pool_.mutex_);
-    auto& slot = pool_.slots_[index_];
-    if (complete_) {
-      slot.scope = std::move(scope_);
-      slot.prompt_tokens = prompt_tokens_;
-    } else {
-      slot.scope.clear();
-      slot.prefixes.clear();
-      slot.prompt_tokens = 0;
-      slot.reserved = false;
-    }
-    slot.busy_prefix_limit = 0;
-    slot.used = ++pool_.clock_;
-    slot.busy = false;
+  const std::lock_guard lock(pool_.mutex_);
+  auto& slot = pool_.slots_[index_];
+  if (complete_) {
+    slot.scope = std::move(scope_);
+    slot.prompt_tokens = prompt_tokens_;
+  } else {
+    slot.scope.clear();
+    slot.prefixes.clear();
+    slot.prompt_tokens = 0;
+    slot.reserved = false;
   }
-  pool_.available_.notify_all();
+  slot.busy_prefix_limit = 0;
+  slot.used = ++pool_.clock_;
+  slot.busy = false;
+  pool_.WakeSlotWaiters();
 }
 
 std::string UserKvSlots::Scope(const nlohmann::ordered_json& payload, bool& interactive) const {
@@ -201,7 +228,8 @@ std::optional<nlohmann::json> UserKvSlots::Query(const nlohmann::ordered_json& q
 }
 
 std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
-    nlohmann::ordered_json& payload, const std::function<bool()>& canceled) {
+    nlohmann::ordered_json& payload, const std::function<bool()>& canceled,
+    std::size_t request_bytes) {
   bool interactive = false;
   auto scope = Scope(payload, interactive);
   std::vector<std::uint64_t> prefixes;
@@ -229,23 +257,16 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
   payload.erase("__naim_kv_proof");
   payload["n_cache_reuse"] = 0;
   std::unique_lock lock(mutex_);
-  Selection choice{slots_.size()};
-  const auto free_slot = [&] {
-    choice = Select(scope, prefixes, interactive, true);
-    return choice.available != 0;
-  };
-  if (canceled) {
-    // Socket shutdown cannot signal this condition variable.
-    while (!canceled() && !free_slot()) {
-      available_.wait_for(lock, std::chrono::milliseconds(25));
-    }
-    if (canceled()) {
-      if (free_slot()) available_.notify_all();
+  if (!priority_active_ && HasFreeSlot(interactive)) {
+    if (canceled && canceled()) {
+      WakeSlotWaiters();
       return nullptr;
     }
-  } else {
-    available_.wait(lock, free_slot);
+  } else if (!WaitForQueuedSlot(lock, IsShortRequest(payload, request_bytes),
+                                interactive, canceled)) {
+    return nullptr;
   }
+  const auto choice = Select(scope, prefixes, interactive, true);
   const auto index = choice.index;
   auto slot = slots_.begin() + index;
   // Overwrite any caller value, including for unscoped and cache-off requests.
@@ -255,6 +276,7 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
   auto lease = std::unique_ptr<Lease>(new Lease(*this, index, std::move(scope)));
   // Reserve at most half the pool. Rotate the oldest reservation when
   // another interactive dialog arrives. Even a full pool can run bulk work.
+  bool released_reservation = false;
   if (slots_.size() > 1 && interactive && !slot->reserved) {
     auto oldest = slots_.end();
     std::size_t reserved = 0;
@@ -263,7 +285,10 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
       ++reserved;
       if (oldest == slots_.end() || it->used < oldest->used) oldest = it;
     }
-    if (reserved >= slots_.size() / 2) oldest->reserved = false;
+    if (reserved >= slots_.size() / 2) {
+      oldest->reserved = false;
+      released_reservation = !oldest->busy;
+    }
     slot->reserved = true;
   }
   slot->reused = choice.matched > prefixes.size() / 2;
@@ -271,7 +296,77 @@ std::unique_ptr<UserKvSlots::Lease> UserKvSlots::Acquire(
   if (choice.matched == 0) slot->scope.clear();
   slot->prefixes = std::move(checkpoints);
   slot->busy = true;
+  if (released_reservation) WakeSlotWaiters();
   return lease;
+}
+
+bool UserKvSlots::HasFreeSlot(bool interactive) const {
+  return std::any_of(slots_.begin(), slots_.end(), [interactive](const Slot& slot) {
+    return !slot.busy && (interactive || !slot.reserved);
+  });
+}
+
+void UserKvSlots::UpdateQueuePriority() {
+  const bool mixed = !short_waiters_.empty() && !regular_waiters_.empty();
+  const bool deep = short_waiters_.size() + regular_waiters_.size() > slots_.size();
+  if (regular_waiters_.empty()) short_bypasses_ = 0;
+  // Start priority only under deep mixed pressure. Keep it through a mixed
+  // tail and keep earned regular turns when short arrivals come one at a time.
+  if (slots_.size() >= 2 && deep && mixed) priority_active_ = true;
+  else if (!deep && !mixed && short_bypasses_ == 0) priority_active_ = false;
+}
+
+void UserKvSlots::WakeSlotWaiters() {
+  // Wake the chosen waiter in a priority queue or when only an interactive
+  // request can use the slot. Outside those cases any waiter can claim it.
+  if (priority_active_ || !HasFreeSlot(false)) available_.notify_all();
+  else available_.notify_one();
+}
+
+bool UserKvSlots::WaitForQueuedSlot(std::unique_lock<std::mutex>& lock, bool short_request,
+                                   bool interactive, const std::function<bool()>& canceled) {
+  auto& waiters = short_request ? short_waiters_ : regular_waiters_;
+  const auto waiter = waiters.emplace(waiters.end(), Waiter{interactive});
+  UpdateQueuePriority();
+  const auto remove = [&] {
+    waiters.erase(waiter);
+    UpdateQueuePriority();
+    if (HasFreeSlot(true)) WakeSlotWaiters();
+  };
+  try {
+    while (true) {
+      if (canceled && canceled()) {
+        remove();
+        return false;
+      }
+      const bool bulk_slot = HasFreeSlot(false);
+      if (bulk_slot || (interactive && HasFreeSlot(true))) {
+        if (!priority_active_) break;
+        // A waiter may use only an eligible slot. Keep FIFO among eligible
+        // requests within a class and the regular turn after two short grants.
+        const auto eligible = [bulk_slot](const Waiter& value) {
+          return bulk_slot || value.interactive;
+        };
+        const auto short_next = std::find_if(short_waiters_.begin(), short_waiters_.end(), eligible);
+        const auto regular_next =
+            std::find_if(regular_waiters_.begin(), regular_waiters_.end(), eligible);
+        const bool choose_short = short_next != short_waiters_.end() &&
+            (regular_next == regular_waiters_.end() || short_bypasses_ < 2);
+        if (choose_short == short_request &&
+            waiter == (short_request ? short_next : regular_next)) break;
+      }
+      // Socket shutdown cannot signal this condition variable.
+      if (canceled) available_.wait_for(lock, std::chrono::milliseconds(25));
+      else available_.wait(lock);
+    }
+  } catch (...) {
+    remove();
+    throw;
+  }
+  if (!short_request || regular_waiters_.empty()) short_bypasses_ = 0;
+  else if (priority_active_ && short_bypasses_ < 2) ++short_bypasses_;
+  remove();
+  return true;
 }
 
 std::vector<std::string> LlamaPromptCachePolicy::LaunchArgs(

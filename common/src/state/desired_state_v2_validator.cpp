@@ -1,6 +1,7 @@
 #include "naim/state/desired_state_v2_validator.h"
 
 #include "naim/runtime/draft_policy.h"
+#include "naim/runtime/infer_runtime_config.h"
 #include "naim/state/desired_state_v2_model_members.h"
 #include "naim/state/plane_field_checks.h"
 #include "naim/state/plane_service_name.h"
@@ -93,16 +94,6 @@ bool IsSupportedDistributedBackend(
            distributed_backend == "local";
   }
   return false;
-}
-
-bool IsSupportedVllmKvCacheDtype(const std::string& value) {
-  static const std::set<std::string> kSupportedTypes = {
-      "auto",
-      "fp8",
-      "fp8_e4m3",
-      "fp8_e5m2",
-  };
-  return kSupportedTypes.find(value) != kSupportedTypes.end();
 }
 
 bool IsSupportedVllmQuantization(const std::string& value) {
@@ -615,6 +606,11 @@ void DesiredStateV2Validator::ValidateFeatures() const {
   }
   RequireObject("features");
   const auto& features = value_.at("features");
+  if (const auto legacy = features.find("turboquant"); legacy != features.end() &&
+      (!legacy->is_object() || (legacy->contains("enabled") && legacy->at("enabled") != false))) {
+    throw std::runtime_error(
+        "desired-state v2 features.turboquant is no longer supported; remove the feature");
+  }
   const std::string plane_mode = value_.value("plane_mode", std::string("llm"));
   if (features.contains("maglev_service")) {
     if (!features.at("maglev_service").is_object()) {
