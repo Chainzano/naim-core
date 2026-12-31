@@ -125,30 +125,10 @@ int hostd_bootstrap_active_model_support_tests() {
              std::string::npos,
          "the source node keeps the shared-disk runtime path of a shared-disk target");
 
-  auto vllm_state = BuildState((temp_root / "shared").string());
-  vllm_state.inference.runtime_engine = "vllm";
-  vllm_state.inference.kv_cache_dtype = "turboquant_k8v4";
-  naim::TurboQuantFeatureSpec turboquant;
-  turboquant.enabled = true;
-  vllm_state.turboquant = turboquant;
-  support.PrepareBootstrapActiveModel(
-    vllm_state,
-    "node-a",
-    (temp_root / "shared" / "models" / "vllm" / "model").string());
-  const auto vllm_contents = support.PreparedModelSeed(vllm_state, "node-a").value();
-  Expect(
-    vllm_contents.find("\"turboquant_enabled\": true") != std::string::npos,
-    "PrepareBootstrapActiveModel should mark vLLM TurboQuant active");
-  Expect(
-    vllm_contents.find("\"active_cache_type_k\": \"turboquant_k8v4\"") != std::string::npos &&
-      vllm_contents.find("\"active_cache_type_v\": \"turboquant_k8v4\"") != std::string::npos,
-    "PrepareBootstrapActiveModel should store vLLM TurboQuant KV preset");
-
   fs::remove_all(temp_root, cleanup_error);
 
   std::cout << "ok: hostd-bootstrap-active-model-support-write-active-model\n";
   std::cout << "ok: hostd-bootstrap-active-model-support-trusted-receipt-binding\n";
-  std::cout << "ok: hostd-bootstrap-active-model-support-vllm-turboquant\n";
   return 0;
 
 }

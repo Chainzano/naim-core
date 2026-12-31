@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <exception>
@@ -21,9 +22,12 @@
 #include <functional>
 #include <future>
 #include <iostream>
+#include <limits>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -262,6 +266,209 @@ void TestWorkerKvProbeBoundary() {
   config.user_kv_slots.reset();
   config.replica_upstreams.push_back("http://127.0.0.1:0");
   Check(probe().starts_with("HTTP/1.1 404"), "gateway must block the probe route");
+}
+
+void TestColdShortFirstOrder() {
+  using naim::infer::UserKvSlots;
+  using nlohmann::ordered_json;
+  const std::string key(64, '1');
+  const std::string owner(64, 'a');
+  UserKvSlots pool(2, key);
+  const auto messages = ordered_json::array({{{"role", "user"}, {"content", "fixture"}}});
+  const ordered_json cold{{"messages", messages}, {"cache_prompt", false}, {"max_tokens", 16}};
+  auto initial = cold;
+  auto untouched = initial;
+  auto holder = pool.Acquire(initial, {}, 512);
+  auto held_for_test = pool.Acquire(untouched, {}, 512);
+  Check(holder && held_for_test && initial.at("id_slot") == 0 &&
+            untouched.at("id_slot") == 1 && !initial.at("cache_prompt"),
+        "both cold requests must take idle slots immediately");
+  std::mutex grant_mutex;
+  std::vector<int> granted;
+  std::vector<std::future<void>> requests;
+  struct Request {
+    std::size_t bytes;
+    ordered_json payload;
+  };
+  const std::vector<Request> traffic{
+      {1025, cold},
+      {512, {{"messages", messages}, {"max_tokens", 16}, {"n_predict", 100}}},
+      {512, {{"messages", messages}, {"max_tokens", 16}, {"max_completion_tokens", 16}}},
+      {512, {{"messages", messages}, {"max_tokens", std::numeric_limits<std::uint64_t>::max()}}},
+      {512, {{"messages", messages}, {"max_tokens", 16}, {"n_cmpl", 2}}},
+      {512, {{"messages", messages}, {"max_tokens", 129}}},
+      {1024, cold},
+      {512, {{"messages", messages}, {"cache_prompt", true}, {"max_completion_tokens", 128},
+             {"__naim_kv_scope", owner},
+             {"__naim_kv_proof", naim::ComputeHmacSha256Hex(key, owner)}}},
+      {512, cold},
+      {512, cold},
+      {512, cold},
+      {512, cold},
+      {512, cold},
+      {512, cold},
+      {512, cold},
+      {512, cold},
+      {512, cold}};
+  for (std::size_t id = 0; id < traffic.size(); ++id) {
+    std::promise<void> queued;
+    auto waiting = queued.get_future();
+    requests.push_back(std::async(
+        std::launch::async, [&, id, queued = std::move(queued)]() mutable {
+          auto request = traffic[id];
+          bool reported = false;
+          auto lease = pool.Acquire(request.payload, [&] {
+            if (!reported) {
+              queued.set_value();
+              reported = true;
+            }
+            return false;
+          }, request.bytes);
+          Check(lease && request.payload.at("id_slot") == 0 &&
+                    !request.payload.at("cache_prompt"),
+                "all grants must use the leased cold slot");
+          const std::lock_guard lock(grant_mutex);
+          granted.push_back(static_cast<int>(id));
+        }));
+    Check(waiting.wait_for(std::chrono::seconds(2)) == std::future_status::ready,
+          "the fixture request failed to enter the full queue");
+  }
+  // Keep the second lease. Each observed grant consumes the sole free slot,
+  // so thread execution after acquisition cannot reorder the observation.
+  holder.reset();
+  for (auto& request : requests) request.get();
+  Check(granted == std::vector<int>{6, 7, 0, 8, 9, 1, 10, 11, 2, 12, 13, 3, 14, 15, 4, 16, 5},
+        "deep priority keeps two short turns per regular grant through a shallow mixed tail");
+}
+
+void TestColdShortFirstCancelAndRefill() {
+  using naim::infer::UserKvSlots;
+  using nlohmann::ordered_json;
+  UserKvSlots pool(2, "");
+  const ordered_json cold{{"cache_prompt", false}, {"max_tokens", 16},
+      {"messages", ordered_json::array({{{"role", "user"}, {"content", "fixture"}}})}};
+  auto first = cold;
+  auto second = cold;
+  auto hold_first = pool.Acquire(first, {}, 512);
+  auto hold_second = pool.Acquire(second, {}, 512);
+  Check(hold_first && hold_second && first.at("id_slot") != second.at("id_slot"),
+        "leases must occupy distinct idle slots");
+
+  const auto cancel_waiter = [&](bool throws) {
+    std::promise<void> entered;
+    auto waiting = entered.get_future();
+    std::atomic<bool> cancel{false};
+    auto caller = std::async(std::launch::async, [&] {
+      auto request = cold;
+      bool reported = false;
+      const auto canceled = [&] {
+        if (!reported) {
+          entered.set_value();
+          reported = true;
+        }
+        const bool canceled = cancel.load();
+        if (canceled && throws) throw std::logic_error("fixture cancellation");
+        return canceled;
+      };
+      try {
+        Check(!pool.Acquire(request, canceled, 512), "a canceled waiter took a lease");
+      } catch (const std::logic_error&) {
+        Check(throws, "unexpected callback exception");
+        return;
+      }
+      Check(!throws, "the exception must reach the caller");
+    });
+    Check(waiting.wait_for(std::chrono::seconds(2)) == std::future_status::ready,
+          "the canceled request failed to enter the queue");
+    cancel.store(true);
+    caller.get();
+  };
+  cancel_waiter(false);
+  cancel_waiter(true);
+
+  const auto enqueue = [&](std::promise<void>& entered, std::size_t bytes) {
+    return std::async(std::launch::async, [&, bytes, entered = &entered] {
+      auto request = cold;
+      bool reported = false;
+      auto lease = pool.Acquire(request, [&] {
+        if (!reported) {
+          entered->set_value();
+          reported = true;
+        }
+        return false;
+      }, bytes);
+      Check(lease != nullptr, "a live waiter must acquire a slot");
+      return lease;
+    });
+  };
+  std::promise<void> first_entered;
+  std::promise<void> second_entered;
+  auto first_waiting = first_entered.get_future();
+  auto second_waiting = second_entered.get_future();
+  auto next_first = enqueue(first_entered, 2048);
+  auto next_second = enqueue(second_entered, 512);
+  Check(first_waiting.wait_for(std::chrono::seconds(2)) == std::future_status::ready &&
+            second_waiting.wait_for(std::chrono::seconds(2)) == std::future_status::ready,
+        "both live waiters must enter the full queue");
+  hold_first.reset();
+  hold_second.reset();
+  Check(next_first.wait_for(std::chrono::seconds(2)) == std::future_status::ready &&
+            next_second.wait_for(std::chrono::seconds(2)) == std::future_status::ready,
+        "both freed slots must wake a live waiter");
+  Check(next_first.get() && next_second.get(), "both slots must be occupied");
+}
+
+void TestColdShortFirstDepthOscillation() {
+  using naim::infer::UserKvSlots;
+  using nlohmann::ordered_json;
+  UserKvSlots pool(2, "");
+  const ordered_json cold{{"cache_prompt", false}, {"max_tokens", 16},
+      {"messages", ordered_json::array({{{"role", "user"}, {"content", "fixture"}}})}};
+  auto first = cold;
+  auto second = cold;
+  auto held_for_test = pool.Acquire(first, {}, 512);
+  auto holder = pool.Acquire(second, {}, 512);
+  Check(held_for_test && holder, "hold both slots before each threshold transition");
+
+  const auto enqueue = [&](std::size_t bytes) {
+    std::promise<void> entered;
+    auto waiting = entered.get_future();
+    auto granted = std::async(std::launch::async,
+        [&, bytes, entered = std::move(entered)]() mutable {
+          auto request = cold;
+          bool reported = false;
+          return pool.Acquire(request, [&] {
+            if (!reported) {
+              entered.set_value();
+              reported = true;
+            }
+            return false;
+          }, bytes);
+        });
+    Check(waiting.wait_for(std::chrono::seconds(2)) == std::future_status::ready,
+          "the fixture request failed to enter the full queue");
+    return granted;
+  };
+  const auto release_to = [&](auto& request) {
+    holder.reset();
+    Check(request.wait_for(std::chrono::seconds(2)) == std::future_status::ready,
+          "depth changes must preserve the next regular grant");
+    holder = request.get();
+    Check(holder != nullptr, "a live waiter must acquire the released slot");
+  };
+
+  // Each short raises the backlog from two to three waiters. Its admission
+  // takes the queue back below the trigger, with no other short waiting.
+  auto first_regular = enqueue(2048);
+  auto second_regular = enqueue(2048);
+  auto first_short = enqueue(512);
+  release_to(first_short);
+  auto second_short = enqueue(512);
+  release_to(second_short);
+  auto third_short = enqueue(512);
+  release_to(first_regular);
+  release_to(third_short);
+  release_to(second_regular);
 }
 
 void TestProtectedWorkerDiagnostics() {
@@ -786,6 +993,16 @@ bool RunBoundedCase(bool thinking, bool stream, int token_count = 0) {
 
 int main() {
   try {
+    bool passed = RunForkedCase("cold short-first FIFO and bound", [](const auto&) {
+      TestColdShortFirstOrder();
+    });
+    passed = RunForkedCase("cold short-first cancellation and refill", [](const auto&) {
+      TestColdShortFirstCancelAndRefill();
+    }) && passed;
+    passed = RunForkedCase("cold short-first depth oscillation", [](const auto&) {
+      TestColdShortFirstDepthOscillation();
+    }) && passed;
+    std::cout << (passed ? "PASS" : "FAIL") << " infer-worker-cold-short-first" << std::endl;
     TestNativeTokenCount();
     TestWorkerGpuProbeBoundary();
     std::cout << "PASS infer-worker-gpu-probe-boundary" << std::endl;
@@ -797,8 +1014,9 @@ int main() {
     std::cout << "PASS infer-proxy-disconnect-cancels-kv-wait" << std::endl;
     TestLocalHttpFailureResponse();
     std::cout << "PASS infer-local-http-failure-response" << std::endl;
-    bool passed = RunForkedCase("worker shutdown", TestWorkerStopDrainsProxy);
-    std::cout << (passed ? "PASS" : "FAIL") << " infer-worker-stop-drains-proxy" << std::endl;
+    const bool drained = RunForkedCase("worker shutdown", TestWorkerStopDrainsProxy);
+    std::cout << (drained ? "PASS" : "FAIL") << " infer-worker-stop-drains-proxy" << std::endl;
+    passed = drained && passed;
     for (const bool stream : {false, true}) {
       for (const bool thinking : {false, true}) {
         const bool ok = RunBoundedCase(thinking, stream);

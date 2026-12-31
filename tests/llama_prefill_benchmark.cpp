@@ -23,7 +23,6 @@
 //                                 speedups are measured against it.
 //   NAIM_PREFILL_BENCH_THREADS    CPU threads (default: hardware concurrency)
 //   NAIM_PREFILL_BENCH_GPU_LAYERS GPU layers (default 0)
-//   NAIM_PREFILL_BENCH_FLAVOR     default or turboquant (default default)
 //   NAIM_PREFILL_BENCH_CORPUS     text file to fill the context with
 //   NAIM_PREFILL_BENCH_TEMPLATE_SOURCE
 //                                 repo chat template used when the production
@@ -445,7 +444,6 @@ int main() {
                                    ? static_cast<int>(std::thread::hardware_concurrency())
                                    : 4);
     const int gpu_layers = EnvInt("NAIM_PREFILL_BENCH_GPU_LAYERS", 0);
-    const std::string flavor = EnvOr("NAIM_PREFILL_BENCH_FLAVOR", "default");
     const int reserve = EnvInt("NAIM_PREFILL_BENCH_RESERVE", 256);
     if (ctx_size <= reserve + 8) {
       throw std::runtime_error("NAIM_PREFILL_BENCH_CTX must exceed NAIM_PREFILL_BENCH_RESERVE");
@@ -471,13 +469,11 @@ int main() {
     // with: one slot, prefix caching on, no speculative decoding.
     RuntimeConfig config;
     config.runtime_engine = "llama.cpp";
-    config.runtime_flavor = flavor;
     config.llama_ctx_size = ctx_size;
     config.max_model_len = 0;
     config.max_num_seqs = 1;
     config.llama_threads = threads;
     config.llama_gpu_layers = gpu_layers;
-    const bool turboquant = flavor == "turboquant";
     const std::string model_id = EnvOr("NAIM_PREFILL_BENCH_MODEL_ID", fs::path(model).stem().string());
     json active_model = {{"model_id", model_id},
                          {"served_model_name", model_id},
@@ -507,7 +503,7 @@ int main() {
     for (std::size_t index = 0; index < tiers.size(); ++index) {
       const int port = FreePortFrom(port_base + static_cast<int>(index));
       config.llama_port = port;
-      const auto args = BuildLlamaServerArgs(config, active_model, model, turboquant, tiers[index]);
+      const auto args = BuildLlamaServerArgs(config, active_model, model, tiers[index]);
       ServerHandle server = StartServer(args, port);
       if (prompt.empty()) {
         prompt = BuildPrompt(server, corpus, ctx_size, reserve);
@@ -527,13 +523,13 @@ int main() {
 
     // What production itself would launch on this machine: the tier loop
     // with the GPU memory preflight, over the same adapted arguments.
-    const auto auto_args = ResolveLlamaServerArgs(config, active_model, model, turboquant);
+    const auto auto_args = ResolveLlamaServerArgs(config, active_model, model);
     const auto auto_batch = FlagValue(auto_args, "--batch-size");
     const auto auto_ubatch = FlagValue(auto_args, "--ubatch-size");
 
     std::cout << "llama-prefill-benchmark (real llama-server via BuildLlamaServerArgs, cold prefill)\n"
               << "  model: " << model << ", ctx: " << ctx_size << ", threads: " << threads
-              << ", gpu_layers: " << gpu_layers << ", flavor: " << flavor << "\n"
+              << ", gpu_layers: " << gpu_layers << "\n"
               << "  production auto-selection (preflight): batch "
               << auto_batch.value_or("?") << " / ubatch " << auto_ubatch.value_or("?") << "\n\n";
     std::cout << "  batch/ubatch | prompt tokens | prefill ms | prefill tok/s | speedup vs first | decode tok/s\n";

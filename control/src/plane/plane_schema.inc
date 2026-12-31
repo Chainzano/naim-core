@@ -78,64 +78,6 @@ R"SCHEMA({
     {
       "if": {
         "properties": {
-          "features": {
-            "properties": {
-              "turboquant": {"properties": {"enabled": {"const": true}}, "required": ["enabled"]}
-            },
-            "required": ["turboquant"]
-          }
-        },
-        "required": ["features"]
-      },
-      "then": {
-        "properties": {
-          "runtime": {
-            "properties": {
-              "gpu_backend": {"enum": ["cpu", "cuda", "rocm"]},
-              "gpu_backend_by_node": {"additionalProperties": {"enum": ["cpu", "cuda", "rocm"]}}
-            }
-          }
-        }
-      }
-    },
-    {
-      "if": {
-        "allOf": [
-          {
-            "properties": {
-              "features": {
-                "properties": {
-                  "turboquant": {
-                    "properties": {"enabled": {"const": true}},
-                    "required": ["enabled"]
-                  }
-                },
-                "required": ["turboquant"]
-              }
-            },
-            "required": ["features"]
-          },
-          {
-            "properties": {
-              "runtime": {
-                "allOf": [
-                  {"properties": {"engine": {"const": "vllm"}}, "required": ["engine"]},
-                  {"properties": {"kv_cache_dtype": {"const": "auto"}}}
-                ]
-              }
-            }
-          }
-        ]
-      },
-      "then": {
-        "properties": {
-          "runtime": {"properties": {"attention_backend": {"not": {"const": "TRITON_ATTN"}}}}
-        }
-      }
-    },
-    {
-      "if": {
-        "properties": {
           "runtime": {
             "properties": {"vllm_fp8_scale_policy": {"const": "required"}},
             "required": ["vllm_fp8_scale_policy"]
@@ -143,43 +85,12 @@ R"SCHEMA({
         }
       },
       "then": {
-        "anyOf": [
-          {
-            "properties": {
-              "runtime": {
-                "properties": {"vllm_fp8_scale_artifact": {"minLength": 1}},
-                "required": ["vllm_fp8_scale_artifact"]
-              }
-            }
-          },
-          {
-            "properties": {
-              "runtime": {
-                "properties": {"kv_cache_dtype": {"pattern": "^turboquant_"}},
-                "required": ["kv_cache_dtype"]
-              }
-            }
-          },
-          {
-            "allOf": [
-              {
-                "properties": {
-                  "features": {
-                    "properties": {
-                      "turboquant": {
-                        "properties": {"enabled": {"const": true}},
-                        "required": ["enabled"]
-                      }
-                    },
-                    "required": ["turboquant"]
-                  }
-                },
-                "required": ["features"]
-              },
-              {"properties": {"runtime": {"properties": {"kv_cache_dtype": {"const": "auto"}}}}}
-            ]
+        "properties": {
+          "runtime": {
+            "properties": {"vllm_fp8_scale_artifact": {"minLength": 1}},
+            "required": ["vllm_fp8_scale_artifact"]
           }
-        ]
+        }
       }
     },
     {
@@ -334,9 +245,6 @@ R"SCHEMA({
           "features": {
             "properties": {
               "maglev_service": {
-                "not": {"properties": {"enabled": {"const": true}}, "required": ["enabled"]}
-              },
-              "turboquant": {
                 "not": {"properties": {"enabled": {"const": true}}, "required": ["enabled"]}
               },
               "context_compression": {
@@ -1481,8 +1389,7 @@ R"SCHEMA({
           "type": "string",
           "description": "Data type of the KV cache. Only for vLLM.",
           "enum": [
-            "auto", "fp8", "fp8_e4m3", "fp8_e5m2", "turboquant_3bit_nc", "turboquant_4bit_nc",
-            "turboquant_k3v4_nc", "turboquant_k8v4"
+            "auto", "fp8", "fp8_e4m3", "fp8_e5m2"
           ],
           "default": "auto"
         },
@@ -1551,7 +1458,7 @@ R"SCHEMA({
         },
         "vllm_fp8_scale_policy": {
           "type": "string",
-          "description": "Use of the FP8 scales. required needs vllm_fp8_scale_artifact or a TurboQuant KV cache. Only for vLLM.",
+          "description": "Use of the FP8 scales. required needs vllm_fp8_scale_artifact. Only for vLLM.",
           "enum": ["disabled", "prefer", "required"],
           "default": "disabled"
         },
@@ -1572,7 +1479,7 @@ R"SCHEMA({
         },
         "attention_backend": {
           "type": "string",
-          "description": "Attention kernels. Not TRITON_ATTN with a TurboQuant KV cache. Only for vLLM.",
+          "description": "Attention kernels. Only for vLLM.",
           "default": "auto"
         },
         "gdn_prefill_backend": {
@@ -1782,18 +1689,6 @@ R"SCHEMA({
             "properties": {"tool_call_parser": {"minLength": 1}},
             "required": ["tool_call_parser"]
           }
-        },
-        {
-          "if": {
-            "allOf": [
-              {"properties": {"engine": {"const": "vllm"}}, "required": ["engine"]},
-              {
-                "properties": {"kv_cache_dtype": {"pattern": "^turboquant_"}},
-                "required": ["kv_cache_dtype"]
-              }
-            ]
-          },
-          "then": {"properties": {"attention_backend": {"not": {"const": "TRITON_ATTN"}}}}
         },
         {
           "if": {
@@ -2019,22 +1914,6 @@ R"SCHEMA({
               "type": "integer",
               "description": "Context for images.",
               "default": 0
-            }
-          }
-        },
-        "turboquant": {
-          "type": "object",
-          "description": "Small KV cache. Needs llama.cpp or vLLM, and no Vulkan.",
-          "properties": {
-            "enabled": {"type": "boolean", "description": "Use it.", "default": false},
-            "cache_type_k": {"type": "string", "description": "Type of the keys."},
-            "cache_type_v": {"type": "string", "description": "Type of the values."}
-          },
-          "if": {"properties": {"enabled": {"const": true}}, "required": ["enabled"]},
-          "then": {
-            "properties": {
-              "cache_type_k": {"enum": ["f16", "turbo3", "turbo4"]},
-              "cache_type_v": {"enum": ["f16", "turbo3", "turbo4"]}
             }
           }
         },

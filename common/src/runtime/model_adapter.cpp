@@ -2,6 +2,7 @@
 #include "naim/runtime/model_adapter.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <sstream>
 #include <stdexcept>
@@ -83,31 +84,16 @@ bool LooksLikeQwen4(const ModelIdentity& identity) {
 // Qwen4 GGUF files contain a large n-gram embedding table (per_layer_token_embd,
 // about 11.5 GB). --lazy-mode on reads its rows from the mapped file on demand,
 // so the table stays out of GPU memory. The chat template is in the GGUF file.
-//
-// With --moe-cache-fit an explicit --override-tensor marks tensor placement as
-// user-controlled and stops llama.cpp from choosing the MoE expert placement.
-// Keep the override only for a backend without that fitter (TurboQuant).
-void AddQwen4LaunchArgs(
-    std::vector<std::string>* args,
-    bool enable_moe_cache_fit) {
+void AddQwen4LaunchArgs(std::vector<std::string>* args) {
   if (!HasArgument(*args, "--jinja") && !HasArgument(*args, "--no-jinja")) {
     args->push_back("--jinja");
   }
   if (!HasArgument(*args, "--lazy-mode") && !HasArgument(*args, "-lzm")) {
     args->insert(args->end(), {"--lazy-mode", "on"});
   }
-  if (!enable_moe_cache_fit &&
-      !HasArgument(*args, "--override-tensor") && !HasArgument(*args, "-ot")) {
-    args->insert(args->end(), {"--override-tensor", "per_layer_token_embd=CPU"});
-  }
 }
 
-void AddMoeCacheFitLaunchArgs(
-    std::vector<std::string>* args,
-    bool enable_moe_cache_fit) {
-  if (!enable_moe_cache_fit) {
-    return;
-  }
+void AddMoeCacheFitLaunchArgs(std::vector<std::string>* args) {
   if (!HasArgument(*args, "--moe-cache-fit")) {
     args->push_back("--moe-cache-fit");
   }
@@ -364,30 +350,47 @@ std::vector<std::string> ModelAdapter::WithoutContextArgs(const std::vector<std:
 
 void ModelAdapter::AdaptLaunchArgs(
     std::vector<std::string>* args,
-    const ModelIdentity& identity,
-    bool enable_moe_cache_fit) {
+    const ModelIdentity& identity) {
   if (args == nullptr) {
     return;
   }
-  auto saved_args = WithoutContextArgs(identity.llama_args);
-  if (!enable_moe_cache_fit) {
-    std::erase(saved_args, "--moe-cache-fit");
+  const auto saved_args = WithoutContextArgs(identity.llama_args);
+  constexpr std::array<std::string_view, 10> cache_flags = {
+      "--cache-type-k", "-ctk", "--cache-type-v", "-ctv",
+      "--spec-draft-type-k", "-ctkd", "--cache-type-k-draft",
+      "--spec-draft-type-v", "-ctvd", "--cache-type-v-draft",
+  };
+  for (std::size_t i = 0; i < saved_args.size(); ++i) {
+    const std::string_view arg = saved_args[i];
+    const auto separator = arg.find('=');
+    const auto flag = arg.substr(0, separator);
+    if (std::find(cache_flags.begin(), cache_flags.end(), flag) == cache_flags.end()) {
+      continue;
+    }
+    const auto value = separator != std::string_view::npos
+                           ? arg.substr(separator + 1)
+                           : (i + 1 < saved_args.size() ? std::string_view(saved_args[i + 1])
+                                                        : std::string_view{});
+    if (value == "turbo3" || value == "turbo4") {
+      throw std::invalid_argument(
+          "active model llama_args use a removed TurboQuant cache type; remove the cache option or select a supported type");
+    }
   }
   args->insert(args->end(), saved_args.begin(), saved_args.end());
   if (DetectFamily(identity) == ModelFamily::MuseGlimmer) {
     if (!HasArgument(*args, "--jinja") && !HasArgument(*args, "--no-jinja")) {
       args->push_back("--jinja");
     }
-    AddMoeCacheFitLaunchArgs(args, enable_moe_cache_fit);
+    AddMoeCacheFitLaunchArgs(args);
     return;
   }
   if (LooksLikeQwen4(identity)) {
-    AddQwen4LaunchArgs(args, enable_moe_cache_fit);
-    AddMoeCacheFitLaunchArgs(args, enable_moe_cache_fit);
+    AddQwen4LaunchArgs(args);
+    AddMoeCacheFitLaunchArgs(args);
     return;
   }
   if (DetectFamily(identity) != ModelFamily::Gemma4) {
-    AddMoeCacheFitLaunchArgs(args, enable_moe_cache_fit);
+    AddMoeCacheFitLaunchArgs(args);
     return;
   }
   if (!HasArgument(*args, "--jinja") && !HasArgument(*args, "--no-jinja")) {
@@ -406,7 +409,7 @@ void ModelAdapter::AdaptLaunchArgs(
     args->push_back("--reasoning-format");
     args->push_back("none");
   }
-  AddMoeCacheFitLaunchArgs(args, enable_moe_cache_fit);
+  AddMoeCacheFitLaunchArgs(args);
 }
 
 void ModelAdapter::AppendSpeculativeLaunchArgs(

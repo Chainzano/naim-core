@@ -46,8 +46,7 @@ class GpuMemoryPreflight final {
       const std::string& node_name,
       const std::vector<GpuMemoryDevice>& devices,
       const std::vector<long long>& need_mib);
-  // The llama-server arguments that change the memory of the model. TurboQuant
-  // cache types become q4_0, which the default llama.cpp knows.
+  // The llama-server arguments that change the memory of the model.
   static std::vector<std::string> FitArguments(const std::vector<std::string>& server_args);
 
   // The checks of the engines return the shortage text. A MoE cache launch on

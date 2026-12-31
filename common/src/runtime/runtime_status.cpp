@@ -677,9 +677,6 @@ json ToJson(const RuntimeStatus& status) {
       {"tool_call_parser", status.tool_call_parser},
       {"enable_auto_tool_choice", status.enable_auto_tool_choice},
       {"language_model_only", status.language_model_only},
-      {"turboquant_enabled", status.turboquant_enabled},
-      {"active_cache_type_k", status.active_cache_type_k},
-      {"active_cache_type_v", status.active_cache_type_v},
       {"status_reason", status.status_reason},
       {"failure_detail", status.failure_detail},
       {"cached_local_model_path", status.cached_local_model_path},
@@ -784,9 +781,6 @@ RuntimeStatus RuntimeStatusFromJson(const json& value) {
   status.tool_call_parser = value.value("tool_call_parser", std::string{});
   status.enable_auto_tool_choice = value.value("enable_auto_tool_choice", false);
   status.language_model_only = value.value("language_model_only", false);
-  status.turboquant_enabled = value.value("turboquant_enabled", false);
-  status.active_cache_type_k = value.value("active_cache_type_k", std::string{});
-  status.active_cache_type_v = value.value("active_cache_type_v", std::string{});
   status.status_reason = value.value("status_reason", std::string{});
   status.failure_detail = value.value("failure_detail", std::string{});
   status.cached_local_model_path = value.value("cached_local_model_path", std::string{});

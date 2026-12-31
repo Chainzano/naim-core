@@ -21,13 +21,6 @@
     "max_num_seqs": 8,
     "gpu_memory_utilization": 0.9
   },
-  "features": {
-    "turboquant": {
-      "enabled": true,
-      "cache_type_k": "turbo4",
-      "cache_type_v": "turbo4"
-    }
-  },
   "infer": {
     "replicas": 1
   },

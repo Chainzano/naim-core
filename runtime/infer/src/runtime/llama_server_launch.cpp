@@ -22,13 +22,10 @@ std::optional<std::string> OptionalString(const nlohmann::json& value, const cha
   return value.at(key).get<std::string>();
 }
 
-std::string ResolveLlamaServerPath(const RuntimeConfig& config) {
+std::string ResolveLlamaServerPath() {
   const char* override_path = std::getenv("NAIM_LLAMA_SERVER_BIN");
   if (override_path != nullptr && *override_path != '\0') {
     return override_path;
-  }
-  if (config.runtime_flavor == "turboquant") {
-    return "/runtime/bin/turboquant/llama-server";
   }
   return "/runtime/bin/llama-server";
 }
@@ -58,7 +55,6 @@ void LogCommand(const std::vector<std::string>& args) {
 std::vector<std::string> BuildLlamaServerArgs(const RuntimeConfig& config,
                                               const nlohmann::json& active_model,
                                               const std::string& model_path,
-                                              bool turboquant,
                                               LlamaPrefillBatch batch,
                                               const ValidateLlamaServerArgs& validate) {
   naim::runtime::ModelIdentity model_identity =
@@ -67,7 +63,7 @@ std::vector<std::string> BuildLlamaServerArgs(const RuntimeConfig& config,
     model_identity.cached_runtime_model_path = model_path;
   }
   std::vector<std::string> args = {
-      ResolveLlamaServerPath(config),
+      ResolveLlamaServerPath(),
       "--host",
       "127.0.0.1",
       "--port",
@@ -77,7 +73,7 @@ std::vector<std::string> BuildLlamaServerArgs(const RuntimeConfig& config,
       "--ctx-size",
       std::to_string(ResolveServerCtxSize(config)),
   };
-  if (turboquant || config.llama_threads != 0) {
+  if (config.llama_threads != 0) {
     args.insert(args.end(), {"--threads", std::to_string(config.LlamaThreadsOrDefault())});
   }
   args.insert(args.end(), {
@@ -91,8 +87,7 @@ std::vector<std::string> BuildLlamaServerArgs(const RuntimeConfig& config,
   });
   const auto prompt_cache_args = LlamaPromptCachePolicy{}.LaunchArgs(config);
   args.insert(args.end(), prompt_cache_args.begin(), prompt_cache_args.end());
-  // The vendored TurboQuant fork predates --moe-cache-fit.
-  naim::runtime::ModelAdapter::AdaptLaunchArgs(&args, model_identity, !turboquant);
+  naim::runtime::ModelAdapter::AdaptLaunchArgs(&args, model_identity);
   naim::runtime::ModelAdapter::AppendSpeculativeLaunchArgs(&args, config.speculative_config);
   if (validate) {
     validate(config.speculative_config, std::filesystem::path(model_path), args);
@@ -115,7 +110,6 @@ std::vector<std::string> BuildLlamaServerArgs(const RuntimeConfig& config,
 std::vector<std::string> ResolveLlamaServerArgs(const RuntimeConfig& config,
                                                 const nlohmann::json& active_model,
                                                 const std::string& model_path,
-                                                bool turboquant,
                                                 const ValidateLlamaServerArgs& validate) {
   // Prefill runs in ubatch chunks, so --batch-size and --ubatch-size go up
   // together. Try the largest batch first; the GPU memory preflight (which
@@ -125,7 +119,7 @@ std::vector<std::string> ResolveLlamaServerArgs(const RuntimeConfig& config,
   // never worse than without the prefill optimization.
   std::optional<std::string> shortage;
   for (const auto& tier : LlamaPrefillBatchPolicy::ResolveTiers()) {
-    auto args = BuildLlamaServerArgs(config, active_model, model_path, turboquant, tier, validate);
+    auto args = BuildLlamaServerArgs(config, active_model, model_path, tier, validate);
     LogCommand(args);
     shortage = GpuMemoryPreflight::CheckLlamaServer(config, args);
     if (!shortage.has_value()) {

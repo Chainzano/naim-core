@@ -106,14 +106,6 @@ void CheckGenericAndQwen4() {
   Expect(ValueOf(qwen4, "--lazy-mode") == std::optional<std::string>("on"), "qwen4 lazy mode");
   Expect(!HasFlag(qwen4, "--override-tensor"), "qwen4 with moe cache fit needs no tensor override");
 
-  const auto qwen4_turbo = BuildLlamaServerArgs(BaseConfig(),
-                                                 ActiveModel("qwen4-35b", "/models/qwen4.gguf"),
-                                                 "/models/qwen4.gguf", true,
-                                                 LlamaPrefillBatch{2048, 1024});
-  Expect(ValueOf(qwen4_turbo, "--override-tensor") ==
-             std::optional<std::string>("per_layer_token_embd=CPU"),
-         "turboquant qwen4 keeps the tensor override");
-  Expect(!HasFlag(qwen4_turbo, "--moe-cache-fit"), "turboquant fork has no moe cache fit");
   std::cout << "ok: generic and qwen4 launch adaptation\n";
 }
 
@@ -133,7 +125,7 @@ void CheckResolveTiers() {
   int validations = 0;
   const auto args = ResolveLlamaServerArgs(
       BaseConfig(), ActiveModel("gemma-3-270m-it", "/models/gemma.gguf"),
-      "/models/gemma.gguf", false,
+      "/models/gemma.gguf",
       [&validations](const json&, const std::filesystem::path&,
                      const std::vector<std::string>&) { ++validations; });
   const auto batch = ValueOf(args, "--batch-size");

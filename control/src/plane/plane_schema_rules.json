@@ -109,9 +109,6 @@
     "desired-state v2 models entry '': desired-state v2 llm planes require infer.replicas for llama replica-parallel layout",
     "desired-state v2 models entry '': desired-state v2 placement.worker_nodes size must match runtime.workers"
   ],
-  "/models/*/runtime/attention_backend": [
-    "desired-state v2 models entry '': desired-state v2 runtime.attention_backend=TRITON_ATTN is not compatible with vLLM TurboQuant KV cache; use auto"
-  ],
   "/models/*/runtime/distributed_backend": [
     "desired-state v2 models entry '': desired-state v2 runtime.distributed_backend is not supported for runtime.engine"
   ],

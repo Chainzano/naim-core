@@ -28,7 +28,6 @@ std::vector<std::string> BuildLlamaServerArgs(
     const RuntimeConfig& config,
     const nlohmann::json& active_model,
     const std::string& model_path,
-    bool turboquant,
     LlamaPrefillBatch batch,
     const ValidateLlamaServerArgs& validate = {});
 
@@ -41,7 +40,6 @@ std::vector<std::string> ResolveLlamaServerArgs(
     const RuntimeConfig& config,
     const nlohmann::json& active_model,
     const std::string& model_path,
-    bool turboquant,
     const ValidateLlamaServerArgs& validate = {});
 
 }  // namespace naim::infer

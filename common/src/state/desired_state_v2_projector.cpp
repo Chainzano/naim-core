@@ -165,25 +165,13 @@ void DesiredStateV2Projector::ProjectPlacement() {
 }
 
 void DesiredStateV2Projector::ProjectFeatures() {
-  if (!state_.turboquant.has_value() && !state_.context_compression.has_value() &&
+  if (!state_.context_compression.has_value() &&
       !state_.tool_disclosure.has_value() &&
       !state_.voice_listener.has_value() && !state_.voice_maker.has_value() &&
       !state_.secured_connection.has_value()) {
     return;
   }
   nlohmann::json features = nlohmann::json::object();
-  if (state_.turboquant.has_value()) {
-    nlohmann::json turboquant = {
-        {"enabled", state_.turboquant->enabled},
-    };
-    if (state_.turboquant->cache_type_k.has_value()) {
-      turboquant["cache_type_k"] = *state_.turboquant->cache_type_k;
-    }
-    if (state_.turboquant->cache_type_v.has_value()) {
-      turboquant["cache_type_v"] = *state_.turboquant->cache_type_v;
-    }
-    features["turboquant"] = std::move(turboquant);
-  }
   if (state_.context_compression.has_value()) {
     features["context_compression"] = {
         {"enabled", state_.context_compression->enabled},

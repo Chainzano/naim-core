@@ -526,12 +526,6 @@ struct KnowledgeSettings {
   KnowledgeContextPolicySettings context_policy;
 };
 
-struct TurboQuantFeatureSpec {
-  bool enabled = false;
-  std::optional<std::string> cache_type_k;
-  std::optional<std::string> cache_type_v;
-};
-
 struct ContextCompressionFeatureSpec {
   bool enabled = false;
   std::string mode = "auto";
@@ -611,7 +605,6 @@ struct DesiredState {
   std::optional<SkillsSettings> skills;
   std::optional<BrowsingSettings> browsing;
   std::optional<KnowledgeSettings> knowledge;
-  std::optional<TurboQuantFeatureSpec> turboquant;
   std::optional<ContextCompressionFeatureSpec> context_compression;
   std::optional<ToolDisclosureFeatureSpec> tool_disclosure;
   std::optional<VoiceListenerFeatureSpec> voice_listener;

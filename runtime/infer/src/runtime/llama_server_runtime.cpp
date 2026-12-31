@@ -257,11 +257,10 @@ int LlamaServerRuntime::Run() {
   // The arguments are built before fork, so that a configuration error stops
   // the runtime with a clear message.
   const json active_model = LoadActiveModel(config_);
-  const bool turboquant = config_.runtime_flavor == "turboquant";
   std::vector<std::string> args;
   try {
     args = ResolveLlamaServerArgs(
-        config_, active_model, model_path, turboquant,
+        config_, active_model, model_path,
         [](const json& speculative_config, const fs::path& target,
            const std::vector<std::string>& built) {
           ValidateDflash2Launch(speculative_config, target, built);
