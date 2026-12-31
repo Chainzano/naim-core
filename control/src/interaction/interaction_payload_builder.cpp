@@ -6,6 +6,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "naim/control/browsing/interaction_browsing_service.h"
@@ -98,15 +99,31 @@ std::string BuildInteractionUpstreamBodyPayload(
   if (provided_only) {
     ProvidedContextPolicy{}.ValidateControllerPayload(payload);
     // The client gives the whole context. The plane adds only the explicit
-    // skill_ids instructions and the program skill index of its plane tools.
+    // skill_ids instructions and its plane tool instructions.
     // They come in one system message before the messages of the client,
     // which stay unchanged and in their order.
+    const auto& interaction = resolution.desired_state.interaction;
+    const auto tools = payload.find("tools");
+    const bool guide_tool_choice =
+        !structured_output_json && !thinking_enabled &&
+        resolution.desired_state.inference.runtime_engine == "llama.cpp" &&
+        (!interaction || interaction->response_protocol == "default") &&
+        payload.value("reasoning_mode", nlohmann::json{}) == "instant" &&
+        tools != payload.end() && tools->is_array() && !tools->empty() &&
+        payload.value("tool_choice", nlohmann::json("auto")) == "auto";
     std::string plane_text;
     for (const auto* key : {PlaneSkillsService::kSystemInstructionPayloadKey,
                             kPlaneToolsSystemInstructionPayloadKey}) {
       if (payload.contains(key) && payload.at(key).is_string() &&
           !payload.at(key).get_ref<const std::string&>().empty()) {
         plane_text += (plane_text.empty() ? "" : "\n\n") + payload.at(key).get<std::string>();
+        if (guide_tool_choice &&
+            std::string_view(key) == kPlaneToolsSystemInstructionPayloadKey) {
+          plane_text +=
+              "\n\nAnswer directly when the conversation contains all the "
+              "information you need. Use tools only for missing information "
+              "or requested actions.";
+        }
       }
     }
     if (!plane_text.empty() && payload.contains("messages") && payload.at("messages").is_array()) {

@@ -7,6 +7,8 @@
 #include "naim/control/interaction/interaction_payload_builder.h"
 #include "naim/control/interaction/interaction_public_response.h"
 #include "naim/control/interaction/interaction_response_features.h"
+#include "naim/control/skills/plane_skills_service.h"
+#include "naim/control/skills/plane_tools_service.h"
 #include "naim/state/desired_state_sqlite_codec.h"
 #include "naim/state/state_json_settings_codecs.h"
 
@@ -887,6 +889,102 @@ void TestProvidedTranscriptKeepsRolesAndOneInference() {
             << '\n';
 }
 
+void TestProvidedInstantToolChoiceGuidance() {
+  using nlohmann::json;
+  using naim::controller::kPlaneToolsSystemInstructionPayloadKey;
+  using naim::controller::PlaneSkillsService;
+  naim::controller::PlaneInteractionResolution resolution;
+  resolution.desired_state.inference.runtime_engine = "llama.cpp";
+  resolution.desired_state.interaction.emplace().thinking_enabled = false;
+  const json messages = json::array({
+      {{"role", "system"}, {"content", "Use a single sentence."}},
+      {{"role", "user"}, {"content", "Invite everybody for Tuesday at 14:30."}},
+  });
+  const json tools = json::array({
+      {{"type", "function"}, {"function", {{"name", "calendar_search"}}}},
+  });
+  constexpr auto* guidance =
+      "Answer directly when the conversation contains all the information you "
+      "need. Use tools only for missing information or requested actions.";
+  const json payload{
+      {"context_mode", "provided_only"},
+      {"reasoning_mode", "instant"},
+      {"messages", messages},
+      {"tools", tools},
+      {PlaneSkillsService::kSystemInstructionPayloadKey, "Plane skills."},
+      {kPlaneToolsSystemInstructionPayloadKey, "Plane tools."},
+  };
+  const auto build = [](const auto& target, const json& request,
+                        bool stream = false, bool structured = false) {
+    const auto policy =
+        naim::controller::InteractionCompletionPolicySupport{}.ResolvePolicy(
+            target.desired_state, request);
+    return json::parse(naim::controller::BuildInteractionUpstreamBodyPayload(
+        target, request, stream, policy, structured));
+  };
+  for (const bool stream : {true, false}) {
+    for (const bool explicit_auto : {true, false}) {
+      auto request = payload;
+      if (explicit_auto)
+        request["tool_choice"] = "auto";
+      const auto body = build(resolution, request, stream);
+      auto expected_messages = messages;
+      expected_messages.insert(expected_messages.begin(),
+          json{{"role", "system"},
+               {"content", std::string("Plane skills.\n\nPlane tools.\n\n") + guidance}});
+      Expect(body.at("messages") == expected_messages && body.at("tools") == tools,
+             "instant guidance should follow plane instructions and preserve the transcript and tools");
+      Expect(body.contains("tool_choice") == explicit_auto &&
+                 body.value("tool_choice", json("auto")) == "auto",
+             "instant guidance must preserve the tool policy");
+    }
+  }
+
+  const auto expect_no_guidance = [guidance](const json& body) {
+    Expect(body.at("messages").dump().find(guidance) == std::string::npos,
+           "guidance must be limited to provided instant text with automatic tools");
+  };
+  for (const auto* mode : {"standard", "auto", "high"}) {
+    auto request = payload;
+    request["reasoning_mode"] = mode;
+    expect_no_guidance(build(resolution, request));
+  }
+  for (const json& choice : {json("none"), json("required"),
+                              json{{"type", "function"},
+                                   {"function", {{"name", "calendar_search"}}}}}) {
+    auto request = payload;
+    request["tool_choice"] = choice;
+    const auto body = build(resolution, request);
+    expect_no_guidance(body);
+    Expect(body.at("tool_choice") == choice && body.at("tools") == tools,
+           "explicit tool choice and descriptors must reach inference unchanged");
+  }
+  for (const auto* field : {"reasoning_mode", "context_mode", "tools",
+                            kPlaneToolsSystemInstructionPayloadKey}) {
+    auto request = payload;
+    request.erase(field);
+    expect_no_guidance(build(resolution, request));
+  }
+  auto request = payload;
+  request["tools"] = json::array();
+  expect_no_guidance(build(resolution, request));
+  request = payload;
+  request[kPlaneToolsSystemInstructionPayloadKey] = "";
+  expect_no_guidance(build(resolution, request));
+  request = payload;
+  request["response_format"] = {{"type", "json_object"}};
+  expect_no_guidance(build(resolution, request, false, true));
+  auto changed = resolution;
+  changed.desired_state.interaction->response_protocol = "public-v1";
+  expect_no_guidance(build(changed, payload));
+  changed = resolution;
+  changed.desired_state.interaction->thinking_enabled = true;
+  expect_no_guidance(build(changed, payload));
+  changed = resolution;
+  changed.desired_state.inference.runtime_engine = "vllm";
+  expect_no_guidance(build(changed, payload));
+}
+
 // Infer keeps the non-stream reasoning text only for a trace that the plane
 // allows and the request asks for. The client field never reaches inference.
 void TestReasoningTraceUpstreamFlag() {
@@ -923,6 +1021,7 @@ void TestReasoningTraceUpstreamFlag() {
 
 int interaction_completion_policy_support_tests() {
   TestProvidedTranscriptKeepsRolesAndOneInference();
+  TestProvidedInstantToolChoiceGuidance();
   TestReasoningTraceUpstreamFlag();
   TestNormalizesConfiguredPolicy();
   TestLargeThinkingBudget();
