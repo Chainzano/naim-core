@@ -2,6 +2,7 @@
 #include "naim/control/interaction/interaction_completion_policy_support.h"
 #include "naim/control/interaction/interaction_kv_scope.h"
 #include "naim/control/interaction/interaction_knowledge_context.h"
+#include "naim/control/interaction/interaction_payload_builder.h"
 #include "naim/control/interaction/interaction_public_response.h"
 #include "naim/control/interaction/interaction_request_payload_support.h"
 #include "naim/control/interaction/provided_context_policy.h"
@@ -351,8 +352,17 @@ InteractionHttpService::ResolveRequestPlaneTools(
         job_conversation,
         &notice_lines);
   }
-  std::string instruction =
-      request_context->plane_tools ? request_context->plane_tools->SystemInstruction() : "";
+  std::string instruction;
+  if (const auto& tools = request_context->plane_tools) {
+    const bool compact_catalog =
+        request_context->dispatch_class != InteractionRequestClass::Background &&
+        !tools->background() && !tools->managed() && !tools->has_naim_ctx() &&
+        !request_context->original_payload.contains("naim_ctx") &&
+        !request_context->payload.contains("naim_ctx") &&
+        AllowsInstantToolGuidance(resolution.desired_state, request_context->payload,
+                                  request_context->structured_output_json);
+    instruction = tools->SystemInstruction(compact_catalog);
+  }
   if (!notice_lines.empty()) {
     instruction += (instruction.empty() ? "" : "\n\n") + notice_lines;
   }

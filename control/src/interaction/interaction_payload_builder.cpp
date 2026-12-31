@@ -84,6 +84,18 @@ void MergeSystemInstruction(nlohmann::json* payload,
 
 }  // namespace
 
+bool AllowsInstantToolGuidance(const DesiredState& desired_state,
+                               const nlohmann::json& payload,
+                               bool structured_output_json) {
+  const auto& interaction = desired_state.interaction;
+  return !structured_output_json && ProvidedContextPolicy{}.IsProvidedOnly(payload) &&
+         !InteractionThinkingEnabled(desired_state) &&
+         desired_state.inference.runtime_engine == "llama.cpp" &&
+         (!interaction || interaction->response_protocol == "default") &&
+         payload.value("reasoning_mode", nlohmann::json{}) == "instant" &&
+         payload.value("tool_choice", nlohmann::json("auto")) == "auto";
+}
+
 std::string BuildInteractionUpstreamBodyPayload(
     const PlaneInteractionResolution& resolution,
     nlohmann::json payload,
@@ -102,15 +114,11 @@ std::string BuildInteractionUpstreamBodyPayload(
     // skill_ids instructions and its plane tool instructions.
     // They come in one system message before the messages of the client,
     // which stay unchanged and in their order.
-    const auto& interaction = resolution.desired_state.interaction;
     const auto tools = payload.find("tools");
     const bool guide_tool_choice =
-        !structured_output_json && !thinking_enabled &&
-        resolution.desired_state.inference.runtime_engine == "llama.cpp" &&
-        (!interaction || interaction->response_protocol == "default") &&
-        payload.value("reasoning_mode", nlohmann::json{}) == "instant" &&
         tools != payload.end() && tools->is_array() && !tools->empty() &&
-        payload.value("tool_choice", nlohmann::json("auto")) == "auto";
+        AllowsInstantToolGuidance(resolution.desired_state, payload,
+                                  structured_output_json);
     std::string plane_text;
     for (const auto* key : {PlaneSkillsService::kSystemInstructionPayloadKey,
                             kPlaneToolsSystemInstructionPayloadKey}) {
