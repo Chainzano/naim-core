@@ -13,6 +13,8 @@
 #include "naim/api/plane/plane_desired_state_update_handler.h"
 #include "naim/control/browsing/plane_browsing_service.h"
 #include "naim/control/infra/service_outcome_code.h"
+#include "naim/control/interaction/interaction_dispatch_registry.h"
+#include "naim/http/scoped_interaction_client_cancellation.h"
 #include "naim/control/office/plane_reflection_service.h"
 #include "naim/control/office/vault_reflection_knowledge_transport.h"
 #include "naim/control/plane/plane_app_service.h"
@@ -851,6 +853,16 @@ HttpResponse PlaneHttpService::HandleApp(
     if (upstream_headers.empty()) {
       upstream_headers.emplace_back("Content-Type", "application/json");
     }
+    std::shared_ptr<InteractionDispatchQueue::Permit> permit;
+    if (InteractionDispatchRegistry::IsImageGeneration(request.method, path_suffix)) {
+      const auto queue = InteractionDispatchRegistry::Instance().ForImageApp(*desired_state, app_name);
+      if (queue) {
+        permit = queue->Acquire(InteractionRequestClass::Background,
+                                std::chrono::steady_clock::now() + std::chrono::seconds(90),
+                                [] { ScopedInteractionClientCancellation::Check(); },
+                                InteractionDispatchQueue::BackgroundPolicy::IdleOnly);
+      }
+    }
     const auto proxied = naim::controller::PlaneAppService(support_.settings().node_names).Send(
         db_path, *desired_state, app_name, request.method, path_suffix,
         request.body, upstream_headers);
@@ -863,7 +875,14 @@ HttpResponse PlaneHttpService::HandleApp(
                {"path", request.path}},
           {});
     }
-    return proxied->AsAnswer();
+    auto response = proxied->AsAnswer();
+    if (permit) {
+      response.headers["x-naim-dispatch-queue-wait-ms"] = std::to_string(permit->wait_ms());
+    }
+    return response;
+  } catch (const InteractionDispatchError &error) {
+    return support_.build_json_response(
+        error.status, json{{"error", {{"code", error.code}, {"retryable", true}}}}, {});
   } catch (const std::exception &error) {
     return support_.build_json_response(500,
                                         json{{"status", "internal_error"},
@@ -1030,6 +1049,15 @@ HttpResponse PlaneHttpService::ReadPlane(
                {"message", "plane '" + plane_name + "' not found"},
                {"path", request.path}},
           {});
+    }
+    if (routed.CanEditPlaneState()) {
+      if (const auto queue = InteractionDispatchRegistry::Instance().Find(plane_name)) {
+        const auto snapshot = queue->Inspect();
+        payload["request_scheduler"] = {
+            {"capacity", snapshot.capacity}, {"active", snapshot.active},
+            {"waiting", snapshot.waiting}, {"oldest_wait_ms", snapshot.oldest_wait_ms},
+            {"wait_reason", snapshot.reason}};
+      }
     }
     return support_.build_json_response(200, payload, {{"Cache-Control", "no-store"}});
   } catch (const std::exception &error) {

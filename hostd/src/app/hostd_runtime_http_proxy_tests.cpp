@@ -175,6 +175,14 @@ void TestVoiceMakerPolicyAllowsSynthesisRoutes() {
 }
 
 void TestAppPolicyAllowsMaglevDiscoveryRoutes() {
+  using Proxy = naim::hostd::HostdRuntimeHttpProxy;
+  constexpr auto app = naim::hostd::HostdRuntimeProxyPolicy::App;
+  Expect(Proxy::IsAllowedProxyPath(app, "POST", "/v1/images/generations"),
+         "Image generation must reach the application");
+  Expect(!Proxy::IsAllowedProxyPath(app, "GET", "/v1/images/generations") &&
+             !Proxy::IsAllowedProxyPath(app, "POST", "/v1/images/generations/extra") &&
+             !Proxy::IsAllowedProxyPath(app, "POST", "/v1/images/generations?extra"),
+         "Only the exact image generation operation is available");
   Expect(
       naim::hostd::HostdRuntimeHttpProxy::IsAllowedProxyPath(
           naim::hostd::HostdRuntimeProxyPolicy::App,

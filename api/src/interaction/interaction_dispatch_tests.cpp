@@ -2,6 +2,7 @@
 #include "naim/api/interaction/managed_operations_http_service.h"
 #include "naim/control/interaction/interaction_dispatch_identity.h"
 #include "naim/control/interaction/interaction_dispatch_queue.h"
+#include "naim/control/interaction/interaction_dispatch_registry.h"
 #include <atomic>
 #include <future>
 #include <iostream>
@@ -99,8 +100,20 @@ void CancellationAndBounds() {
          "An expired request retained a ticket");
   std::atomic<unsigned> completed = 0;
   for (unsigned i = 0; i < 32; ++i) {
-    threads.emplace_back([&] {
-      auto permit = queue.Acquire(InteractionRequestClass::Background,
+    if (i == 31) {
+      bool reserved = false;
+      try {
+        queue.Acquire(InteractionRequestClass::Background,
+                      Clock::now() + std::chrono::milliseconds(100));
+      } catch (const InteractionDispatchError &error) {
+        reserved = error.status == 429;
+      }
+      Expect(reserved, "A background burst took the last waiting position");
+    }
+    threads.emplace_back([&, i] {
+      const auto kind = i == 31 ? InteractionRequestClass::Interactive
+                                : InteractionRequestClass::Background;
+      auto permit = queue.Acquire(kind,
                                   Clock::now() + std::chrono::seconds(30));
       ++completed;
     });
@@ -153,6 +166,98 @@ void CapacityAndReserve() {
   Expect(!off.Acquire(InteractionRequestClass::Background, deadline()),
          "A disabled queue admitted work");
 }
+void SharedScheduling() {
+  using Class = InteractionRequestClass;
+  using namespace std::chrono_literals;
+  InteractionDispatchRegistry registry;
+  naim::DesiredState state;
+  state.plane_name = "office--model-a";
+  state.inference.max_num_seqs = 2;
+  state.inference.gpu_backend = "cuda";
+  naim::InstanceSpec model;
+  model.node_name = "node-a";
+  model.gpu_device = "0";
+  auto router = model;
+  router.labels["naim.subrole"] = "aggregator";
+  state.instances = {model, router, model};
+  const auto primary = registry.ForPlane(state);
+  Expect(primary && primary->capacity() == 4, "Gateway counted as a model");
+  auto second = state;
+  second.plane_name = "other--model-b";
+  second.inference.runtime_engine = "vllm";
+  const auto shared = registry.ForPlane(second);
+  Expect(shared && shared != primary && shared->capacity() == 2,
+         "Wrong capacity for a second model");
+  auto app = model;
+  app.role = naim::InstanceRole::App;
+  app.environment["NAIM_APP_NAME"] = "image";
+  second.instances.push_back(app);
+  const auto images = registry.ForImageApp(second, "image");
+  Expect(images && images->capacity() == 1 && !registry.ForImageApp(second, "unknown"),
+         "Application identity or capacity lost");
+  const auto deadline = [] { return Clock::now() + 2s; };
+  const auto blocked = [](const auto& queue) {
+    try {
+      queue->Acquire(Class::Background, Clock::now() + 40ms);
+    } catch (const InteractionDispatchError& error) {
+      return error.status == 504 && queue->Pending() == 0;
+    }
+    return false;
+  };
+  auto running = primary->Acquire(Class::Interactive, deadline());
+  Expect(blocked(shared) && blocked(images), "Shared device ignored a live user");
+  auto other = state;
+  other.plane_name = "other-device";
+  for (auto& instance : other.instances) instance.node_name = "node-b";
+  auto independent = registry.ForPlane(other)->Acquire(Class::Background, deadline());
+  Expect(independent && independent->wait_ms() < 500, "Independent GPU stalled");
+
+  state.interaction.emplace();
+  state.interaction->dispatch = naim::InteractionSettings::Dispatch{"interactive_priority", 1};
+  Expect(registry.ForPlane(state) == primary && primary->Active() == 1 &&
+             primary->capacity() == 1, "Resize lost an active permit");
+  auto waiting = std::async(std::launch::async, [&] {
+    return primary->Acquire(Class::Interactive, deadline());
+  });
+  WaitPending(*primary, 1);
+  Expect(primary->Inspect().reason == "capacity", "Missing capacity report");
+  running->Release();
+  waiting.get()->Release();
+  Expect(blocked(images), "Image generation skipped the quiet interval");
+
+  // A deferred background request must not hold the user slot after three grants.
+  std::atomic<bool> stop{false};
+  auto background = std::async(std::launch::async, [&] {
+    try {
+      shared->Acquire(Class::Background, deadline(), [&] {
+        if (stop) throw std::runtime_error("stop");
+      });
+    } catch (const std::runtime_error& error) {
+      return std::string(error.what()) == "stop";
+    }
+    return false;
+  });
+  WaitPending(*shared, 1);
+  const auto snapshot = shared->Inspect();
+  Expect(snapshot.waiting == 1 && snapshot.reason == "device_or_quiet_interval",
+         "Missing device wait report");
+  for (int i = 0; i < 5; ++i)
+    shared->Acquire(Class::Interactive, deadline())->Release();
+  stop = true;
+  Expect(background.get() && shared->Pending() == 0, "Cancellation leaked a waiter");
+
+  auto other_app = other;
+  app.node_name = "node-b";
+  other_app.instances.push_back(app);
+  const auto same_device = registry.ForImageApp(other_app, "image");
+  Expect(blocked(same_device), "Two background lanes occupied the same GPU");
+  independent->Release();
+  Expect(same_device->Acquire(Class::Background, deadline()) != nullptr,
+         "Released GPU stayed blocked");
+  state.interaction->dispatch->mode = "off";
+  Expect(!registry.ForPlane(state) && !registry.Find(state.plane_name),
+         "Explicit off ignored");
+}
 void IdentityAndPolicy() {
   HttpRequest managed;
   managed.method = "POST";
@@ -172,6 +277,12 @@ void IdentityAndPolicy() {
   }
   HttpRequest chat;
   chat.method = "POST";
+  chat.path = "/api/v1/planes/synthetic/apps/image/v1/images/generations";
+  Expect(ControllerHttpServer::StopsWithClient(RoutedRequest(chat)),
+         "Image generation lost disconnect cancellation");
+  chat.path = "/api/v1/planes/cold-parent/interaction/chat/completions";
+  Expect(ControllerHttpServer::StopsWithClient(RoutedRequest(chat)),
+         "Cold parent model requests lost cancellation");
   chat.headers["x-naim-managed-inference"] = "required";
   chat.path = "/api/v1/planes/synthetic/interaction/chat/completions";
   Expect(ControllerHttpServer::StopsWithClient(RoutedRequest(chat)),
@@ -223,6 +334,7 @@ void IdentityAndPolicy() {
 } // namespace
 int interaction_dispatch_tests() {
   IdentityAndPolicy();
+  SharedScheduling();
   Ordering(naim::controller::InteractionDispatchMode::Fifo);
   Ordering(naim::controller::InteractionDispatchMode::InteractivePriority);
   CancellationAndBounds();

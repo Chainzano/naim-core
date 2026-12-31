@@ -10,22 +10,31 @@
 
 namespace naim::controller {
 
-// The dispatch queues of the planes. The queue of a plane follows
-// interaction.dispatch of its desired state: a changed mode or size makes a
-// new queue; permits of the old queue stay valid until they end.
+// Each plane, including a model member, has its own queue. The queues share
+// scheduling state for the physical resources on which the models run.
 class InteractionDispatchRegistry final {
  public:
   static InteractionDispatchRegistry& Instance();
 
   // The queue of the plane, or nullptr when its dispatch is off.
   std::shared_ptr<InteractionDispatchQueue> ForPlane(const naim::DesiredState& state);
-  // The queue that the last ForPlane call of the plane gave, or nullptr.
+  // The most recently configured queue of the plane, or nullptr if off or unknown.
   std::shared_ptr<InteractionDispatchQueue> Find(const std::string& plane_name) const;
+
+  bool IsDisabled(const std::string& plane_name) const;
+  static bool IsImageGeneration(const std::string& method, const std::string& path);
+  std::shared_ptr<InteractionDispatchQueue> ForImageApp(const DesiredState& state,
+                                                       const std::string& name);
 
   static InteractionDispatchMode ParseMode(const std::string& mode);
 
  private:
+  std::shared_ptr<InteractionDispatchQueue> ConfigureLane(
+      const std::string& key, InteractionDispatchMode mode, int capacity,
+      std::vector<std::string> resources);
   mutable std::mutex mutex_;
+  std::shared_ptr<InteractionDispatchQueue::Domain> domain_ =
+      std::make_shared<InteractionDispatchQueue::Domain>();
   std::map<std::string, std::shared_ptr<InteractionDispatchQueue>> queues_;
 };
 
