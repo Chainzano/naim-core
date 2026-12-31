@@ -349,9 +349,11 @@ void TestPlaneOwnsThinkingPolicyAndPayload() {
                      !upstream.contains("reasoning_format") && !upstream.contains("reasoning_control") &&
                      !upstream.contains("reasoning_budget_tokens"),
                  "Muse must strip untrusted template and budget controls");
-          if (mode == "instant" && !enabled) {
+          const bool instant = mode == "instant" ||
+                               (mode == "auto" && std::string(protocol) == "default");
+          if (instant && !enabled) {
             Expect(upstream.value("thinking_budget_tokens", -1) == 0,
-                   "instant Muse text must skip thinking even without a plane budget");
+                   "instant and simple automatic Muse text should skip thinking without a plane budget");
           } else {
             Expect(!upstream.contains("thinking_budget_tokens"),
                    "a client cannot set the Muse budget");
@@ -510,11 +512,20 @@ void TestPlaneOwnsThinkingPolicyAndPayload() {
                        (llama_thinking ? 128 : 0) &&
                    !instant.contains("thinking_token_budget"),
                "instant text should use the configured budget only with thinking on");
-        for (const auto* mode : {"standard", "auto"}) {
-          Expect(llama_budget_for({{"reasoning_mode", mode}}, stream)
-                         .value("thinking_budget_tokens", -1) == 192,
-                 "standard and unresolved auto should keep the standard budget");
+        for (const auto& request : {nlohmann::json::object(),
+                                    nlohmann::json{{"reasoning_mode", "standard"}},
+                                    nlohmann::json{{"reasoning_mode", "auto"},
+                                                   {"repository_analysis", true}},
+                                    nlohmann::json{{"reasoning_mode", "auto"},
+                                                   {"response_mode", "very_long"}}}) {
+          Expect(llama_budget_for(request, stream).value("thinking_budget_tokens", -1) == 192,
+                 "default, standard and complex automatic requests should keep the standard budget");
         }
+        const int expected_auto_budget =
+            !llama_thinking && std::string(protocol) == "default" ? 0 : 192;
+        Expect(llama_budget_for({{"reasoning_mode", "auto"}, {"max_tokens", 16000}}, stream)
+                       .value("thinking_budget_tokens", -1) == expected_auto_budget,
+               "simple automatic requests should skip thinking only when the default profile disables it");
       }
       const nlohmann::json selection{
           {"reasoning_mode", "instant"},
@@ -691,6 +702,16 @@ void TestIndependentInteractionProfiles() {
                                           {"response_mode", "long"}}) &&
              !InteractionThinkingEnabled(quick.desired_state),
          "explicit instant must override automatic selection");
+  auto requested_auto = deep;
+  requested_auto.desired_state.inference.runtime_engine = "llama.cpp";
+  requested_auto.desired_state.interaction->profiles.at("assistant").response_protocol =
+      "default";
+  const nlohmann::json selected_auto{{"reasoning_mode", "auto"},
+                                    {"interaction_profile", "assistant"}};
+  Expect(!SelectInteractionProfile(requested_auto, selected_auto) &&
+             InteractionThinkingEnabled(requested_auto.desired_state) &&
+             !InteractionUsesInstantAuto(requested_auto.desired_state, selected_auto),
+         "automatic reasoning must honor the named thinking profile");
   auto pinned = deep;
   const auto blocked = SelectInteractionProfile(
       pinned, {{"interaction_profile", "background"}, {"reasoning_mode", "xhigh"}});
@@ -924,29 +945,32 @@ void TestProvidedInstantToolChoiceGuidance() {
     return json::parse(naim::controller::BuildInteractionUpstreamBodyPayload(
         target, request, stream, policy, structured));
   };
-  for (const bool stream : {true, false}) {
-    for (const bool explicit_auto : {true, false}) {
-      auto request = payload;
-      if (explicit_auto)
-        request["tool_choice"] = "auto";
-      const auto body = build(resolution, request, stream);
-      auto expected_messages = messages;
-      expected_messages.insert(expected_messages.begin(),
-          json{{"role", "system"},
-               {"content", std::string("Plane skills.\n\nPlane tools.\n\n") + guidance}});
-      Expect(body.at("messages") == expected_messages && body.at("tools") == tools,
-             "instant guidance should follow plane instructions and preserve the transcript and tools");
-      Expect(body.contains("tool_choice") == explicit_auto &&
-                 body.value("tool_choice", json("auto")) == "auto",
-             "instant guidance must preserve the tool policy");
+  for (const auto* mode : {"instant", "auto"}) {
+    for (const bool stream : {true, false}) {
+      for (const bool explicit_auto : {true, false}) {
+        auto request = payload;
+        request["reasoning_mode"] = mode;
+        if (explicit_auto)
+          request["tool_choice"] = "auto";
+        const auto body = build(resolution, request, stream);
+        auto expected_messages = messages;
+        expected_messages.insert(expected_messages.begin(),
+            json{{"role", "system"},
+                 {"content", std::string("Plane skills.\n\nPlane tools.\n\n") + guidance}});
+        Expect(body.at("messages") == expected_messages && body.at("tools") == tools,
+               "guidance should follow plane instructions and preserve the transcript and tools");
+        Expect(body.contains("tool_choice") == explicit_auto &&
+                   body.value("tool_choice", json("auto")) == "auto",
+               "guidance must preserve the tool policy");
+      }
     }
   }
 
-  const auto expect_no_guidance = [guidance](const json& body) {
+  const auto expect_no_guidance = [](const json& body) {
     Expect(body.at("messages").dump().find(guidance) == std::string::npos,
-           "guidance must be limited to provided instant text with automatic tools");
+           "guidance must be limited to provided text with automatic tools in fast modes");
   };
-  for (const auto* mode : {"standard", "auto", "high"}) {
+  for (const auto* mode : {"standard", "high"}) {
     auto request = payload;
     request["reasoning_mode"] = mode;
     expect_no_guidance(build(resolution, request));

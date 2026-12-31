@@ -60,6 +60,16 @@ inline bool InteractionNeedsThinking(const nlohmann::json& payload) {
   return form == "long" || form == "very_long";
 }
 
+// Use the selected profile. Simple automatic requests can skip the model's
+// minimum reasoning when the engine accepts a zero budget.
+inline bool InteractionUsesInstantAuto(const DesiredState& state,
+                                       const nlohmann::json& payload) {
+  return payload.value("reasoning_mode", nlohmann::json{}) == "auto" &&
+         state.inference.runtime_engine == "llama.cpp" &&
+         (!state.interaction || state.interaction->response_protocol == "default") &&
+         !InteractionThinkingEnabled(state) && !InteractionNeedsThinking(payload);
+}
+
 // Deep tasks may use a thinking profile that the operator already exposes.
 // Do not change the default profile, or replace a named client selection.
 inline std::optional<InteractionValidationError> SelectInteractionProfile(

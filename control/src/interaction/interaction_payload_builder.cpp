@@ -88,12 +88,14 @@ bool AllowsInstantToolGuidance(const DesiredState& desired_state,
                                const nlohmann::json& payload,
                                bool structured_output_json) {
   const auto& interaction = desired_state.interaction;
+  const bool explicit_instant =
+      payload.value("reasoning_mode", nlohmann::json{}) == "instant" &&
+      desired_state.inference.runtime_engine == "llama.cpp" &&
+      (!interaction || interaction->response_protocol == "default") &&
+      !InteractionThinkingEnabled(desired_state);
   return !structured_output_json && ProvidedContextPolicy{}.IsProvidedOnly(payload) &&
-         !InteractionThinkingEnabled(desired_state) &&
-         desired_state.inference.runtime_engine == "llama.cpp" &&
-         (!interaction || interaction->response_protocol == "default") &&
-         payload.value("reasoning_mode", nlohmann::json{}) == "instant" &&
-         payload.value("tool_choice", nlohmann::json("auto")) == "auto";
+         payload.value("tool_choice", nlohmann::json("auto")) == "auto" &&
+         (explicit_instant || InteractionUsesInstantAuto(desired_state, payload));
 }
 
 std::string BuildInteractionUpstreamBodyPayload(
@@ -239,10 +241,11 @@ std::string BuildInteractionUpstreamBodyPayload(
   payload.erase("application_result_schema");
   payload.erase("interaction_profile");
   payload.erase("interaction_profile_revision");
-  const auto reasoning_mode =
-      payload.value("reasoning_mode", std::string("standard"));
-  // The stream executor resolves auto to standard or high. Any other
-  // path runs auto with the standard budget.
+  // The stream executor promotes automatic requests that can need thinking.
+  // Other callers retain the standard budget unless the request is simple.
+  const auto reasoning_mode = InteractionUsesInstantAuto(resolution.desired_state, payload)
+                                  ? "instant"
+                                  : payload.value("reasoning_mode", std::string("standard"));
   if (reasoning_mode != "instant" && reasoning_mode != "standard" &&
       reasoning_mode != "high" && reasoning_mode != "xhigh" &&
       reasoning_mode != "auto")
