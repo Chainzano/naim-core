@@ -25,6 +25,9 @@ int WorkerEngineHost::Run() {
             << " gpu=" << (config_.gpu_device.empty() ? "(auto)" : config_.gpu_device)
             << " boot_mode=" << config_.boot_mode
             << "\n";
+  if (config_.boot_mode == "llama-local") {
+    return RunLocalWorker();
+  }
   return RunIdleWorker();
 }
 

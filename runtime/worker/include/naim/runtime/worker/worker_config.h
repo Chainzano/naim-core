@@ -13,7 +13,11 @@ struct WorkerConfig {
   std::string shared_disk_path;
   std::string private_disk_path;
   std::string status_path;
+  std::string ready_path = "/tmp/naim-ready";
   std::string model_path;
+  std::string model_alias;
+  std::string llama_server_bin = "/runtime/bin/llama-server";
+  int llama_http_port = 8080;
   std::string gpu_device;
   std::string boot_mode = "llama-idle";
   std::string distributed_backend = "local";

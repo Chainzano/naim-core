@@ -28,4 +28,15 @@ if(NOT WIN32)
   add_executable(naim-workerd main.cpp)
   target_link_libraries(naim-workerd PRIVATE naim-worker-runtime)
   naim_enable_strict_warnings(naim-workerd)
+
+  if(NAIM_ENABLE_TESTS)
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+      add_test(NAME worker-local-engine
+        COMMAND "${Python3_EXECUTABLE}"
+          "${CMAKE_CURRENT_SOURCE_DIR}/tests/local_engine.py"
+          "$<TARGET_FILE:naim-workerd>")
+      set_tests_properties(worker-local-engine PROPERTIES TIMEOUT 45)
+    endif()
+  endif()
 endif()

@@ -26,7 +26,8 @@ class WorkerStatusService final {
   void MarkRunning(
       const WorkerConfig& config,
       const std::string& started_at,
-      const std::string& model_path) const;
+      const std::string& model_path,
+      int engine_pid = 0) const;
   void MarkFailed(
       const WorkerConfig& config,
       const std::string& started_at,
@@ -37,7 +38,7 @@ class WorkerStatusService final {
       const std::optional<std::string>& model_path) const;
 
  private:
-  static void TouchReadyFile(bool ready);
+  static void TouchReadyFile(const std::string& path, bool ready);
   static naim::RuntimeStatus BuildStatus(
       const WorkerConfig& config,
       const std::string& phase,

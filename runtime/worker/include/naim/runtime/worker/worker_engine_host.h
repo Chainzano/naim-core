@@ -24,6 +24,7 @@ class WorkerEngineHost final {
   // The worker holds a GPU slot of a replica. The infer container of the
   // replica runs the model engine on that GPU.
   int RunIdleWorker();
+  int RunLocalWorker();
 
   WorkerConfig config_;
   WorkerSignalService signal_service_;

@@ -37,6 +37,12 @@ WorkerConfig WorkerConfigLoader::Load() const {
   config.llama_gpu_layers = GetEnvIntOr("NAIM_LLAMA_GPU_LAYERS", 99);
   config.graceful_stop_timeout_sec =
       GetEnvIntOr("NAIM_WORKER_GRACEFUL_STOP_TIMEOUT_SEC", 15);
+  if (config.boot_mode == "llama-local") {
+    config.model_alias = GetEnvOr("NAIM_WORKER_MODEL_ALIAS");
+    config.ready_path = GetEnvOr("NAIM_WORKER_READY_PATH", config.ready_path);
+    config.llama_server_bin = GetEnvOr("NAIM_LLAMA_SERVER_BIN", config.llama_server_bin);
+    config.llama_http_port = GetEnvIntOr("NAIM_WORKER_HTTP_PORT", config.llama_http_port);
+  }
   return config;
 }
 

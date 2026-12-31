@@ -29,7 +29,7 @@ void WorkerStatusService::MarkStarting(
     const WorkerConfig& config,
     const std::string& started_at,
     const std::optional<std::string>& model_path) const {
-  TouchReadyFile(false);
+  TouchReadyFile(config.ready_path, false);
   WriteStatus(
       BuildStatus(config, "starting", false, started_at, CurrentTimestamp(), model_path.value_or("")),
       config.status_path);
@@ -39,7 +39,7 @@ void WorkerStatusService::MarkWaitingForModel(
     const WorkerConfig& config,
     const std::string& started_at,
     const std::optional<std::string>& model_path) const {
-  TouchReadyFile(false);
+  TouchReadyFile(config.ready_path, false);
   WriteStatus(
       BuildStatus(config, "waiting-for-model", false, started_at, "", model_path.value_or("")),
       config.status_path);
@@ -48,18 +48,21 @@ void WorkerStatusService::MarkWaitingForModel(
 void WorkerStatusService::MarkRunning(
     const WorkerConfig& config,
     const std::string& started_at,
-    const std::string& model_path) const {
-  TouchReadyFile(true);
-  WriteStatus(
-      BuildStatus(config, "running", true, started_at, CurrentTimestamp(), model_path),
-      config.status_path);
+    const std::string& model_path,
+    int engine_pid) const {
+  TouchReadyFile(config.ready_path, true);
+  auto status = BuildStatus(config, "running", true, started_at, CurrentTimestamp(), model_path);
+  if (engine_pid > 0) {
+    status.engine_pid = engine_pid;
+  }
+  WriteStatus(status, config.status_path);
 }
 
 void WorkerStatusService::MarkFailed(
     const WorkerConfig& config,
     const std::string& started_at,
     const std::optional<std::string>& model_path) const {
-  TouchReadyFile(false);
+  TouchReadyFile(config.ready_path, false);
   WriteStatus(
       BuildStatus(
           config,
@@ -75,7 +78,7 @@ void WorkerStatusService::MarkStopped(
     const WorkerConfig& config,
     const std::string& started_at,
     const std::optional<std::string>& model_path) const {
-  TouchReadyFile(false);
+  TouchReadyFile(config.ready_path, false);
   WriteStatus(
       BuildStatus(
           config,
@@ -87,8 +90,8 @@ void WorkerStatusService::MarkStopped(
       config.status_path);
 }
 
-void WorkerStatusService::TouchReadyFile(bool ready) {
-  const fs::path ready_path("/tmp/naim-ready");
+void WorkerStatusService::TouchReadyFile(const std::string& path, bool ready) {
+  const fs::path ready_path(path);
   if (ready) {
     fs::create_directories(ready_path.parent_path());
     std::ofstream(ready_path) << "ready\n";
@@ -111,7 +114,7 @@ naim::RuntimeStatus WorkerStatusService::BuildStatus(
   status.instance_name = config.instance_name;
   status.instance_role = config.instance_role;
   status.node_name = config.node_name;
-  status.runtime_backend = "naim-worker";
+  status.runtime_backend = config.boot_mode == "llama-local" ? "llama-local" : "naim-worker";
   status.runtime_phase = phase;
   status.runtime_pid = static_cast<int>(getpid());
   status.engine_pid = static_cast<int>(getpid());
