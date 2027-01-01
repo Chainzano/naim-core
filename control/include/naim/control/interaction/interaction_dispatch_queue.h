@@ -71,6 +71,7 @@ class InteractionDispatchQueue {
   };
   using Entry = std::shared_ptr<Ticket>;
   struct PlaneActivity {
+    Clock::time_point interactive_arrival_quiet_until{};
     Clock::time_point interactive_quiet_until{};
     Clock::time_point long_background_quiet_until{};
   };

@@ -996,10 +996,94 @@ void IdleOnlyCanUseAnIndependentDeviceWhileLongBackgroundRuns() {
       Policy::IdleOnly, {}, nullptr, independent_admission);
   Queue::AdmissionCheck third_replica{{{"gpu-1"}}, [] { return std::vector<std::string>{}; }};
   third_replica.interactive_placements = independent_admission.interactive_placements;
-  auto cover = covers.Acquire(Class::Background, Clock::now() + 2s, [] {},
+  auto cover = covers.Acquire(Class::Background, Clock::now() + 5s, [] {},
                                Policy::IdleOnly, {}, nullptr, third_replica);
   Expect(independent_image && cover,
          "Idle-only work blocked despite a separate device or an available third replica");
+}
+
+void PlaneWideIdleOnlyWaitsForQuietAndRefreshesTheLedger() {
+  using Class = InteractionRequestClass;
+  using Queue = InteractionDispatchQueue;
+  using Policy = Queue::BackgroundPolicy;
+  using namespace std::chrono_literals;
+  const auto mode = InteractionDispatchMode::InteractivePriority;
+  const auto domain = std::make_shared<Queue::Domain>();
+  Queue model(mode, 2, domain);
+  Queue covers(mode, 1, domain);
+  Queue independent(mode, 1, domain);
+  model.Configure(mode, 2, {"gpu-0", "gpu-1"}, "plane");
+  covers.Configure(mode, 1, {"gpu-1"}, "plane", true);
+  independent.Configure(mode, 1, {"gpu-2"}, "plane", true);
+
+  std::atomic<bool> device_blocked = false;
+  Queue::AdmissionCheck cover_admission{{{"gpu-1"}}, [&] {
+                                         return device_blocked ? std::vector<std::string>{"gpu-1"}
+                                                               : std::vector<std::string>{};
+                                       }};
+  cover_admission.interactive_placements = {{"gpu-0"}, {"gpu-1"}};
+  const auto deadline = Clock::now() + 7s;
+  auto pending = std::async(std::launch::async, [&] {
+    return covers.Acquire(Class::Background, deadline, [] {},
+                          Policy::IdleOnly, {}, nullptr, cover_admission);
+  });
+  WaitPending(covers, 1);
+
+  Queue::AdmissionCheck independent_admission{{{"gpu-2"}}, [] {
+                                              return std::vector<std::string>{};
+                                            }};
+  independent_admission.interactive_placements = cover_admission.interactive_placements;
+  auto independent_cover = independent.Acquire(Class::Background, Clock::now() + 2s, [] {},
+                                                Policy::IdleOnly, {}, nullptr, independent_admission);
+  const bool shared_cover_waited = pending.wait_for(150ms) == std::future_status::timeout;
+  independent_cover->Release();
+
+  auto chat = model.Acquire(Class::Interactive, Clock::now() + 1s);
+  const auto chat_finished = Clock::now();
+  chat->Release();
+  std::this_thread::sleep_until(chat_finished + 2s);
+  device_blocked = true;
+  const bool obeyed_new_ledger_state =
+      pending.wait_until(chat_finished + 4200ms) == std::future_status::timeout;
+  device_blocked = false;
+  auto cover = pending.get();
+  Expect(shared_cover_waited && chat && obeyed_new_ledger_state && cover && Clock::now() < deadline,
+         "A shared cover bypassed the quiet window or failed to admit promptly after a fresh ledger read");
+}
+
+void CancelledInteractiveArrivalStillMarksTheOpeningPause() {
+  using Class = InteractionRequestClass;
+  using Queue = InteractionDispatchQueue;
+  using Policy = Queue::BackgroundPolicy;
+  using namespace std::chrono_literals;
+  const auto mode = InteractionDispatchMode::InteractivePriority;
+  const auto domain = std::make_shared<Queue::Domain>();
+  Queue model(mode, 2, domain);
+  Queue covers(mode, 1, domain);
+  model.Configure(mode, 2, {"gpu-0", "gpu-1"}, "plane");
+  covers.Configure(mode, 1, {"gpu-1"}, "plane", true);
+  Queue::AdmissionCheck admission{{{"gpu-1"}}, [] { return std::vector<std::string>{}; }};
+  admission.interactive_placements = {{"gpu-0"}, {"gpu-1"}};
+
+  const auto enqueued = Clock::now();
+  auto pending = std::async(std::launch::async, [&] {
+    return covers.Acquire(Class::Background, enqueued + 7s, [] {},
+                          Policy::IdleOnly, {}, nullptr, admission);
+  });
+  WaitPending(covers, 1);
+  std::this_thread::sleep_until(enqueued + 1s);
+  const auto arrival = Clock::now();
+  try {
+    (void)model.Acquire(Class::Interactive, arrival + 1s, [] {
+      throw InteractionDispatchError("fixture_client_closed", 499);
+    });
+    throw std::runtime_error("The cancelled interactive ticket was granted");
+  } catch (const InteractionDispatchError& error) {
+    Expect(error.status == 499, "The fixture ticket did not cancel before grant");
+  }
+  const auto cover = pending.get();
+  Expect(cover && Clock::now() >= arrival + 4s,
+         "A cancelled incoming dialog did not reset the shared idle-only pause");
 }
 
 void PendingCoverKeepsItsFirstPauseBeforeItsLedgerSnapshot() {
@@ -1189,6 +1273,8 @@ int interaction_dispatch_tests() {
   LongBackgroundYieldsToThePlaneAndThenToCovers();
   IdleOnlyRetainsAReplicaAfterUnknownBackgroundOutcome();
   IdleOnlyCanUseAnIndependentDeviceWhileLongBackgroundRuns();
+  PlaneWideIdleOnlyWaitsForQuietAndRefreshesTheLedger();
+  CancelledInteractiveArrivalStillMarksTheOpeningPause();
   PendingCoverKeepsItsFirstPauseBeforeItsLedgerSnapshot();
   SharedDeviceChargesPlaneService();
   DeadlineReplayUsesTheSameStateAndPolicy();

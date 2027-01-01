@@ -30,6 +30,13 @@ bool Overlaps(const std::vector<std::string>& left,
   });
 }
 
+bool OverlapsAnyPlacement(const std::vector<std::string>& devices,
+                          const std::vector<std::vector<std::string>>& placements) {
+  return std::ranges::any_of(placements, [&](const auto& placement) {
+    return Overlaps(placement, devices);
+  });
+}
+
 int Rank(InteractionRequestClass request_class) {
   switch (request_class) {
     case InteractionRequestClass::Interactive:
@@ -357,10 +364,16 @@ bool InteractionDispatchQueue::ResourcesReady(const Entry& ticket,
   if (!ticket->idle_only && !background_on_device) {
     return true;
   }
-  if (ticket->idle_only &&
-      (now - ticket->enqueued < kIdleStartDelay || lane.active != 0 ||
-       lane.idle_only_until > now || !KeepsInteractiveReplica(ticket))) {
-    return false;
+  if (ticket->idle_only) {
+    const bool shares_interactive_placement = lane.plane_wide_idle && ticket->admission &&
+        OverlapsAnyPlacement(resources, ticket->admission->interactive_placements);
+    // The opening delay and the intervals after an arrival and after a
+    // release all run concurrently.
+    const auto start_delay = shares_interactive_placement ? kInteractiveQuietTime : kIdleStartDelay;
+    if (now - ticket->enqueued < start_delay || lane.active != 0 ||
+        (shares_interactive_placement && ActivityFor(lane).interactive_arrival_quiet_until > now) ||
+        lane.idle_only_until > now || !KeepsInteractiveReplica(ticket))
+      return false;
   }
   const bool pause_plane = long_background ||
                            (ticket->idle_only && lane.plane_wide_idle && !lane.plane.empty());
@@ -438,9 +451,7 @@ bool InteractionDispatchQueue::KeepsInteractiveReplica(const Entry& ticket) cons
   const auto& placements = ticket->admission->interactive_placements;
   const auto& resources = ticket->lane->resources;
   const auto covers_model = [&](const auto& devices) {
-    return std::ranges::any_of(placements, [&](const auto& placement) {
-      return Overlaps(placement, devices);
-    });
+    return OverlapsAnyPlacement(devices, placements);
   };
   if (!covers_model(resources)) return true;
   const bool ledger_holds_replica = ticket->blocked_devices &&
@@ -600,6 +611,10 @@ InteractionDispatchQueue::Acquire(
     const auto domain_position = std::upper_bound(
         domain_->waiting.begin(), domain_->waiting.end(), ticket, by_started);
     domain_->waiting.insert(domain_position, ticket);
+    if (request_class == InteractionRequestClass::Interactive) {
+      auto& activity = state->plane.empty() ? state->activity : domain_->plane_activity[state->plane];
+      activity.interactive_arrival_quiet_until = enqueued + kInteractiveQuietTime;
+    }
     domain_->state_changed_at = Clock::now();
     for (;;) {
       const auto before_check = domain_->state_changed_at;
