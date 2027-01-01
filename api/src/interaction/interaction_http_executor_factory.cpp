@@ -48,16 +48,23 @@ InteractionHttpExecutorFactory::DispatchDeadline() const {
 }
 
 namespace {
-unsigned BackgroundCostClass(const std::string& body) {
+constexpr unsigned kLongBackgroundCostClass = 3;
+
+struct BackgroundCost {
+  int input_tokens_estimate = 0;
+  unsigned size_class = 0;
+};
+
+BackgroundCost EstimateBackgroundCost(const std::string& body) {
   const auto envelope = json::parse(body, nullptr, false);
-  if (!envelope.is_object()) return 0;
+  if (!envelope.is_object()) return {};
   const auto payload = envelope.find("payload");
   const auto& input = payload != envelope.end() && payload->is_object() ? *payload : envelope;
   const auto tokens = naim::knowledge::EstimateContextTokens(input);
-  if (tokens < 2048) return 1;
-  if (tokens < 8192) return 2;
-  if (tokens < 32768) return 3;
-  return 4;
+  if (tokens < 2048) return {tokens, 1};
+  if (tokens < 4096) return {tokens, 2};
+  if (tokens < 32768) return {tokens, kLongBackgroundCostClass};
+  return {tokens, 4};
 }
 
 std::shared_ptr<InteractionDispatchQueue::Permit>
@@ -65,13 +72,22 @@ AcquireDispatch(const PlaneInteractionResolution &resolution,
                 InteractionRequestClass request_class,
                 std::chrono::steady_clock::time_point deadline,
                 const std::string& request_id, bool reserve_replica,
-                unsigned background_cost_class) {
+                BackgroundCost background_cost) {
   const auto queue =
       InteractionDispatchRegistry::Instance().ForPlane(resolution.desired_state);
   auto admission = reserve_replica ? InteractionDispatchRegistry::ReplicaAdmission(
       resolution.desired_state, resolution.db_path, request_id)
       : InteractionDispatchQueue::AdmissionCheck{};
-  admission.background_cost_class = background_cost_class;
+  const bool priority_background = background_cost.size_class != 0 && queue &&
+      queue->mode() == InteractionDispatchMode::InteractivePriority;
+  if (priority_background && !admission.blocked_devices) {
+    admission = ActiveDeviceDispatch::WaitForDevices(
+        resolution.db_path, {InteractionDispatchRegistry::ModelDevices(resolution.desired_state)},
+        resolution.desired_state.plane_name, request_id);
+  }
+  admission.background_cost_class = background_cost.size_class;
+  admission.background_input_tokens_estimate = background_cost.input_tokens_estimate;
+  admission.exclusive = priority_background && background_cost.size_class >= kLongBackgroundCostClass;
   return AcquireDurable(queue, resolution.db_path, resolution.desired_state.plane_name,
                         request_class, deadline,
                         InteractionDispatchQueue::BackgroundPolicy::AllowAging, request_id,
@@ -128,12 +144,12 @@ ModelDispatch PrepareModelDispatch(
     const std::string& body, InteractionRequestClass request_class,
     std::chrono::steady_clock::time_point deadline, const std::string& request_id) {
   const bool reserve_replica = CanReserveModelRequest(resolution, target, body);
-  const auto cost_class = request_class == InteractionRequestClass::Background
-      ? BackgroundCostClass(body) : 0;
+  const auto cost = request_class == InteractionRequestClass::Background
+      ? EstimateBackgroundCost(body) : BackgroundCost{};
   for (;;) {
     ModelDispatch dispatch;
     dispatch.permit = AcquireDispatch(resolution, request_class, deadline, request_id,
-                                       reserve_replica, cost_class);
+                                       reserve_replica, cost);
     if (dispatch.permit) CheckGeneration(resolution);
     if (!reserve_replica || !dispatch.permit) return dispatch;
     try {

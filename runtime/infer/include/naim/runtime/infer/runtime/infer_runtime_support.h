@@ -39,7 +39,8 @@ bool ProxyHttpRequest(
 std::optional<SimpleResponse> ForwardHttpRequest(
     const HttpRequest& request,
     const UpstreamTarget& upstream,
-    int client_fd = -1);
+    int client_fd = -1,
+    ModelResponseObservation* observation = nullptr);
 std::optional<SimpleResponse> MeasureLlamaChatTokens(
     const HttpRequest& request, const UpstreamTarget& upstream, int client_fd,
     std::atomic<bool>& render_first);

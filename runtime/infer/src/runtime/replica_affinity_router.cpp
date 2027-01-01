@@ -1,5 +1,7 @@
 #include "naim/runtime/infer/runtime/replica_affinity_router.h"
 
+#include "naim/runtime/infer/runtime/llama_prompt_cache_policy.h"
+
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -629,6 +631,7 @@ std::string ReplicaAffinityRouter::Acquire(
   double best_cost = std::numeric_limits<double>::infinity();
   std::optional<double> idle_cost;
   bool best_blocking_prefill = true;
+  std::optional<bool> selected_heavy_background;
   double selected_service = 0;
   double selected_prefill = 0;
   double selected_wait = 0;
@@ -704,6 +707,7 @@ std::string ReplicaAffinityRouter::Acquire(
     std::size_t priority_slots = 0;
     bool idle = false;
     bool blocking_prefill = false;
+    std::optional<bool> heavy_background;
     PrefixMatch match;
     if (live) {
       const auto probe = live->find(upstream);
@@ -724,6 +728,15 @@ std::string ReplicaAffinityRouter::Acquire(
         if (allow_affinity && available && state.matched > 0 &&
             state.matched <= points.size() && active < state.slots)
           match.bytes = points[state.matched - 1].bytes;
+        if (verified_interactive) {
+          heavy_background = state.heavy_background;
+          if (pending && std::any_of(found->second.begin(), found->second.end(), [](const Work& w) {
+                return w.verified_background &&
+                       w.uncached_bytes >= UserKvSlots::kHeavyBackgroundPromptBytes;
+              })) {
+            heavy_background = true;
+          }
+        }
         if (interactive_cold_order && pending) {
           blocking_prefill = std::any_of(found->second.begin(), found->second.end(),
               [&](const Work& w) {
@@ -731,6 +744,8 @@ std::string ReplicaAffinityRouter::Acquire(
               });
           if (priority_slots > 0 && !blocking_prefill) active = 0;
         }
+        if (heavy_background == true && match.bytes <= total_bytes / 2)
+          blocking_prefill = true;
       } else if (free_worker) {
         continue;
       }
@@ -863,8 +878,16 @@ std::string ReplicaAffinityRouter::Acquire(
     const bool baseline_route = upstream == baseline_upstream;
     if (!baseline_route && !baseline_upstream.empty() && chosen == baseline_upstream) continue;
     if (!baseline_route && measured) {
-      if (legacy_cost > best_cost ||
-          (legacy_cost == best_cost && (!calibrated || best_calibrated))) continue;
+      // Prefer free compute for a cold, verified turn within a small
+      // measured cost difference. A useful warm prefix or a materially
+      // faster device still uses the normal ranking.
+      const double near = std::min(300.0, std::min(legacy_cost, best_cost) * 0.1);
+      const bool heavy_tiebreak = heavy_background && selected_heavy_background &&
+          heavy_background != selected_heavy_background && known == 0 &&
+          selected_prefix.bytes == 0 && std::abs(legacy_cost - best_cost) <= near;
+      if (heavy_tiebreak ? *heavy_background
+                        : legacy_cost > best_cost ||
+                          (legacy_cost == best_cost && (!calibrated || best_calibrated))) continue;
       best_calibrated = calibrated;
       best_cost = legacy_cost;
     } else if (!baseline_route) {
@@ -887,6 +910,7 @@ std::string ReplicaAffinityRouter::Acquire(
     selected_prefill = prefill;
     selected_wait = wait;
     selected_overlap = overlap;
+    selected_heavy_background = heavy_background;
     selected_prefix = match;
     selected_forecast = forecast;
     selected_prediction_wait_ms = prediction_wait;

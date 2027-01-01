@@ -42,6 +42,7 @@ class ReplicaAffinityRouter final {
     std::size_t available = 0;
     bool interactive = false;
     std::size_t reserved = 0;
+    std::optional<bool> heavy_background = std::nullopt;
   };
   struct SlotStates : std::unordered_map<std::string, SlotState> {
     using std::unordered_map<std::string, SlotState>::unordered_map;

@@ -207,6 +207,12 @@ void LogQueueEvent(const std::string& request_id, const std::string& lane,
       event["baseline_policy"] = "queue_without_cross_plane_fairness";
     }
     if (metrics.learned_background) event["aging_protected"] = true;
+    if (kind == InteractionRequestClass::Background) {
+      event["isolated_background"] = metrics.isolated_background;
+      event["background_cost_class"] = metrics.background_cost_class;
+      if (metrics.background_input_tokens_estimate > 0)
+        event["background_input_tokens_estimate"] = metrics.background_input_tokens_estimate;
+    }
     if (metrics.drained_background) event["aging_drain_grant"] = true;
     LogSchedulingEvent(event);
   } catch (...) {
@@ -350,10 +356,25 @@ std::shared_ptr<Queue::Permit> AcquireDurable(
     const std::string& request_id, const Queue::AdmissionCheck& admission) {
   if (!queue) return {};
   auto* request = ControllerRequestContext::Current();
-  if (!request || path.empty() || path == ":memory:")
-    return queue->Acquire(
-        kind, deadline, [] { ScopedInteractionClientCancellation::Check(); },
-        policy, {}, nullptr, admission);
+  if (!request || path.empty() || path == ":memory:") {
+    Queue::DecisionMetrics metrics;
+    const auto started = steady_clock::now();
+    try {
+      auto permit = queue->Acquire(
+          kind, deadline, [] { ScopedInteractionClientCancellation::Check(); },
+          policy, {}, request_id.empty() ? nullptr : &metrics, admission);
+      if (permit) LogQueueEvent(request_id, lane, kind, "granted", "none", permit->wait_ms(), metrics);
+      return permit;
+    } catch (const InteractionDispatchError& error) {
+      LogQueueEvent(request_id, lane, kind, "blocked", error.code,
+                    duration_cast<milliseconds>(steady_clock::now() - started).count(), metrics);
+      throw;
+    } catch (...) {
+      LogQueueEvent(request_id, lane, kind, "interrupted", "exception",
+                    duration_cast<milliseconds>(steady_clock::now() - started).count(), metrics);
+      throw;
+    }
+  }
   const auto digest = ComputeSha256Hex(request->body);
   const auto owner = Owner(*request, lane,
                            Header(*request, "idempotency-key") + ":" + digest +

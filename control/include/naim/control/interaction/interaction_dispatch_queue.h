@@ -42,6 +42,8 @@ class InteractionDispatchQueue {
     std::vector<std::vector<std::string>> placements;
     std::function<std::vector<std::string>()> blocked_devices;
     unsigned background_cost_class = 0;
+    bool exclusive = false;
+    int background_input_tokens_estimate = 0;
   };
 
  private:
@@ -64,6 +66,7 @@ class InteractionDispatchQueue {
     const AdmissionCheck* admission = nullptr;
     std::optional<std::vector<std::string>> blocked_devices;
     unsigned background_cost_class = 0;
+    bool exclusive = false;
   };
   using Entry = std::shared_ptr<Ticket>;
   struct State {
@@ -123,12 +126,12 @@ class InteractionDispatchQueue {
                      const std::vector<std::string>& devices, bool observe);
     bool CanClaimReplica(const std::string& replica);
     std::vector<std::string> Devices();
-    std::vector<std::string> ReplicasWithIdleWork(
+    std::vector<std::string> ReplicasWithExclusiveWork(
         const std::map<std::string, std::vector<std::string>>& devices);
 
    private:
     // The caller holds the domain lock.
-    bool HasIdleWork(const std::vector<std::string>& devices) const;
+    bool HasExclusiveWork(const std::vector<std::string>& devices) const;
     std::mutex release_mutex_;
     std::shared_ptr<State> state_;
     std::shared_ptr<Domain> domain_;
@@ -152,6 +155,9 @@ class InteractionDispatchQueue {
   struct DecisionMetrics {
     std::chrono::steady_clock::duration decision_time{};
     bool learned_background = false;
+    bool isolated_background = false;
+    unsigned background_cost_class = 0;
+    int background_input_tokens_estimate = 0;
     bool drained_background = false;
     // Replay the final instant before the deadline when there has been no
     // scheduling state change since that instant.
@@ -168,7 +174,7 @@ class InteractionDispatchQueue {
       BackgroundPolicy policy = BackgroundPolicy::AllowAging,
       std::chrono::milliseconds prior_wait = {},
       DecisionMetrics* metrics = nullptr,
-      const AdmissionCheck& admission = {{}, {}, 0});
+      const AdmissionCheck& admission = {{}, {}, 0, false, 0});
   struct Snapshot {
     int capacity;
     std::size_t active;
@@ -190,9 +196,12 @@ class InteractionDispatchQueue {
                           InteractionRequestClass request_class);
   static bool HasAged(const Entry& ticket, Clock::time_point now);
   static bool HasRecentIncompleteBackground(const Entry& ticket, Clock::time_point now);
+  static bool IsLongBackground(const Entry& ticket, Clock::time_point now);
+  static bool SameGroup(const Entry& ticket, const Entry& other);
   Entry BackgroundDrain(Clock::time_point now) const;
   void RefreshBackgroundDrain(Clock::time_point now);
   bool PlacementReady(const Entry& ticket) const;
+  bool HasWaitingIdleOnly(const Entry& ticket, Clock::time_point now) const;
   bool ResourcesReady(const Entry& ticket, Clock::time_point now, const Entry& drain) const;
   bool CanStart(const Entry& ticket, Clock::time_point now,
                 bool apply_cross_plane_fairness = true) const;

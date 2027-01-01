@@ -1,8 +1,12 @@
 #include "naim/runtime/infer/runtime/replica_affinity_router.h"
 
 #include "naim/runtime/infer/http/model_response_observation.h"
+#include "naim/runtime/infer/runtime/llama_prompt_cache_policy.h"
+#include "naim/security/crypto_utils.h"
 
 #include <algorithm>
+#include <atomic>
+#include <future>
 #include <iostream>
 #include <set>
 #include <stdexcept>
@@ -1040,6 +1044,103 @@ void AdaptiveProbePlanningUsesSpeedAndSpreadsColdTraffic() {
   std::cout << "ok: adaptive-kv-probes-measured-cold-fairness\n";
 }
 
+void LongBackgroundRequestsQueueWithoutUsingInteractiveSlots() {
+  using namespace std::chrono_literals;
+  using naim::infer::UserKvSlots;
+  using Json = nlohmann::ordered_json;
+  const std::string key(64, 'a');
+  const std::string scope(64, 'b');
+  const auto ordinary = [&] {
+    return Json{{"__naim_kv_scope", scope},
+                {"__naim_kv_proof", naim::ComputeHmacSha256Hex(key, scope)}};
+  };
+  auto interactive = ordinary();
+  interactive["__naim_kv_proof"] = naim::ComputeHmacSha256Hex(key, "interactive:" + scope);
+  auto probe = interactive;
+  probe["hashes"] = Json::array();
+  UserKvSlots slots(4, key);
+  auto first = ordinary();
+  auto active = slots.Acquire(first, {}, 128, UserKvSlots::kHeavyBackgroundPromptTokens);
+  const bool visible_before_prefill = slots.Match(probe).at("heavy_background") == true;
+  auto turn = slots.Acquire(interactive, {}, UserKvSlots::kHeavyBackgroundPromptBytes);
+  const bool interactive_granted = turn != nullptr && interactive.at("__naim_interactive") == true;
+  turn.reset();
+
+  std::atomic<bool> cancel_first{false};
+  std::promise<void> first_entered;
+  auto canceled = std::async(std::launch::async, [&] {
+    auto request = ordinary();
+    bool entered = false;
+    return slots.Acquire(request, [&] {
+      if (!std::exchange(entered, true)) first_entered.set_value();
+      return cancel_first.load();
+    }, UserKvSlots::kHeavyBackgroundPromptBytes);
+  });
+  first_entered.get_future().wait();
+  std::promise<void> second_entered;
+  auto second = std::async(std::launch::async, [&] {
+    auto request = ordinary();
+    bool entered = false;
+    return slots.Acquire(request, [&] {
+      if (!std::exchange(entered, true)) second_entered.set_value();
+      return false;
+    }, UserKvSlots::kHeavyBackgroundPromptBytes);
+  });
+  second_entered.get_future().wait();
+  auto third = std::async(std::launch::async, [&] {
+    auto request = ordinary();
+    return slots.Acquire(request, {}, UserKvSlots::kHeavyBackgroundPromptBytes);
+  });
+
+  // Finish all waits before assertions. The later waiter deliberately has
+  // no cancellation poll and must be woken when the heavy lease releases.
+  const bool second_waited = second.wait_for(25ms) == std::future_status::timeout;
+  const bool third_waited = third.wait_for(0ms) == std::future_status::timeout;
+  auto small = ordinary();
+  auto small_lease = slots.Acquire(small, {}, UserKvSlots::kHeavyBackgroundPromptBytes, 12);
+  const bool known_small_granted = small_lease != nullptr;
+  small_lease.reset();
+  cancel_first = true;
+  const bool canceled_without_lease = canceled.get() == nullptr;
+  active.reset();
+  auto second_lease = second.get();
+  const bool third_still_waited = third.wait_for(25ms) == std::future_status::timeout;
+  second_lease.reset();
+  const bool third_woke = third.get() != nullptr;
+  const bool cleared = slots.Match(probe).at("heavy_background") == false;
+  Expect(visible_before_prefill && interactive_granted && known_small_granted && second_waited &&
+             third_waited && canceled_without_lease && third_still_waited && third_woke && cleared,
+         "heavy work must wait and wake in order while signed interactive and known small work proceed");
+  std::cout << "ok: worker-heavy-background-queue\n";
+}
+
+void ColdInteractivePrefersAnUncontestedWorker() {
+  using Router = naim::infer::ReplicaAffinityRouter;
+  const auto body = ScopedChat(std::string(4096, 'z'));
+  Router router;
+  Router::SlotStates live{{"a", {0, 0, 4, 4, true, 2, true}},
+                          {"b", {0, 0, 4, 4, true, 2, false}}};
+  Expect(router.Acquire({"a", "b"}, body, 4, nullptr, nullptr,
+                        true, true, &live, true) == "b",
+         "verified cold traffic must see the heavy reservation before the first KV batch");
+  live["a"].matched = router.PrefixHashes(body).size();
+  Expect(router.Acquire({"a", "b"}, body, 4, nullptr, nullptr,
+                        true, true, &live, true) == "a",
+         "an uncontested peer must not evict a useful warm prefix by default");
+  Expect(router.Acquire({"a"}, body, 4, nullptr, nullptr,
+                        true, true, &live, true) == "a",
+         "a heavy lease must not reject the last ready eligible worker");
+  live["a"].matched = 0;
+  live["a"].busy = 1;
+  live["a"].available = 3;
+  router.Observe("a", body.size(), {4096, 0, 100, 50, 20});
+  router.Observe("b", body.size(), {4096, 0, 900, 50, 20});
+  Expect(router.Acquire({"a", "b"}, body, 4, nullptr, nullptr,
+                        true, true, &live, true) == "a",
+         "a known faster cold route must not be discarded solely for a heavy lease");
+  std::cout << "ok: replica-heavy-background-cold-preference\n";
+}
+
 void ProfileRoutesMeasuredColdAndWarmWorkers() {
   using Router = naim::infer::ReplicaAffinityRouter;
   const std::vector<std::string> workers{"a", "b", "c"};
@@ -1209,6 +1310,8 @@ int replica_affinity_router_tests() {
   ComparableBulkKeepsFasterInteractiveComputeFree();
   AdaptiveProbePlanningPreservesDetailedRouting();
   AdaptiveProbePlanningUsesSpeedAndSpreadsColdTraffic();
+  LongBackgroundRequestsQueueWithoutUsingInteractiveSlots();
+  ColdInteractivePrefersAnUncontestedWorker();
   ProfileRoutesMeasuredColdAndWarmWorkers();
   ModelProfileKindsAndBounds();
   StreamForecastMeasuresOnlyFirstText();

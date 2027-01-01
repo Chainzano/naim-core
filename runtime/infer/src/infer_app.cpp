@@ -1456,6 +1456,7 @@ bool ProxyHttpRequest(
       payload.erase("__naim_kv_scope");
       payload.erase("__naim_kv_proof");
     }
+    std::optional<std::int64_t> counted_prompt_tokens;
     if (limit > 0) {
       auto token_request = request;
       token_request.path = "/tokenize";
@@ -1489,6 +1490,7 @@ bool ProxyHttpRequest(
             503, {{"error", {{"code", "token_count_unavailable"}, {"retryable", true}}}}));
         return true;
       }
+      counted_prompt_tokens = count;
       if (count > limit || count + output + 256 > maximum) {
         const json details{{"prompt_tokens", count},
                            {"max_prompt_tokens", limit},
@@ -1507,7 +1509,7 @@ bool ProxyHttpRequest(
         pollfd event{client_fd, POLLRDHUP, 0};
         return poll(&event, 1, 0) > 0 &&
                (event.revents & (POLLRDHUP | POLLHUP | POLLERR | POLLNVAL)) != 0;
-      }, request.body.size());
+      }, request.body.size(), counted_prompt_tokens);
       if (!kv_lease) return false;
     }
     naim::infer::LlamaPromptCachePolicy{}.ApplyToRequest(config, &payload);
@@ -1517,16 +1519,20 @@ bool ProxyHttpRequest(
   // Model launch metadata must not replace that per-request decision here.
   if (request.method == "POST" && request.path == "/v1/chat/completions" &&
       !RequestWantsStream(request)) {
+    // Observe the upstream framing separately. A short JSON reply must
+    // never become complete because we generated fresh downstream headers.
+    naim::infer::ModelResponseObservation wire;
     auto response = naim::infer::runtime_support::ForwardHttpRequest(
-        request,
-        upstream,
-        client_fd);
-    if (!response.has_value()) {
+        request, upstream, drain_on_disconnect ? -1 : client_fd, observation ? &wire : nullptr);
+    if (observation && wire.HandedOff()) observation->MarkHandoff();
+    if (!response || (observation && !wire.Completed())) return false;
+    const bool is_json = response->content_type.starts_with("application/json");
+    if (observation && !is_json && response->status_code >= 200 && response->status_code < 300)
       return false;
-    }
-    if (response->content_type.starts_with("application/json")) {
+    if (is_json) {
+      auto payload = json::parse(response->body, nullptr, false);
+      if (observation && !payload.is_object()) return false;
       try {
-        json payload = json::parse(response->body);
         if (kv_lease && response->status_code == 200 && payload.contains("choices") &&
             payload.at("choices").is_array() && !payload.at("choices").empty() &&
             !payload.contains("error")) {
@@ -1660,7 +1666,8 @@ bool ProxyHttpRequest(
 std::optional<SimpleResponse> ForwardHttpRequest(
     const HttpRequest& request,
     const UpstreamTarget& upstream,
-    int client_fd) {
+    int client_fd,
+    naim::infer::ModelResponseObservation* observation) {
   const int upstream_fd = ConnectTcpHost(upstream.host, upstream.port);
   if (upstream_fd < 0) {
     std::cerr << "[naim-infer] forward connect failed upstream="
@@ -1669,6 +1676,7 @@ std::optional<SimpleResponse> ForwardHttpRequest(
   }
 
   const std::string proxied_request = BuildUpstreamRequest(request, upstream);
+  if (observation) observation->MarkHandoff();
   if (!SendAll(upstream_fd, proxied_request)) {
     std::cerr << "[naim-infer] forward send failed upstream="
               << upstream.host << ":" << upstream.port << std::endl;
@@ -1699,7 +1707,9 @@ std::optional<SimpleResponse> ForwardHttpRequest(
     if (read_count == 0) {
       break;
     }
-    response.append(buffer.data(), static_cast<std::size_t>(read_count));
+    const std::string_view chunk(buffer.data(), static_cast<std::size_t>(read_count));
+    if (observation) observation->Read(chunk, 0);
+    response.append(chunk);
   }
 
   shutdown(upstream_fd, SHUT_RDWR);
@@ -2209,8 +2219,9 @@ bool ProxyHttpRequest(
 std::optional<SimpleResponse> ForwardHttpRequest(
     const HttpRequest& request,
     const UpstreamTarget& upstream,
-    int client_fd) {
-  return ::ForwardHttpRequest(request, upstream, client_fd);
+    int client_fd,
+    naim::infer::ModelResponseObservation* observation) {
+  return ::ForwardHttpRequest(request, upstream, client_fd, observation);
 }
 
 namespace {

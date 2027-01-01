@@ -255,7 +255,7 @@ std::string InteractionDispatchRegistry::ReserveReplica(
   if (replicas.empty()) return {};
   // The granted permit holds all candidate devices until bind. An idle-only
   // job can finish during prepare, but a new one cannot take a reserved device.
-  auto blocked = permit->ReplicasWithIdleWork(replicas);
+  auto blocked = permit->ReplicasWithExclusiveWork(replicas);
   for (const auto& replica : blocked) replicas.erase(replica);
   const auto occupied = ActiveDeviceDispatch::BlockedDevices(db_path);
   std::erase_if(replicas, [&](const auto& candidate) {

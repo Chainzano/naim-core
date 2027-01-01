@@ -81,22 +81,22 @@ void InteractionDispatchQueue::Permit::RecordIncomplete(Clock::time_point observ
   domain_->changed.notify_all();
 }
 
-bool InteractionDispatchQueue::Permit::HasIdleWork(const std::vector<std::string>& devices) const {
+bool InteractionDispatchQueue::Permit::HasExclusiveWork(const std::vector<std::string>& devices) const {
   return std::any_of(domain_->running.begin(), domain_->running.end(),
                      [&](const auto& other) {
-                       return other != ticket_ && other->idle_only &&
+                       return other != ticket_ && (other->idle_only || other->exclusive) &&
                               Overlaps(other->placement, devices);
                      });
 }
 
-std::vector<std::string> InteractionDispatchQueue::Permit::ReplicasWithIdleWork(
+std::vector<std::string> InteractionDispatchQueue::Permit::ReplicasWithExclusiveWork(
     const std::map<std::string, std::vector<std::string>>& replicas) {
   std::lock_guard released(release_mutex_);
   std::vector<std::string> blocked;
   if (!state_) return blocked;
   std::lock_guard lock(domain_->mutex);
   for (const auto& [replica, devices] : replicas) {
-    if (HasIdleWork(devices)) blocked.push_back(replica);
+    if (HasExclusiveWork(devices)) blocked.push_back(replica);
   }
   return blocked;
 }
@@ -116,7 +116,7 @@ bool InteractionDispatchQueue::Permit::BindReplica(
                  ticket_->placement.end();
         }))
       return false;
-    if (HasIdleWork(devices)) return false;
+    if (HasExclusiveWork(devices)) return false;
     if (!observe) ticket_->placement = std::move(placement);
     ticket_->replica = std::move(selected);
     domain_->state_changed_at = Clock::now();
@@ -244,7 +244,7 @@ InteractionDispatchQueue::Entry InteractionDispatchQueue::SelectNext(
            PlacementReady(ticket) &&
            (ResourcesReady(ticket, now, drain) ||
             (reserve_for_aged && HasAged(ticket, now) &&
-             !HasRecentIncompleteBackground(ticket, now)));
+             !IsLongBackground(ticket, now)));
   };
   if (drain && drain->lane == &state && eligible(drain)) return drain;
   if (state.mode == InteractionDispatchMode::Fifo) {
@@ -295,16 +295,38 @@ bool InteractionDispatchQueue::HasRecentIncompleteBackground(const Entry& ticket
          ticket->lane->incomplete_background[ticket->background_cost_class] > now;
 }
 
+bool InteractionDispatchQueue::IsLongBackground(const Entry& ticket, Clock::time_point now) {
+  return ticket->lane->mode == InteractionDispatchMode::InteractivePriority &&
+         ticket->request_class == InteractionRequestClass::Background && !ticket->idle_only &&
+         (ticket->exclusive || HasRecentIncompleteBackground(ticket, now));
+}
+
+bool InteractionDispatchQueue::SameGroup(const Entry& ticket, const Entry& other) {
+  return ticket->lane == other->lane ||
+         (!ticket->lane->plane.empty() && ticket->lane->plane ==
+             (other->plane.empty() ? other->lane->plane : other->plane));
+}
+
 InteractionDispatchQueue::Entry InteractionDispatchQueue::BackgroundDrain(
     Clock::time_point now) const {
   if (now >= domain_->background_drain_until) return {};
   return domain_->background_drain;
 }
 
+bool InteractionDispatchQueue::HasWaitingIdleOnly(const Entry& ticket, Clock::time_point now) const {
+  return std::ranges::any_of(domain_->waiting, [&](const auto& other) {
+    return other->idle_only && other->lane->mode != InteractionDispatchMode::Off &&
+           other->deadline > now &&
+           (!other->blocked_devices || PlacementReady(other)) &&
+           Overlaps(ticket->lane->resources, other->lane->resources);
+  });
+}
+
 void InteractionDispatchQueue::RefreshBackgroundDrain(Clock::time_point now) {
   if (domain_->background_drain && now < domain_->background_drain_until &&
       HasRecentIncompleteBackground(domain_->background_drain, now) &&
-      PlacementReady(domain_->background_drain)) return;
+      PlacementReady(domain_->background_drain) &&
+      !HasWaitingIdleOnly(domain_->background_drain, now)) return;
   if (domain_->background_drain) {
     domain_->background_drain.reset();
     domain_->state_changed_at = now;
@@ -318,9 +340,9 @@ void InteractionDispatchQueue::RefreshBackgroundDrain(Clock::time_point now) {
            HasFreeSlot(*ticket->lane, ticket->request_class) && PlacementReady(ticket) &&
            std::ranges::none_of(domain_->running, [&](const auto& running) {
              return running->request_class == InteractionRequestClass::Background &&
-                    running->lane != ticket->lane &&
                     Overlaps(ticket->lane->resources, running->placement);
-           });
+           }) &&
+           !HasWaitingIdleOnly(ticket, now);
   });
   if (found == domain_->waiting.end()) return;
   domain_->background_drain = *found;
@@ -335,15 +357,24 @@ bool InteractionDispatchQueue::ResourcesReady(const Entry& ticket,
                                               const Entry& drain) const {
   const auto& lane = *ticket->lane;
   const auto& resources = lane.resources;
+  const bool long_background = IsLongBackground(ticket, now);
+  // A prior accepted operation may still be running after its HTTP client
+  // disconnected. Do not start another long job on this group until the
+  // ledger confirms completion, even if a different replica is available.
+  if (long_background && ticket->blocked_devices &&
+      Overlaps(resources, *ticket->blocked_devices)) return false;
   if (drain && drain != ticket && !ticket->idle_only &&
       ticket->request_class != InteractionRequestClass::Orchestrator &&
-      (&lane == drain->lane || Overlaps(resources, drain->lane->resources)))
+      (SameGroup(ticket, drain) || Overlaps(resources, drain->lane->resources)))
     return false;
-  const bool learned = HasRecentIncompleteBackground(ticket, now);
+  if (!ticket->admission && std::ranges::any_of(domain_->running, [&](const auto& running) {
+        return running->exclusive && (resources.empty() ? SameGroup(ticket, running)
+                                                        : Overlaps(resources, running->placement));
+      })) return false;
   const bool background_on_device =
       ticket->request_class == InteractionRequestClass::Background &&
       lane.mode == InteractionDispatchMode::InteractivePriority &&
-      (!resources.empty() || learned);
+      (!resources.empty() || long_background);
   if (!ticket->idle_only && !background_on_device) {
     return true;
   }
@@ -352,12 +383,14 @@ bool InteractionDispatchQueue::ResourcesReady(const Entry& ticket,
        lane.idle_only_until > now)) {
     return false;
   }
-  const bool pause_plane = ticket->idle_only && lane.plane_wide_idle && !lane.plane.empty();
+  const bool pause_plane = long_background ||
+                           (ticket->idle_only && lane.plane_wide_idle && !lane.plane.empty());
   if (pause_plane) {
     const auto quiet = domain_->plane_quiet_until.find(lane.plane);
-    if (quiet != domain_->plane_quiet_until.end() && quiet->second > now) return false;
+    if ((!long_background || drain != ticket) && quiet != domain_->plane_quiet_until.end() &&
+        quiet->second > now) return false;
     if (std::any_of(domain_->running.begin(), domain_->running.end(), [&](const auto& other) {
-          return other->plane == lane.plane &&
+          return SameGroup(ticket, other) &&
                  other->request_class == InteractionRequestClass::Interactive;
         }))
       return false;
@@ -365,7 +398,7 @@ bool InteractionDispatchQueue::ResourcesReady(const Entry& ticket,
 
   // Aging can bypass the interactive quiet period for ordinary background
   // work. Idle-only work always waits for a quiet device.
-  const bool aged = HasAged(ticket, now) && !learned;
+  const bool aged = HasAged(ticket, now) && !long_background;
   if (!aged && drain != ticket) {
     for (const auto& device : resources) {
       const auto quiet = domain_->quiet_periods.find(device);
@@ -377,16 +410,20 @@ bool InteractionDispatchQueue::ResourcesReady(const Entry& ticket,
     }
   }
   for (const auto& other : domain_->running) {
-    if (!Overlaps(other->placement, resources) && (!learned || other->lane != &lane)) {
+    if (long_background && other->exclusive && SameGroup(ticket, other)) return false;
+    if (!Overlaps(other->placement, resources)) {
       continue;
     }
-    if (ticket->idle_only ||
+    if (ticket->idle_only || long_background ||
         (!aged && other->request_class == InteractionRequestClass::Interactive) ||
         (other->request_class == InteractionRequestClass::Background &&
          other->lane != ticket->lane)) {
       return false;
     }
   }
+  // Reserve the first suitable pause for a queued idle-only operation.
+  // The pending operation still has to meet its own idle and ledger gates.
+  if (long_background && HasWaitingIdleOnly(ticket, now)) return false;
   return aged || drain == ticket ||
          std::none_of(domain_->waiting.begin(), domain_->waiting.end(),
                       [&](const auto& other) {
@@ -394,7 +431,7 @@ bool InteractionDispatchQueue::ResourcesReady(const Entry& ticket,
                                other->lane->mode != InteractionDispatchMode::Off &&
                                other->request_class == InteractionRequestClass::Interactive &&
                                ((ticket->idle_only && other->lane == ticket->lane) ||
-                                (pause_plane && other->lane->plane == lane.plane) ||
+                                (pause_plane && SameGroup(ticket, other)) ||
                                 (other->lane != ticket->lane &&
                                  Overlaps(other->lane->resources, resources)));
                       });
@@ -411,7 +448,7 @@ bool InteractionDispatchQueue::PlacementReady(const Entry& ticket) const {
       return false;
     return std::none_of(domain_->running.begin(), domain_->running.end(),
                         [&](const auto& running) {
-                          return running->idle_only &&
+                          return (running->idle_only || running->exclusive) &&
                                  (any_device || Overlaps(running->placement, devices));
                         });
   });
@@ -523,7 +560,11 @@ InteractionDispatchQueue::Acquire(
     const std::function<void()>& check_cancelled, BackgroundPolicy policy,
     std::chrono::milliseconds prior_wait, DecisionMetrics* metrics,
     const AdmissionCheck& admission) {
-  if (metrics) *metrics = {};
+  if (metrics) {
+    *metrics = {};
+    metrics->background_cost_class = admission.background_cost_class;
+    metrics->background_input_tokens_estimate = admission.background_input_tokens_estimate;
+  }
   auto state = state_;
   std::unique_lock lock(domain_->mutex);
   if (state->mode == InteractionDispatchMode::Off) return {};
@@ -543,7 +584,8 @@ InteractionDispatchQueue::Acquire(
       request_class, state.get(), started, enqueued, deadline, policy == BackgroundPolicy::IdleOnly,
       {}, {}, {}, {}, {}, {}, admission.blocked_devices ? &admission : nullptr, {},
       std::min(admission.background_cost_class,
-               static_cast<unsigned>(state->incomplete_background.size() - 1))});
+               static_cast<unsigned>(state->incomplete_background.size() - 1)),
+      admission.exclusive});
   const auto by_started = [](const Entry& left, const Entry& right) {
     return left->started < right->started;
   };
@@ -565,6 +607,8 @@ InteractionDispatchQueue::Acquire(
       const auto now = std::chrono::steady_clock::now();
       if (metrics && HasRecentIncompleteBackground(ticket, now))
         metrics->learned_background = true;
+      if (metrics && IsLongBackground(ticket, now))
+        metrics->isolated_background = true;
       // A release can publish a quarantine between the snapshot and the lock.
       // Sample again before a grant if the scheduler changed in that window.
       const bool current = !ticket->admission || domain_->state_changed_at == before_check;
@@ -595,6 +639,7 @@ InteractionDispatchQueue::Acquire(
       const bool ready = current && CanStart(ticket, now);
       if (metrics) metrics->decision_time += Clock::now() - now;
       if (ready) {
+        ticket->exclusive = IsLongBackground(ticket, now);
         if (BackgroundDrain(now) == ticket) {
           if (metrics) metrics->drained_background = true;
           domain_->background_drain.reset();

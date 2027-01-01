@@ -30,8 +30,9 @@ nlohmann::json ForecastEvent(
     const RuntimeConfig& config, const HttpRequest& request, const ModelWork& work,
     const std::string& worker, const std::vector<std::string>& devices,
     const ReplicaAffinityRouter::RouteEstimate& estimate,
-    const ReplicaAffinityRouter::SlotStates& live, std::size_t eligible,
-    std::string_view decision, int status, const std::optional<ModelExecution>& actual) {
+    const ReplicaAffinityRouter::SlotStates& live, std::optional<bool> heavy_background,
+    std::size_t eligible, std::string_view decision, int status,
+    const std::optional<ModelExecution>& actual) {
   using Json = nlohmann::json;
   const auto optional_ms = [](const std::optional<double>& value) {
     return value ? Json(*value) : Json();
@@ -55,6 +56,7 @@ nlohmann::json ForecastEvent(
       {"profile_selected", estimate.profile_selected},
       {"probe_attempts", live.attempted}, {"probe_replies", live.size()},
       {"probe_timeouts", live.timed_out_workers.size()},
+      {"worker_heavy_background", heavy_background ? Json(*heavy_background) : Json()},
       {"timed_out_workers_skipped", estimate.timed_out_workers_skipped},
       {"decision", decision}, {"status", status},
       {"sample_count", forecast ? forecast->samples : 0},
@@ -137,6 +139,8 @@ ReplicaAffinityRouter::SlotStates ReadSlots(
                                            number("slots"), number("available"),
                                            result.value("interactive", Json(false)) == true,
                                            number("reserved")};
+    if (const auto heavy = result.find("heavy_background");
+        heavy != result.end() && heavy->is_boolean()) state.heavy_background = heavy->get<bool>();
     if (state.slots && state.slots <= 65536 && state.busy <= state.slots &&
         state.reserved <= state.slots &&
         state.available <= state.slots - state.busy && state.matched <= plan.hashes.size()) {
@@ -418,11 +422,13 @@ void LocalHttpServer::ServeClient(int client_fd, bool& response_started) {
         if (!model_work) return;
         try {
           const auto devices = snapshot.gpu_devices.find(lease);
+          const auto slot = live.find(lease);
+          const auto heavy = slot != live.end() ? slot->second.heavy_background : std::nullopt;
           std::osyncstream(std::clog) << "[naim-infer] forecast "
               << ForecastEvent(config_, request, *model_work,
                    upstream ? upstream->host : std::string{},
                    devices != snapshot.gpu_devices.end() ? devices->second : config_.gpu_device_ids,
-                   estimate, live, eligible, decision, status, execution).dump() << '\n';
+                   estimate, live, heavy, eligible, decision, status, execution).dump() << '\n';
         } catch (const std::exception&) {
           // A forecast event must never interrupt the admitted request.
         }
@@ -665,9 +671,16 @@ void LocalHttpServer::ServeClient(int client_fd, bool& response_started) {
           return;
         }
       }
+      const bool track_json = llama_server_worker_ && config_.protected_plane &&
+          request.method == "POST" && request.path == "/v1/chat/completions" &&
+          !runtime_support::RequestWantsStream(request);
+      ModelResponseObservation json_response;
       if (!runtime_support::ProxyHttpRequest(
-              config_, client_fd, request_data, *upstream_, nullptr, &response_started) &&
-          !response_started) {
+              config_, client_fd, request_data, *upstream_, nullptr, &response_started,
+              track_json ? &json_response : nullptr) &&
+          !response_started && !json_response.HandedOff()) {
+        // After a possible worker handoff, let the gateway observe the
+        // incomplete transport instead of fabricating a terminal response.
         response_started = true;
         runtime_support::SendErrorResponse(client_fd, 503, "upstream runtime is unavailable");
       }

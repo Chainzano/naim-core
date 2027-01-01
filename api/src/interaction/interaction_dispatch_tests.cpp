@@ -873,8 +873,8 @@ void LearnedBackgroundDrainsForABoundedTurn() {
   Expect(waiting_for_active && drain_has_turn && unrelated && drained_grant &&
              drained.learned_background && drained.drained_background,
          "Aged learned work did not wait for active work and obtain a turn");
-  auto foreground_after_drain = next_foreground.get();
   drained_grant->Release();
+  auto foreground_after_drain = next_foreground.get();
 
   Queue::DecisionMetrics paused;
   auto during_cooldown = std::async(std::launch::async, [&] {
@@ -909,6 +909,112 @@ void LearnedBackgroundDrainsForABoundedTurn() {
   auto interactive_after_window = bounded.Acquire(Class::Interactive, Clock::now() + 2800ms);
   Expect(interactive_after_window && times_out.get(),
          "A long active request extended the bounded drain window or the background deadline");
+}
+
+void LongBackgroundYieldsToThePlaneAndThenToCovers() {
+  using Class = InteractionRequestClass;
+  using Queue = InteractionDispatchQueue;
+  using Policy = Queue::BackgroundPolicy;
+  using namespace std::chrono_literals;
+  const auto mode = InteractionDispatchMode::InteractivePriority;
+  const auto domain = std::make_shared<Queue::Domain>();
+  Queue model(mode, 4, domain);
+  Queue foreground(mode, 2, domain);
+  Queue covers(mode, 1, domain);
+  model.Configure(mode, 4, {"gpu-0", "gpu-1"}, "shared");
+  foreground.Configure(mode, 2, {"gpu-2"}, "shared");
+  covers.Configure(mode, 1, {"gpu-1"}, "shared", true);
+  auto active_dialog = foreground.Acquire(Class::Interactive, Clock::now() + 1s);
+  Queue::AdmissionCheck expensive;
+  expensive.exclusive = true;
+  expensive.background_cost_class = 3;
+  expensive.background_input_tokens_estimate = 6100;
+  Queue::DecisionMetrics metrics;
+  auto background = std::async(std::launch::async, [&] {
+    return model.Acquire(Class::Background, Clock::now() + 10s, [] {},
+                         Policy::AllowAging, 31s, &metrics, expensive);
+  });
+  WaitPending(model, 1);
+  auto waiting_cover = std::async(std::launch::async, [&] {
+    return covers.Acquire(Class::Background, Clock::now() + 5s, [] {},
+                          Policy::IdleOnly, 85s);
+  });
+  WaitPending(covers, 1);
+  const bool background_waited = background.wait_for(100ms) == std::future_status::timeout;
+  auto second_dialog = foreground.Acquire(Class::Interactive, Clock::now() + 1s);
+  second_dialog->Release();
+  active_dialog->Release();
+  auto cover = waiting_cover.get();
+  const bool cover_first = background.wait_for(100ms) == std::future_status::timeout;
+  cover->Release();
+  auto long_grant = background.get();
+  Expect(background_waited && cover_first && cover && cover->wait_ms() < 90000 &&
+             long_grant && metrics.isolated_background && metrics.background_cost_class == 3 &&
+             metrics.background_input_tokens_estimate == 6100,
+         "Long background bypassed a dialog or an eligible idle-only cover");
+
+  const std::map<std::string, std::vector<std::string>> replicas{
+      {"infer-a", {"gpu-0"}}, {"infer-b", {"gpu-1"}}};
+  Expect(long_grant->BindReplica("infer-a", replicas.at("infer-a"), false),
+         "Long background could not bind a free replica");
+  try {
+    (void)model.Acquire(Class::Background, Clock::now() + 150ms, [] {},
+                        Policy::AllowAging, 35s, nullptr, expensive);
+    throw std::runtime_error("Another long job entered while the first was running");
+  } catch (const InteractionDispatchError& error) {
+    Expect(error.status == 504, "The second long job did not retain its admission deadline");
+  }
+  const Queue::AdmissionCheck admit_chat{
+      {replicas.at("infer-a"), replicas.at("infer-b")}, [] { return std::vector<std::string>{}; }};
+  auto chat = model.Acquire(Class::Interactive, Clock::now() + 1s, [] {},
+                            Policy::AllowAging, {}, nullptr, admit_chat);
+  Expect(chat && chat->ReplicasWithExclusiveWork(replicas) == std::vector<std::string>{"infer-a"} &&
+             !chat->BindReplica("infer-a", replicas.at("infer-a"), false) &&
+             chat->BindReplica("infer-b", replicas.at("infer-b"), false),
+         "Running long background failed to preserve the independent replica for chat");
+}
+
+void PendingCoverKeepsItsFirstPauseBeforeItsLedgerSnapshot() {
+  using Class = InteractionRequestClass;
+  using Queue = InteractionDispatchQueue;
+  using Policy = Queue::BackgroundPolicy;
+  using namespace std::chrono_literals;
+  const auto mode = InteractionDispatchMode::InteractivePriority;
+  const auto domain = std::make_shared<Queue::Domain>();
+  Queue model(mode, 3, domain, {"gpu-0"});
+  Queue covers(mode, 1, domain, {"gpu-0"});
+  Queue other_plane(mode, 2, domain, {"gpu-1"});
+  std::promise<void> resume_snapshot;
+  const auto released = resume_snapshot.get_future().share();
+  const Queue::AdmissionCheck cover_admission{{{"gpu-0"}}, [&] {
+                                               (void)released.wait_for(1s);
+                                               return std::vector<std::string>{};
+                                             }};
+  auto cover = std::async(std::launch::async, [&] {
+    return covers.Acquire(Class::Background, Clock::now() + 2s, [] {},
+                          Policy::IdleOnly, 88s, nullptr, cover_admission);
+  });
+  WaitPending(covers, 1);
+  Queue::AdmissionCheck expensive;
+  expensive.exclusive = true;
+  auto background = std::async(std::launch::async, [&] {
+    return model.Acquire(Class::Background, Clock::now() + 3s, [] {},
+                         Policy::AllowAging, 35s, nullptr, expensive);
+  });
+  const bool waited_for_cover = background.wait_for(100ms) == std::future_status::timeout;
+  auto independent = std::async(std::launch::async, [&] {
+    return other_plane.Acquire(Class::Background, Clock::now() + 1s, [] {},
+                               Policy::AllowAging, 35s, nullptr, expensive);
+  });
+  const bool independent_was_ready = independent.wait_for(150ms) == std::future_status::ready;
+  resume_snapshot.set_value();
+  auto cover_grant = cover.get();
+  const bool cover_first = background.wait_for(100ms) == std::future_status::timeout;
+  cover_grant->Release();
+  Expect(waited_for_cover && cover_first && independent_was_ready && independent.get() &&
+             cover_grant->wait_ms() < 90000 &&
+             background.get(),
+         "A pending cover lost its pause or delayed long work on an independent device");
 }
 
 void DeadlineReplayUsesTheSameStateAndPolicy() {
@@ -1047,6 +1153,8 @@ int interaction_dispatch_tests() {
   RestoredWaitKeepsLaneAndDeviceOrder();
   AgedRequestCollectsSharedDevices();
   LearnedBackgroundDrainsForABoundedTurn();
+  LongBackgroundYieldsToThePlaneAndThenToCovers();
+  PendingCoverKeepsItsFirstPauseBeforeItsLedgerSnapshot();
   SharedDeviceChargesPlaneService();
   DeadlineReplayUsesTheSameStateAndPolicy();
   Ordering(naim::controller::InteractionDispatchMode::Fifo);

@@ -17,7 +17,7 @@ class ModelResponseObservation {
   bool Completed() const { return event_stream_ ? stream_done_ : complete_; }
   int Status() const { return status_; }
   bool Succeeded() const {
-    return status_ >= 200 && status_ < 300 && (!event_stream_ || stream_done_);
+    return status_ >= 200 && status_ < 300 && Completed();
   }
   std::optional<double> FirstTextMs() const { return first_text_ms_; }
 

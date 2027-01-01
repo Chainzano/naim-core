@@ -37,6 +37,8 @@ class ReplicaServer(ThreadingHTTPServer):
         self.release_probe = threading.Event()
         self.interrupted_streams = {marker: threading.Event() for marker in ("cut-a", "reset-a")}
         self.release_parallel = threading.Event()
+        self.json_started = threading.Event()
+        self.release_json = threading.Event()
         self.dispatch_probes = None
         super().__init__((HOST, port), ReplicaHandler)
         self.thread = threading.Thread(
@@ -52,6 +54,7 @@ class ReplicaServer(ThreadingHTTPServer):
         self.server_close()
         self.release_probe.set()
         self.release_parallel.set()
+        self.release_json.set()
         for release in self.interrupted_streams.values():
             release.set()
         self.thread.join()
@@ -106,6 +109,20 @@ class ReplicaHandler(BaseHTTPRequestHandler):
             self.send_json({"error": "unknown fixture path"}, 404)
             return
         if not data["stream"]:
+            if marker == "short-json":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", "64")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(b'{"choices":')
+                self.close_connection = True
+                return
+            if marker == "disconnect-json":
+                self.server.json_started.set()
+                if not self.server.release_json.wait(10):
+                    self.close_connection = True
+                    return
             # Successful requests commit their routing hints when the engine
             # confirms processing. Keep these samples below the rate threshold
             # so this test isolates availability and affinity.
@@ -444,7 +461,8 @@ def check_failover(inferctl, root):
                 replica.stop()
 
 
-def assert_dispatch_exclusions(gateway, kv_seed, ledger, probes, claims, finishes, lost_reply):
+def assert_dispatch_exclusions(gateway, kv_seed, ledger, probes, claims, finishes, lost_reply,
+                               worker):
     key = hmac.new(kv_seed.encode(), b"naim-dispatch-reservation-v1", sha256).hexdigest()
     body = json.dumps({
         "model": MODEL, "messages": [{"role": "user", "content": "Long context " * 1200}],
@@ -453,17 +471,20 @@ def assert_dispatch_exclusions(gateway, kv_seed, ledger, probes, claims, finishe
     }).encode()
     digest = sha256(body).hexdigest()
 
-    def request(stage, capability, binding, excluded=None):
+    def request(stage, capability, binding, excluded=None, marker="reserved", abandon=False):
         proof = hmac.new(key.encode(), json.dumps(
             [stage, capability, binding, digest], separators=(",", ":")).encode(),
             sha256).hexdigest()
-        headers = {"Content-Type": "application/json", "X-Test-Id": "reserved",
+        headers = {"Content-Type": "application/json", "X-Test-Id": marker,
                    "X-Naim-Dispatch-Reservation": capability, "X-Naim-Dispatch-Proof": proof}
         if excluded is not None:
             headers["X-Naim-Dispatch-Excluded"] = excluded
         path = CHAT_PATH if stage == "execute" else CHAT_PATH + "/dispatch/prepare"
         with closing(http.client.HTTPConnection(HOST, gateway, timeout=4)) as connection:
             connection.request("POST", path, body, headers)
+            if abandon:
+                assert worker.json_started.wait(3), "the worker did not receive the request"
+                return
             response = connection.getresponse()
             return response.status, json.loads(response.read())
 
@@ -497,6 +518,32 @@ def assert_dispatch_exclusions(gateway, kv_seed, ledger, probes, claims, finishe
     while len(finishes) != 2 and time.monotonic() < finish_deadline:
         time.sleep(0.01)
     assert finishes == [capability, uncertain], finishes
+
+    short = secrets.token_hex(32)
+    status, planned = request("prepare", short, excluded, excluded)
+    assert status == 200 and planned["replica"] == HOST
+    binding = planned["replica"] + ":" + planned["nonce"]
+    status, reply = request("execute", short, binding, marker="short-json")
+    assert status == 503 and "choices" not in reply, (status, reply)
+    assert request("execute", short, binding, marker="short-json")[0] == 403
+    assert claims.count(short) == 1 and ledger.count(("short-json", "A")) == 1
+
+    disconnected = secrets.token_hex(32)
+    status, planned = request("prepare", disconnected, excluded, excluded)
+    assert status == 200 and planned["replica"] == HOST
+    binding = planned["replica"] + ":" + planned["nonce"]
+    request("execute", disconnected, binding, marker="disconnect-json", abandon=True)
+    time.sleep(0.1)
+    assert disconnected not in finishes, finishes
+    worker.release_json.set()
+    finish_deadline = time.monotonic() + 2
+    while disconnected not in finishes and time.monotonic() < finish_deadline:
+        time.sleep(0.01)
+    assert finishes == [capability, uncertain, disconnected] and short not in finishes, finishes
+    assert request("execute", disconnected, binding, marker="disconnect-json")[0] == 403
+    assert claims.count(disconnected) == 1 and ledger.count(("disconnect-json", "A")) == 1
+    print("Claimed JSON drains after disconnect; truncated JSON retains unknown outcome",
+          flush=True)
     print("Blocked warm replica skipped, one execution on the free replica, all-blocked refused",
           flush=True)
 
@@ -555,7 +602,8 @@ def check_protected_dispatch(inferctl, root):
                 env={**os.environ, "NAIM_INFER_KV_KEY": seed,
                      "NAIM_DISPATCH_RELAY_URL": f"http://{HOST}:{relay.server_port}"})
         wait_status(root, process, urls, (True, True))
-        assert_dispatch_exclusions(gateway, seed, ledger, probes, claims, finishes, lost_reply)
+        assert_dispatch_exclusions(gateway, seed, ledger, probes, claims, finishes, lost_reply,
+                                   replicas[0])
     finally:
         if process is not None and process.poll() is None:
             process.terminate()
