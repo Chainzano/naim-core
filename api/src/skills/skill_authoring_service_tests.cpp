@@ -1,5 +1,6 @@
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <mutex>
 #include <thread>
 #include <filesystem>
@@ -16,13 +17,17 @@
 #include <sqlite3.h>
 
 #include "default_settings.h"
+#include "../../../runtime/interaction/src/dispatch_reservation_transport.h"
+#include "naim/api/http/controller_http_router.h"
 #include "naim/api/interaction/interaction_http_service.h"
 #include "naim/api/interaction/interaction_http_support.h"
+#include "naim/control/interaction/active_device_dispatch.h"
 #include "naim/control/interaction/interaction_completion_policy_support.h"
 #include "naim/control/interaction/interaction_payload_builder.h"
 #include "naim/control/skills/plane_skills_service.h"
 #include "naim/control/skills/plane_tools_service.h"
 #include "naim/control/skills/skill_authoring_service.h"
+#include "naim/runtime/dispatch_reservation_contract.h"
 #include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/desired_state_v2_validator.h"
 #include "naim/state/sqlite_store.h"
@@ -421,17 +426,151 @@ void TestAuthoringChild() {
   std::cout << "ok: plane-tools-authoring-child" << '\n';
 }
 
+class ScopedExactDispatch {
+ public:
+  ScopedExactDispatch() {
+    if (const char* prior = std::getenv("NAIM_ADAPTIVE_DISPATCH")) prior_ = prior;
+    Set("enforce");
+  }
+  ~ScopedExactDispatch() { Set(prior_ ? prior_->c_str() : nullptr); }
+
+ private:
+  static void Set(const char* mode) {
+#ifdef _WIN32
+    _putenv_s("NAIM_ADAPTIVE_DISPATCH", mode ? mode : "");
+#else
+    if (mode) setenv("NAIM_ADAPTIVE_DISPATCH", mode, 1);
+    else unsetenv("NAIM_ADAPTIVE_DISPATCH");
+#endif
+  }
+  std::optional<std::string> prior_;
+};
+
+// The fake combines the Interaction and Infer endpoints, but its signed
+// events go through the real Interaction relay and Controller callbacks.
+class ProtectedDispatchFixture {
+ public:
+  ProtectedDispatchFixture(World& world, InteractionHttpService& service, httplib::Server& server)
+      : router_(world.db_path, world.root.string(), false, auth_, service, health_, {}, {},
+          naim::test::kDefaultSettings, {[](int status, const json& body, const auto& headers) {
+            return naim::HttpResponse{status, "application/json", body.dump(), headers};
+          }, {}}) {
+    auto& state = world.resolution.desired_state;
+    state.protected_plane = true;
+    state.inference.gpu_backend = "cpu";
+    state.worker_group.members.clear();
+    state.runtime_gpu_nodes.clear();
+    const auto gateway = std::find_if(state.instances.begin(), state.instances.end(),
+        [](const auto& instance) {
+          return instance.role == naim::InstanceRole::Infer &&
+                 instance.environment.contains("NAIM_REPLICA_UPSTREAMS");
+        });
+    Expect(gateway != state.instances.end(), "the fake plane has an Infer gateway");
+    const auto& upstream = gateway->environment.at("NAIM_REPLICA_UPSTREAMS");
+    Expect(upstream.find(',') == std::string::npos, "the fake plane has one model replica");
+    replica_ = naim::ParseControllerEndpointTarget(upstream).host;
+
+    naim::ControllerStore store(world.db_path);
+    store.Initialize();
+    const auto generation = store.LoadPlane(state.plane_name)->generation;
+    store.UpdatePlaneState(state.plane_name, "running");
+    store.UpdatePlaneAppliedGeneration(state.plane_name, generation);
+    world.resolution.plane_record = store.LoadPlane(state.plane_name);
+    config.plane_name = state.plane_name;
+    config.direct_proxy_token = "test-runtime-token";
+    world.resolution.target->direct_proxy_token = config.direct_proxy_token;
+    key_ = naim::DispatchReservationKey(
+        naim::ComputeHmacSha256Hex(config.direct_proxy_token, "naim-infer-kv-v1"));
+    server.Post(R"(/api/v1/planes/tools-plane/interaction/dispatch/(claim|finish))",
+        [this](const httplib::Request& request, httplib::Response& response) {
+          const auto result = router_.HandleRequest(CallbackRequest(
+              request.path, request.get_header_value("Authorization"), request.body));
+          response.status = result.status_code;
+          response.set_content(result.body, result.content_type);
+        });
+  }
+
+  struct Attempt {
+    std::string capability;
+    std::string nonce;
+    std::string digest;
+  };
+
+  Attempt Start(const httplib::Request& request) {
+    Attempt attempt{request.get_header_value(naim::kDispatchReservationHeader),
+                    naim::RandomTokenBase64(18), naim::ComputeSha256Hex(request.body)};
+    Expect(naim::IsDispatchReservation(attempt.capability),
+           "the protected fake receives an exact reservation");
+    const auto bound = router_.HandleRequest(CallbackRequest(
+        "/api/v1/planes/" + config.plane_name + "/interaction/dispatch/bind",
+        "Bearer " + attempt.capability, Body(attempt)));
+    Expect(bound.status_code == 204, "the Controller binds the fake replica: " +
+        std::to_string(bound.status_code) + " " + bound.body);
+    SendEvent(attempt, "claim");
+    return attempt;
+  }
+
+  void SendEvent(const Attempt& attempt, const char* event) {
+    auto request = CallbackRequest({}, "Bearer " + attempt.capability, Body(attempt));
+    request.headers[naim::kDispatchProofHeader] = naim::SignDispatchReservation(
+        key_, event, attempt.capability, replica_ + ":" + attempt.nonce, attempt.digest);
+    Expect(naim::interaction_runtime::RelayDispatchEvent(request, config, event) == 204,
+           std::string("the Controller accepts the signed fake replica ") + event);
+  }
+
+  naim::interaction_runtime::InteractionRuntimeConfig config;
+
+ private:
+  static HttpRequest CallbackRequest(const std::string& path, const std::string& authorization,
+                                     const std::string& body) {
+    HttpRequest request;
+    request.method = "POST";
+    request.path = path;
+    request.headers["authorization"] = authorization;
+    request.body = body;
+    return request;
+  }
+
+  std::string Body(const Attempt& attempt) const {
+    return json{{"replica", replica_}, {"nonce", attempt.nonce}, {"digest", attempt.digest}}.dump();
+  }
+
+  naim::controller::AuthSupportService auth_;
+  naim::controller::ControllerHealthService health_;
+  naim::controller::ControllerHttpRouter router_;
+  std::string replica_;
+  std::string key_;
+};
+
 // The model runtime of the plane: an HTTP server that answers
 // /v1/chat/completions with scripted assistant messages; the last message
-// repeats. A request with "SLOW" in its body waits until `release`.
+// repeats. A slow request stops when its Controller connection closes.
 struct FakeRuntime {
-  explicit FakeRuntime(World& world) {
+  explicit FakeRuntime(World& world, InteractionHttpService* protected_service = nullptr) {
+    if (protected_service) dispatch = std::make_unique<ProtectedDispatchFixture>(world, *protected_service, server);
+    server.set_exception_handler([](const httplib::Request&, httplib::Response& response,
+                                    std::exception_ptr error) {
+      try {
+        std::rethrow_exception(error);
+      } catch (const std::exception& exception) {
+        std::cerr << "model fixture: " << exception.what() << '\n';
+        response.status = 500;
+        response.set_content(json{{"error", exception.what()}}.dump(), "application/json");
+      }
+    });
     server.Post("/v1/chat/completions",
                 [this](const httplib::Request& request, httplib::Response& response) {
+                  std::optional<ProtectedDispatchFixture::Attempt> attempt;
+                  if (dispatch) attempt = dispatch->Start(request);
                   json message;
                   if (request.body.find("SLOW") != std::string::npos) {
                     ++slow_requests;
                     for (int step = 0; step < 1000 && !release; ++step) {
+                      if (request.is_connection_closed()) {
+                        if (attempt) dispatch->SendEvent(*attempt, "finish");
+                        ++stopped_requests;
+                        return;
+                      }
                       std::this_thread::sleep_for(std::chrono::milliseconds(20));
                     }
                     message = Text("Late.");
@@ -451,8 +590,11 @@ struct FakeRuntime {
                                  {"completion_tokens", completion_tokens.load()},
                                  {"total_tokens", 3 + completion_tokens.load()}}}};
                   response.set_content(body.dump(), "application/json");
+                  if (attempt) dispatch->SendEvent(*attempt, "finish");
                 });
     const int port = server.bind_to_any_port("127.0.0.1");
+    Expect(port > 0, "the fake model binds a loopback port");
+    if (dispatch) dispatch->config.controller_url = "http://127.0.0.1:" + std::to_string(port);
     thread = std::thread([this] { server.listen_after_bind(); });
     server.wait_until_ready();
     world.resolution.target->port = port;
@@ -475,6 +617,7 @@ struct FakeRuntime {
   }
 
   httplib::Server server;
+  std::unique_ptr<ProtectedDispatchFixture> dispatch;
   std::thread thread;
   std::mutex mutex;
   std::vector<json> replies{Text("Nothing.")};
@@ -482,6 +625,7 @@ struct FakeRuntime {
   std::vector<json> bodies;
   std::atomic<bool> release{false};
   std::atomic<int> slow_requests{0};
+  std::atomic<int> stopped_requests{0};
   // The completion tokens of each answer.
   std::atomic<int> completion_tokens{2};
 };
@@ -561,6 +705,13 @@ void ExecSqlite(const std::string& db_path, const std::string& sql) {
   const int code = sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr);
   sqlite3_close(db);
   Expect(code == SQLITE_OK, "the statement runs: " + sql);
+}
+
+void ExpectFakeRuntimeStopped(const World& world, const FakeRuntime& model, int stopped_count) {
+  Expect(WaitFor([&] { return model.stopped_requests >= stopped_count; }),
+         "the model observes the transport close, stops and confirms completion");
+  Expect(naim::controller::ActiveDeviceDispatch::BlockedDevices(world.db_path).empty(),
+         "the signed completion clears the cancelled request's device reservation");
 }
 
 bool BodyHasSystemText(const json& body, const std::string& text) {
@@ -838,9 +989,10 @@ void TestAuthoringJobs() {
 }
 
 void TestAuthoringWorkerThread() {
+  ScopedExactDispatch exact;
   World world("authoring-thread", true, true);
-  FakeRuntime model(world);
   JobService jobs(world);
+  FakeRuntime model(world, &jobs.service);
   naim::ControllerStore store(world.db_path);
   store.Initialize();
   SkillAuthoringWorker worker(world.db_path, jobs.Runner(world), 1);
@@ -849,8 +1001,13 @@ void TestAuthoringWorkerThread() {
                 Text("Done.")});
   InsertJob(store, "job-a", "Make a skill");
   NotifySkillAuthoringWorkers();
-  Expect(WaitFor([&] { return JobStatus(world.db_path, "job-a") == "approved"; }),
-         "the worker thread wakes and runs a queued job");
+  Expect(WaitFor([&] {
+           const auto status = JobStatus(world.db_path, "job-a");
+           return status == "approved" || status == "failed";
+         }), "the worker thread decides the first job");
+  const auto initial_job = *store.LoadSkillAuthoringJob("job-a");
+  Expect(initial_job.status == "approved",
+         "the worker thread wakes and runs a queued job: " + initial_job.result_json);
 
   // A cancel stops a running job in its model call.
   InsertJob(store, "job-b", "SLOW task");
@@ -858,6 +1015,7 @@ void TestAuthoringWorkerThread() {
   Expect(WaitFor([&] { return model.slow_requests >= 1; }), "the slow job calls the model");
   Expect(JobStatus(world.db_path, "job-b") == "running" && CancelSkillAuthoringJob(store, "job-b"),
          "a running job is cancelled");
+  ExpectFakeRuntimeStopped(world, model, 1);
   model.Script({ToolCalls(json::array({Call("t2", "skill_draft", Draft("made-after", {"read"}))})),
                 Text("Done.")});
   InsertJob(store, "job-c", "Make another skill");
@@ -875,6 +1033,7 @@ void TestAuthoringWorkerThread() {
   Expect(std::chrono::steady_clock::now() - stop_started < std::chrono::seconds(3) &&
              JobStatus(world.db_path, "job-d") == "running",
          "Stop joins quickly and leaves an undecided job running");
+  ExpectFakeRuntimeStopped(world, model, 2);
 
   // A stale running job becomes failed; a live one stays running.
   ExecSqlite(world.db_path,
@@ -896,9 +1055,10 @@ void TestAuthoringWorkerThread() {
 }
 
 void TestAuthoringJobTimeLimit() {
+  ScopedExactDispatch exact;
   World world("authoring-time", true, true);
-  FakeRuntime model(world);
   JobService jobs(world);
+  FakeRuntime model(world, &jobs.service);
   naim::ControllerStore store(world.db_path);
   store.Initialize();
   InsertJob(store, "job-slow", "SLOW task");
@@ -909,6 +1069,7 @@ void TestAuthoringJobTimeLimit() {
   Expect(std::chrono::steady_clock::now() - started < std::chrono::seconds(5) &&
              job.status == "failed" && json::parse(job.result_json).at("error") == "time_limit",
          "a job stops at its time limit, also in a model call");
+  ExpectFakeRuntimeStopped(world, model, 1);
   std::cout << "ok: plane-tools-authoring-time-limit" << '\n';
 }
 
