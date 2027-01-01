@@ -1964,6 +1964,27 @@ int desired_state_v2_validator_tests() {
       std::cout << "ok: llama-replica-infer-ports" << '\n';
     }
 
+    for (const auto* mode : {"adaptive", "baseline"}) {
+      auto input = llama_state;
+      input["infer"]["replicas"] = 1;
+      input["infer"]["env"]["NAIM_INFER_MODEL_COST_MODE"] = mode;
+      const auto original = RenderValid(input, "llama-model-cost-mode");
+      auto saved = naim::DesiredStateV2Projector::Project(original);
+      Expect(saved.at("infer").at("env").at("NAIM_INFER_MODEL_COST_MODE") == mode,
+             "operator model cost mode was lost when projecting the plane");
+      const auto reloaded = RenderValid(saved, "llama-reloaded-model-cost-mode");
+      bool checked = false;
+      for (const auto& plan : naim::BuildNodeComposePlans(reloaded, {})) {
+        for (const auto& service : plan.services) {
+          if (service.inference_component != naim::InferenceComponent::Model) continue;
+          Expect(service.environment.at("NAIM_INFER_MODEL_COST_MODE") == mode,
+                 "the saved model cost mode did not reach the Infer service");
+          checked = true;
+        }
+      }
+      Expect(checked, "the inference plan did not contain the model service");
+    }
+
     {
       const json llama_rpc_replica_upstreams{
           {"version", 2},
