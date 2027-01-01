@@ -932,9 +932,8 @@ HttpResponse PlaneHttpService::HandleApp(
         }
         using Policy = InteractionDispatchQueue::BackgroundPolicy;
         const auto lane = plane_name + "/apps/" + app_name;
-        const auto admission = image ? ActiveDeviceDispatch::WaitForDevices(db_path,
-            {InteractionDispatchRegistry::InstanceDevices(*desired_state, InstanceRole::App, app_name)},
-            lane, request_id) : InteractionDispatchQueue::AdmissionCheck{};
+        const auto admission = image ? InteractionDispatchRegistry::ImageAdmission(
+            *desired_state, app_name, db_path, request_id) : InteractionDispatchQueue::AdmissionCheck{};
         permit = AcquireDurable(queue, db_path, lane,
                                 image ? InteractionRequestClass::Background
                                       : InteractionRequestClass::Interactive,

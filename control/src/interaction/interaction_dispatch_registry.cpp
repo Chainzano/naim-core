@@ -210,6 +210,19 @@ InteractionDispatchQueue::AdmissionCheck InteractionDispatchRegistry::ReplicaAdm
       db_path, std::move(placements), state.plane_name, request_id);
 }
 
+InteractionDispatchQueue::AdmissionCheck InteractionDispatchRegistry::ImageAdmission(
+    const DesiredState& state, const std::string& app, const std::string& db_path,
+    const std::string& request_id) {
+  auto admission = ActiveDeviceDispatch::WaitForDevices(
+      db_path, {InstanceDevices(state, InstanceRole::App, app)},
+      state.plane_name + "/apps/" + app, request_id);
+  if (Setting("NAIM_ADAPTIVE_DISPATCH") == "enforce") {
+    for (auto& [replica, devices] : ModelReplicas(state))
+      admission.interactive_placements.push_back(std::move(devices));
+  }
+  return admission;
+}
+
 std::vector<std::string> InteractionDispatchRegistry::ModelDevices(const DesiredState& state) {
   std::map<std::string, double> weights;
   return ModelResources(state, weights);

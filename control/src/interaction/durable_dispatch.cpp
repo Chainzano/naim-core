@@ -213,7 +213,7 @@ void LogQueueEvent(const std::string& request_id, const std::string& lane,
       if (metrics.background_input_tokens_estimate > 0)
         event["background_input_tokens_estimate"] = metrics.background_input_tokens_estimate;
     }
-    if (metrics.drained_background) event["aging_drain_grant"] = true;
+    if (metrics.waited_for_long_background_quiet) event["waited_for_long_background_quiet"] = true;
     LogSchedulingEvent(event);
   } catch (...) {
     // Preserve the queue decision when an event cannot be written.
@@ -309,9 +309,7 @@ HttpResponse ExecuteImage(Journal& db, const Ticket& t, const std::string& path,
   auto queue = InteractionDispatchRegistry::Instance().ForImageApp(*state, app);
   if (!queue) throw InteractionDispatchError("dispatch_unavailable", 409);
   const auto lane = plane + "/apps/" + app;
-  const auto admission = ActiveDeviceDispatch::WaitForDevices(
-      path, {InteractionDispatchRegistry::InstanceDevices(*state, InstanceRole::App, app)},
-      lane, request_id);
+  const auto admission = InteractionDispatchRegistry::ImageAdmission(*state, app, path, request_id);
   auto permit = Admit(queue, db, t, InteractionRequestClass::Background,
                       steady_clock::now() + seconds(90),
                       Queue::BackgroundPolicy::IdleOnly, lane, request_id, admission, stop);

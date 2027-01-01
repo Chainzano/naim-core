@@ -830,85 +830,43 @@ void SharedDeviceChargesPlaneService() {
          "A plane with queued work ran again ahead of another plane's first turn");
 }
 
-void LearnedBackgroundDrainsForABoundedTurn() {
+void LearnedBackgroundDoesNotDrainInteractiveTraffic() {
   using Class = InteractionRequestClass;
   using Queue = InteractionDispatchQueue;
   using Policy = Queue::BackgroundPolicy;
   using namespace std::chrono_literals;
-  const auto mode = InteractionDispatchMode::InteractivePriority;
-  const auto domain = std::make_shared<Queue::Domain>();
-  Queue model(mode, 3, domain, {"gpu-0"});
-  Queue independent(mode, 2, domain, {"gpu-1"});
+  Queue model(InteractionDispatchMode::InteractivePriority, 3,
+              std::make_shared<Queue::Domain>(), {"gpu-0"});
   Queue::AdmissionCheck learned;
   learned.background_cost_class = 3;
   Queue::AdmissionCheck other_class;
   other_class.background_cost_class = 1;
-  const auto acquire_background = [&](std::chrono::milliseconds age,
-                                      const Queue::AdmissionCheck& options,
-                                      Queue::DecisionMetrics* metrics = nullptr) {
-    return model.Acquire(Class::Background, Clock::now() + 8s, [] {},
-                         Policy::AllowAging, age, metrics, options);
-  };
+
   auto foreground = model.Acquire(Class::Interactive, Clock::now() + 1s);
-  auto long_run = acquire_background(31s, learned);
+  auto long_run = model.Acquire(Class::Background, Clock::now() + 1s, [] {},
+                                Policy::AllowAging, 31s, nullptr, learned);
   long_run->RecordIncomplete(Clock::now() + 15s);
   long_run->Release();
-  auto lighter = acquire_background(31s, other_class);
-  lighter->Release();
 
-  Queue::DecisionMetrics drained;
+  Queue::DecisionMetrics metrics;
   auto aged = std::async(std::launch::async, [&] {
-    return acquire_background(46s, learned, &drained);
-  });
-  WaitPending(model, 1);
-  auto next_foreground = std::async(std::launch::async, [&] {
-    return model.Acquire(Class::Interactive, Clock::now() + 3s);
-  });
-  WaitPending(model, 2);
-  const bool waiting_for_active = aged.wait_for(100ms) == std::future_status::timeout;
-  const bool drain_has_turn = next_foreground.wait_for(100ms) == std::future_status::timeout;
-  auto unrelated = independent.Acquire(Class::Interactive, Clock::now() + 1s);
-  foreground->Release();
-  auto drained_grant = aged.get();
-  Expect(waiting_for_active && drain_has_turn && unrelated && drained_grant &&
-             drained.learned_background && drained.drained_background,
-         "Aged learned work did not wait for active work and obtain a turn");
-  drained_grant->Release();
-  auto foreground_after_drain = next_foreground.get();
-
-  Queue::DecisionMetrics paused;
-  auto during_cooldown = std::async(std::launch::async, [&] {
-    return acquire_background(46s, learned, &paused);
-  });
-  WaitPending(model, 1);
-  auto next_during_cooldown = model.Acquire(Class::Interactive, Clock::now() + 1s);
-  const bool kept_cooldown = during_cooldown.wait_for(100ms) == std::future_status::timeout;
-  foreground_after_drain->Release();
-  next_during_cooldown->Release();
-  Expect(during_cooldown.get() && kept_cooldown && paused.learned_background &&
-             !paused.drained_background,
-         "A second aged request drained interactive work during the cooldown");
-
-  // Use a separate domain so this test starts with an unused drain window.
-  Queue bounded(mode, 3, std::make_shared<Queue::Domain>(), {"gpu-3"});
-  auto held = bounded.Acquire(Class::Interactive, Clock::now() + 1s);
-  auto observed = bounded.Acquire(Class::Background, Clock::now() + 60s, [] {},
-                                  Policy::AllowAging, 31s, nullptr, learned);
-  observed->RecordIncomplete(Clock::now() + 15s);
-  observed->Release();
-  auto times_out = std::async(std::launch::async, [&] {
     try {
-      (void)bounded.Acquire(Class::Background, Clock::now() + 3s, [] {},
-                            Policy::AllowAging, 46s, nullptr, learned);
+      (void)model.Acquire(Class::Background, Clock::now() + 1s, [] {},
+                          Policy::AllowAging, 46s, &metrics, learned);
       return false;
     } catch (const InteractionDispatchError& error) {
       return error.status == 504;
     }
   });
-  WaitPending(bounded, 1);
-  auto interactive_after_window = bounded.Acquire(Class::Interactive, Clock::now() + 2800ms);
-  Expect(interactive_after_window && times_out.get(),
-         "A long active request extended the bounded drain window or the background deadline");
+  WaitPending(model, 1);
+  auto next_foreground = model.Acquire(Class::Interactive, Clock::now() + 500ms);
+  foreground->Release();
+  next_foreground->Release();
+  auto lighter = model.Acquire(Class::Background, Clock::now() + 500ms, [] {},
+                              Policy::AllowAging, 31s, nullptr, other_class);
+  Expect(aged.get() && metrics.learned_background && metrics.waited_for_long_background_quiet &&
+             lighter,
+         "Aged learned work delayed chat, changed its deadline or ignored quiet time on an unnamed lane");
 }
 
 void LongBackgroundYieldsToThePlaneAndThenToCovers() {
@@ -931,7 +889,7 @@ void LongBackgroundYieldsToThePlaneAndThenToCovers() {
   expensive.background_input_tokens_estimate = 6100;
   Queue::DecisionMetrics metrics;
   auto background = std::async(std::launch::async, [&] {
-    return model.Acquire(Class::Background, Clock::now() + 10s, [] {},
+    return model.Acquire(Class::Background, Clock::now() + 32s, [] {},
                          Policy::AllowAging, 31s, &metrics, expensive);
   });
   WaitPending(model, 1);
@@ -946,17 +904,29 @@ void LongBackgroundYieldsToThePlaneAndThenToCovers() {
   active_dialog->Release();
   auto cover = waiting_cover.get();
   const bool cover_first = background.wait_for(100ms) == std::future_status::timeout;
+  const auto cover_released_at = Clock::now();
   cover->Release();
   auto long_grant = background.get();
   Expect(background_waited && cover_first && cover && cover->wait_ms() < 90000 &&
+             Clock::now() - cover_released_at >= 20s && metrics.waited_for_long_background_quiet &&
              long_grant && metrics.isolated_background && metrics.background_cost_class == 3 &&
              metrics.background_input_tokens_estimate == 6100,
-         "Long background bypassed a dialog or an eligible idle-only cover");
+         "Long background ran before the end of the quiet interval after a cover");
 
   const std::map<std::string, std::vector<std::string>> replicas{
       {"infer-a", {"gpu-0"}}, {"infer-b", {"gpu-1"}}};
   Expect(long_grant->BindReplica("infer-a", replicas.at("infer-a"), false),
          "Long background could not bind a free replica");
+  Queue::AdmissionCheck cover_admission{
+      {replicas.at("infer-b")}, [] { return std::vector<std::string>{}; }};
+  cover_admission.interactive_placements = {replicas.at("infer-a"), replicas.at("infer-b")};
+  try {
+    (void)covers.Acquire(Class::Background, Clock::now() + 800ms, [] {},
+                         Policy::IdleOnly, {}, nullptr, cover_admission);
+    throw std::runtime_error("A cover acquired the only replica left for chat");
+  } catch (const InteractionDispatchError& error) {
+    Expect(error.status == 504, "The cover did not retain its admission deadline");
+  }
   try {
     (void)model.Acquire(Class::Background, Clock::now() + 150ms, [] {},
                         Policy::AllowAging, 35s, nullptr, expensive);
@@ -972,6 +942,64 @@ void LongBackgroundYieldsToThePlaneAndThenToCovers() {
              !chat->BindReplica("infer-a", replicas.at("infer-a"), false) &&
              chat->BindReplica("infer-b", replicas.at("infer-b"), false),
          "Running long background failed to preserve the independent replica for chat");
+}
+
+void IdleOnlyRetainsAReplicaAfterUnknownBackgroundOutcome() {
+  using Class = InteractionRequestClass;
+  using Queue = InteractionDispatchQueue;
+  using Policy = Queue::BackgroundPolicy;
+  using namespace std::chrono_literals;
+  Queue covers(InteractionDispatchMode::InteractivePriority, 1,
+               std::make_shared<Queue::Domain>(), {"gpu-1"});
+  std::atomic<bool> uncertain = true;
+  Queue::AdmissionCheck admission{{{"gpu-1"}}, [&] {
+                                   return uncertain ? std::vector<std::string>{"gpu-0"}
+                                                    : std::vector<std::string>{};
+                                 }};
+  admission.interactive_placements = {{"gpu-0"}, {"gpu-1"}};
+  auto pending = std::async(std::launch::async, [&] {
+    return covers.Acquire(Class::Background, Clock::now() + 3s, [] {},
+                          Policy::IdleOnly, 87s, nullptr, admission);
+  });
+  WaitPending(covers, 1);
+  const bool preserved = pending.wait_for(650ms) == std::future_status::timeout;
+  uncertain = false;
+  const auto cover = pending.get();
+  Expect(preserved && cover && cover->wait_ms() < 90000,
+         "Idle-only work consumed the last candidate before verified completion");
+}
+
+void IdleOnlyCanUseAnIndependentDeviceWhileLongBackgroundRuns() {
+  using Class = InteractionRequestClass;
+  using Queue = InteractionDispatchQueue;
+  using Policy = Queue::BackgroundPolicy;
+  using namespace std::chrono_literals;
+  const auto mode = InteractionDispatchMode::InteractivePriority;
+  const auto domain = std::make_shared<Queue::Domain>();
+  Queue model(mode, 3, domain);
+  Queue covers(mode, 1, domain);
+  Queue independent(mode, 1, domain);
+  model.Configure(mode, 3, {"gpu-0", "gpu-1", "gpu-2"}, "plane");
+  covers.Configure(mode, 1, {"gpu-1"}, "plane", true);
+  independent.Configure(mode, 1, {"gpu-3"}, "plane", true);
+  Queue::AdmissionCheck long_input;
+  long_input.exclusive = true;
+  auto background = model.Acquire(Class::Background, Clock::now() + 1s, [] {},
+                                   Policy::AllowAging, {}, nullptr, long_input);
+  Expect(background->BindReplica("infer-a", {"gpu-0"}, false),
+         "The long fixture could not claim a replica");
+  Queue::AdmissionCheck independent_admission{{{"gpu-3"}}, [] {
+                                              return std::vector<std::string>{};
+                                            }};
+  independent_admission.interactive_placements = {{"gpu-0"}, {"gpu-1"}, {"gpu-2"}};
+  auto independent_image = independent.Acquire(Class::Background, Clock::now() + 2s, [] {},
+      Policy::IdleOnly, {}, nullptr, independent_admission);
+  Queue::AdmissionCheck third_replica{{{"gpu-1"}}, [] { return std::vector<std::string>{}; }};
+  third_replica.interactive_placements = independent_admission.interactive_placements;
+  auto cover = covers.Acquire(Class::Background, Clock::now() + 2s, [] {},
+                               Policy::IdleOnly, {}, nullptr, third_replica);
+  Expect(independent_image && cover,
+         "Idle-only work blocked despite a separate device or an available third replica");
 }
 
 void PendingCoverKeepsItsFirstPauseBeforeItsLedgerSnapshot() {
@@ -1012,9 +1040,14 @@ void PendingCoverKeepsItsFirstPauseBeforeItsLedgerSnapshot() {
   const bool cover_first = background.wait_for(100ms) == std::future_status::timeout;
   cover_grant->Release();
   Expect(waited_for_cover && cover_first && independent_was_ready && independent.get() &&
-             cover_grant->wait_ms() < 90000 &&
-             background.get(),
+             cover_grant->wait_ms() < 90000,
          "A pending cover lost its pause or delayed long work on an independent device");
+  try {
+    (void)background.get();
+    throw std::runtime_error("Long background started before the idle-only quiet interval ended");
+  } catch (const InteractionDispatchError& error) {
+    Expect(error.status == 504, "The cover quiet interval changed the original deadline");
+  }
 }
 
 void DeadlineReplayUsesTheSameStateAndPolicy() {
@@ -1152,8 +1185,10 @@ int interaction_dispatch_tests() {
   IdleOnlyRechecksSharedActivityAndPendingChat();
   RestoredWaitKeepsLaneAndDeviceOrder();
   AgedRequestCollectsSharedDevices();
-  LearnedBackgroundDrainsForABoundedTurn();
+  LearnedBackgroundDoesNotDrainInteractiveTraffic();
   LongBackgroundYieldsToThePlaneAndThenToCovers();
+  IdleOnlyRetainsAReplicaAfterUnknownBackgroundOutcome();
+  IdleOnlyCanUseAnIndependentDeviceWhileLongBackgroundRuns();
   PendingCoverKeepsItsFirstPauseBeforeItsLedgerSnapshot();
   SharedDeviceChargesPlaneService();
   DeadlineReplayUsesTheSameStateAndPolicy();

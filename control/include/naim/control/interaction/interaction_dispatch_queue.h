@@ -44,6 +44,7 @@ class InteractionDispatchQueue {
     unsigned background_cost_class = 0;
     bool exclusive = false;
     int background_input_tokens_estimate = 0;
+    std::vector<std::vector<std::string>> interactive_placements{};
   };
 
  private:
@@ -69,6 +70,10 @@ class InteractionDispatchQueue {
     bool exclusive = false;
   };
   using Entry = std::shared_ptr<Ticket>;
+  struct PlaneActivity {
+    Clock::time_point interactive_quiet_until{};
+    Clock::time_point long_background_quiet_until{};
+  };
   struct State {
     InteractionDispatchMode mode = InteractionDispatchMode::Off;
     int capacity = 0;
@@ -82,7 +87,7 @@ class InteractionDispatchQueue {
     unsigned higher_class_run = 0;
     Clock::time_point idle_only_until{};
     std::array<Clock::time_point, 5> incomplete_background{};
-    Clock::time_point next_background_drain{};
+    PlaneActivity activity;
   };
 
  public:
@@ -97,17 +102,15 @@ class InteractionDispatchQueue {
     struct QuietPeriod {
       Clock::time_point idle_only_until{};
       Clock::time_point background_until{};
+      Clock::time_point long_background_until{};
     };
     std::map<std::string, QuietPeriod> quiet_periods;
-    std::map<std::string, Clock::time_point> plane_quiet_until;
+    std::map<std::string, PlaneActivity> plane_activity;
     // Only shared-device grants with a waiting peer use this ledger.
     using ServiceByClass = std::array<std::int64_t, 3>;
     std::map<std::string, std::map<std::string, ServiceByClass>> device_service;
     Clock::time_point fair_epoch{};
     Clock::time_point state_changed_at{};
-    Entry background_drain;
-    Clock::time_point background_drain_until{};
-    Clock::time_point next_background_drain{};
   };
 
   class Permit {
@@ -158,7 +161,7 @@ class InteractionDispatchQueue {
     bool isolated_background = false;
     unsigned background_cost_class = 0;
     int background_input_tokens_estimate = 0;
-    bool drained_background = false;
+    bool waited_for_long_background_quiet = false;
     // Replay the final instant before the deadline when there has been no
     // scheduling state change since that instant.
     std::optional<bool> same_snapshot_eligible;
@@ -174,7 +177,7 @@ class InteractionDispatchQueue {
       BackgroundPolicy policy = BackgroundPolicy::AllowAging,
       std::chrono::milliseconds prior_wait = {},
       DecisionMetrics* metrics = nullptr,
-      const AdmissionCheck& admission = {{}, {}, 0, false, 0});
+      const AdmissionCheck& admission = {{}, {}, 0, false, 0, {}});
   struct Snapshot {
     int capacity;
     std::size_t active;
@@ -189,7 +192,7 @@ class InteractionDispatchQueue {
   int capacity() const;
 
  private:
-  Entry SelectNext(const State& state, Clock::time_point now, const Entry& drain,
+  Entry SelectNext(const State& state, Clock::time_point now,
                    bool skip_background = false,
                    bool reserve_for_aged = false) const;
   static bool HasFreeSlot(const State& state,
@@ -198,14 +201,15 @@ class InteractionDispatchQueue {
   static bool HasRecentIncompleteBackground(const Entry& ticket, Clock::time_point now);
   static bool IsLongBackground(const Entry& ticket, Clock::time_point now);
   static bool SameGroup(const Entry& ticket, const Entry& other);
-  Entry BackgroundDrain(Clock::time_point now) const;
-  void RefreshBackgroundDrain(Clock::time_point now);
+  PlaneActivity ActivityFor(const State& state) const;
+  Clock::time_point LongBackgroundQuietUntil(const State& state) const;
   bool PlacementReady(const Entry& ticket) const;
+  bool KeepsInteractiveReplica(const Entry& ticket) const;
   bool HasWaitingIdleOnly(const Entry& ticket, Clock::time_point now) const;
-  bool ResourcesReady(const Entry& ticket, Clock::time_point now, const Entry& drain) const;
+  bool ResourcesReady(const Entry& ticket, Clock::time_point now) const;
   bool CanStart(const Entry& ticket, Clock::time_point now,
                 bool apply_cross_plane_fairness = true) const;
-  bool HasFairTurn(const Entry& ticket, Clock::time_point now, const Entry& drain) const;
+  bool HasFairTurn(const Entry& ticket, Clock::time_point now) const;
   std::map<std::string, double> ContestedDevices(const Entry& ticket) const;
 
   std::shared_ptr<Domain> domain_;
