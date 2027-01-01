@@ -252,14 +252,17 @@ InteractionHttpSupport::OpenRuntimeStream(
     const naim::controller::PlaneInteractionResolution& resolution,
     const naim::controller::ControllerEndpointTarget& target,
     const std::string& request_id, const std::string& body,
-    const std::string& dispatch_reservation) const {
+    const std::string& dispatch_reservation, const std::string& dispatch_excluded) const {
   std::vector<std::pair<std::string, std::string>> headers{
       {"Accept", "text/event-stream"}, {"X-Naim-Request-Id", request_id}};
   if (!target.direct_proxy_token.empty())
     headers.emplace_back("X-Naim-Interaction-Direct-Proxy-Token",
                          target.direct_proxy_token);
-  if (naim::IsDispatchReservationHeader(dispatch_reservation))
+  if (naim::IsDispatchReservationHeader(dispatch_reservation)) {
     headers.emplace_back(naim::kDispatchReservationHeader, dispatch_reservation);
+    if (!dispatch_excluded.empty())
+      headers.emplace_back(naim::kDispatchExcludedHeader, dispatch_excluded);
+  }
   if (!target.route_via_hostd_proxy)
     return naim::OpenInteractionStreamRequest(target, request_id, body,
                                               "/v1/chat/completions", headers);

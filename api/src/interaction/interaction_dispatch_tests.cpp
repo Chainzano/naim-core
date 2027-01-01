@@ -416,6 +416,37 @@ void RegistryReplicaCapabilities() {
 
   InteractionDispatchRegistry registry;
   const auto queue = registry.ForPlane(state);
+  auto with_covers = state;
+  for (const auto& model : {first, second}) {
+    auto app = model;
+    app.role = naim::InstanceRole::App;
+    app.name = "cover-" + model.name;
+    app.environment["NAIM_APP_NAME"] = app.name;
+    with_covers.instances.push_back(app);
+  }
+  using Policy = InteractionDispatchQueue::BackgroundPolicy;
+  const auto cover_a_queue = registry.ForImageApp(with_covers, "cover-infer-a");
+  const auto cover_b_queue = registry.ForImageApp(with_covers, "cover-infer-b");
+  auto cover_a = cover_a_queue->Acquire(Class::Background, Clock::now() + 2s, [] {}, Policy::IdleOnly);
+  auto cover_b = cover_b_queue->Acquire(Class::Background, Clock::now() + 2s, [] {}, Policy::IdleOnly);
+  auto contested = queue->Acquire(Class::Interactive, Clock::now() + 2s);
+  std::string excluded;
+  const auto reserve = [&] {
+    return registry.ReserveReplica(contested, state, db_path, 1, Clock::now() + 2s, &excluded);
+  };
+  const auto all_busy = reserve();
+  Expect(!all_busy.empty() && excluded == R"(["infer-a","infer-b"])" &&
+             registry.BindReplica(all_busy, state.plane_name, db_path, "infer-a") == 409 &&
+             registry.BindReplica(all_busy, state.plane_name, db_path, "infer-b") == 409,
+         "An all-busy pool could fall back to an occupied device");
+  cover_a->Release();
+  const auto one_free = reserve();
+  Expect(excluded == R"(["infer-b"])" &&
+             registry.BindReplica(one_free, state.plane_name, db_path, "infer-b") == 409 &&
+             registry.BindReplica(one_free, state.plane_name, db_path, "infer-a") == 204,
+         "An active cover did not leave the independent replica available");
+  cover_b->Release();
+  contested->Release();
   auto permit = queue->Acquire(Class::Interactive, Clock::now() + 2s);
   auto no_cache = state;
   no_cache.inference.enable_prefix_caching = false;

@@ -98,7 +98,8 @@ class InteractionHttpSupport final {
       const naim::controller::PlaneInteractionResolution& resolution,
       const naim::controller::ControllerEndpointTarget& target,
       const std::string& request_id, const std::string& body,
-      const std::string& dispatch_reservation = {}) const;
+      const std::string& dispatch_reservation = {},
+      const std::string& dispatch_excluded = {}) const;
   void SendHttpResponse(
       naim::platform::SocketHandle client_fd,
       const HttpResponse& response) const;

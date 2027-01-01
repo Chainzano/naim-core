@@ -1368,6 +1368,7 @@ bool ProxyHttpRequest(
   // The Controller capability terminates at the replica gateway.
   const bool had_reservation = request.headers.erase(naim::kDispatchReservationHeader) != 0;
   const bool had_dispatch_proof = request.headers.erase(naim::kDispatchProofHeader) != 0;
+  const bool had_dispatch_exclusions = request.headers.erase(naim::kDispatchExcludedHeader) != 0;
   // The interaction layer sets this flag only for a requested reasoning trace
   // on a plane that allows it.
   if (request.path == "/__naim/internal/gpu_devices") {
@@ -1557,7 +1558,7 @@ bool ProxyHttpRequest(
   }
 
   const std::string proxied_request =
-      had_reservation || had_dispatch_proof ||
+      had_reservation || had_dispatch_proof || had_dispatch_exclusions ||
           (request.method == "POST" && request.path == "/v1/chat/completions")
           ? BuildUpstreamRequest(request, upstream)
           : ForceConnectionClose(request_data);

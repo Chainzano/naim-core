@@ -246,13 +246,16 @@ void LocalHttpServer::ServeClient(int client_fd, bool& response_started) {
     const HttpRequest request = runtime_support::ParseHttpRequest(request_data);
     const auto reservation = request.headers.find(naim::kDispatchReservationHeader);
     const auto proof = request.headers.find(naim::kDispatchProofHeader);
+    const auto excluded = request.headers.find(naim::kDispatchExcludedHeader);
     const bool prepare_dispatch = request.path == "/v1/chat/completions/dispatch/prepare";
     if (dynamic_upstream_) ReleaseExpiredDispatchPlans();
     std::optional<DispatchPlan> prepared;
     std::string dispatch_digest;
+    std::set<std::string> excluded_replicas;
     const bool shadow_dispatch = prepare_dispatch && reservation != request.headers.end() &&
         std::string_view(reservation->second).starts_with(naim::kDispatchShadowPrefix);
-    if (prepare_dispatch || reservation != request.headers.end() || proof != request.headers.end()) {
+    if (prepare_dispatch || reservation != request.headers.end() || proof != request.headers.end() ||
+        excluded != request.headers.end()) {
       const auto reject = [&] {
         response_started = true;
         runtime_support::SendErrorResponse(client_fd, 403, "invalid dispatch reservation");
@@ -260,6 +263,8 @@ void LocalHttpServer::ServeClient(int client_fd, bool& response_started) {
       if (!dynamic_upstream_ || !config_.protected_plane || config_.dispatch_reservation_key.empty() ||
           request.method != "POST" || (!prepare_dispatch && request.path != "/v1/chat/completions") ||
           reservation == request.headers.end() || proof == request.headers.end() ||
+          (excluded != request.headers.end() &&
+           (!prepare_dispatch || excluded->second.size() > naim::kMaxDispatchExcludedBytes)) ||
           !naim::IsDispatchReservationHeader(reservation->second) ||
           !naim::IsDispatchReservation(proof->second)) {
         reject();
@@ -267,10 +272,23 @@ void LocalHttpServer::ServeClient(int client_fd, bool& response_started) {
       }
       dispatch_digest = naim::ComputeSha256Hex(request.body);
       if (prepare_dispatch) {
+        const auto signed_exclusions = excluded == request.headers.end()
+            ? std::string_view{} : std::string_view(excluded->second);
         if (!naim::PlaneRuntimeTokenMatches(proof->second, naim::SignDispatchReservation(
-                config_.dispatch_reservation_key, "prepare", reservation->second, "", dispatch_digest))) {
+                config_.dispatch_reservation_key, "prepare", reservation->second,
+                signed_exclusions, dispatch_digest))) {
           reject();
           return;
+        }
+        if (excluded != request.headers.end()) {
+          const auto list = nlohmann::json::parse(excluded->second, nullptr, false);
+          if (!list.is_array() || std::any_of(list.begin(), list.end(), [](const auto& entry) {
+                return !entry.is_string() || entry == "";
+              })) {
+            reject();
+            return;
+          }
+          for (const auto& entry : list) excluded_replicas.insert(entry.get<std::string>());
         }
       } else {
         {
@@ -326,6 +344,11 @@ void LocalHttpServer::ServeClient(int client_fd, bool& response_started) {
            (auto_draft && request.path.rfind("/v1/completions", 0) == 0))) {
         const auto snapshot = runtime_support::SnapshotReplicaHealth(config_);
         auto candidates = snapshot.ready_upstreams;
+        if (!excluded_replicas.empty()) {
+          std::erase_if(candidates, [&](const auto& candidate) {
+            return excluded_replicas.contains(runtime_support::ParseUpstreamUrl(candidate).host);
+          });
+        }
         if (auto_draft) {
           candidates = naim::runtime::DraftCandidates(
               config_.speculative_config, config_.replica_upstreams, candidates, request.body);

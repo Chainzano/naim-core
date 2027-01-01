@@ -48,6 +48,26 @@ InteractionDispatchQueue::Permit::Permit(std::shared_ptr<Domain> domain,
 
 InteractionDispatchQueue::Permit::~Permit() { Release(); }
 
+bool InteractionDispatchQueue::Permit::HasIdleWork(const std::vector<std::string>& devices) const {
+  return std::any_of(domain_->running.begin(), domain_->running.end(),
+                     [&](const auto& other) {
+                       return other != ticket_ && other->idle_only &&
+                              Overlaps(other->placement, devices);
+                     });
+}
+
+std::vector<std::string> InteractionDispatchQueue::Permit::ReplicasWithIdleWork(
+    const std::map<std::string, std::vector<std::string>>& replicas) {
+  std::lock_guard released(release_mutex_);
+  std::vector<std::string> blocked;
+  if (!state_) return blocked;
+  std::lock_guard lock(domain_->mutex);
+  for (const auto& [replica, devices] : replicas) {
+    if (HasIdleWork(devices)) blocked.push_back(replica);
+  }
+  return blocked;
+}
+
 bool InteractionDispatchQueue::Permit::BindReplica(
     const std::string& replica, const std::vector<std::string>& devices, bool observe) {
   auto selected = replica;
@@ -63,12 +83,7 @@ bool InteractionDispatchQueue::Permit::BindReplica(
                  ticket_->placement.end();
         }))
       return false;
-    if (std::any_of(domain_->running.begin(), domain_->running.end(),
-                    [&](const auto& other) {
-                      return other != ticket_ && other->idle_only &&
-                             Overlaps(other->placement, devices);
-                    }))
-      return false;
+    if (HasIdleWork(devices)) return false;
     if (!observe) ticket_->placement = std::move(placement);
     ticket_->replica = std::move(selected);
   }

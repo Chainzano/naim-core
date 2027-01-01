@@ -57,7 +57,7 @@ AcquireDispatch(const PlaneInteractionResolution &resolution,
 std::string ReserveProvidedRequest(
     const PlaneInteractionResolution& resolution, const ControllerEndpointTarget& target,
     const std::shared_ptr<InteractionDispatchQueue::Permit>& permit, const std::string& body,
-    std::chrono::steady_clock::time_point deadline) {
+    std::chrono::steady_clock::time_point deadline, std::string* excluded) {
   if (!InteractionDispatchRegistry::ReplicaReservationsEnabled() || !permit ||
       !resolution.plane_record || target.direct_proxy_token.empty() ||
       !resolution.desired_state.protected_plane ||
@@ -75,7 +75,7 @@ std::string ReserveProvidedRequest(
   if (payload.contains(warmup) && payload.at(warmup) == "naim_cache_warmup_v1") return {};
   return InteractionDispatchRegistry::Instance().ReserveReplica(
       permit, resolution.desired_state, resolution.db_path, resolution.plane_record->generation,
-      deadline);
+      deadline, excluded);
 }
 
 json DispatchErrorPayload(const InteractionDispatchError &error) {
@@ -103,11 +103,17 @@ HttpResponse InteractionHttpExecutorFactory::SendWithDispatch(
       auto name = header.first;
       std::transform(name.begin(), name.end(), name.begin(),
                      [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-      return name == naim::kDispatchReservationHeader || name == naim::kDispatchProofHeader;
+      return name == naim::kDispatchReservationHeader || name == naim::kDispatchProofHeader ||
+             name == naim::kDispatchExcludedHeader;
     });
-    const auto reservation = ReserveProvidedRequest(resolution, target, permit, body, deadline);
-    if (!reservation.empty())
+    std::string excluded;
+    const auto reservation = ReserveProvidedRequest(resolution, target, permit, body, deadline,
+                                                    &excluded);
+    if (!reservation.empty()) {
       trusted_headers.emplace_back(naim::kDispatchReservationHeader, reservation);
+      if (!excluded.empty())
+        trusted_headers.emplace_back(naim::kDispatchExcludedHeader, excluded);
+    }
     auto response = support_.SendRuntimeHttpRequest(
         resolution, target, method, path, body, request_id, trusted_headers);
     response.headers["x-naim-dispatch-queue-wait-ms"] =
@@ -136,9 +142,11 @@ InteractionHttpExecutorFactory::OpenWithDispatch(
     throw InteractionUpstreamHttpError(error.status,
                                        DispatchErrorPayload(error).dump());
   }
-  auto stream =
-      support_.OpenRuntimeStream(resolution, target, request_id, body,
-                                 ReserveProvidedRequest(resolution, target, permit, body, deadline));
+  std::string excluded;
+  const auto reservation = ReserveProvidedRequest(resolution, target, permit, body, deadline,
+                                                  &excluded);
+  auto stream = support_.OpenRuntimeStream(resolution, target, request_id, body,
+                                           reservation, excluded);
   stream.headers["x-naim-dispatch-queue-wait-ms"] =
       std::to_string(permit ? permit->wait_ms() : 0);
   if (permit) {

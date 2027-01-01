@@ -1,11 +1,16 @@
 """Exercise replica failover through a real inferctl loopback gateway."""
 
 from collections import Counter
+from contextlib import closing
+from hashlib import sha256
+import hmac
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import socket
+import secrets
 import struct
 import subprocess
 import sys
@@ -32,6 +37,7 @@ class ReplicaServer(ThreadingHTTPServer):
         self.release_probe = threading.Event()
         self.interrupted_streams = {marker: threading.Event() for marker in ("cut-a", "reset-a")}
         self.release_parallel = threading.Event()
+        self.dispatch_probes = None
         super().__init__((HOST, port), ReplicaHandler)
         self.thread = threading.Thread(
             target=self.serve_forever, kwargs={"poll_interval": 0.02})
@@ -86,6 +92,13 @@ class ReplicaHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/internal/kv-match" and self.server.dispatch_probes is not None:
+            self.server.dispatch_probes.append(self.server.name)
+            self.send_json({"matched": len(data["hashes"]) if self.server.name == "B" else 0,
+                            "busy": 0, "slots": 2, "available": 2,
+                            "interactive": True, "reserved": 0})
+            return
+        assert self.headers["X-Naim-Dispatch-Excluded"] is None
         marker = self.headers["X-Test-Id"]
         replica = self.server.name
         self.server.ledger.append((marker, replica))
@@ -431,6 +444,88 @@ def check_failover(inferctl, root):
                 replica.stop()
 
 
+def assert_dispatch_exclusions(gateway, kv_seed, ledger, probes):
+    key = hmac.new(kv_seed.encode(), b"naim-dispatch-reservation-v1", sha256).hexdigest()
+    body = json.dumps({
+        "model": MODEL, "messages": [{"role": "user", "content": "Long context " * 1200}],
+        "stream": False, "max_tokens": 8, "__naim_kv_scope": secrets.token_hex(32),
+        "__naim_kv_proof": secrets.token_hex(32),
+    }).encode()
+    digest = sha256(body).hexdigest()
+
+    def request(stage, capability, binding, excluded=None):
+        proof = hmac.new(key.encode(), json.dumps(
+            [stage, capability, binding, digest], separators=(",", ":")).encode(),
+            sha256).hexdigest()
+        headers = {"Content-Type": "application/json", "X-Test-Id": "reserved",
+                   "X-Naim-Dispatch-Reservation": capability, "X-Naim-Dispatch-Proof": proof}
+        if excluded is not None:
+            headers["X-Naim-Dispatch-Excluded"] = excluded
+        path = CHAT_PATH if stage == "execute" else CHAT_PATH + "/dispatch/prepare"
+        with closing(http.client.HTTPConnection(HOST, gateway, timeout=4)) as connection:
+            connection.request("POST", path, body, headers)
+            response = connection.getresponse()
+            return response.status, json.loads(response.read())
+
+    status, planned = request("prepare", "shadow " + secrets.token_hex(32), "")
+    assert status == 200 and planned["replica"] == "localhost", (status, planned, probes)
+    assert not ledger, ledger
+    probes.clear()
+    capability = secrets.token_hex(32)
+    excluded = '["localhost"]'
+    assert request("prepare", capability, "", excluded)[0] == 403
+    status, planned = request("prepare", capability, excluded, excluded)
+    assert status == 200 and planned["replica"] == HOST and probes == ["A"], (status, planned, probes)
+    assert not ledger, ledger
+    binding = planned["replica"] + ":" + planned["nonce"]
+    status, result = request("execute", capability, binding)
+    assert status == 200 and result["replica"] == "A", (status, result)
+    assert request("execute", capability, binding)[0] == 403
+    all_excluded = '["localhost","127.0.0.1"]'
+    assert request("prepare", secrets.token_hex(32), all_excluded, all_excluded)[0] == 503
+    assert ledger == [("reserved", "A")] and probes == ["A"], (ledger, probes)
+    print("Blocked warm replica skipped, one execution on the free replica, all-blocked refused",
+          flush=True)
+
+
+def check_protected_dispatch(inferctl, root):
+    ledger, probes = [], []
+    replicas = [ReplicaServer(name, ledger) for name in ("A", "B")]
+    process = None
+    try:
+        for replica in replicas:
+            replica.dispatch_probes = probes
+        gateway, api, unused = reserve_ports()
+        urls = (replicas[0].url, f"http://localhost:{replicas[1].server_port}")
+        write_config(root, gateway, api, unused, urls)
+        path = root / "config.json"
+        config = json.loads(path.read_text())
+        config["plane"]["protected"] = True
+        config["inference"]["enable_prefix_caching"] = True
+        path.write_text(json.dumps(config))
+        seed = secrets.token_hex(32)
+        with (root / "inferctl.log").open("w") as log:
+            process = subprocess.Popen(
+                [inferctl, "launch-runtime", "--config", path, "--profiles", root / "profiles.json",
+                 "--backend", "llama-server"], cwd=root, stdout=log, stderr=subprocess.STDOUT,
+                env={**os.environ, "NAIM_INFER_KV_KEY": seed})
+        wait_status(root, process, urls, (True, True))
+        assert_dispatch_exclusions(gateway, seed, ledger, probes)
+    finally:
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        for replica in replicas:
+            replica.stop()
+
+
 if __name__ == "__main__":
+    inferctl_path = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(prefix="naim-replica-failover-") as directory:
-        check_failover(Path(sys.argv[1]).resolve(), Path(directory))
+        check_failover(inferctl_path, Path(directory))
+    with tempfile.TemporaryDirectory(prefix="naim-replica-dispatch-") as directory:
+        check_protected_dispatch(inferctl_path, Path(directory))

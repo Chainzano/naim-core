@@ -92,8 +92,12 @@ class InteractionDispatchQueue {
     // this grant before it sends work to one replica.
     bool BindReplica(const std::string& replica,
                      const std::vector<std::string>& devices, bool observe);
+    std::vector<std::string> ReplicasWithIdleWork(
+        const std::map<std::string, std::vector<std::string>>& devices);
 
    private:
+    // The caller holds the domain lock.
+    bool HasIdleWork(const std::vector<std::string>& devices) const;
     std::mutex release_mutex_;
     std::shared_ptr<State> state_;
     std::shared_ptr<Domain> domain_;

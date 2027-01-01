@@ -77,15 +77,19 @@ std::string JoinUrl(const std::string& base, std::string_view suffix) {
 }
 
 bool Bind(const InteractionRuntimeConfig& config, const std::string& reservation,
-          bool shadow, const std::string& body, Headers& headers) {
+          std::string_view excluded, bool shadow, const std::string& body, Headers& headers) {
+  if (excluded.size() > naim::kMaxDispatchExcludedBytes) return false;
   const auto key = naim::DispatchReservationKey(
       naim::ComputeHmacSha256Hex(config.direct_proxy_token, "naim-infer-kv-v1"));
   const auto digest = naim::ComputeSha256Hex(body);
+  Headers preview_headers{{naim::kDispatchReservationHeader, reservation},
+                          {naim::kDispatchProofHeader, naim::SignDispatchReservation(
+                              key, "prepare", reservation, excluded, digest)}};
+  if (!excluded.empty())
+    preview_headers.emplace_back(naim::kDispatchExcludedHeader, excluded);
   const auto preview = Post(
       JoinUrl(config.upstream_base, "/chat/completions/dispatch/prepare"), body,
-      {{naim::kDispatchReservationHeader, reservation},
-       {naim::kDispatchProofHeader, naim::SignDispatchReservation(
-           key, "prepare", reservation, "", digest)}});
+      preview_headers);
   if (!preview || preview->status_code != 200) return false;
   const auto choice = json::parse(preview->body, nullptr, false);
   if (!choice.is_object() || !choice.value("replica", json{}).is_string() ||
@@ -125,10 +129,13 @@ bool PrepareDispatchReservation(
       !naim::IsDispatchReservationHeader(reservation->second))
     return true;
   const bool shadow = std::string_view(reservation->second).starts_with(naim::kDispatchShadowPrefix);
+  const auto excluded_header = request.headers.find(naim::kDispatchExcludedHeader);
+  const auto excluded = excluded_header == request.headers.end()
+      ? std::string_view{} : std::string_view(excluded_header->second);
   const auto start = std::chrono::steady_clock::now();
   bool confirmed = false;
   try {
-    confirmed = Bind(config, reservation->second, shadow, body, headers);
+    confirmed = Bind(config, reservation->second, excluded, shadow, body, headers);
   } catch (const std::exception&) {
     // Keep shadow observational even when an upstream transport fails.
   }
