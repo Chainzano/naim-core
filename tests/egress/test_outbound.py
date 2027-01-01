@@ -402,6 +402,55 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(result["seed"], operation["seed"])
         return proof, result["researchAuthorization"], issuer
 
+    def test_site_icon_requires_observed_page_and_research_authority(self):
+        proof, authority, _ = self.research_start()
+        page = "https://example.com/article"
+        fetch = {"kind": "public.fetch", "url": page}
+        icon = {"kind": "public.site_icon", "url": page}
+        png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQCFoGAAGWARH7InMeAAAAAElFTkSuQmCC")
+        owner = self
+        class PageReader:
+            def get(self, url, control=None):
+                owner.hits.append(url)
+                body = (b'<head><meta property="og:site_name" content="Example News">'
+                        b'<link rel="icon" href="https://other.example.net/icon.png">'
+                        b'<link rel="icon" href="/assets/news.png"></head>')
+                return Document(url, "text/html", body)
+        class IconReader:
+            def get(self, url, control=None, redirects=True):
+                owner.hits.append(url)
+                if redirects:
+                    raise AssertionError("Icon reader permits redirects")
+                return Document(url, "image/png", png)
+            def close(self):
+                pass
+        self.broker.reader = PageReader()
+        self.broker.icon_reader.close()
+        self.broker.icon_reader = IconReader()
+        for auth in (authority, permit(fetch)):
+            with self.assertRaises(Denied):
+                self.broker.execute({"authorization": auth, "operation": icon})
+        self.assertEqual(self.hits, [])
+        direct = self.broker.execute({"authorization": permit(fetch), "operation": fetch})
+        self.assertEqual(direct["site"], {"siteName": "Example News"})
+        self.assertEqual(self.hits, [page])
+        result = self.broker.execute({"authorization": authority, "operation": fetch})
+        self.assertEqual(result["site"], {"siteName": "Example News", "iconLookupAvailable": True})
+        with self.assertRaises(Denied):
+            self.broker.execute({"authorization": authority, "operation": dict(icon, url=page + "/other")})
+        restored = self.broker.execute({"authorization": authority, "operation": icon})
+        self.assertTrue(restored["iconDataUrl"].startswith("data:image/png;base64,"))
+        self.assertEqual(self.hits, [page, page, "https://example.com/assets/news.png"])
+        with self.assertRaises(Denied):
+            self.broker.execute({"authorization": authority, "operation": icon})
+        cached = self.broker.execute({"authorization": authority, "operation": fetch})
+        self.assertEqual(cached["site"], restored)
+        self.assertEqual(self.hits[-1], page)
+        self.broker.revoke(proof)
+        with self.assertRaises(Denied):
+            self.broker.execute({"authorization": authority, "operation": icon})
+
     def test_public_research_exact_seed_supports_public_model_followups(self):
         proof, authority, _ = self.research_start()
         query = {"kind": "public.search", "query": "related public question", "searchKind": "web", "limit": 5}

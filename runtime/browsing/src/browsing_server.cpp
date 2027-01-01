@@ -3884,6 +3884,10 @@ nlohmann::json BrowsingServer::HandleFetchPayload(const nlohmann::json& payload)
   std::string error_code;
   std::string error_message;
   std::optional<FetchResult> fetched;
+  nlohmann::json site;
+  if (payload.value("siteIconOnly", false) && config_.egress_url.empty())
+    throw ApiError(503, "egress_boundary_unavailable",
+                   "Site icons require the managed outbound boundary");
   if (!config_.egress_url.empty()) {
     if (payload.value("rendered", false))
       throw ApiError(503, "rendered_boundary_unavailable",
@@ -3891,8 +3895,12 @@ nlohmann::json BrowsingServer::HandleFetchPayload(const nlohmann::json& payload)
     std::string reason;
     if (!IsSafeBrowsingUrl(url, config_.policy, &reason))
       throw ApiError(403, "unsafe_url", "The URL is outside the public browsing policy");
+    if (payload.value("siteIconOnly", false))
+      return ExecuteReleasedOperation(payload,
+          {{"kind", "public.site_icon"}, {"url", url}});
     const auto response = ExecuteReleasedOperation(payload,
         {{"kind", "public.fetch"}, {"url", url}});
+    site = response.value("site", nlohmann::json{});
     const auto bytes = naim::DecodeBytesBase64(response.at("bodyBase64").get<std::string>());
     const std::string body(bytes.begin(), bytes.end());
     if (naim::ComputeSha256Hex(body) != response.at("sha256").get<std::string>())
@@ -3934,6 +3942,8 @@ nlohmann::json BrowsingServer::HandleFetchPayload(const nlohmann::json& payload)
       {"citations", fetched->citations},
       {"injection_flags", fetched->injection_flags},
   };
+  if (site.is_object())
+    payload_json["site"] = std::move(site);
   return payload_json;
 }
 

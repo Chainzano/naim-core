@@ -23,6 +23,7 @@ from urllib.parse import urlencode
 
 from policy import Denied, ReleasePolicy, canonical, digest, load_issuers, parse_document, public_url
 from search import merge, web_requests
+from site_icons import MAX_ICO_BYTES, SiteIcons
 from transport import PublicReader
 
 
@@ -51,6 +52,8 @@ class Broker:
     def __init__(self, policy, state_root, reader=None):
         self.policy = policy
         self.reader = reader or PublicReader()
+        self.icon_reader = PublicReader(max_bytes=MAX_ICO_BYTES, timeout=0.8)
+        self.site_icons = SiteIcons()
         self.state_root = Path(state_root)
         self.state_root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.audit_key_path = self.state_root / "audit.key"
@@ -76,13 +79,14 @@ class Broker:
         self.active_readers = {}
 
     def close(self):
+        self.icon_reader.close()
         self.db.close()
 
     def audit(self, release, kind, outcome):
         # No query, URL path, body, source bytes, raw principal/task or token.
         authority = {key: release.get(key, "") for key in ("issuer", "principal", "plane", "task")}
         record = {"at": int(time.time()), "authority": hmac.new(self.audit_key, canonical(authority), hashlib.sha256).hexdigest(),
-                  "kind": kind if kind in {"public.fetch", "public.search", "public.research", "skill.fetch"} else "unknown",
+                  "kind": kind if kind in {"public.fetch", "public.search", "public.research", "public.site_icon", "skill.fetch"} else "unknown",
                   "outcome": outcome}
         if kind == "skill.fetch":
             # A keyed hash of the skill and package: a grant read can be told
@@ -104,6 +108,7 @@ class Broker:
         release = {}
         kind = "unknown"
         skill_grant = False
+        research_token = None
         try:
             if not isinstance(payload, dict) or set(payload) != {"authorization", "operation"}:
                 raise Denied("invalid_request")
@@ -112,17 +117,28 @@ class Broker:
             if operation == {"kind": "public.revoke"}:
                 return self.revoke(authorization)
             if isinstance(authorization, dict) and set(authorization) == {"research"}:
+                research_token = authorization["research"]
                 with self.lock:
                     row = self.db.execute("SELECT authority,expires FROM research WHERE token=?",
-                                          (authorization["research"],)).fetchone()
+                                          (research_token,)).fetchone()
                 if not row or row[1] <= time.time():
                     raise Denied("invalid_public_research")
                 release = json.loads(row[0])
-                if not isinstance(operation, dict) or operation.get("kind") not in {"public.search", "public.fetch"}:
+                if not isinstance(operation, dict):
                     raise Denied("invalid_public_research_operation")
                 issuer = self.policy.active_issuer(release["issuer"])
-                self.policy.validate_operation(operation, issuer.operations)
-                self.policy.validate_authority(release, operation["kind"])
+                if operation.get("kind") == "public.site_icon":
+                    if (set(operation) != {"kind", "url"} or
+                            release["operation"].get("searchKind") != "web"):
+                        raise Denied("invalid_public_research_operation")
+                    self.policy.validate_operation({"kind": "public.fetch", "url": operation["url"]},
+                                                   issuer.operations)
+                    self.policy.validate_authority(release, "public.fetch")
+                else:
+                    if operation.get("kind") not in {"public.search", "public.fetch"}:
+                        raise Denied("invalid_public_research_operation")
+                    self.policy.validate_operation(operation, issuer.operations)
+                    self.policy.validate_authority(release, operation["kind"])
             elif isinstance(authorization, dict) and set(authorization) == {"reference"}:
                 with self.lock:
                     row = self.db.execute("SELECT authority,url,expires FROM refs WHERE token=?", (authorization["reference"],)).fetchone()
@@ -164,11 +180,24 @@ class Broker:
             kind = "skill.fetch" if skill_grant else operation["kind"]
             if kind == "public.research":
                 result = self.begin_research(release)
+            elif kind == "public.site_icon":
+                result = self.site_icons.read(
+                    research_token, operation["url"],
+                    lambda url: self.read(url, release, redirects=False, reader=self.icon_reader))
             elif kind in {"public.fetch", "skill.fetch"}:
                 document = self.read(operation["url"], release, redirects=not skill_grant)
                 result = {"url": document.url, "contentType": document.content_type,
                           "bodyBase64": base64.b64encode(document.body).decode("ascii"),
                           "sha256": digest(document.body)}
+                if not skill_grant:
+                    token = (research_token if release.get("operation", {}).get("searchKind") == "web"
+                             else None)
+                    try:
+                        site = self.site_icons.from_document(document, token)
+                    except (AssertionError, Denied, UnicodeError, ValueError):
+                        site = {}
+                    if site:
+                        result["site"] = site
             else:
                 result = self.search(operation, release)
                 # These opaque capabilities authorize only URLs already read
@@ -295,7 +324,7 @@ class Broker:
                                (release["releaseId"], time.time())).fetchone():
                 raise Denied("release_cancelled")
 
-    def read(self, url, release, redirects=True):
+    def read(self, url, release, redirects=True, reader=None):
         def register(process):
             with self.lock:
                 if self.db.execute("SELECT 1 FROM revoked WHERE release=? AND expires>?",
@@ -310,9 +339,10 @@ class Broker:
                         self.active_readers.pop(release["releaseId"], None)
             return unregister
         self.assert_active(release)
+        reader = reader or self.reader
         try:
-            document = (self.reader.get(url, control=register) if redirects else
-                        self.reader.get(url, control=register, redirects=False))
+            document = (reader.get(url, control=register) if redirects else
+                        reader.get(url, control=register, redirects=False))
         except Exception:
             self.assert_active(release)
             raise
