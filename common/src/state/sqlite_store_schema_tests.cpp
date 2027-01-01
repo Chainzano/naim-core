@@ -83,6 +83,16 @@ bool IndexExists(sqlite3* db, const std::string& index_name) {
   return statement.StepRow();
 }
 
+void ExpectDispatchSchema(sqlite3* db) {
+  for (const auto* table : {"dispatch_active_devices_v1", "dispatch_finished_v1"}) {
+    Expect(TableExists(db, table), std::string("missing dispatch table ") + table);
+  }
+  for (const auto* index : {"dispatch_active_devices_owner_v1",
+                            "dispatch_finished_expiry_v1"}) {
+    Expect(IndexExists(db, index), std::string("missing dispatch index ") + index);
+  }
+}
+
 bool NodeExists(sqlite3* db, const std::string& node_name) {
   naim::SqliteStatement statement(db, "SELECT name FROM nodes WHERE name=?;");
   statement.BindText(1, node_name);
@@ -131,8 +141,59 @@ void TestFreshDatabaseGetsCurrentVersion() {
            "the baseline must add skill_calls.placement");
     Expect(IndexExists(db.get(), "idx_skill_calls_plane_skill"),
            "the baseline must create idx_skill_calls_plane_skill");
+    ExpectDispatchSchema(db.get());
   }
   RemoveDatabaseArtifacts(db_path);
+}
+
+void TestVersionThreeUpgrade() {
+  const auto path = UniqueDbPath("dispatch-upgrade");
+  {
+    naim::ControllerStore store(path.string());
+    store.Initialize();
+    const auto db = OpenInspection(path);
+    naim::sqlite_store_support::Exec(db.get(), R"SQL(
+      INSERT INTO nodes(name, platform, state) VALUES('saved-node', 'linux', 'idle');
+      DROP TABLE dispatch_active_devices_v1;
+      DROP TABLE dispatch_finished_v1;
+      UPDATE schema_migrations SET version=3 WHERE version=4;
+    )SQL");
+  }
+  {
+    naim::ControllerStore store(path.string());
+    store.Initialize();
+    const auto db = OpenInspection(path);
+    Expect(QuerySchemaVersion(db.get()) == kCurrentSchemaVersion,
+           "opening a version 3 database must record the dispatch migration");
+    ExpectDispatchSchema(db.get());
+    Expect(NodeExists(db.get(), "saved-node"),
+           "the dispatch migration must preserve existing Controller data");
+    // Simulate a version 3 database that got the tables before the migration.
+    naim::sqlite_store_support::Exec(db.get(), R"SQL(
+      DELETE FROM schema_migrations WHERE version=4;
+      INSERT INTO dispatch_active_devices_v1
+        (lease_id, owner, device, plane, generation, executor, completion_proof)
+        VALUES ('active-lease', 'controller', 'device', 'plane', 333, 'worker', '');
+      INSERT INTO dispatch_finished_v1
+        (lease_id, plane, executor, completion_proof, expires_at)
+        VALUES ('finished-lease', 'plane', 'worker', '', 100);
+    )SQL");
+  }
+  {
+    naim::ControllerStore store(path.string());
+    store.Initialize();
+    const auto db = OpenInspection(path);
+    Expect(QuerySchemaVersion(db.get()) == kCurrentSchemaVersion,
+           "the dispatch migration must also stamp a previously repaired version 3 database");
+    ExpectDispatchSchema(db.get());
+    naim::SqliteStatement active(
+        db.get(), "SELECT 1 FROM dispatch_active_devices_v1 WHERE lease_id='active-lease';");
+    naim::SqliteStatement finished(
+        db.get(), "SELECT 1 FROM dispatch_finished_v1 WHERE lease_id='finished-lease';");
+    Expect(active.StepRow() && finished.StepRow(),
+           "the dispatch migration must preserve live and finished leases");
+  }
+  RemoveDatabaseArtifacts(path);
 }
 
 void TestRepeatedInitializeIsNoOp() {
@@ -364,6 +425,7 @@ int sqlite_store_schema_tests() {
   TestFreshDatabaseGetsCurrentVersion();
   TestVersionOneUpgrade();
   TestVersionTwoRepairsOrphans();
+  TestVersionThreeUpgrade();
   TestRepeatedInitializeIsNoOp();
   TestLegacyDatabaseWithoutRegistryGetsStamped();
   TestRecreatedFileGetsFullSchema();
