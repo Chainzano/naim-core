@@ -206,6 +206,8 @@ void LogQueueEvent(const std::string& request_id, const std::string& lane,
       event["baseline_eligible"] = *metrics.baseline_eligible;
       event["baseline_policy"] = "queue_without_cross_plane_fairness";
     }
+    if (metrics.learned_background) event["aging_protected"] = true;
+    if (metrics.drained_background) event["aging_drain_grant"] = true;
     LogSchedulingEvent(event);
   } catch (...) {
     // Preserve the queue decision when an event cannot be written.
@@ -219,6 +221,7 @@ std::shared_ptr<Queue::Permit> Admit(const std::shared_ptr<Queue>& queue,
                                      Queue::BackgroundPolicy policy,
                                      const std::string& lane,
                                      const std::string& request_id,
+                                     const Queue::AdmissionCheck& admission,
                                      std::stop_token stop = {}) {
   const auto now = Now();
   auto until =
@@ -233,7 +236,7 @@ std::shared_ptr<Queue::Permit> Admit(const std::shared_ptr<Queue>& queue,
           if (t.work.empty()) ScopedInteractionClientCancellation::Check();
         },
         policy, milliseconds(std::max<int64_t>(0, now - t.started)),
-        request_id.empty() ? nullptr : &metrics);
+        request_id.empty() ? nullptr : &metrics, admission);
     if (!permit) throw InteractionDispatchError("dispatch_policy_changed", 409);
     Statement(db.get(), t.work.empty()
                             ? "DELETE FROM dispatch_wait_v1 WHERE id=? AND "
@@ -299,10 +302,13 @@ HttpResponse ExecuteImage(Journal& db, const Ticket& t, const std::string& path,
     throw InteractionDispatchError("dispatch_plane_changed", 409);
   auto queue = InteractionDispatchRegistry::Instance().ForImageApp(*state, app);
   if (!queue) throw InteractionDispatchError("dispatch_unavailable", 409);
+  const auto lane = plane + "/apps/" + app;
+  const auto admission = ActiveDeviceDispatch::WaitForDevices(
+      path, {InteractionDispatchRegistry::InstanceDevices(*state, InstanceRole::App, app)},
+      lane, request_id);
   auto permit = Admit(queue, db, t, InteractionRequestClass::Background,
                       steady_clock::now() + seconds(90),
-                      Queue::BackgroundPolicy::IdleOnly, plane + "/apps/" + app,
-                      request_id, stop);
+                      Queue::BackgroundPolicy::IdleOnly, lane, request_id, admission, stop);
   if (!valid()) throw InteractionDispatchError("dispatch_plane_changed", 409);
   ScopedInteractionClientDetach detached;
   ActiveDeviceDispatch active(path, plane, generation, "app:" + app, permit);
@@ -341,13 +347,13 @@ std::shared_ptr<Queue::Permit> AcquireDurable(
     const std::shared_ptr<Queue>& queue, const std::string& path,
     const std::string& lane, InteractionRequestClass kind,
     steady_clock::time_point deadline, Queue::BackgroundPolicy policy,
-    const std::string& request_id) {
+    const std::string& request_id, const Queue::AdmissionCheck& admission) {
   if (!queue) return {};
   auto* request = ControllerRequestContext::Current();
   if (!request || path.empty() || path == ":memory:")
     return queue->Acquire(
         kind, deadline, [] { ScopedInteractionClientCancellation::Check(); },
-        policy);
+        policy, {}, nullptr, admission);
   const auto digest = ComputeSha256Hex(request->body);
   const auto owner = Owner(*request, lane,
                            Header(*request, "idempotency-key") + ":" + digest +
@@ -357,7 +363,7 @@ std::shared_ptr<Queue::Permit> AcquireDurable(
       Now() +
       duration_cast<milliseconds>(deadline - steady_clock::now()).count();
   auto t = Enqueue(db, lane, owner, digest, expiry, {});
-  return Admit(queue, db, t, kind, deadline, policy, lane, request_id);
+  return Admit(queue, db, t, kind, deadline, policy, lane, request_id, admission);
 }
 
 std::optional<HttpResponse> RunDurableImage(const std::string& path,

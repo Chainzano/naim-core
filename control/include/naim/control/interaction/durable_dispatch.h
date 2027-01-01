@@ -17,7 +17,8 @@ std::shared_ptr<InteractionDispatchQueue::Permit> AcquireDurable(
     std::chrono::steady_clock::time_point deadline,
     InteractionDispatchQueue::BackgroundPolicy policy =
         InteractionDispatchQueue::BackgroundPolicy::AllowAging,
-    const std::string& request_id = {});
+    const std::string& request_id = {},
+    const InteractionDispatchQueue::AdmissionCheck& admission = {});
 
 // Only an explicitly keyed image operation can continue without its HTTP
 // caller.

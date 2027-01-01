@@ -37,6 +37,14 @@ class InteractionDispatchError : public std::runtime_error {
 // first, a lower class starts after three higher grants in a row, and one
 // slot of a queue with more than one slot stays free for interactive work.
 class InteractionDispatchQueue {
+ public:
+  struct AdmissionCheck {
+    std::vector<std::vector<std::string>> placements;
+    std::function<std::vector<std::string>()> blocked_devices;
+    unsigned background_cost_class = 0;
+  };
+
+ private:
   using Clock = std::chrono::steady_clock;
   struct State;
   struct Ticket {
@@ -44,6 +52,7 @@ class InteractionDispatchQueue {
     State* lane;
     Clock::time_point started;
     Clock::time_point enqueued;
+    Clock::time_point deadline;
     bool idle_only;
     // A grant keeps the actual placement even if the plane changes later.
     std::vector<std::string> placement;
@@ -52,6 +61,9 @@ class InteractionDispatchQueue {
     Clock::time_point granted{};
     std::map<std::string, double> fair_devices;
     Clock::time_point fair_epoch{};
+    const AdmissionCheck* admission = nullptr;
+    std::optional<std::vector<std::string>> blocked_devices;
+    unsigned background_cost_class = 0;
   };
   using Entry = std::shared_ptr<Ticket>;
   struct State {
@@ -66,6 +78,8 @@ class InteractionDispatchQueue {
     std::size_t active_non_interactive = 0;
     unsigned higher_class_run = 0;
     Clock::time_point idle_only_until{};
+    std::array<Clock::time_point, 5> incomplete_background{};
+    Clock::time_point next_background_drain{};
   };
 
  public:
@@ -88,6 +102,9 @@ class InteractionDispatchQueue {
     std::map<std::string, std::map<std::string, ServiceByClass>> device_service;
     Clock::time_point fair_epoch{};
     Clock::time_point state_changed_at{};
+    Entry background_drain;
+    Clock::time_point background_drain_until{};
+    Clock::time_point next_background_drain{};
   };
 
   class Permit {
@@ -98,6 +115,7 @@ class InteractionDispatchQueue {
     Permit(const Permit&) = delete;
     Permit& operator=(const Permit&) = delete;
     void Release();
+    void RecordIncomplete(Clock::time_point observed_at = Clock::now());
     std::int64_t wait_ms() const { return wait_ms_; }
     // Starts with the conservative union. An authenticated callback can narrow
     // this grant before it sends work to one replica.
@@ -133,6 +151,8 @@ class InteractionDispatchQueue {
   enum class BackgroundPolicy { AllowAging, IdleOnly };
   struct DecisionMetrics {
     std::chrono::steady_clock::duration decision_time{};
+    bool learned_background = false;
+    bool drained_background = false;
     // Replay the final instant before the deadline when there has been no
     // scheduling state change since that instant.
     std::optional<bool> same_snapshot_eligible;
@@ -147,7 +167,8 @@ class InteractionDispatchQueue {
       const std::function<void()>& check_cancelled = [] {},
       BackgroundPolicy policy = BackgroundPolicy::AllowAging,
       std::chrono::milliseconds prior_wait = {},
-      DecisionMetrics* metrics = nullptr);
+      DecisionMetrics* metrics = nullptr,
+      const AdmissionCheck& admission = {{}, {}, 0});
   struct Snapshot {
     int capacity;
     std::size_t active;
@@ -162,16 +183,20 @@ class InteractionDispatchQueue {
   int capacity() const;
 
  private:
-  Entry SelectNext(const State& state, Clock::time_point now,
+  Entry SelectNext(const State& state, Clock::time_point now, const Entry& drain,
                    bool skip_background = false,
                    bool reserve_for_aged = false) const;
   static bool HasFreeSlot(const State& state,
                           InteractionRequestClass request_class);
   static bool HasAged(const Entry& ticket, Clock::time_point now);
-  bool ResourcesReady(const Entry& ticket, Clock::time_point now) const;
+  static bool HasRecentIncompleteBackground(const Entry& ticket, Clock::time_point now);
+  Entry BackgroundDrain(Clock::time_point now) const;
+  void RefreshBackgroundDrain(Clock::time_point now);
+  bool PlacementReady(const Entry& ticket) const;
+  bool ResourcesReady(const Entry& ticket, Clock::time_point now, const Entry& drain) const;
   bool CanStart(const Entry& ticket, Clock::time_point now,
                 bool apply_cross_plane_fairness = true) const;
-  bool HasFairTurn(const Entry& ticket, Clock::time_point now) const;
+  bool HasFairTurn(const Entry& ticket, Clock::time_point now, const Entry& drain) const;
   std::map<std::string, double> ContestedDevices(const Entry& ticket) const;
 
   std::shared_ptr<Domain> domain_;

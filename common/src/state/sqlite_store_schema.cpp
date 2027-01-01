@@ -706,6 +706,34 @@ void ApplyVersionThree(sqlite3* db) {
   }
 }
 
+void ApplyVersionFour(sqlite3* db) {
+  Exec(db, R"SQL(
+    CREATE TABLE IF NOT EXISTS dispatch_active_devices_v1 (
+        lease_id TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        device TEXT NOT NULL,
+        plane TEXT NOT NULL,
+        generation INTEGER NOT NULL,
+        executor TEXT NOT NULL,
+        completion_proof TEXT NOT NULL,
+        uncertain INTEGER NOT NULL DEFAULT 0,
+        started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (lease_id, device)
+    );
+    CREATE INDEX IF NOT EXISTS dispatch_active_devices_owner_v1
+        ON dispatch_active_devices_v1(owner, uncertain, device);
+    CREATE TABLE IF NOT EXISTS dispatch_finished_v1 (
+        lease_id TEXT NOT NULL,
+        plane TEXT NOT NULL,
+        executor TEXT NOT NULL,
+        completion_proof TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY (lease_id, plane, executor, completion_proof)
+    );
+    CREATE INDEX IF NOT EXISTS dispatch_finished_expiry_v1 ON dispatch_finished_v1(expires_at);
+  )SQL");
+}
+
 // The migration registry. Every database records the highest schema version
 // applied to it; databases older than versioning have no registry and read as
 // version 0.
@@ -759,6 +787,9 @@ void InitializeSchema(sqlite3* db, std::string_view bootstrap_sql) {
   }
   if (version < 3) {
     ApplyVersionThree(db);
+  }
+  if (version < 4) {
+    ApplyVersionFour(db);
   }
   StampSchemaVersion(db, kCurrentSchemaVersion);
   transaction.Commit();

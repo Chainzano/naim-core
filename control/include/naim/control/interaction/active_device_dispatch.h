@@ -27,6 +27,9 @@ class ActiveDeviceDispatch final {
   void Complete() noexcept;
 
   static std::vector<std::string> BlockedDevices(const std::string& path);
+  static InteractionDispatchQueue::AdmissionCheck WaitForDevices(
+      const std::string& path, std::vector<std::vector<std::string>> placements,
+      const std::string& lane, const std::string& request_id);
   static bool Claim(const std::string& path, const std::string& plane, int generation,
                     const std::string& replica, const std::string& capability,
                     const std::string& nonce, const std::string& digest,

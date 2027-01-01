@@ -76,30 +76,6 @@ CREATE TABLE IF NOT EXISTS planes (
 
 );
 
-CREATE TABLE IF NOT EXISTS dispatch_active_devices_v1 (
-    lease_id TEXT NOT NULL,
-    owner TEXT NOT NULL,
-    device TEXT NOT NULL,
-    plane TEXT NOT NULL,
-    generation INTEGER NOT NULL,
-    executor TEXT NOT NULL,
-    completion_proof TEXT NOT NULL,
-    uncertain INTEGER NOT NULL DEFAULT 0,
-    started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (lease_id, device)
-);
-CREATE INDEX IF NOT EXISTS dispatch_active_devices_owner_v1
-    ON dispatch_active_devices_v1(owner, uncertain, device);
-CREATE TABLE IF NOT EXISTS dispatch_finished_v1 (
-    lease_id TEXT NOT NULL,
-    plane TEXT NOT NULL,
-    executor TEXT NOT NULL,
-    completion_proof TEXT NOT NULL,
-    expires_at INTEGER NOT NULL,
-    PRIMARY KEY (lease_id, plane, executor, completion_proof)
-);
-CREATE INDEX IF NOT EXISTS dispatch_finished_expiry_v1 ON dispatch_finished_v1(expires_at);
-
 CREATE TABLE IF NOT EXISTS nodes (
     name TEXT PRIMARY KEY,
     platform TEXT NOT NULL,
