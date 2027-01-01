@@ -8208,6 +8208,11 @@
    "path": "/api/v1/planes/{id}/interaction/chat/completions/stream"
   },
   {
+   "exempt": "runtime-callback.dispatch-bind",
+   "method": "POST",
+   "path": "/api/v1/planes/{id}/interaction/dispatch/bind"
+  },
+  {
    "method": "GET",
    "operations": [
     "chat.models"
