@@ -177,6 +177,19 @@ void TestReleasedPublicReadsAndNoDirectFallback() {
              document.at("sha256") == naim::ComputeSha256Hex(document.at("text").get<std::string>()) &&
              fetched.at("visibleTextComplete") == true && document.at("scope") == "document",
          "The full normalized source must retain verified body and text identity");
+  const json site{{"siteName", "Example News"}, {"iconLookupAvailable", true}};
+  response["site"] = site;
+  const auto with_site = server.HandleFetchPayload({{"url", "https://example.org/signs"},
+      {"egress_authorization", authority}});
+  Expect(with_site.at("site") == site &&
+             with_site.at("visible_text") == fetched.at("visible_text"),
+         "Page branding must stay separate from the normalized document");
+  expected = {{"kind", "public.site_icon"}, {"url", "https://example.org/final"}};
+  response = {{"siteName", "Example News"}};
+  const auto icon = server.HandleFetchPayload({{"url", "https://example.org/final"},
+      {"siteIconOnly", true}, {"egress_authorization", authority}});
+  Expect(icon == response, "An icon request must use the dedicated broker operation");
+  expected = {{"kind", "public.fetch"}, {"url", "https://example.org/signs"}};
   // A broker read of an RSS feed (the reply of a skill grant read has the same form).
   const std::string feed =
       "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><title>Signs</title>"
