@@ -37,6 +37,7 @@
 #include "naim/runtime/runtime_status.h"
 #include "naim/state/plane_runtime_token.h"
 #include "naim/control/interaction/interaction_kv_scope.h"
+#include "dispatch_reservation_transport.h"
 #include "naim/state/state_json.h"
 
 namespace naim::interaction_runtime {
@@ -747,8 +748,11 @@ HttpResponse InteractionRuntimeServer::ExecuteNonStream(const HttpRequest& reque
     // this stateless path. The controller requires this downstream ack.
     if (const auto error = InteractionPromptBudget{UpstreamTarget()}.Prepare(&body)) return *error;
     const auto permit = acquire_dispatch();
+    std::vector<std::pair<std::string, std::string>> headers{{"Accept", "application/json"}};
+    if (!PrepareDispatchReservation(request, config_, execution.local_raw_execution, body, headers))
+      return BuildJsonResponse(503, {{"error", "dispatch_replica_unavailable"}, {"retryable", true}});
     auto response = SendControllerHttpRequest(UpstreamTarget(), "POST", "/chat/completions", body,
-                                              {{"Accept", "application/json"}});
+                                              headers);
     response.headers["x-naim-context-mode"] = "provided_only";
     return SanitizeJsonChatResponse(std::move(response), execution.structured_output_json);
   }
@@ -866,7 +870,15 @@ void InteractionRuntimeServer::ExecuteStream(
       return;
     }
     const auto permit = acquire_dispatch();
-    auto upstream = OpenInteractionStreamRequest(UpstreamTarget(), "provided-context", body, "/chat/completions");
+    std::vector<std::pair<std::string, std::string>> headers;
+    if (!PrepareDispatchReservation(request, config_, execution.local_raw_execution, body, headers)) {
+      naim::controller::ControllerNetworkManager::SendHttpResponse(
+          client_fd, BuildJsonResponse(503, {{"error", "dispatch_replica_unavailable"}, {"retryable", true}}));
+      naim::controller::ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
+      return;
+    }
+    auto upstream = OpenInteractionStreamRequest(UpstreamTarget(), "provided-context", body,
+                                                 "/chat/completions", headers);
     try {
       if (!naim::controller::ControllerNetworkManager::SendSseHeaders(client_fd, {{"x-naim-context-mode", "provided_only"}}))
         throw std::runtime_error("The provided-context stream client closed");

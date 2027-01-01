@@ -2,12 +2,12 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
 #include <string_view>
 
 #include "naim/state/desired_state_placement_resolver.h"
 #include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/plane_request_refused.h"
+#include "naim/state/state_json.h"
 #include "naim/state/worker_group_topology.h"
 
 namespace naim::controller {
@@ -510,7 +510,7 @@ void DesiredStatePolicyService::ApplyObservedHostGpuInventory(
           node.gpu_devices.end()) {
         node.gpu_devices.push_back(device.gpu_device);
       }
-      if (device.total_vram_mb > 0) {
+      if (device.total_vram_available && device.total_vram_mb > 0) {
         node.gpu_memory_mb[device.gpu_device] = device.total_vram_mb;
       }
     }
@@ -521,8 +521,7 @@ std::optional<DesiredStatePolicyService::AutoPlacementDecision>
 DesiredStatePolicyService::SelectAutoPlacement(
     const naim::DesiredState& desired_state,
     const std::map<std::pair<std::string, std::string>, PlacementUsage>& placement_usage,
-    const std::map<std::pair<std::string, std::string>, std::pair<int, int>>&
-        observed_gpu_headroom,
+    const PlacementGpuInventory& inventory,
     const naim::InstanceSpec& worker,
     const std::optional<std::string>& requested_node_name,
     const std::optional<std::string>& requested_gpu_device) const {
@@ -559,30 +558,25 @@ DesiredStatePolicyService::SelectAutoPlacement(
       const PlacementUsage usage =
           usage_it == placement_usage.end() ? PlacementUsage{} : usage_it->second;
       const double free_fraction = 1.0 - usage.allocated_fraction;
-      if (free_fraction + 1e-9 < worker.gpu_fraction) {
+      const double required_fraction = worker.share_mode == GpuShareMode::Exclusive
+                                           ? 1.0 : worker.gpu_fraction;
+      if (free_fraction + 1e-9 < required_fraction) {
         continue;
       }
 
-      int observed_free_vram_mb = -1;
-      int observed_utilization_pct = -1;
-      const auto observed_it = observed_gpu_headroom.find({node.name, gpu_device});
-      if (observed_it != observed_gpu_headroom.end()) {
-        observed_free_vram_mb = observed_it->second.first;
-        observed_utilization_pct = observed_it->second.second;
+      const auto observed_it = inventory.devices.find({node.name, gpu_device});
+      if (observed_it == inventory.devices.end()) {
+        continue;
       }
-
-      if (worker.memory_cap_mb.has_value()) {
-        const auto memory_it = node.gpu_memory_mb.find(gpu_device);
-        const int capacity_free_mb =
-            memory_it == node.gpu_memory_mb.end()
-                ? std::numeric_limits<int>::max()
-                : std::max(0, memory_it->second - usage.allocated_memory_mb);
-        if (*worker.memory_cap_mb > capacity_free_mb) {
-          continue;
-        }
-        if (observed_free_vram_mb >= 0 && *worker.memory_cap_mb > observed_free_vram_mb) {
-          continue;
-        }
+      const auto& observed = observed_it->second;
+      const int observed_free_vram_mb =
+          std::max(0, observed.free_mb - usage.pending_memory_mb);
+      const int observed_utilization_pct = observed.utilization_pct.value_or(-1);
+      constexpr int kMemoryHeadroomMb = 1024;
+      const int requested_mb = worker.memory_cap_mb.value_or(1);
+      if (requested_mb > observed.total_mb - usage.allocated_memory_mb ||
+          requested_mb > observed_free_vram_mb - kMemoryHeadroomMb) {
+        continue;
       }
 
       AutoPlacementDecision candidate;
@@ -641,42 +635,12 @@ namespace {
 
 std::vector<AppGpuPlacementDevice> AppGpuInventory(
     ControllerStore& store, const DesiredState& state,
-    const ControllerRuntimeSupportService& runtime) {
+    const PlacementGpuInventory& telemetry) {
   std::vector<AppGpuPlacementDevice> inventory;
-  const auto fresh = [&](const std::string& timestamp) {
-    const auto age = runtime.HeartbeatAgeSeconds(timestamp);
-    return age && *age >= -5 && *age <= 60;
-  };
-  for (const auto& observation : store.LoadHostObservations()) {
-    const auto& name = observation.node_name;
-    if (observation.status == HostObservationStatus::Failed ||
-        !fresh(observation.heartbeat_at) ||
-        std::none_of(state.nodes.begin(), state.nodes.end(), [&](const auto& node) {
-          return node.name == name &&
-                 naim::NodeAllowsInstanceRole(node.execution_mode, InstanceRole::App);
-        })) {
-      continue;
-    }
-    const auto host = store.LoadRegisteredHost(name);
-    const auto availability = store.LoadNodeAvailabilityOverride(name);
-    if (!host || host->registration_state != "registered" ||
-        host->session_state != "connected" || !fresh(host->last_heartbeat_at) ||
-        (availability && availability->availability != NodeAvailability::Active)) {
-      continue;
-    }
-    const auto snapshot = runtime.ParseGpuTelemetry(observation);
-    if (!snapshot || snapshot->degraded || !fresh(snapshot->collected_at)) {
-      continue;
-    }
-    for (const auto& gpu : snapshot->devices) {
-      if (gpu.total_vram_mb <= 0 || gpu.free_vram_mb <= 0 ||
-          gpu.gpu_utilization_pct < 0 || gpu.gpu_utilization_pct > 100) {
-        continue;
-      }
-      inventory.push_back({name, gpu.gpu_device, snapshot->ReportedBackend(),
-                           gpu.total_vram_mb, gpu.free_vram_mb, 0.0, 0,
-                           gpu.gpu_utilization_pct});
-    }
+  inventory.reserve(telemetry.devices.size());
+  for (const auto& [key, gpu] : telemetry.devices) {
+    inventory.push_back({key.first, key.second, gpu.backend, gpu.total_mb,
+                         gpu.free_mb, 0.0, 0, gpu.utilization_pct.value_or(-1)});
   }
 
   // Free VRAM does not account for reservations that have yet to start.
@@ -716,6 +680,84 @@ std::vector<AppGpuPlacementDevice> AppGpuInventory(
   return inventory;
 }
 
+std::string GpuPlacementDetails(const PlacementGpuInventory& inventory) {
+  std::string details;
+  std::size_t count = 0;
+  for (const auto& [target, reason] : inventory.rejections) {
+    if (++count > 8) {
+      return details + ", …";
+    }
+    details += (details.empty() ? "; " : ", ") + target + "=" + reason;
+  }
+  return details;
+}
+
+void RecordPlacementTelemetry(InstanceSpec& instance, const PlacementGpu& gpu) {
+  instance.labels["naim.placement.telemetry_source"] = gpu.source;
+  instance.labels["naim.placement.free_vram_mb"] = std::to_string(gpu.free_mb);
+  instance.labels["naim.placement.utilization_pct"] =
+      gpu.utilization_pct ? std::to_string(*gpu.utilization_pct) : "unknown";
+}
+
+void KeepPlacementLabels(InstanceSpec& instance, const InstanceSpec& previous) {
+  for (const auto& [key, value] : previous.labels) {
+    if (key == "naim.placement" || key.starts_with("naim.placement.")) {
+      instance.labels[key] = value;
+    }
+  }
+}
+
+const InstanceSpec* PreviousPlacement(const std::optional<DesiredState>& previous,
+                                       const InstanceSpec& instance) {
+  if (!previous) {
+    return nullptr;
+  }
+  const auto found = std::find_if(
+      previous->instances.begin(), previous->instances.end(), [&](const auto& old) {
+        return old.role == instance.role && old.name == instance.name &&
+               old.gpu_device && !old.gpu_device->empty() &&
+               !old.node_name.empty() && old.private_disk_name == instance.private_disk_name;
+      });
+  return found == previous->instances.end() ? nullptr : &*found;
+}
+
+double ReservedGpuFraction(const InstanceSpec& instance) {
+  if (instance.share_mode == GpuShareMode::Exclusive ||
+      !std::isfinite(instance.gpu_fraction) || instance.gpu_fraction <= 0.0 ||
+      instance.gpu_fraction > 1.0) {
+    return 1.0;
+  }
+  return instance.gpu_fraction;
+}
+
+int ReservedGpuMemoryMb(const InstanceSpec& instance, int total_mb) {
+  const int cap = instance.memory_cap_mb.value_or(
+      static_cast<int>(std::ceil(total_mb * ReservedGpuFraction(instance))));
+  return cap > 0 ? std::min(cap, total_mb) : total_mb;
+}
+
+bool SameWorkerMemoryRequest(const DesiredState& state, const DesiredState& previous) {
+  const auto& current = state.inference;
+  const auto& old = previous.inference;
+  if (current.runtime_engine != old.runtime_engine || current.llama_ctx_size != old.llama_ctx_size ||
+      current.llama_gpu_layers != old.llama_gpu_layers || current.max_model_len != old.max_model_len ||
+      current.max_num_seqs != old.max_num_seqs || current.kv_cache_dtype != old.kv_cache_dtype ||
+      current.kv_cache_memory_bytes != old.kv_cache_memory_bytes ||
+      current.gpu_memory_utilization != old.gpu_memory_utilization ||
+      state.bootstrap_model.has_value() != previous.bootstrap_model.has_value()) {
+    return false;
+  }
+  if (!state.bootstrap_model) {
+    return true;
+  }
+  const auto& model = *state.bootstrap_model;
+  const auto& old_model = *previous.bootstrap_model;
+  return model.model_id == old_model.model_id && model.sha256 == old_model.sha256 &&
+         model.source_paths == old_model.source_paths && model.source_url == old_model.source_url &&
+         model.source_urls == old_model.source_urls &&
+         model.local_path == old_model.local_path && model.quantization == old_model.quantization;
+}
+
 }  // namespace
 
 void DesiredStatePolicyService::ResolveDesiredStateDynamicPlacements(
@@ -727,26 +769,132 @@ void DesiredStatePolicyService::ResolveDesiredStateDynamicPlacements(
 
   ApplyObservedHostGpuInventory(store, desired_state);
 
-  std::map<std::pair<std::string, std::string>, std::pair<int, int>> observed_gpu_headroom;
-  for (const auto& observation : store.LoadHostObservations()) {
-    if (const auto telemetry = runtime_support_.ParseGpuTelemetry(observation);
-        telemetry.has_value()) {
-      for (const auto& device : telemetry->devices) {
-        if (device.gpu_device.empty()) {
-          continue;
-        }
-        observed_gpu_headroom[{observation.node_name, device.gpu_device}] = {
-            device.free_vram_mb,
-            device.gpu_utilization_pct,
-        };
-      }
+  const auto telemetry = host_selector_.CollectGpuInventory(store, *desired_state);
+  const auto previous = store.LoadDesiredState(desired_state->plane_name);
+  const auto plane = store.LoadPlane(desired_state->plane_name);
+  const bool already_running = plane && plane->state == "running" && plane->applied_generation > 0;
+  const bool same_worker_memory =
+      already_running && previous && SameWorkerMemoryRequest(*desired_state, *previous);
+  for (auto& instance : desired_state->instances) {
+    if (instance.role != InstanceRole::Worker || instance.placement_mode != PlacementMode::Auto ||
+        instance.gpu_device || !same_worker_memory) {
+      continue;
+    }
+    const auto* old = PreviousPlacement(previous, instance);
+    if (!old || !telemetry.connected_hosts.contains(old->node_name) ||
+        (!instance.node_name.empty() && instance.node_name != old->node_name) ||
+        instance.memory_cap_mb != old->memory_cap_mb || instance.share_mode != old->share_mode ||
+        instance.gpu_fraction != old->gpu_fraction ||
+        EffectiveNodeGpuBackend(desired_state->inference, old->node_name) !=
+            EffectiveNodeGpuBackend(previous->inference, old->node_name)) {
+      continue;
+    }
+    const auto* node = FindPlaneNodeInventory(*desired_state, old->node_name);
+    if (!node || !NodeAllowsInstanceRole(node->execution_mode, instance.role)) {
+      continue;
+    }
+    instance.node_name = old->node_name;
+    instance.gpu_device = old->gpu_device;
+    instance.environment["NAIM_NODE_NAME"] = instance.node_name;
+    instance.environment["NAIM_GPU_DEVICE"] = *instance.gpu_device;
+    instance.labels["naim.node"] = instance.node_name;
+    KeepPlacementLabels(instance, *old);
+  }
+
+  // A re-render must not move an existing private disk. Limit the search
+  // to its owner host without turning this decision into a user pin.
+  for (auto& app : desired_state->instances) {
+    if (!app.app_gpu_placement || app.gpu_device) {
+      continue;
+    }
+    const auto* old = PreviousPlacement(previous, app);
+    if (!old ||
+        (app.app_gpu_placement->node && app.app_gpu_placement->node != old->node_name)) {
+      continue;
+    }
+    const auto* node = FindPlaneNodeInventory(*desired_state, old->node_name);
+    const auto& backend = EffectiveNodeGpuBackend(desired_state->inference, old->node_name);
+    const auto& backends = app.app_gpu_placement->backends;
+    if (already_running && node && NodeAllowsInstanceRole(node->execution_mode, app.role) &&
+        telemetry.connected_hosts.contains(old->node_name) &&
+        app.app_gpu_placement->memory_mb == old->memory_cap_mb &&
+        app.private_disk_size_gb == old->private_disk_size_gb &&
+        backend == EffectiveNodeGpuBackend(previous->inference, old->node_name) &&
+        std::find(backends.begin(), backends.end(), backend) != backends.end()) {
+      // Live free VRAM excludes this running app's own allocation.
+      DesiredStateV2Renderer::ApplyAppGpuPlacement(
+          desired_state, &app, old->node_name, *old->gpu_device, old->gpu_fraction);
+      KeepPlacementLabels(app, *old);
+    } else {
+      app.app_gpu_placement->node = old->node_name;
     }
   }
 
-  std::map<std::pair<std::string, std::string>, PlacementUsage> placement_usage;
-  for (const auto& instance : desired_state->instances) {
-    if (instance.role == naim::InstanceRole::Worker) {
-      ReservePlacement(&placement_usage, instance);
+  std::map<PlacementGpuKey, PlacementUsage> placement_usage;
+  // Planned quotas use total VRAM. Only capacity absent from the applied
+  // placement is also subtracted from the live free VRAM.
+  const auto reserve_gpu = [&](const InstanceSpec& instance, const InstanceSpec* applied) {
+    if (instance.role == InstanceRole::Infer || !instance.gpu_device ||
+        instance.gpu_device->empty()) {
+      return;
+    }
+    const PlacementGpuKey key{instance.node_name, *instance.gpu_device};
+    const auto gpu = telemetry.devices.find(key);
+    if (gpu == telemetry.devices.end()) {
+      return;
+    }
+    const int total_mb = gpu->second.total_mb;
+    const int reserved_mb = ReservedGpuMemoryMb(instance, total_mb);
+    const int applied_mb =
+        applied && applied->node_name == instance.node_name &&
+                applied->gpu_device == instance.gpu_device
+            ? ReservedGpuMemoryMb(*applied, total_mb)
+            : 0;
+    auto& usage = placement_usage[key];
+    usage.allocated_fraction = std::min(1.0, usage.allocated_fraction +
+                                                 ReservedGpuFraction(instance));
+    usage.allocated_memory_mb += std::min(reserved_mb, total_mb - usage.allocated_memory_mb);
+    usage.pending_memory_mb += std::min(std::max(0, reserved_mb - applied_mb),
+                                       total_mb - usage.pending_memory_mb);
+  };
+  const auto reserve_plane_gpus = [&](const DesiredState& candidate,
+                                      const std::optional<DesiredState>& stored,
+                                      const std::optional<PlaneRecord>& record) {
+    const bool fully_applied = record && record->state != "stopped" &&
+        record->generation > 0 && record->applied_generation >= record->generation;
+    std::map<std::string, std::optional<DesiredState>> applied_by_host;
+    if (record && !fully_applied && record->state != "stopped") {
+      for (const auto& observation : store.LoadHostObservations(std::nullopt, record->name)) {
+        if (observation.applied_generation.value_or(0) <= 0 ||
+            observation.observed_state_json.empty()) {
+          continue;
+        }
+        try {
+          applied_by_host.emplace(observation.node_name,
+                                  DeserializeDesiredStateJson(observation.observed_state_json));
+        } catch (const std::exception&) {
+          // A missing snapshot leaves the promise pending.
+        }
+      }
+    }
+    for (const auto& instance : candidate.instances) {
+      if (!instance.gpu_device || instance.role == InstanceRole::Infer) {
+        continue;
+      }
+      const auto host = applied_by_host.find(instance.node_name);
+      const auto* applied = fully_applied ? PreviousPlacement(stored, instance)
+          : host != applied_by_host.end() ? PreviousPlacement(host->second, instance) : nullptr;
+      reserve_gpu(instance, applied);
+    }
+  };
+  reserve_plane_gpus(*desired_state, previous, plane);
+  for (const auto& other_plane : store.LoadPlanes()) {
+    if (other_plane.name == desired_state->plane_name || other_plane.state == "stopped") {
+      continue;
+    }
+    const auto other = store.LoadDesiredState(other_plane.name);
+    if (other) {
+      reserve_plane_gpus(*other, other, other_plane);
     }
   }
 
@@ -775,12 +923,12 @@ void DesiredStatePolicyService::ResolveDesiredStateDynamicPlacements(
     std::optional<std::string> requested_node_name = user_requested_node_name;
     if (!user_requested_node_name.has_value()) {
       requested_node_name =
-          host_selector_.SelectHost(store, *desired_state, instance);
+          host_selector_.SelectHost(telemetry, *desired_state, instance);
     }
     auto placement = SelectAutoPlacement(
         *desired_state,
         placement_usage,
-        observed_gpu_headroom,
+        telemetry,
         instance,
         requested_node_name,
         std::nullopt);
@@ -794,7 +942,7 @@ void DesiredStatePolicyService::ResolveDesiredStateDynamicPlacements(
       placement = SelectAutoPlacement(
           *desired_state,
           placement_usage,
-          observed_gpu_headroom,
+          telemetry,
           instance,
           requested_node_name,
           std::nullopt);
@@ -805,11 +953,13 @@ void DesiredStatePolicyService::ResolveDesiredStateDynamicPlacements(
             "worker '" + instance.name +
             "' could not be assigned to any GPU on node '" +
             *requested_node_name +
-            "'; wait for fresh host GPU telemetry or free capacity");
+            "'; wait for fresh host GPU telemetry or free capacity" +
+            GpuPlacementDetails(telemetry));
       }
       throw naim::PlaneRequestRefused(
           "worker '" + instance.name +
-          "' could not be assigned to any GPU; wait for fresh host GPU telemetry or free capacity");
+          "' could not be assigned to any GPU; wait for fresh host GPU telemetry or free capacity" +
+          GpuPlacementDetails(telemetry));
     }
 
     instance.node_name = placement->node_name;
@@ -834,35 +984,35 @@ void DesiredStatePolicyService::ResolveDesiredStateDynamicPlacements(
     instance.labels.erase("naim.requested.gpu");
 
     ReservePlacement(&placement_usage, instance);
+    const PlacementGpuKey key{placement->node_name, placement->gpu_device};
+    auto& usage = placement_usage.at(key);
+    const auto& gpu = telemetry.devices.at(key);
+    usage.pending_memory_mb += instance.memory_cap_mb.value_or(placement->observed_free_vram_mb);
+    RecordPlacementTelemetry(instance, gpu);
   }
 
   if (std::any_of(desired_state->instances.begin(), desired_state->instances.end(),
                   [](const auto& instance) {
                     return instance.app_gpu_placement && !instance.gpu_device;
                   })) {
-    // A re-render must not move an existing private disk. Limit the search
-    // to its owner host without turning this decision into a user pin.
     auto candidate = *desired_state;
-    const auto previous = store.LoadDesiredState(candidate.plane_name);
-    if (previous) {
-      for (auto& app : candidate.instances) {
-        if (!app.app_gpu_placement || app.app_gpu_placement->node || app.gpu_device) {
-          continue;
-        }
-        const auto existing = std::find_if(
-            previous->instances.begin(), previous->instances.end(), [&](const auto& old) {
-              return old.role == InstanceRole::App && old.name == app.name &&
-                     !old.node_name.empty() && old.private_disk_name == app.private_disk_name;
-            });
-        if (existing != previous->instances.end()) {
-          app.app_gpu_placement->node = existing->node_name;
+    try {
+      DesiredStateV2Renderer::ResolveAppGpuPlacements(
+          &candidate, AppGpuInventory(store, candidate, telemetry));
+    } catch (const PlaneRequestRefused& error) {
+      throw PlaneRequestRefused(std::string(error.what()) + GpuPlacementDetails(telemetry));
+    }
+    for (std::size_t i = 0; i < candidate.instances.size(); ++i) {
+      auto& app = candidate.instances[i];
+      if (app.app_gpu_placement && app.gpu_device && !desired_state->instances[i].gpu_device) {
+        const auto* old = PreviousPlacement(previous, app);
+        const auto gpu = telemetry.devices.find({app.node_name, *app.gpu_device});
+        if ((!old || old->node_name != app.node_name || old->gpu_device != app.gpu_device) &&
+            gpu != telemetry.devices.end()) {
+          RecordPlacementTelemetry(app, gpu->second);
         }
       }
-    }
-    DesiredStateV2Renderer::ResolveAppGpuPlacements(
-        &candidate, AppGpuInventory(store, candidate, runtime_support_));
-    for (std::size_t i = 0; i < candidate.instances.size(); ++i) {
-      candidate.instances[i].app_gpu_placement = desired_state->instances[i].app_gpu_placement;
+      app.app_gpu_placement = desired_state->instances[i].app_gpu_placement;
     }
     *desired_state = std::move(candidate);
   }

@@ -1,5 +1,6 @@
 #include "naim/state/desired_state_repository.h"
 
+#include <algorithm>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -54,6 +55,22 @@ void RestoreAppGpuPlacements(sqlite3* db, DesiredState* state) {
   }
 }
 
+void RestorePlacementLabels(sqlite3* db, DesiredState* state) {
+  Statement statement(db, "SELECT i.name, l.label_key, l.label_value FROM instances i "
+                          "JOIN instance_labels l ON l.instance_name = i.name "
+                          "WHERE i.plane_name = ?1 AND "
+                          "(l.label_key = 'naim.placement' OR l.label_key LIKE 'naim.placement.%');");
+  statement.BindText(1, state->plane_name);
+  while (statement.StepRow()) {
+    const auto name = ToColumnText(statement.raw(), 0);
+    auto instance = std::find_if(state->instances.begin(), state->instances.end(),
+                                [&](const auto& candidate) { return candidate.name == name; });
+    if (instance != state->instances.end()) {
+      instance->labels[ToColumnText(statement.raw(), 1)] = ToColumnText(statement.raw(), 2);
+    }
+  }
+}
+
 std::optional<DesiredState> LoadDesiredStateFromJson(
     sqlite3* db,
     const std::string& plane_name) {
@@ -73,6 +90,7 @@ std::optional<DesiredState> LoadDesiredStateFromJson(
                    ? DesiredStateV2Renderer::Render(value)
                    : DeserializeDesiredStateJson(desired_state_json);
   RestoreAppGpuPlacements(db, &state);
+  RestorePlacementLabels(db, &state);
   // Only the plane row can supply the namespace, including the empty legacy value.
   const auto storage_namespace = ToColumnText(statement.raw(), 1);
   for (auto& disk : state.disks) {

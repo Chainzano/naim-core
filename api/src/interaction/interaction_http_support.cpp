@@ -15,6 +15,7 @@
 #include "naim/control/interaction/interaction_runtime_request_codec.h"
 #include "naim/control/skills/plane_skills_service.h"
 #include "naim/http/http_message_support.h"
+#include "naim/runtime/dispatch_reservation_contract.h"
 
 namespace naim::controller {
 
@@ -250,12 +251,15 @@ naim::controller::InteractionStreamingUpstreamConnection
 InteractionHttpSupport::OpenRuntimeStream(
     const naim::controller::PlaneInteractionResolution& resolution,
     const naim::controller::ControllerEndpointTarget& target,
-    const std::string& request_id, const std::string& body) const {
+    const std::string& request_id, const std::string& body,
+    const std::string& dispatch_reservation) const {
   std::vector<std::pair<std::string, std::string>> headers{
       {"Accept", "text/event-stream"}, {"X-Naim-Request-Id", request_id}};
   if (!target.direct_proxy_token.empty())
     headers.emplace_back("X-Naim-Interaction-Direct-Proxy-Token",
                          target.direct_proxy_token);
+  if (naim::IsDispatchReservationHeader(dispatch_reservation))
+    headers.emplace_back(naim::kDispatchReservationHeader, dispatch_reservation);
   if (!target.route_via_hostd_proxy)
     return naim::OpenInteractionStreamRequest(target, request_id, body,
                                               "/v1/chat/completions", headers);

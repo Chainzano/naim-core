@@ -508,6 +508,7 @@ naim::HostObservation MakeHostObservation(
   observation.heartbeat_at = heartbeat_at;
   naim::GpuTelemetrySnapshot telemetry;
   telemetry.source = "test";
+  telemetry.backend = "cuda";
   telemetry.collected_at = heartbeat_at;
   for (const auto& [device, spec] : gpus) {
     naim::GpuDeviceTelemetry device_telemetry;
@@ -519,6 +520,10 @@ naim::HostObservation MakeHostObservation(
             ? spec.total_vram_mb - spec.used_vram_mb
             : 0;
     device_telemetry.gpu_utilization_pct = spec.utilization_pct;
+    device_telemetry.total_vram_available = true;
+    device_telemetry.used_vram_available = true;
+    device_telemetry.free_vram_available = true;
+    device_telemetry.utilization_available = true;
     telemetry.devices.push_back(device_telemetry);
   }
   observation.gpu_telemetry_json = naim::SerializeGpuTelemetryJson(telemetry);
@@ -566,6 +571,14 @@ std::optional<std::string> RunSelectHost(
   const auto db_path = MakeTempDbPath(name);
   naim::ControllerStore store(db_path);
   store.Initialize();
+  for (const auto& node : hosts) {
+    naim::RegisteredHostRecord host;
+    host.node_name = node.name;
+    host.registration_state = "registered";
+    host.session_state = "connected";
+    host.last_heartbeat_at = naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
+    store.UpsertRegisteredHost(host);
+  }
   if (seed_store) {
     seed_store(store);
   }

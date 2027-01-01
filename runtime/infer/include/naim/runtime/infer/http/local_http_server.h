@@ -1,7 +1,9 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
+#include <map>
 #include <mutex>
 #include <set>
 #include <exception>
@@ -50,6 +52,7 @@ class LocalHttpServer final {
   void AcceptLoop();
   void HandleClient(int client_fd) noexcept;
   void ServeClient(int client_fd, bool& response_started);
+  void ReleaseExpiredDispatchPlans(bool all = false);
 
   std::string host_;
   int port_ = 0;
@@ -69,6 +72,20 @@ class LocalHttpServer final {
   std::condition_variable clients_done_;
   std::set<int> clients_;
   ReplicaAffinityRouter affinity_router_;
+  struct DispatchPlan {
+    std::string upstream;
+    std::string replica;
+    std::string digest;
+    std::string nonce;
+    std::uint64_t ticket;
+    ReplicaAffinityRouter::RouteEstimate estimate;
+    ReplicaAffinityRouter::SlotStates live;
+    std::size_t eligible;
+    std::int64_t probe_ms;
+    std::chrono::steady_clock::time_point expires;
+  };
+  std::mutex dispatch_plans_mutex_;
+  std::map<std::string, DispatchPlan> dispatch_plans_;
   int listen_fd_ = -1;
 };
 

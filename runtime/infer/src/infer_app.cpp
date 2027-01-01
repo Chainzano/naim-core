@@ -1,5 +1,6 @@
 #include "http/cache_warmup.h"
 #include "naim/runtime/draft_policy.h"
+#include "naim/runtime/dispatch_reservation_contract.h"
 #include "naim/runtime/infer/app/infer_app.h"
 #include "naim/runtime/infer/app/infer_cli_output_support.h"
 #include "naim/runtime/infer/app/infer_command_line.h"
@@ -567,10 +568,14 @@ RuntimeConfig LoadRuntimeConfig(const std::string& path_str) {
     }
   }
   if (config.protected_plane && config.runtime_engine == "llama.cpp" &&
-      config.enable_prefix_caching && config.replica_upstreams.empty()) {
+      config.enable_prefix_caching) {
     const char* key = std::getenv("NAIM_INFER_KV_KEY");
-    config.user_kv_slots = std::make_shared<naim::infer::UserKvSlots>(
-        config.max_num_seqs, key ? key : "");
+    if (config.replica_upstreams.empty()) {
+      config.user_kv_slots = std::make_shared<naim::infer::UserKvSlots>(
+          config.max_num_seqs, key ? key : "");
+    } else if (key) {
+      config.dispatch_reservation_key = naim::DispatchReservationKey(key);
+    }
     // The local model process does not need the verification key.
     unsetenv("NAIM_INFER_KV_KEY");
   }
@@ -1360,6 +1365,9 @@ bool ProxyHttpRequest(
 
   HttpRequest request =
       naim::infer::runtime_support::ParseHttpRequest(request_data);
+  // The Controller capability terminates at the replica gateway.
+  const bool had_reservation = request.headers.erase(naim::kDispatchReservationHeader) != 0;
+  const bool had_dispatch_proof = request.headers.erase(naim::kDispatchProofHeader) != 0;
   // The interaction layer sets this flag only for a requested reasoning trace
   // on a plane that allows it.
   if (request.path == "/__naim/internal/gpu_devices") {
@@ -1548,10 +1556,11 @@ bool ProxyHttpRequest(
     return false;
   }
 
-  std::string proxied_request = ForceConnectionClose(request_data);
-  if (request.method == "POST" && request.path == "/v1/chat/completions") {
-    proxied_request = BuildUpstreamRequest(request, upstream);
-  }
+  const std::string proxied_request =
+      had_reservation || had_dispatch_proof ||
+          (request.method == "POST" && request.path == "/v1/chat/completions")
+          ? BuildUpstreamRequest(request, upstream)
+          : ForceConnectionClose(request_data);
   if (!SendAll(upstream_fd, proxied_request)) {
     std::cerr << "[naim-infer] proxy send failed upstream="
               << upstream.host << ":" << upstream.port << std::endl;

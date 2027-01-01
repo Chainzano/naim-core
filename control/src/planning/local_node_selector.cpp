@@ -58,28 +58,127 @@ std::optional<std::string> LocalNodeSelector::SelectHost(
     naim::ControllerStore& store,
     const naim::DesiredState& desired_state,
     const naim::InstanceSpec& worker) const {
-  const std::int64_t now_ms =
-      std::chrono::duration_cast<std::chrono::milliseconds>(
-          std::chrono::system_clock::now().time_since_epoch())
-          .count();
-  const auto inputs = BuildLocalInputs(store, desired_state, worker, now_ms);
-  if (inputs.empty()) {
-    return std::nullopt;
-  }
-  const auto node_states = BuildNodeStates(inputs, now_ms);
+  return SelectHost(CollectGpuInventory(store, desired_state), desired_state, worker);
+}
+
+std::optional<std::string> LocalNodeSelector::SelectHost(
+    const PlacementGpuInventory& inventory,
+    const naim::DesiredState& desired_state,
+    const naim::InstanceSpec& worker) const {
+  const auto inputs = BuildLocalInputs(inventory, desired_state, worker);
+  const auto node_states = BuildNodeStates(inputs, inventory.collected_at_ms);
   const auto selection = Select(naim::NodeSelectionRequest{}, node_states);
-  if (selection.outcome != naim::NodeSelectionOutcome::kSelected ||
-      !selection.selected_node.has_value()) {
-    return std::nullopt;
+  return selection.outcome == naim::NodeSelectionOutcome::kSelected
+             ? selection.selected_node : std::nullopt;
+}
+
+PlacementGpuInventory LocalNodeSelector::CollectGpuInventory(
+    naim::ControllerStore& store, const naim::DesiredState& desired_state) const {
+  PlacementGpuInventory inventory;
+  inventory.collected_at_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
+  const auto observations = store.LoadHostObservations();
+  const auto overrides = runtime_support_.BuildAvailabilityOverrideMap(
+      store.LoadNodeAvailabilityOverrides());
+  const auto fresh_age = [&](const std::string& timestamp) -> std::optional<long long> {
+    const auto age = runtime_support_.HeartbeatAgeSeconds(timestamp);
+    if (!age || *age < -5 || *age * 1000LL > freshness_policy_.max_age_ms) {
+      return std::nullopt;
+    }
+    return std::max(0LL, *age);
+  };
+
+  for (const auto& node : desired_state.nodes) {
+    const auto& name = node.name;
+    const auto host = store.LoadRegisteredHost(name);
+    if (!host || host->registration_state != "registered" ||
+        host->session_state != "connected") {
+      inventory.rejections[name] = "host_not_connected";
+      continue;
+    }
+    if (!fresh_age(host->last_heartbeat_at)) {
+      inventory.rejections[name] = "host_heartbeat_stale";
+      continue;
+    }
+    const auto availability = runtime_support_.ResolveNodeAvailability(overrides, name);
+    if (availability != NodeAvailability::Unavailable) {
+      inventory.connected_hosts.insert(name);
+    }
+    if (availability != NodeAvailability::Active) {
+      inventory.rejections[name] = availability == NodeAvailability::Draining
+                                       ? "host_draining" : "host_unavailable";
+      continue;
+    }
+
+    std::optional<naim::GpuTelemetrySnapshot> newest;
+    std::optional<long long> newest_age;
+    bool newest_failed = false;
+    bool newest_matches_plane = false;
+    for (const auto& observation : observations) {
+      if (observation.node_name != name || !fresh_age(observation.heartbeat_at)) {
+        continue;
+      }
+      auto snapshot = runtime_support_.ParseGpuTelemetry(observation);
+      if (!snapshot || snapshot->source == "not-applicable") {
+        continue;
+      }
+      const auto age = fresh_age(snapshot->collected_at);
+      const bool matches_plane = observation.plane_name == desired_state.plane_name;
+      if (!age || (newest_age && (*age > *newest_age ||
+              (*age == *newest_age && (newest_matches_plane || !matches_plane))))) {
+        continue;
+      }
+      newest_failed = observation.status == HostObservationStatus::Failed;
+      newest_matches_plane = matches_plane;
+      newest_age = age;
+      newest = std::move(snapshot);
+    }
+    if (!newest) {
+      inventory.rejections[name] = "gpu_telemetry_missing_or_stale";
+      continue;
+    }
+    if (newest->degraded || newest_failed) {
+      if (newest_failed) {
+        inventory.connected_hosts.erase(name);
+      }
+      inventory.rejections[name] = "gpu_telemetry_degraded";
+      continue;
+    }
+    const auto backend = newest->ReportedBackend();
+    if (backend != naim::EffectiveNodeGpuBackend(desired_state.inference, name)) {
+      inventory.rejections[name] = "gpu_backend_mismatch";
+      continue;
+    }
+    if (newest->devices.empty()) {
+      inventory.rejections[name] = "gpu_devices_missing";
+    }
+    for (const auto& device : newest->devices) {
+      if (device.gpu_device.empty()) {
+        continue;
+      }
+      const auto free_mb = device.FreeMemoryBudgetMb();
+      const PlacementGpuKey key{name, device.gpu_device};
+      if (!free_mb) {
+        inventory.rejections[name + "/" + device.gpu_device] = "gpu_memory_budget_unknown";
+        continue;
+      }
+      if (*free_mb == 0) {
+        inventory.rejections[name + "/" + device.gpu_device] = "gpu_memory_budget_exhausted";
+        continue;
+      }
+      inventory.devices.emplace(key, PlacementGpu{
+          backend, newest->source, device.total_vram_mb, *free_mb,
+          device.UtilizationPercent(),
+          inventory.collected_at_ms - *newest_age * 1000LL});
+    }
   }
-  return selection.selected_node;
+  return inventory;
 }
 
 std::vector<LocalNodeInput> LocalNodeSelector::BuildLocalInputs(
-    naim::ControllerStore& store,
+    const PlacementGpuInventory& inventory,
     const naim::DesiredState& desired_state,
-    const naim::InstanceSpec& worker,
-    std::int64_t now_ms) const {
+    const naim::InstanceSpec& worker) const {
   // The allocation ledger is the same view the placement flow reserves:
   // every worker that already carries a gpu_device contributes its fraction.
   // Desired-state instances are updated in place as workers get placed
@@ -94,85 +193,33 @@ std::vector<LocalNodeInput> LocalNodeSelector::BuildLocalInputs(
         instance.gpu_fraction;
   }
 
-  // Observed GPU VRAM headroom, plus the heartbeat of the freshest
-  // parseable telemetry per host (hosts without parseable telemetry stay
-  // stale — missing data is never treated as "free").
-  std::map<std::pair<std::string, std::string>, int> observed_free_vram_mb;
-  std::map<std::string, std::string> host_heartbeat_at;
-  for (const auto& observation : store.LoadHostObservations()) {
-    if (const auto telemetry = runtime_support_.ParseGpuTelemetry(observation);
-        telemetry.has_value()) {
-      host_heartbeat_at[observation.node_name] = observation.heartbeat_at;
-      for (const auto& device : telemetry->devices) {
-        if (!device.gpu_device.empty()) {
-          observed_free_vram_mb[{observation.node_name, device.gpu_device}] =
-              device.free_vram_mb;
-        }
-      }
-    }
-  }
-
-  const auto availability_overrides = runtime_support_.BuildAvailabilityOverrideMap(
-      store.LoadNodeAvailabilityOverrides());
-
   std::vector<LocalNodeInput> inputs;
   for (const auto& node : desired_state.nodes) {
-    // Capability filtering is the producer's job: the host must accept the
-    // worker's role and expose at least one GPU device to place on.
-    if (!naim::NodeAllowsInstanceRole(node.execution_mode, worker.role) ||
-        node.gpu_devices.empty()) {
+    if (!naim::NodeAllowsInstanceRole(node.execution_mode, worker.role)) {
       continue;
     }
-
-    // Host load = the pressure of the host's most free GPU. This mirrors
-    // the legacy combined scorer's implicit host preference: a host with a
-    // free GPU ranks first, and among loaded hosts the least-allocated GPU
-    // wins. Pressure combines the allocation ledger with the freshest
-    // observed VRAM headroom.
     double host_load = 1.0;
-    for (const auto& gpu_device : node.gpu_devices) {
-      const auto usage_it = allocated_fraction.find({node.name, gpu_device});
-      const double usage_fraction =
-          usage_it == allocated_fraction.end()
-              ? 0.0
-              : std::clamp(usage_it->second, 0.0, 1.0);
-      double gpu_pressure = usage_fraction;
-      const auto headroom_it = observed_free_vram_mb.find({node.name, gpu_device});
-      const auto memory_it = node.gpu_memory_mb.find(gpu_device);
-      if (headroom_it != observed_free_vram_mb.end() &&
-          memory_it != node.gpu_memory_mb.end() && memory_it->second > 0) {
-        const double free_fraction =
-            std::clamp(static_cast<double>(headroom_it->second) /
-                           static_cast<double>(memory_it->second),
-                       0.0, 1.0);
-        gpu_pressure = std::max(gpu_pressure, 1.0 - free_fraction);
-      }
-      host_load = std::min(host_load, gpu_pressure);
-    }
-
-    // Freshness: Unix millis of the freshest parseable GPU telemetry. 0
-    // means not freshness-classifiable — such a host is treated as stale,
-    // never as free.
     std::int64_t observed_at_ms = 0;
-    const auto heartbeat_it = host_heartbeat_at.find(node.name);
-    if (heartbeat_it != host_heartbeat_at.end() && !heartbeat_it->second.empty()) {
-      if (const auto age_seconds =
-              runtime_support_.TimestampAgeSeconds(heartbeat_it->second);
-          age_seconds.has_value()) {
-        observed_at_ms = now_ms - *age_seconds * 1000;
+    for (const auto& [key, gpu] : inventory.devices) {
+      if (key.first != node.name) {
+        continue;
       }
+      const auto usage = allocated_fraction.find(key);
+      const double reserved = usage == allocated_fraction.end()
+                                  ? 0.0 : std::clamp(usage->second, 0.0, 1.0);
+      const double observed = 1.0 - static_cast<double>(gpu.free_mb) / gpu.total_mb;
+      host_load = std::min(host_load, std::max(reserved, observed));
+      observed_at_ms = std::max(observed_at_ms, gpu.observed_at_ms);
+    }
+    if (observed_at_ms == 0) {
+      continue;
     }
 
     LocalNodeInput input;
     input.node_name = node.name;
-    input.workload.cpu = 0.0f;  // no host-level CPU signal in this flow
     input.workload.gpu = static_cast<float>(host_load);
-    input.workload.disk = 0.0f;
-    input.workload.min = 0.0f;
     input.workload.max = static_cast<float>(host_load);
     input.observed_at_ms = observed_at_ms;
-    input.availability =
-        runtime_support_.ResolveNodeAvailability(availability_overrides, node.name);
     inputs.push_back(std::move(input));
   }
   return inputs;

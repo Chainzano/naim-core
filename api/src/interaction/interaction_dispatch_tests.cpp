@@ -5,10 +5,15 @@
 #include "naim/control/interaction/interaction_dispatch_registry.h"
 #include <atomic>
 #include <barrier>
+#include <cstdlib>
+#include <filesystem>
 #include <future>
 #include <iostream>
 #include <thread>
 #include <vector>
+
+#include "naim/security/crypto_utils.h"
+#include "naim/state/sqlite_store.h"
 
 using naim::HttpRequest;
 
@@ -295,6 +300,163 @@ void IdleOnlyAndSimultaneousChat() {
   Expect(cover_waited && image && Clock::now() - released >= 4s,
          "A simultaneous idle-only job ran before the dialog's quiet window");
 }
+void ReplicaBindingAndPlaneQuietPeriod() {
+  using Class = InteractionRequestClass;
+  using Policy = InteractionDispatchQueue::BackgroundPolicy;
+  using namespace std::chrono_literals;
+  const auto domain = std::make_shared<InteractionDispatchQueue::Domain>();
+  const auto mode = InteractionDispatchMode::InteractivePriority;
+  InteractionDispatchQueue chat(mode, 2, domain, {"gpu-0", "gpu-1"});
+  chat.Configure(mode, 2, {"gpu-0", "gpu-1"}, "office");
+  InteractionDispatchQueue covers(mode, 1, domain, {"gpu-1"});
+  covers.Configure(mode, 1, {"gpu-1"}, "office", true);
+  const auto deadline = [] { return Clock::now() + 2s; };
+  const auto blocked = [&](Policy policy, std::chrono::milliseconds timeout) {
+    try {
+      covers.Acquire(Class::Background, Clock::now() + timeout, [] {}, policy);
+    } catch (const InteractionDispatchError& error) {
+      return error.status == 504 && covers.Pending() == 0;
+    }
+    return false;
+  };
+  auto permit = chat.Acquire(Class::Interactive, deadline());
+  Expect(!permit->BindReplica("foreign", {"gpu-2"}, false),
+         "A reservation acquired devices outside its own pool");
+  Expect(permit->BindReplica("a", {"gpu-0"}, false) &&
+             permit->BindReplica("a", {"gpu-0"}, false) &&
+             !permit->BindReplica("b", {"gpu-1"}, false),
+         "A reservation changed replicas after confirmation");
+  Expect(blocked(Policy::IdleOnly, 650ms),
+         "Plane pause failed while a dialog held a different device");
+  covers.Configure(mode, 1, {"gpu-1"}, "office", false);
+  auto cover = covers.Acquire(Class::Background, deadline(), [] {}, Policy::IdleOnly);
+  Expect(cover && chat.Active() == 1, "The grant still held its unselected replica");
+  auto contender = chat.Acquire(Class::Interactive, deadline());
+  Expect(!contender->BindReplica("b", {"gpu-1"}, false),
+         "A reservation confirmed a GPU with an active idle-only job");
+  Expect(contender->BindReplica("a", {"gpu-0"}, false),
+         "The unoccupied GPU could not be confirmed");
+  permit->Release();
+  contender->Release();
+  cover->Release();
+  Expect(!permit->BindReplica("a", {"gpu-0"}, false),
+         "A released reservation could still start work");
+  covers.Configure(mode, 1, {"gpu-1"}, "office", true);
+  Expect(blocked(Policy::IdleOnly, 650ms),
+         "Plane pause skipped the quiet interval after a dialog");
+  covers.Configure(mode, 1, {"gpu-1"}, "office", false);
+  auto probe = chat.Acquire(Class::Interactive, deadline());
+  Expect(probe->BindReplica("a", {"gpu-0"}, true),
+         "Shadow reservation rejected a valid replica");
+  Expect(blocked(Policy::AllowAging, 80ms),
+         "Shadow reservation changed the devices already held");
+}
+void RegistryReplicaCapabilities() {
+  using Class = InteractionRequestClass;
+  using namespace std::chrono_literals;
+  constexpr auto mode = "NAIM_ADAPTIVE_DISPATCH";
+  struct ScopedMode {
+    const char* name;
+    std::optional<std::string> before;
+    static void Set(const char* key, const char* value) {
+#ifdef _WIN32
+      _putenv_s(key, value ? value : "");
+#else
+      if (value) setenv(key, value, 1);
+      else unsetenv(key);
+#endif
+    }
+    ~ScopedMode() { Set(name, before ? before->c_str() : nullptr); }
+  } settings{mode, std::nullopt};
+  if (const auto* before = std::getenv(mode)) settings.before = before;
+  ScopedMode::Set(mode, "enforce");
+  struct TempDb {
+    std::filesystem::path dir;
+    ~TempDb() {
+      std::error_code error;
+      std::filesystem::remove_all(dir, error);
+    }
+  } temp{std::filesystem::temp_directory_path() /
+         ("naim-dispatch-bind-" +
+          naim::ComputeSha256Hex(naim::RandomTokenBase64(18)).substr(0, 20))};
+  const auto db_path = (temp.dir / "controller.sqlite").string();
+  naim::ControllerStore db(db_path);
+  db.Initialize();
+  naim::DesiredState state;
+  state.plane_name = "routing-fixture";
+  state.plane_shared_disk_name = "routing-fixture-shared";
+  state.control_root = "/control";
+  state.protected_plane = true;
+  state.inference.runtime_engine = "llama.cpp";
+  state.inference.enable_prefix_caching = true;
+  state.inference.gpu_backend = "cuda";
+  state.inference.primary_infer_node = "node-a";
+  for (const auto* name : {"node-a", "node-b"}) {
+    naim::NodeInventory node;
+    node.name = name;
+    state.nodes.push_back(node);
+  }
+  naim::InstanceSpec first;
+  first.name = "infer-a";
+  first.role = naim::InstanceRole::Infer;
+  first.node_name = "node-a";
+  first.gpu_device = "0";
+  first.plane_name = state.plane_name;
+  auto second = first;
+  second.name = "infer-b";
+  second.node_name = "node-b";
+  auto gateway = first;
+  gateway.name = "infer-router";
+  gateway.labels["naim.subrole"] = "aggregator";
+  gateway.environment["NAIM_REPLICA_UPSTREAMS"] = "http://infer-a:8080,http://infer-b:8080";
+  state.instances = {gateway, first, second};
+  db.ReplaceDesiredState(state, 1);
+  db.UpdatePlaneState(state.plane_name, "running");
+  db.UpdatePlaneAppliedGeneration(state.plane_name, 1);
+
+  InteractionDispatchRegistry registry;
+  const auto queue = registry.ForPlane(state);
+  auto permit = queue->Acquire(Class::Interactive, Clock::now() + 2s);
+  auto no_cache = state;
+  no_cache.inference.enable_prefix_caching = false;
+  Expect(registry.ReserveReplica(permit, no_cache, db_path, 1, Clock::now() + 2s).empty(),
+         "A gateway without the required local key received a capability");
+  const auto token = registry.ReserveReplica(permit, state, db_path, 1, Clock::now() + 2s);
+  Expect(token.size() == 64, "Managed topology did not produce a capability");
+  const auto bind = [&](const std::string& value, const std::string& replica) {
+    return registry.BindReplica(value, state.plane_name, db_path, replica);
+  };
+  Expect(bind(std::string(64, '0'), "infer-a") == 401 &&
+             registry.BindReplica(token, "other-plane", db_path, "infer-a") == 401 &&
+             registry.BindReplica(token, state.plane_name, db_path + ".other", "infer-a") == 401 &&
+             bind(token, "unmanaged") == 409,
+         "A capability admitted an unknown controller, plane or replica");
+  std::barrier both(3);
+  auto first_bind = std::async(std::launch::async, [&] {
+    both.arrive_and_wait();
+    return bind(token, "infer-a");
+  });
+  auto second_bind = std::async(std::launch::async, [&] {
+    both.arrive_and_wait();
+    return bind(token, "infer-b");
+  });
+  both.arrive_and_wait();
+  const bool selected_a = first_bind.get() == 204;
+  const bool selected_b = second_bind.get() == 204;
+  Expect(selected_a != selected_b && bind(token, selected_a ? "infer-a" : "infer-b") == 204,
+         "Concurrent callbacks did not select exactly one replica");
+  db.UpdatePlaneAppliedGeneration(state.plane_name, 2);
+  Expect(bind(token, selected_a ? "infer-a" : "infer-b") == 409,
+         "An earlier plane generation could still authorize inference");
+  db.UpdatePlaneAppliedGeneration(state.plane_name, 1);
+  permit->Release();
+  Expect(bind(token, "infer-a") == 409, "A released permit accepted a callback");
+  auto expired = queue->Acquire(Class::Interactive, Clock::now() + 2s);
+  const auto expiring = registry.ReserveReplica(expired, state, db_path, 1, Clock::now() + 50ms);
+  Expect(!expiring.empty(), "Could not register the deadline fixture");
+  std::this_thread::sleep_for(60ms);
+  Expect(bind(expiring, "infer-a") == 409, "An expired capability accepted a callback");
+}
 
 void IdleOnlyRechecksSharedActivityAndPendingChat() {
   using Class = InteractionRequestClass;
@@ -488,6 +650,8 @@ int interaction_dispatch_tests() {
   IdentityAndPolicy();
   SharedScheduling();
   IdleOnlyAndSimultaneousChat();
+  ReplicaBindingAndPlaneQuietPeriod();
+  RegistryReplicaCapabilities();
   IdleOnlyRechecksSharedActivityAndPendingChat();
   RestoredWaitKeepsLaneAndDeviceOrder();
   AgedRequestCollectsSharedDevices();

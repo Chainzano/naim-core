@@ -36,6 +36,7 @@ class DesiredStatePolicyService {
   struct PlacementUsage {
     double allocated_fraction = 0.0;
     int allocated_memory_mb = 0;
+    int pending_memory_mb = 0;
   };
 
   struct AutoPlacementDecision {
@@ -99,8 +100,7 @@ class DesiredStatePolicyService {
   std::optional<AutoPlacementDecision> SelectAutoPlacement(
       const naim::DesiredState& desired_state,
       const std::map<std::pair<std::string, std::string>, PlacementUsage>& placement_usage,
-      const std::map<std::pair<std::string, std::string>, std::pair<int, int>>&
-          observed_gpu_headroom,
+      const PlacementGpuInventory& inventory,
       const naim::InstanceSpec& worker,
       const std::optional<std::string>& requested_node_name,
       const std::optional<std::string>& requested_gpu_device) const;

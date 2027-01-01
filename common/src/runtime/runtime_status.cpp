@@ -189,10 +189,14 @@ json ToJson(const GpuDeviceTelemetry& device) {
       {"temperature_c", device.temperature_c},
       {"temperature_available", device.temperature_available},
       {"processes", std::move(processes)},
+      {"total_vram_available", device.total_vram_available},
+      {"used_vram_available", device.used_vram_available},
+      {"free_vram_available", device.free_vram_available},
+      {"utilization_available", device.utilization_available},
   };
 }
 
-GpuDeviceTelemetry GpuDeviceTelemetryFromJson(const json& value) {
+GpuDeviceTelemetry GpuDeviceTelemetryFromJson(const json& value, bool legacy) {
   GpuDeviceTelemetry device;
   device.gpu_device = value.value("gpu_device", std::string{});
   device.total_vram_mb = value.value("total_vram_mb", 0);
@@ -201,6 +205,22 @@ GpuDeviceTelemetry GpuDeviceTelemetryFromJson(const json& value) {
   device.gpu_utilization_pct = value.value("gpu_utilization_pct", 0);
   device.temperature_c = value.value("temperature_c", 0);
   device.temperature_available = value.value("temperature_available", false);
+  // The earlier collectors encoded missing metrics as zero. Only recover a
+  // complete and consistent memory report from that wire format.
+  const bool has_total = value.contains("total_vram_mb");
+  const bool has_used = value.contains("used_vram_mb");
+  const bool has_free = value.contains("free_vram_mb");
+  const bool complete_memory = legacy && has_total && has_used && has_free &&
+      device.total_vram_mb > 0 && device.used_vram_mb >= 0 && device.free_vram_mb >= 0 &&
+      device.total_vram_mb - device.used_vram_mb == device.free_vram_mb;
+  device.total_vram_available =
+      has_total && value.value("total_vram_available", complete_memory);
+  device.used_vram_available =
+      has_used && value.value("used_vram_available", complete_memory);
+  device.free_vram_available =
+      has_free && value.value("free_vram_available", complete_memory);
+  device.utilization_available = value.contains("gpu_utilization_pct") &&
+      value.value("utilization_available", legacy && device.gpu_utilization_pct > 0);
   for (const auto& process : value.value("processes", json::array())) {
     if (process.is_object()) {
       device.processes.push_back(GpuProcessTelemetryFromJson(process));
@@ -233,7 +253,8 @@ GpuTelemetrySnapshot GpuTelemetrySnapshotFromJson(const json& value) {
   snapshot.collected_at = value.value("collected_at", std::string{});
   for (const auto& device : value.value("devices", json::array())) {
     if (device.is_object()) {
-      snapshot.devices.push_back(GpuDeviceTelemetryFromJson(device));
+      snapshot.devices.push_back(GpuDeviceTelemetryFromJson(
+          device, snapshot.contract_version == 1 && !snapshot.degraded));
     }
   }
   return snapshot;
@@ -916,6 +937,20 @@ std::string GpuTelemetrySnapshot::ReportedBackend() const {
   return {};
 }
 
+std::optional<int> GpuDeviceTelemetry::FreeMemoryBudgetMb() const {
+  if (!total_vram_available || !free_vram_available || total_vram_mb <= 0 ||
+      free_vram_mb < 0 || free_vram_mb > total_vram_mb) {
+    return std::nullopt;
+  }
+  return free_vram_mb;
+}
+
+std::optional<int> GpuDeviceTelemetry::UtilizationPercent() const {
+  if (!utilization_available || gpu_utilization_pct < 0 || gpu_utilization_pct > 100) {
+    return std::nullopt;
+  }
+  return gpu_utilization_pct;
+}
 GpuTelemetrySnapshot DeserializeGpuTelemetryJson(const std::string& json_text) {
   return GpuTelemetryJsonCodec().Deserialize(json_text);
 }

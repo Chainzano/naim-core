@@ -6,11 +6,14 @@
 #include "naim/control/interaction/interaction_dispatch_registry.h"
 #include "naim/control/interaction/interaction_text_post_processor.h"
 #include "naim/control/interaction/interaction_upstream_event_parser.h"
+#include "naim/control/interaction/provided_context_policy.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_request_context.h"
 #include "naim/http/scoped_interaction_client_cancellation.h"
+#include "naim/runtime/dispatch_reservation_contract.h"
 
 #include <algorithm>
+#include <cctype>
 #include <utility>
 
 using nlohmann::json;
@@ -50,6 +53,31 @@ AcquireDispatch(const PlaneInteractionResolution &resolution,
   return AcquireDurable(queue, resolution.db_path, resolution.desired_state.plane_name,
                         request_class, deadline);
 }
+
+std::string ReserveProvidedRequest(
+    const PlaneInteractionResolution& resolution, const ControllerEndpointTarget& target,
+    const std::shared_ptr<InteractionDispatchQueue::Permit>& permit, const std::string& body,
+    std::chrono::steady_clock::time_point deadline) {
+  if (!InteractionDispatchRegistry::ReplicaReservationsEnabled() || !permit ||
+      !resolution.plane_record || target.direct_proxy_token.empty() ||
+      !resolution.desired_state.protected_plane ||
+      resolution.desired_state.inference.runtime_engine != "llama.cpp" ||
+      !resolution.desired_state.inference.enable_prefix_caching ||
+      resolution.plane_record->generation != resolution.plane_record->applied_generation)
+    return {};
+  const auto envelope = json::parse(body, nullptr, false);
+  if (!envelope.is_object() || !envelope.contains("desired_state") ||
+      !envelope.contains("payload") ||
+      !ProvidedContextPolicy{}.IsProvidedOnly(envelope.at("payload")))
+    return {};
+  const auto& payload = envelope.at("payload");
+  const auto warmup = json::json_pointer("/response_format/json_schema/name");
+  if (payload.contains(warmup) && payload.at(warmup) == "naim_cache_warmup_v1") return {};
+  return InteractionDispatchRegistry::Instance().ReserveReplica(
+      permit, resolution.desired_state, resolution.db_path, resolution.plane_record->generation,
+      deadline);
+}
+
 json DispatchErrorPayload(const InteractionDispatchError &error) {
   return {{"error",
            {{"code", error.code},
@@ -65,12 +93,23 @@ HttpResponse InteractionHttpExecutorFactory::SendWithDispatch(
     const std::string &request_id,
     const std::vector<std::pair<std::string, std::string>> &headers) const {
   try {
+    const auto deadline = DispatchDeadline();
     const auto permit =
         method == "POST" && path == "/v1/chat/completions"
-            ? AcquireDispatch(resolution, request_class_, DispatchDeadline())
+            ? AcquireDispatch(resolution, request_class_, deadline)
             : nullptr;
+    auto trusted_headers = headers;
+    std::erase_if(trusted_headers, [](const auto& header) {
+      auto name = header.first;
+      std::transform(name.begin(), name.end(), name.begin(),
+                     [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+      return name == naim::kDispatchReservationHeader || name == naim::kDispatchProofHeader;
+    });
+    const auto reservation = ReserveProvidedRequest(resolution, target, permit, body, deadline);
+    if (!reservation.empty())
+      trusted_headers.emplace_back(naim::kDispatchReservationHeader, reservation);
     auto response = support_.SendRuntimeHttpRequest(
-        resolution, target, method, path, body, request_id, headers);
+        resolution, target, method, path, body, request_id, trusted_headers);
     response.headers["x-naim-dispatch-queue-wait-ms"] =
         std::to_string(permit ? permit->wait_ms() : 0);
     return response;
@@ -86,18 +125,20 @@ InteractionHttpExecutorFactory::OpenWithDispatch(
     const ControllerEndpointTarget &target, const std::string &request_id,
     const std::string &body) const {
   std::shared_ptr<InteractionDispatchQueue::Permit> permit;
+  const auto deadline = DispatchDeadline();
   try {
     // The durable queue needs the original request. Keep this scope out of
     // JSON response construction to preserve the interaction stream contract.
     std::optional<ControllerRequestContext::Scope> dispatch_context;
     if (stream_request_) dispatch_context.emplace(*stream_request_);
-    permit = AcquireDispatch(resolution, request_class_, DispatchDeadline());
+    permit = AcquireDispatch(resolution, request_class_, deadline);
   } catch (const InteractionDispatchError &error) {
     throw InteractionUpstreamHttpError(error.status,
                                        DispatchErrorPayload(error).dump());
   }
   auto stream =
-      support_.OpenRuntimeStream(resolution, target, request_id, body);
+      support_.OpenRuntimeStream(resolution, target, request_id, body,
+                                 ReserveProvidedRequest(resolution, target, permit, body, deadline));
   stream.headers["x-naim-dispatch-queue-wait-ms"] =
       std::to_string(permit ? permit->wait_ms() : 0);
   if (permit) {

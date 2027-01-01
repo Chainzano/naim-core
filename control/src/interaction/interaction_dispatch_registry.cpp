@@ -2,10 +2,18 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdlib>
+#include <iostream>
 #include <set>
+#include <sstream>
 #include <string_view>
 #include <utility>
 #include <vector>
+
+#include "naim/http/controller_http_transport.h"
+#include "naim/runtime/dispatch_reservation_contract.h"
+#include "naim/security/crypto_utils.h"
+#include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
 
@@ -66,22 +74,87 @@ std::vector<std::string> ModelResources(const DesiredState& state) {
       add_gpu(instance.node_name, *instance.gpu_device);
     }
   }
-  if (resources.empty()) {
-    const auto add_cpu = [&](const std::string& node) {
-      if (!node.empty() && EffectiveNodeGpuBackend(state.inference, node) == "cpu") {
-        resources.insert("cpu:" + node);
-      }
-    };
-    for (const auto& instance : state.instances) {
-      if (IsModelInfer(instance)) {
-        add_cpu(instance.node_name);
-      }
+  const auto add_cpu = [&](const std::string& node) {
+    if (!node.empty() && EffectiveNodeGpuBackend(state.inference, node) == "cpu") {
+      resources.insert("cpu:" + node);
     }
-    if (resources.empty()) {
-      add_cpu(state.inference.primary_infer_node);
-    }
+  };
+  for (const auto& instance : state.instances) {
+    if (IsModelInfer(instance)) add_cpu(instance.node_name);
   }
+  if (resources.empty()) add_cpu(state.inference.primary_infer_node);
   return {resources.begin(), resources.end()};
+}
+
+using ReplicaDevices = std::map<std::string, std::vector<std::string>>;
+
+ReplicaDevices ModelReplicas(const DesiredState& state) {
+  if (state.inference.runtime_engine != "llama.cpp" || !state.protected_plane ||
+      !state.inference.enable_prefix_caching)
+    return {};
+  if (std::any_of(state.worker_group.members.begin(), state.worker_group.members.end(),
+                  [](const auto& worker) { return worker.enabled && worker.infer_instance_name.empty(); }))
+    return {};
+  const auto gateway = std::find_if(
+      state.instances.begin(), state.instances.end(), [](const auto& instance) {
+        return instance.role == InstanceRole::Infer &&
+               instance.environment.contains("NAIM_REPLICA_UPSTREAMS");
+      });
+  if (gateway == state.instances.end()) return {};
+
+  ReplicaDevices replicas;
+  std::istringstream upstreams(gateway->environment.at("NAIM_REPLICA_UPSTREAMS"));
+  for (std::string url; std::getline(upstreams, url, ',');) {
+    std::string name;
+    try {
+      name = ParseControllerEndpointTarget(url).host;
+    } catch (const std::exception&) {
+      return {};
+    }
+    const auto replica = std::find_if(
+        state.instances.begin(), state.instances.end(), [&](const auto& instance) {
+          return IsModelInfer(instance) && instance.name == name;
+        });
+    if (replica == state.instances.end() || replica->node_name.empty()) return {};
+    std::set<std::string> devices;
+    if (EffectiveNodeGpuBackend(state.inference, replica->node_name) == "cpu") {
+      devices.insert("cpu:" + replica->node_name);
+    } else {
+      if (replica->gpu_device && !replica->gpu_device->empty())
+        devices.insert("gpu:" + replica->node_name + ":" + *replica->gpu_device);
+      bool linked_worker = false;
+      for (const auto& worker : state.worker_group.members) {
+        if (!worker.enabled || worker.infer_instance_name != name) continue;
+        linked_worker = true;
+        if (worker.node_name != replica->node_name || worker.gpu_device.empty()) return {};
+        if (state.runtime_gpu_nodes.empty()) {
+          devices.insert("gpu:" + worker.node_name + ":" + worker.gpu_device);
+          continue;
+        }
+        const auto device = std::find_if(
+            state.runtime_gpu_nodes.begin(), state.runtime_gpu_nodes.end(),
+            [&](const auto& item) { return item.enabled && item.name == worker.name; });
+        if (device == state.runtime_gpu_nodes.end() || device->node_name != replica->node_name ||
+            device->gpu_device.empty())
+          return {};
+        devices.insert("gpu:" + device->node_name + ":" + device->gpu_device);
+      }
+      if (!state.runtime_gpu_nodes.empty() && !linked_worker) return {};
+    }
+    if (devices.empty() ||
+        !replicas.emplace(name, std::vector<std::string>(devices.begin(), devices.end())).second)
+      return {};
+  }
+  return replicas.size() > 1 ? replicas : ReplicaDevices{};
+}
+
+std::string_view Setting(const char* name) {
+  const char* value = std::getenv(name);
+  return value ? value : "";
+}
+
+const std::string& PausePlane(const DesiredState& state) {
+  return state.parent_plane.empty() ? state.plane_name : state.parent_plane;
 }
 
 }  // namespace
@@ -109,7 +182,78 @@ std::shared_ptr<InteractionDispatchQueue> InteractionDispatchRegistry::ForPlane(
   const auto mode = dispatch ? ParseMode(dispatch->mode)
                              : InteractionDispatchMode::InteractivePriority;
   const int capacity = dispatch ? dispatch->active_generations : DefaultCapacity(state);
-  return ConfigureLane(state.plane_name, mode, capacity, ModelResources(state));
+  return ConfigureLane(state.plane_name, mode, capacity, ModelResources(state),
+                       PausePlane(state));
+}
+
+bool InteractionDispatchRegistry::ReplicaReservationsEnabled() {
+  const auto mode = Setting("NAIM_ADAPTIVE_DISPATCH");
+  return mode == "shadow" || mode == "enforce";
+}
+
+std::string InteractionDispatchRegistry::ReserveReplica(
+    const std::shared_ptr<InteractionDispatchQueue::Permit>& permit,
+    const DesiredState& state, const std::string& db_path, int generation,
+    std::chrono::steady_clock::time_point deadline) {
+  const auto now = std::chrono::steady_clock::now();
+  const auto mode = Setting("NAIM_ADAPTIVE_DISPATCH");
+  if (!permit || db_path.empty() || generation <= 0 || deadline <= now ||
+      (mode != "shadow" && mode != "enforce"))
+    return {};
+  auto replicas = ModelReplicas(state);
+  if (replicas.empty()) return {};
+  const auto secret = RandomTokenBase64(32);
+  if (secret.empty()) return {};
+  const auto capability = ComputeSha256Hex(secret);
+  std::lock_guard lock(reservations_mutex_);
+  std::erase_if(reservations_, [&](const auto& entry) {
+    return entry.second.expires <= now || entry.second.permit.expired();
+  });
+  if (reservations_.size() >= 4096 ||
+      !reservations_.emplace(capability, ReplicaReservation{
+          permit, state.plane_name, db_path, generation, mode != "enforce",
+          deadline, std::move(replicas)}).second)
+    return {};
+  return mode == "shadow" ? std::string(naim::kDispatchShadowPrefix) + capability
+                          : capability;
+}
+
+int InteractionDispatchRegistry::BindReplica(const std::string& capability,
+                                             const std::string& plane,
+                                             const std::string& db_path,
+                                             const std::string& replica) {
+  if (!IsDispatchReservation(capability)) return 401;
+  std::unique_lock lock(reservations_mutex_);
+  const auto found = reservations_.find(capability);
+  if (found == reservations_.end() || found->second.plane != plane ||
+      found->second.db_path != db_path)
+    return 401;
+  const auto& reservation = found->second;
+  const auto permit = reservation.permit.lock();
+  if (!permit || reservation.expires <= std::chrono::steady_clock::now()) return 409;
+  const auto devices = reservation.replicas.find(replica);
+  if (devices == reservation.replicas.end()) return 409;
+  const int generation = reservation.generation;
+  const bool observe = reservation.observe;
+  const auto placement = devices->second;
+  const auto expires = reservation.expires;
+  lock.unlock();
+
+  const ControllerStore store(db_path);
+  const auto current = [&] {
+    const auto record = store.LoadPlane(plane);
+    return record && record->state == "running" && record->generation == generation &&
+           record->applied_generation == generation &&
+           expires > std::chrono::steady_clock::now();
+  };
+  // Repeat after the in-process update so a concurrent desired-state change
+  // during the lock acquisition cannot authorize the stale route.
+  const bool accepted = current() && permit->BindReplica(replica, placement, observe) && current();
+  std::clog << "[naim-dispatch] replica bind plane=" + plane +
+      " generation=" + std::to_string(generation) + " replica=" + replica +
+      " devices=" + std::to_string(placement.size()) + " shadow=" + std::to_string(observe) +
+      " accepted=" + std::to_string(accepted) + '\n';
+  return accepted ? 204 : 409;
 }
 
 bool InteractionDispatchRegistry::IsModelApp(const std::string& method,
@@ -145,10 +289,14 @@ std::shared_ptr<InteractionDispatchQueue> InteractionDispatchRegistry::ForImageA
     }
     const bool disabled = state.interaction && state.interaction->dispatch &&
                           state.interaction->dispatch->mode == "off";
+    const auto idle_scope = Setting("NAIM_DISPATCH_IDLE_SCOPE");
+    const auto mode = Setting("NAIM_ADAPTIVE_DISPATCH");
+    const bool plane_wide_idle = idle_scope == "plane" ||
+        (idle_scope != "device" && (mode == "shadow" || mode == "enforce"));
     return ConfigureLane(state.plane_name + "/apps/" + name,
                          disabled ? InteractionDispatchMode::Off
                                   : InteractionDispatchMode::InteractivePriority,
-                         1, std::move(devices));
+                         1, std::move(devices), PausePlane(state), plane_wide_idle);
   }
   return nullptr;
 }
@@ -178,7 +326,7 @@ std::shared_ptr<InteractionDispatchQueue> InteractionDispatchRegistry::ForVoice(
   return ConfigureLane(state.plane_name + lane,
                        disabled ? InteractionDispatchMode::Off
                                 : InteractionDispatchMode::InteractivePriority,
-                       1, std::move(resources));
+                       1, std::move(resources), PausePlane(state));
 }
 
 bool InteractionDispatchRegistry::IsVoiceWork(InstanceRole role, const std::string& method,
@@ -206,16 +354,18 @@ bool InteractionDispatchRegistry::IsVoiceWork(InstanceRole role, const std::stri
 
 std::shared_ptr<InteractionDispatchQueue> InteractionDispatchRegistry::ConfigureLane(
     const std::string& key, InteractionDispatchMode mode, int capacity,
-    std::vector<std::string> resources) {
+    std::vector<std::string> resources, const std::string& plane,
+    bool plane_wide_idle) {
   std::lock_guard lock(mutex_);
   const auto existing = queues_.find(key);
   if (existing != queues_.end()) {
     // Keep active permits and waiting requests across changes to the plane.
-    existing->second->Configure(mode, capacity, std::move(resources));
+    existing->second->Configure(mode, capacity, std::move(resources), plane, plane_wide_idle);
     return mode == InteractionDispatchMode::Off ? nullptr : existing->second;
   }
   auto queue =
-      std::make_shared<InteractionDispatchQueue>(mode, capacity, domain_, std::move(resources));
+      std::make_shared<InteractionDispatchQueue>(mode, capacity, domain_);
+  queue->Configure(mode, capacity, std::move(resources), plane, plane_wide_idle);
   queues_.emplace(key, queue);
   return mode == InteractionDispatchMode::Off ? nullptr : queue;
 }

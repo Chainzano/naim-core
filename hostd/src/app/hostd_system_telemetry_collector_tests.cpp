@@ -52,6 +52,10 @@ int hostd_system_telemetry_collector_tests() {
              unified_device.free_vram_mb == 0,
          "N/A dedicated-memory metrics must remain zero");
   Expect(unified_device.gpu_utilization_pct == 12, "GPU utilization mismatch");
+  Expect(!unified_device.FreeMemoryBudgetMb() && !unified_device.total_vram_available &&
+             !unified_device.used_vram_available && !unified_device.free_vram_available &&
+             unified_device.UtilizationPercent() == 12,
+         "unknown memory must not hide a known utilization value");
   Expect(unified_device.temperature_available &&
              unified_device.temperature_c == 48,
          "GPU temperature mismatch");
@@ -67,6 +71,49 @@ int hostd_system_telemetry_collector_tests() {
          "dedicated GPU memory mismatch");
   Expect(!discrete_memory->devices.front().temperature_available,
          "N/A temperature must remain unavailable");
+  Expect(discrete_memory->devices.front().FreeMemoryBudgetMb() == 20480,
+         "the planner must get the measured memory budget");
+  const auto full_idle_gpu = HostdSystemTelemetryCollector::ParseNvidiaSmiQueryOutput(
+      "0, 24576, 24576, 0, 0, N/A\n");
+  Expect(full_idle_gpu && full_idle_gpu->devices.front().FreeMemoryBudgetMb() == 0 &&
+             full_idle_gpu->devices.front().UtilizationPercent() == 0,
+         "measured zero memory or activity must survive");
+  const auto partial_host = HostdSystemTelemetryCollector::ParseNvidiaSmiQueryOutput(
+      "0, N/A, N/A, N/A, N/A, N/A\n1, 24576, 4096, 20480, N/A, N/A\n");
+  Expect(partial_host && !partial_host->degraded &&
+             !partial_host->devices.front().FreeMemoryBudgetMb() &&
+             partial_host->devices.back().FreeMemoryBudgetMb() == 20480 &&
+             !partial_host->devices.back().UtilizationPercent(),
+         "one incomplete GPU must not hide a measured budget on another GPU");
+
+  const auto legacy = naim::DeserializeGpuTelemetryJson(
+      R"({"contract_version":1,"source":"nvml","devices":[
+      {"gpu_device":"0","total_vram_mb":0,"used_vram_mb":0,"free_vram_mb":0,"gpu_utilization_pct":0},
+      {"gpu_device":"1","total_vram_mb":16384,"used_vram_mb":4096,"free_vram_mb":12288,"gpu_utilization_pct":0}]})");
+  const auto decoded = naim::DeserializeGpuTelemetryJson(naim::SerializeGpuTelemetryJson(legacy));
+  Expect(!decoded.devices.front().FreeMemoryBudgetMb() &&
+             !decoded.devices.front().UtilizationPercent() &&
+             decoded.devices.back().FreeMemoryBudgetMb() == 12288 &&
+             !decoded.devices.back().UtilizationPercent(),
+         "legacy NVML must retain only consistent memory evidence");
+
+  const auto missing_memory = naim::DeserializeGpuTelemetryJson(
+      R"({"contract_version":1,"devices":[
+      {"gpu_device":"0","total_vram_mb":16384,"free_vram_mb":16384},
+      {"gpu_device":"1","total_vram_mb":16384,"used_vram_mb":16384},
+      {"gpu_device":"2","total_vram_mb":16384,"free_vram_mb":16384,
+       "total_vram_available":true,"used_vram_available":true,"free_vram_available":true},
+      {"gpu_device":"3","total_vram_mb":16384,"used_vram_mb":16384,
+       "total_vram_available":true,"used_vram_available":true,"free_vram_available":true}]})");
+  Expect(!missing_memory.devices[0].FreeMemoryBudgetMb() &&
+             !missing_memory.devices[1].FreeMemoryBudgetMb(),
+         "legacy telemetry must not infer the budget from an incomplete sample");
+  Expect(!missing_memory.devices[2].used_vram_available &&
+             missing_memory.devices[2].FreeMemoryBudgetMb() == 16384,
+         "an explicit flag must not invent used VRAM when total and free VRAM were measured");
+  Expect(!missing_memory.devices[3].free_vram_available &&
+             !missing_memory.devices[3].FreeMemoryBudgetMb(),
+         "an explicit flag must not invent a free VRAM measurement");
 
   const auto unavailable_metrics =
       HostdSystemTelemetryCollector::ParseNvidiaSmiQueryOutput(
