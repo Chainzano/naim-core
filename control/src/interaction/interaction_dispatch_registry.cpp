@@ -194,7 +194,8 @@ bool InteractionDispatchRegistry::ReplicaReservationsEnabled() {
 std::string InteractionDispatchRegistry::ReserveReplica(
     const std::shared_ptr<InteractionDispatchQueue::Permit>& permit,
     const DesiredState& state, const std::string& db_path, int generation,
-    std::chrono::steady_clock::time_point deadline) {
+    std::chrono::steady_clock::time_point deadline, std::string* excluded) {
+  if (excluded) excluded->clear();
   const auto now = std::chrono::steady_clock::now();
   const auto mode = Setting("NAIM_ADAPTIVE_DISPATCH");
   if (!permit || db_path.empty() || generation <= 0 || deadline <= now ||
@@ -202,6 +203,10 @@ std::string InteractionDispatchRegistry::ReserveReplica(
     return {};
   auto replicas = ModelReplicas(state);
   if (replicas.empty()) return {};
+  // The granted permit holds all candidate devices until bind. An idle-only
+  // job can finish during prepare, but a new one cannot take a reserved device.
+  const auto blocked = permit->ReplicasWithIdleWork(replicas);
+  for (const auto& replica : blocked) replicas.erase(replica);
   const auto secret = RandomTokenBase64(32);
   if (secret.empty()) return {};
   const auto capability = ComputeSha256Hex(secret);
@@ -214,6 +219,7 @@ std::string InteractionDispatchRegistry::ReserveReplica(
           permit, state.plane_name, db_path, generation, mode != "enforce",
           deadline, std::move(replicas)}).second)
     return {};
+  if (excluded && !blocked.empty()) *excluded = nlohmann::json(blocked).dump();
   return mode == "shadow" ? std::string(naim::kDispatchShadowPrefix) + capability
                           : capability;
 }

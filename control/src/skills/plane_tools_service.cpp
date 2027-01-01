@@ -896,6 +896,11 @@ PlaneToolsLoop::PlaneToolsLoop(std::shared_ptr<const PlaneTools> tools,
     : tools_(std::move(tools)), progress_(std::move(progress)) {}
 
 void PlaneToolsLoop::ApplyTools(nlohmann::json* tools, std::size_t position) const {
+  ApplyTools(tools, position, false);
+}
+
+void PlaneToolsLoop::ApplyTools(nlohmann::json* tools, std::size_t position,
+                               bool compact_skill_ids) const {
   if (!tools->is_array()) *tools = json::array();
   tools->erase(std::remove_if(tools->begin(), tools->end(),
                               [](const json& tool) {
@@ -904,10 +909,16 @@ void PlaneToolsLoop::ApplyTools(nlohmann::json* tools, std::size_t position) con
                               }),
                tools->end());
   if (rounds_ >= tools_->max_rounds()) return;
-  const auto definitions = tools_->Definitions();
+  auto definitions = tools_->Definitions();
   position = std::min(position, tools->size());
-  for (const auto& tool : definitions) {
-    tools->insert(tools->begin() + static_cast<std::ptrdiff_t>(position++), tool);
+  for (auto& tool : definitions) {
+    const auto name = PlaneToolCallName(tool);
+    if (compact_skill_ids && (name == kSkillReadTool || name == kSkillRunTool)) {
+      // The catalog already gives every skill ID. ReadSkill and RunSkill
+      // still check the request against the plane's available skills.
+      tool.at("function").at("parameters").at("properties").at("skillId").erase("enum");
+    }
+    tools->insert(tools->begin() + static_cast<std::ptrdiff_t>(position++), std::move(tool));
   }
 }
 

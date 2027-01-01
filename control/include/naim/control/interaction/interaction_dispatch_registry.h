@@ -24,7 +24,7 @@ class InteractionDispatchRegistry final {
   std::string ReserveReplica(
       const std::shared_ptr<InteractionDispatchQueue::Permit>& permit,
       const DesiredState& state, const std::string& db_path, int generation,
-      std::chrono::steady_clock::time_point deadline);
+      std::chrono::steady_clock::time_point deadline, std::string* excluded = nullptr);
   // Returns an HTTP status. No placement is exposed to the caller.
   int BindReplica(const std::string& capability, const std::string& plane,
                   const std::string& db_path, const std::string& replica);

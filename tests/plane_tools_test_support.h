@@ -505,7 +505,11 @@ struct FakeModel {
                              {"finish_reason", message.contains("tool_calls") ? "tool_calls"
                                                                                : "stop"}}})},
               {"usage", {{"prompt_tokens", 3}, {"completion_tokens", 2}, {"total_tokens", 5}}}};
-          return InteractionUpstreamResponse{200, response.dump(), {}};
+          InteractionUpstreamResponse upstream{200, response.dump(), {}};
+          if (requests.back().value("context_mode", json{}) == "provided_only") {
+            upstream.headers.emplace("x-naim-context-mode", "provided_only");
+          }
+          return upstream;
         },
         [parser](const auto& payload) { return parser.ExtractInteractionUsage(payload); },
         [text](const auto& payload) { return text.ExtractInteractionText(payload); },

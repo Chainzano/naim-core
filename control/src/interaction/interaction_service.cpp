@@ -23,6 +23,7 @@
 #include "naim/control/browsing/plane_browsing_service.h"
 #include "naim/control/interaction/interaction_completion_policy_support.h"
 #include "naim/control/interaction/interaction_model_identity_builder.h"
+#include "naim/control/interaction/interaction_payload_builder.h"
 #include "naim/control/interaction/interaction_reasoning_trace.h"
 #include "naim/control/interaction/interaction_replica_group_summary_builder.h"
 #include "naim/control/interaction/interaction_request_contract_support.h"
@@ -272,6 +273,7 @@ bool MatchesManagedResponseFormat(
 // The plane tool rounds of one default protocol session.
 struct PlaneSession {
   std::optional<PlaneToolsLoop> loop;
+  bool compact_skill_ids = false;
   // The running payload: the request messages and the hidden rounds.
   nlohmann::json base_payload;
   // The last model call was a plane round.
@@ -290,7 +292,30 @@ struct PlaneSession {
   bool background = false;
 };
 
-PlaneSession StartPlaneSession(const InteractionRequestContext& context,
+bool UsesCompactSkillIds(const PlaneInteractionResolution& resolution,
+                         const InteractionRequestContext& context) {
+  const auto& tools = *context.plane_tools;
+  const auto& payload = context.payload;
+  const auto& original = context.original_payload;
+  const auto has_tools = [](const nlohmann::json& request) {
+    const auto definitions = request.find("tools");
+    return definitions != request.end() && !definitions->empty();
+  };
+  const bool foreground_authoring = tools.authoring() && !tools.background_only();
+  return context.dispatch_class == InteractionRequestClass::Interactive &&
+         !context.managed_inference && !foreground_authoring &&
+         !tools.background() && !tools.managed() &&
+         !tools.has_naim_ctx() && !original.contains("naim_ctx") &&
+         !payload.contains("naim_ctx") && !original.contains("interaction_profile") &&
+         !original.contains("skill_ids") && !payload.contains("skill_ids") &&
+         !has_tools(original) && !has_tools(payload) &&
+         payload.value("reasoning_mode", nlohmann::json{}) == "auto" &&
+         AllowsInstantToolGuidance(resolution.desired_state, payload,
+                                   context.structured_output_json);
+}
+
+PlaneSession StartPlaneSession(const PlaneInteractionResolution& resolution,
+                               const InteractionRequestContext& context,
                                PlaneToolsProgressFn progress, bool keep_text) {
   PlaneSession plane;
   plane.base_payload = context.payload;
@@ -298,6 +323,7 @@ PlaneSession StartPlaneSession(const InteractionRequestContext& context,
   plane.managed = context.managed_inference;
   plane.background = context.plane_tools && context.plane_tools->background();
   if (context.plane_tools) {
+    plane.compact_skill_ids = UsesCompactSkillIds(resolution, context);
     plane.loop.emplace(context.plane_tools, std::move(progress));
   }
   return plane;
@@ -352,7 +378,7 @@ int PlaneRounds(const PlaneSession& plane) {
 void ApplyPlaneTools(const PlaneSession& plane, nlohmann::json* payload) {
   if (!plane.loop) return;
   auto tools = payload->value("tools", nlohmann::json::array());
-  plane.loop->ApplyTools(&tools);
+  plane.loop->ApplyTools(&tools, tools.size(), plane.compact_skill_ids);
   if (tools.empty()) {
     payload->erase("tools");
   } else {
@@ -1560,7 +1586,7 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
   const bool reasoning_trace = InteractionReasoningTrace::Requested(
       resolution.desired_state, original_payload);
 
-  PlaneSession plane = StartPlaneSession(request_context, {}, false);
+  PlaneSession plane = StartPlaneSession(resolution, request_context, {}, false);
   if (BeginPlaneSession(&plane, &result)) {
     return result;
   }
@@ -2171,7 +2197,7 @@ InteractionSessionResult InteractionStreamSessionExecutor::Execute(
         nlohmann::json{{"plane_name", plane_name}});
 
     PlaneSession plane = StartPlaneSession(
-        request_context, [&](const nlohmann::json& event) {
+        resolution, request_context, [&](const nlohmann::json& event) {
           auto progress = event;
           progress["request_id"] = request_id;
           progress["session_id"] = session.session_id;

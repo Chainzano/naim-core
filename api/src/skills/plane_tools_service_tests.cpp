@@ -205,6 +205,65 @@ void TestCompactInstantSkillCatalog() {
          "background and naim_ctx requests should keep the full catalog");
 }
 
+void TestCompactAutoSkillIds() {
+  World world("compact-auto-skill-ids", true, true);
+  world.resolution.desired_state.inference.runtime_engine = "llama.cpp";
+  world.resolution.desired_state.interaction->thinking_enabled = false;
+  world.resolution.desired_state.interaction->completion_policy.reset();
+  auto automatic = UserPayload("Draft an invitation.");
+  automatic.erase("tools");
+  automatic["context_mode"] = "provided_only";
+  automatic["reasoning_mode"] = "auto";
+  automatic["tool_choice"] = "auto";
+  automatic["max_tokens"] = 256;
+  const auto render = [&](const json& payload, std::vector<json> replies) {
+    auto context = Context(world, payload);
+    context.original_payload = payload;
+    context.dispatch_class = InteractionRequestClass::Interactive;
+    Expect(context.plane_tools && context.plane_tools->authoring() &&
+               context.plane_tools->background_only(),
+           "the dialog can offer background authoring without doing authoring in the turn");
+    FakeModel model;
+    model.replies = std::move(replies);
+    model.Executor().Execute(world.resolution, context);
+    return model.requests;
+  };
+  const auto ordinary = render(automatic, {ToolCalls(json::array({
+      Call("read", "skill_read", {{"skillId", "notes"}}),
+      Call("run", "skill_run", {{"skillId", "kv-count"}, {"arguments", json::object()}}),
+      Call("foreign-read", "skill_read", {{"skillId", "foreign"}}),
+      Call("foreign-run", "skill_run",
+           {{"skillId", "foreign"}, {"arguments", json::object()}})})), Text("Done.")});
+  auto standard = automatic;
+  standard["reasoning_mode"] = "standard";
+  const auto full = render(standard, {Text("Done.")}).at(0).at("tools");
+  auto compact = full;
+  for (auto& tool : compact) {
+    auto& function = tool.at("function");
+    if (function.at("name") == "skill_read" || function.at("name") == "skill_run")
+      function.at("parameters").at("properties").at("skillId").erase("enum");
+  }
+  Expect(compact.dump().size() < full.dump().size() &&
+             ordinary.at(0).at("tools") == compact && ordinary.at(1).at("tools") == compact,
+         "plain provided auto removes only skill ID enums and keeps the schema across tool rounds");
+  const auto& tool_results = ordinary.at(1).at("messages");
+  Expect(ToolResult(tool_results, "read").at("kind") == "instructions" &&
+             !ToolResult(tool_results, "run").contains("error") &&
+             ToolResult(tool_results, "foreign-read").at("error") == "skill_unavailable" &&
+             ToolResult(tool_results, "foreign-run").at("error") == "skill_unavailable",
+         "compact schemas keep admitted skill calls and reject unavailable IDs");
+  auto with_client_tools = automatic;
+  const auto client_tools = UserPayload("What is the weather?").at("tools");
+  with_client_tools["tools"] = client_tools;
+  auto combined = client_tools;
+  for (const auto& tool : full) combined.push_back(tool);
+  Expect(render(with_client_tools, {Text("Done.")}).at(0).at("tools") == combined,
+         "client tools and the full plane schemas stay in a request with client tools");
+  automatic.erase("context_mode");
+  Expect(render(automatic, {Text("Done.")}).at(0).at("tools") == full,
+         "auto outside provided context keeps the full skill ID enums");
+}
+
 void TestRequestValidation() {
   for (const auto* protocol : {"default", "public-v1"}) {
     World world(std::string("validation-") + protocol);
@@ -1963,6 +2022,7 @@ void TestJsonAnswerWithoutPlaneTools() {
 int plane_tools_service_tests() {
   TestAvailability();
   TestCompactInstantSkillCatalog();
+  TestCompactAutoSkillIds();
   TestRequestValidation();
   TestDefaultLoop();
   TestRoundLimit();

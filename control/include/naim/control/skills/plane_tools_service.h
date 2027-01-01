@@ -387,6 +387,8 @@ class PlaneToolsLoop final {
   // inserts them at `position` (the end by default).
   void ApplyTools(nlohmann::json* tools,
                   std::size_t position = static_cast<std::size_t>(-1)) const;
+  void ApplyTools(nlohmann::json* tools, std::size_t position,
+                  bool compact_skill_ids) const;
 
   // Runs the plane calls of a model message.
   Round Execute(const nlohmann::json& assistant_message);
