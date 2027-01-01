@@ -11,6 +11,7 @@
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_request_context.h"
 #include "naim/http/scoped_interaction_client_cancellation.h"
+#include "naim/knowledge/context_budget.h"
 #include "naim/runtime/dispatch_reservation_contract.h"
 #include "naim/runtime/scheduling_telemetry.h"
 #include "naim/state/sqlite_store.h"
@@ -47,16 +48,30 @@ InteractionHttpExecutorFactory::DispatchDeadline() const {
 }
 
 namespace {
+unsigned BackgroundCostClass(const std::string& body) {
+  const auto envelope = json::parse(body, nullptr, false);
+  if (!envelope.is_object()) return 0;
+  const auto payload = envelope.find("payload");
+  const auto& input = payload != envelope.end() && payload->is_object() ? *payload : envelope;
+  const auto tokens = naim::knowledge::EstimateContextTokens(input);
+  if (tokens < 2048) return 1;
+  if (tokens < 8192) return 2;
+  if (tokens < 32768) return 3;
+  return 4;
+}
+
 std::shared_ptr<InteractionDispatchQueue::Permit>
 AcquireDispatch(const PlaneInteractionResolution &resolution,
                 InteractionRequestClass request_class,
                 std::chrono::steady_clock::time_point deadline,
-                const std::string& request_id, bool reserve_replica) {
+                const std::string& request_id, bool reserve_replica,
+                unsigned background_cost_class) {
   const auto queue =
       InteractionDispatchRegistry::Instance().ForPlane(resolution.desired_state);
-  const auto admission = reserve_replica ? InteractionDispatchRegistry::ReplicaAdmission(
+  auto admission = reserve_replica ? InteractionDispatchRegistry::ReplicaAdmission(
       resolution.desired_state, resolution.db_path, request_id)
       : InteractionDispatchQueue::AdmissionCheck{};
+  admission.background_cost_class = background_cost_class;
   return AcquireDurable(queue, resolution.db_path, resolution.desired_state.plane_name,
                         request_class, deadline,
                         InteractionDispatchQueue::BackgroundPolicy::AllowAging, request_id,
@@ -113,10 +128,12 @@ ModelDispatch PrepareModelDispatch(
     const std::string& body, InteractionRequestClass request_class,
     std::chrono::steady_clock::time_point deadline, const std::string& request_id) {
   const bool reserve_replica = CanReserveModelRequest(resolution, target, body);
+  const auto cost_class = request_class == InteractionRequestClass::Background
+      ? BackgroundCostClass(body) : 0;
   for (;;) {
     ModelDispatch dispatch;
     dispatch.permit = AcquireDispatch(resolution, request_class, deadline, request_id,
-                                       reserve_replica);
+                                       reserve_replica, cost_class);
     if (dispatch.permit) CheckGeneration(resolution);
     if (!reserve_replica || !dispatch.permit) return dispatch;
     try {

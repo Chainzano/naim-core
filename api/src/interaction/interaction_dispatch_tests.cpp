@@ -603,7 +603,11 @@ void RegistryReplicaCapabilities() {
   const auto cover_queue = finish_registry.ForImageApp(with_covers, "cover-infer-a");
   const auto device_a = InteractionDispatchRegistry::InstanceDevices(
       with_covers, naim::InstanceRole::App, "cover-infer-a");
-  auto background = model_queue->Acquire(Class::Background, Clock::now() + 2s);
+  InteractionDispatchQueue::AdmissionCheck learned;
+  learned.background_cost_class = 3;
+  const auto controller_deadline = Clock::now() + 45s;
+  auto background = model_queue->Acquire(Class::Background, controller_deadline, [] {},
+                                         Policy::AllowAging, 35s, nullptr, learned);
   const auto running = finish_registry.ReserveReplica(
       background, state, db_path, 1, Clock::now() + 2s);
   Expect(finish_registry.BindReplica(running, state.plane_name, db_path, "infer-a",
@@ -616,9 +620,12 @@ void RegistryReplicaCapabilities() {
     Expect(finish_registry.ClaimReplica(running, state.plane_name, db_path, "infer-a",
                                         nonce, digest) == 204,
            "The finish fixture could not claim a background request");
-    // The Controller releases its permit when its stream ends early.
+    // The client budget ends while the accepted model still runs. Its
+    // Controller has a longer deadline and receives finish separately.
+    std::this_thread::sleep_for(11s);
   }
-  Expect(model_queue->Active() == 0 && ActiveDeviceDispatch::BlockedDevices(db_path) == device_a,
+  Expect(Clock::now() < controller_deadline && model_queue->Active() == 0 &&
+             ActiveDeviceDispatch::BlockedDevices(db_path) == device_a,
          "Early stream closure did not retain the running device");
   const auto cover_admission = ActiveDeviceDispatch::WaitForDevices(
       db_path, {device_a}, state.plane_name + "/apps/cover-infer-a", "cover-wait");
@@ -635,12 +642,21 @@ void RegistryReplicaCapabilities() {
       chat, state, db_path, 1, Clock::now() + 1s, &excluded);
   Expect(!chat_token.empty() && excluded == R"(["infer-a"])",
          "The waiting cover prevented use of the independent replica");
-  chat->Release();
   ActiveDeviceDispatch::Finish(db_path, state.plane_name, "infer-a", running, nonce,
                                std::string(64, 'c'));
   Expect(ActiveDeviceDispatch::BlockedDevices(db_path) == device_a,
          "An unrelated completion released the device held by the background model");
   ActiveDeviceDispatch::Finish(db_path, state.plane_name, "infer-a", running, nonce, digest);
+  InteractionDispatchQueue::DecisionMetrics learned_metrics;
+  try {
+    (void)model_queue->Acquire(Class::Background, Clock::now() + 250ms, [] {},
+                               Policy::AllowAging, 31s, &learned_metrics, learned);
+    throw std::runtime_error("A similar aged background request ran beside the active chat");
+  } catch (const InteractionDispatchError& error) {
+    Expect(error.status == 504 && learned_metrics.learned_background,
+           "Client closure before the Controller deadline did not teach the cost class");
+  }
+  chat->Release();
   auto cover = pending_cover.get();
   Expect(cover && waited_past_idle,
          "The idle-only cover did not wait for the matching finish");
@@ -814,6 +830,87 @@ void SharedDeviceChargesPlaneService() {
          "A plane with queued work ran again ahead of another plane's first turn");
 }
 
+void LearnedBackgroundDrainsForABoundedTurn() {
+  using Class = InteractionRequestClass;
+  using Queue = InteractionDispatchQueue;
+  using Policy = Queue::BackgroundPolicy;
+  using namespace std::chrono_literals;
+  const auto mode = InteractionDispatchMode::InteractivePriority;
+  const auto domain = std::make_shared<Queue::Domain>();
+  Queue model(mode, 3, domain, {"gpu-0"});
+  Queue independent(mode, 2, domain, {"gpu-1"});
+  Queue::AdmissionCheck learned;
+  learned.background_cost_class = 3;
+  Queue::AdmissionCheck other_class;
+  other_class.background_cost_class = 1;
+  const auto acquire_background = [&](std::chrono::milliseconds age,
+                                      const Queue::AdmissionCheck& options,
+                                      Queue::DecisionMetrics* metrics = nullptr) {
+    return model.Acquire(Class::Background, Clock::now() + 8s, [] {},
+                         Policy::AllowAging, age, metrics, options);
+  };
+  auto foreground = model.Acquire(Class::Interactive, Clock::now() + 1s);
+  auto long_run = acquire_background(31s, learned);
+  long_run->RecordIncomplete(Clock::now() + 15s);
+  long_run->Release();
+  auto lighter = acquire_background(31s, other_class);
+  lighter->Release();
+
+  Queue::DecisionMetrics drained;
+  auto aged = std::async(std::launch::async, [&] {
+    return acquire_background(46s, learned, &drained);
+  });
+  WaitPending(model, 1);
+  auto next_foreground = std::async(std::launch::async, [&] {
+    return model.Acquire(Class::Interactive, Clock::now() + 3s);
+  });
+  WaitPending(model, 2);
+  const bool waiting_for_active = aged.wait_for(100ms) == std::future_status::timeout;
+  const bool drain_has_turn = next_foreground.wait_for(100ms) == std::future_status::timeout;
+  auto unrelated = independent.Acquire(Class::Interactive, Clock::now() + 1s);
+  foreground->Release();
+  auto drained_grant = aged.get();
+  Expect(waiting_for_active && drain_has_turn && unrelated && drained_grant &&
+             drained.learned_background && drained.drained_background,
+         "Aged learned work did not wait for active work and obtain a turn");
+  auto foreground_after_drain = next_foreground.get();
+  drained_grant->Release();
+
+  Queue::DecisionMetrics paused;
+  auto during_cooldown = std::async(std::launch::async, [&] {
+    return acquire_background(46s, learned, &paused);
+  });
+  WaitPending(model, 1);
+  auto next_during_cooldown = model.Acquire(Class::Interactive, Clock::now() + 1s);
+  const bool kept_cooldown = during_cooldown.wait_for(100ms) == std::future_status::timeout;
+  foreground_after_drain->Release();
+  next_during_cooldown->Release();
+  Expect(during_cooldown.get() && kept_cooldown && paused.learned_background &&
+             !paused.drained_background,
+         "A second aged request drained interactive work during the cooldown");
+
+  // Use a separate domain so this test starts with an unused drain window.
+  Queue bounded(mode, 3, std::make_shared<Queue::Domain>(), {"gpu-3"});
+  auto held = bounded.Acquire(Class::Interactive, Clock::now() + 1s);
+  auto observed = bounded.Acquire(Class::Background, Clock::now() + 60s, [] {},
+                                  Policy::AllowAging, 31s, nullptr, learned);
+  observed->RecordIncomplete(Clock::now() + 15s);
+  observed->Release();
+  auto times_out = std::async(std::launch::async, [&] {
+    try {
+      (void)bounded.Acquire(Class::Background, Clock::now() + 3s, [] {},
+                            Policy::AllowAging, 46s, nullptr, learned);
+      return false;
+    } catch (const InteractionDispatchError& error) {
+      return error.status == 504;
+    }
+  });
+  WaitPending(bounded, 1);
+  auto interactive_after_window = bounded.Acquire(Class::Interactive, Clock::now() + 2800ms);
+  Expect(interactive_after_window && times_out.get(),
+         "A long active request extended the bounded drain window or the background deadline");
+}
+
 void DeadlineReplayUsesTheSameStateAndPolicy() {
   using Class = InteractionRequestClass;
   using Queue = InteractionDispatchQueue;
@@ -949,6 +1046,7 @@ int interaction_dispatch_tests() {
   IdleOnlyRechecksSharedActivityAndPendingChat();
   RestoredWaitKeepsLaneAndDeviceOrder();
   AgedRequestCollectsSharedDevices();
+  LearnedBackgroundDrainsForABoundedTurn();
   SharedDeviceChargesPlaneService();
   DeadlineReplayUsesTheSameStateAndPolicy();
   Ordering(naim::controller::InteractionDispatchMode::Fifo);

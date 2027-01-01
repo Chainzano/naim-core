@@ -140,6 +140,7 @@ ActiveDeviceDispatch::~ActiveDeviceDispatch() {
     if (permit_) permit_->Release();
     return;
   }
+  bool incomplete = false;
   try {
     const auto connection = Open(path_);
     StoreTransaction transaction(connection.get());
@@ -148,7 +149,9 @@ ActiveDeviceDispatch::~ActiveDeviceDispatch() {
     row.BindText(1, id_);
     row.BindText(2, plane_);
     row.StepDone();
+    const bool found = sqlite3_changes(connection.get()) > 0;
     transaction.Commit();
+    incomplete = found;
   } catch (const std::exception&) {
     auto devices = permit_ ? permit_->Devices() : fallback_devices_;
     if (devices.empty()) devices.emplace_back("*");
@@ -156,7 +159,10 @@ ActiveDeviceDispatch::~ActiveDeviceDispatch() {
     retained_devices.emplace(id_, Quarantine{path_, std::move(devices), !exact_});
     std::clog << "[naim-dispatch] could not mark device reservation outcome unknown\n";
   }
-  if (permit_) permit_->Release();
+  if (permit_) {
+    if (incomplete) permit_->RecordIncomplete();
+    permit_->Release();
+  }
 }
 
 void ActiveDeviceDispatch::Start() {

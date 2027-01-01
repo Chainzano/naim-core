@@ -206,6 +206,8 @@ void LogQueueEvent(const std::string& request_id, const std::string& lane,
       event["baseline_eligible"] = *metrics.baseline_eligible;
       event["baseline_policy"] = "queue_without_cross_plane_fairness";
     }
+    if (metrics.learned_background) event["aging_protected"] = true;
+    if (metrics.drained_background) event["aging_drain_grant"] = true;
     LogSchedulingEvent(event);
   } catch (...) {
     // Preserve the queue decision when an event cannot be written.
