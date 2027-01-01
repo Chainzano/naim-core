@@ -31,8 +31,11 @@ PLANE = {
 OBSERVATION = {
     "node_name": NODE, "status": "idle", "heartbeat_at": "{now}",
     "gpu_telemetry_json": json.dumps({
-        "source": "test", "backend": "cuda",
-        "devices": [{"gpu_device": "0", "total_vram_mb": 24000, "free_vram_mb": 24000}]}),
+        "contract_version": 2, "source": "test", "backend": "cuda", "collected_at": "{now}",
+        "devices": [{
+            "gpu_device": "0", "total_vram_mb": 24000, "used_vram_mb": 0, "free_vram_mb": 24000,
+            "total_vram_available": True, "used_vram_available": True, "free_vram_available": True,
+        }]}),
     "cpu_telemetry_json": json.dumps({"source": "test", "total_memory_bytes": 64 << 30}),
     "disk_telemetry_json": json.dumps({
         "source": "test",

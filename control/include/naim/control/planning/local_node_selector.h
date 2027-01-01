@@ -1,7 +1,11 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
+#include <optional>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "naim/control/infra/controller_runtime_support_service.h"
@@ -12,6 +16,24 @@
 #include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
+
+using PlacementGpuKey = std::pair<std::string, std::string>;
+
+struct PlacementGpu {
+  std::string backend;
+  std::string source;
+  int total_mb;
+  int free_mb;
+  std::optional<int> utilization_pct;
+  std::int64_t observed_at_ms;
+};
+
+struct PlacementGpuInventory {
+  std::map<PlacementGpuKey, PlacementGpu> devices;
+  std::map<std::string, std::string> rejections;
+  std::set<std::string> connected_hosts;
+  std::int64_t collected_at_ms = 0;
+};
 
 // One local node as seen by the selector. The producer fills this from the
 // controller's own mechanisms. There are two producers today:
@@ -84,13 +106,17 @@ class LocalNodeSelector final : public naim::INodeSelector {
   std::optional<std::string> SelectHost(naim::ControllerStore& store,
                                         const naim::DesiredState& desired_state,
                                         const naim::InstanceSpec& worker) const;
+  std::optional<std::string> SelectHost(const PlacementGpuInventory& inventory,
+                                        const naim::DesiredState& desired_state,
+                                        const naim::InstanceSpec& worker) const;
+  PlacementGpuInventory CollectGpuInventory(naim::ControllerStore& store,
+                                             const naim::DesiredState& desired_state) const;
 
  private:
   std::vector<LocalNodeInput> BuildLocalInputs(
-      naim::ControllerStore& store,
+      const PlacementGpuInventory& inventory,
       const naim::DesiredState& desired_state,
-      const naim::InstanceSpec& worker,
-      std::int64_t now_ms) const;
+      const naim::InstanceSpec& worker) const;
 
   naim::NodeFreshnessPolicy freshness_policy_;
   ControllerRuntimeSupportService runtime_support_;

@@ -57,9 +57,9 @@ std::string CurrentTimestampString() {
   const std::time_t now = std::time(nullptr);
   std::tm tm{};
 #if defined(_WIN32)
-  localtime_s(&tm, &now);
+  gmtime_s(&tm, &now);
 #else
-  localtime_r(&now, &tm);
+  gmtime_r(&now, &tm);
 #endif
   char buffer[32];
   if (std::strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M:%S", &tm) == 0) {
@@ -470,6 +470,7 @@ naim::GpuTelemetrySnapshot HostdSystemTelemetryCollector::CollectGpuTelemetry(
     const std::vector<naim::RuntimeProcessStatus>& instance_statuses) const {
   auto snapshot = CollectBackendGpuTelemetry(state, node_name, instance_statuses);
   snapshot.backend = kHostdGpuBackend;
+  snapshot.contract_version = 2;
   return snapshot;
 }
 
@@ -1009,11 +1010,14 @@ std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTel
           std::to_string(kfd_node.has_value() ? kfd_node->rocr_index : amd_gpu_ordinal);
       ++amd_gpu_ordinal;
 
-      amdsmi_vram_usage_t vram_usage;
-      if (amdsmi_get_gpu_vram_usage(dev, &vram_usage) == AMDSMI_STATUS_SUCCESS) {
+      amdsmi_vram_usage_t vram_usage{};
+      const bool vram_available =
+          amdsmi_get_gpu_vram_usage(dev, &vram_usage) == AMDSMI_STATUS_SUCCESS;
+      if (vram_available) {
         deviceData.total_vram_mb = static_cast<int>(vram_usage.vram_total);
         deviceData.used_vram_mb = static_cast<int>(vram_usage.vram_used);
       }
+      bool usage_available = vram_available;
       // On an APU the dedicated VRAM is only the firmware carve-out. The ROCm
       // runtime allocates from the shared GTT pool, which KFD reports as the
       // GPU local memory. Report that pool so that placement sees real memory.
@@ -1024,16 +1028,20 @@ std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTel
           kfd_node.has_value() ? kfd_node->local_memory_bytes / kMiB : 0;
       if (kfd_local_mb > 2 * static_cast<std::uint64_t>(deviceData.total_vram_mb)) {
         std::uint64_t gtt_used_bytes = 0;
-        if (amdsmi_get_gpu_memory_usage(dev, AMDSMI_MEM_TYPE_GTT, &gtt_used_bytes) !=
-            AMDSMI_STATUS_SUCCESS) {
-          gtt_used_bytes = 0;
-        }
+        usage_available = usage_available &&
+            amdsmi_get_gpu_memory_usage(dev, AMDSMI_MEM_TYPE_GTT, &gtt_used_bytes) ==
+                AMDSMI_STATUS_SUCCESS;
         deviceData.total_vram_mb = static_cast<int>(kfd_local_mb);
         deviceData.used_vram_mb =
             std::min(deviceData.total_vram_mb,
                      deviceData.used_vram_mb + static_cast<int>(gtt_used_bytes / kMiB));
       }
       deviceData.free_vram_mb = deviceData.total_vram_mb - deviceData.used_vram_mb;
+      deviceData.total_vram_available = deviceData.total_vram_mb > 0;
+      deviceData.used_vram_available = usage_available;
+      deviceData.free_vram_available =
+          deviceData.total_vram_available && deviceData.used_vram_available &&
+          deviceData.used_vram_mb >= 0 && deviceData.free_vram_mb >= 0;
 
       int64_t temp = 0;
       if (amdsmi_get_temp_metric(dev, AMDSMI_TEMPERATURE_TYPE_EDGE, AMDSMI_TEMP_CURRENT, &temp) == AMDSMI_STATUS_SUCCESS) {
@@ -1044,6 +1052,7 @@ std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTel
       amdsmi_engine_usage_t engine_usage;
       if (amdsmi_get_gpu_activity(dev, &engine_usage) == AMDSMI_STATUS_SUCCESS) {
         deviceData.gpu_utilization_pct = static_cast<int>(engine_usage.gfx_activity);
+        deviceData.utilization_available = true;
       }
 
       snapshot.devices.push_back(deviceData);
@@ -1150,10 +1159,13 @@ std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTel
     result.total_vram_mb = summary.total_mb();
     result.used_vram_mb = summary.used_mb();
     result.free_vram_mb = summary.free_mb();
+    result.total_vram_available = result.total_vram_mb > 0;
+    result.free_vram_available = measured && result.total_vram_available;
+    // The per-process budget does not measure total device usage.
+    result.used_vram_available = false;
     result.temperature_available = false;
     // The Vulkan API has no portable GPU utilization counter.
     result.gpu_utilization_pct = 0;
-    snapshot.degraded = snapshot.degraded || !measured;
     snapshot.devices.push_back(result);
   }
   if (snapshot.devices.empty()) return std::nullopt;
@@ -1207,18 +1219,13 @@ HostdSystemTelemetryCollector::ParseNvidiaSmiQueryOutput(
       device.used_vram_mb = ParseNullableIntMetric(columns[2]);
       device.free_vram_mb = ParseNullableIntMetric(columns[3]);
       device.gpu_utilization_pct = ParseNullableIntMetric(columns[4]);
+      device.total_vram_available = !IsUnavailableMetric(columns[1]);
+      device.used_vram_available = !IsUnavailableMetric(columns[2]);
+      device.free_vram_available = !IsUnavailableMetric(columns[3]);
+      device.utilization_available = !IsUnavailableMetric(columns[4]);
       if (columns.size() >= 6 && !IsUnavailableMetric(columns[5])) {
         device.temperature_c = ParseNullableIntMetric(columns[5]);
         device.temperature_available = true;
-      }
-      const bool memory_available =
-          !IsUnavailableMetric(columns[1]) ||
-          !IsUnavailableMetric(columns[2]) ||
-          !IsUnavailableMetric(columns[3]);
-      const bool utilization_available = !IsUnavailableMetric(columns[4]);
-      if (!memory_available && !utilization_available &&
-          !device.temperature_available) {
-        snapshot.degraded = true;
       }
       snapshot.devices.push_back(std::move(device));
     } catch (const std::exception&) {
@@ -1228,6 +1235,12 @@ HostdSystemTelemetryCollector::ParseNvidiaSmiQueryOutput(
   if (snapshot.devices.empty()) {
     return std::nullopt;
   }
+  snapshot.degraded = std::none_of(snapshot.devices.begin(), snapshot.devices.end(),
+      [](const auto& device) {
+        return device.total_vram_available || device.used_vram_available ||
+               device.free_vram_available || device.utilization_available ||
+               device.temperature_available;
+      });
   return snapshot;
 }
 
@@ -1328,9 +1341,13 @@ std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTel
       device.total_vram_mb = static_cast<int>(memory.total / (1024 * 1024));
       device.used_vram_mb = static_cast<int>(memory.used / (1024 * 1024));
       device.free_vram_mb = static_cast<int>(memory.free / (1024 * 1024));
+      device.total_vram_available = memory.total > 0;
+      device.used_vram_available = device.total_vram_available;
+      device.free_vram_available = device.total_vram_available;
     }
     if (utilization_available) {
       device.gpu_utilization_pct = static_cast<int>(utilization.gpu);
+      device.utilization_available = true;
     }
     unsigned int temperature_c = 0;
     if (nvml.get_temperature != nullptr &&

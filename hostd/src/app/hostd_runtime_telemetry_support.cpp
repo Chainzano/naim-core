@@ -183,7 +183,8 @@ bool HostdRuntimeTelemetrySupport::VerifyEvictionAssignment(
     bool memory_ready = target_gpu.has_value() ? false : true;
     for (const auto& device : telemetry.devices) {
       if (target_gpu.has_value() && device.gpu_device == *target_gpu) {
-        memory_ready = device.free_vram_mb >= required_memory_cap_mb + kReserveMemoryMb;
+        const auto free = device.FreeMemoryBudgetMb();
+        memory_ready = free && *free >= required_memory_cap_mb + kReserveMemoryMb;
       }
       for (const auto& process : device.processes) {
         if (std::find(victim_names.begin(), victim_names.end(), process.instance_name) !=

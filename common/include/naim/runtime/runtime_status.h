@@ -92,6 +92,13 @@ struct GpuDeviceTelemetry {
   int temperature_c = 0;
   bool temperature_available = false;
   std::vector<GpuProcessTelemetry> processes;
+  bool total_vram_available = false;
+  bool used_vram_available = false;
+  bool free_vram_available = false;
+  bool utilization_available = false;
+
+  std::optional<int> FreeMemoryBudgetMb() const;
+  std::optional<int> UtilizationPercent() const;
 };
 
 struct GpuTelemetrySnapshot {

@@ -120,11 +120,15 @@ std::optional<naim::GpuDeviceTelemetry> FindObservedGpuDeviceTelemetry(
     const std::string& gpu_device,
     const SchedulerDomainSupport& domain_support) {
   const auto observation = FindHostObservationForNode(observations, node_name);
-  if (!observation.has_value()) {
+  if (!observation || observation->status == HostObservationStatus::Failed) {
     return std::nullopt;
   }
   const auto telemetry = domain_support.ParseGpuTelemetry(*observation);
-  if (!telemetry.has_value()) {
+  if (!telemetry || telemetry->degraded) {
+    return std::nullopt;
+  }
+  const auto age = domain_support.TimestampAgeSeconds(telemetry->collected_at);
+  if (!age || *age < -5 || *age > 60) {
     return std::nullopt;
   }
   for (const auto& device : telemetry->devices) {
@@ -133,25 +137,6 @@ std::optional<naim::GpuDeviceTelemetry> FindObservedGpuDeviceTelemetry(
     }
   }
   return std::nullopt;
-}
-
-bool ObservedGpuDeviceHasForeignProcess(
-    const std::vector<naim::HostObservation>& observations,
-    const std::string& node_name,
-    const std::string& gpu_device,
-    const std::string& worker_name,
-    const SchedulerDomainSupport& domain_support) {
-  const auto device =
-      FindObservedGpuDeviceTelemetry(observations, node_name, gpu_device, domain_support);
-  if (!device.has_value()) {
-    return false;
-  }
-  for (const auto& process : device->processes) {
-    if (process.instance_name != worker_name && process.instance_name != "unknown") {
-      return true;
-    }
-  }
-  return false;
 }
 
 std::optional<std::string> ObservedGpuPlacementGateReason(
@@ -168,25 +153,23 @@ std::optional<std::string> ObservedGpuPlacementGateReason(
           target_node_name,
           target_gpu_device,
           domain_support);
-  if (!device.has_value()) {
+  if (!moving_to_different_gpu) {
     return std::nullopt;
   }
-
-  if (worker.memory_cap_mb.has_value() &&
-      device->free_vram_mb <
-          (*worker.memory_cap_mb + policy_config.observed_move_vram_reserve_mb)) {
+  const auto memory_budget = device ? device->FreeMemoryBudgetMb() : std::nullopt;
+  if (!memory_budget) {
+    return std::string("observed-vram-budget-unknown");
+  }
+  if (*memory_budget - policy_config.observed_move_vram_reserve_mb <
+      worker.memory_cap_mb.value_or(1)) {
     return std::string("observed-insufficient-vram");
   }
 
-  if (moving_to_different_gpu &&
-      device->gpu_utilization_pct >=
-          policy_config.compute_pressure_utilization_threshold_pct &&
-      ObservedGpuDeviceHasForeignProcess(
-          observations,
-          target_node_name,
-          target_gpu_device,
-          worker.name,
-          domain_support)) {
+  const auto utilization = device->UtilizationPercent();
+  if (utilization && *utilization >= policy_config.compute_pressure_utilization_threshold_pct &&
+      std::any_of(device->processes.begin(), device->processes.end(), [&](const auto& process) {
+        return process.instance_name != worker.name && process.instance_name != "unknown";
+      })) {
     return std::string("compute-pressure");
   }
 
