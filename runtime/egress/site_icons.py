@@ -16,6 +16,8 @@ MAX_ICON_BYTES = 12 * 1024
 MAX_ICO_BYTES = MAX_ICON_BYTES * 4
 ICON_TTL_SECONDS = 3600
 PAGE_TTL_SECONDS = 900
+IMAGE_TYPES = {"image/png", "image/x-icon", "image/vnd.microsoft.icon", "application/octet-stream"}
+INLINE_PNG = "data:image/png;base64,"
 
 
 def icon_data_url(data):
@@ -53,19 +55,33 @@ def icon_data_url(data):
     return None
 
 
+def small_edge(width, height):
+    return abs(max(width, height) - 32), abs(width - height)
+
+
 def raster_icon(data):
     icon = icon_data_url(data)
-    if icon or len(data) < 22 or data[:4] != b"\x00\x00\x01\x00":
+    if icon or not 22 <= len(data) <= MAX_ICO_BYTES or data[:4] != b"\x00\x00\x01\x00":
         return icon
     count, = struct.unpack_from("<H", data, 4)
     if not 1 <= count <= 32 or 6 + 16 * count > len(data):
         return None
-    # Some ICO files include a complete PNG. Never treat BMP/SVG as PNG.
+    # Some ICO files include a complete PNG. Check both the directory
+    # bounds and the selected PNG. DIB entries need a different decoder.
+    frames = []
+    end_of_directory = 6 + 16 * count
     for index in range(count):
-        size, offset = struct.unpack_from("<II", data, 6 + index * 16 + 8)
-        if offset >= 6 + 16 * count and 33 <= size <= MAX_ICON_BYTES and offset + size <= len(data):
-            if icon := icon_data_url(data[offset:offset + size]):
-                return icon
+        entry = 6 + index * 16
+        width, height, _, reserved, _, _, size, offset = struct.unpack_from("<BBBBHHII", data, entry)
+        if (reserved or not (1 <= width <= 64 and 1 <= height <= 64) or
+                offset < end_of_directory or not 33 <= size <= MAX_ICON_BYTES or offset + size > len(data)):
+            continue
+        png = data[offset:offset + size]
+        if png.startswith(PNG_PREFIX) and struct.unpack_from(">II", png, 16) == (width, height):
+            frames.append((small_edge(width, height), index, png))
+    for _, _, png in sorted(frames):
+        if icon := icon_data_url(png):
+            return icon
     return None
 
 
@@ -90,25 +106,47 @@ class PageIdentity(HTMLParser):
             name = " ".join(attrs.get("content", "").split())
             if len(name) <= 64 and not re.search(r"[\x00-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]", name):
                 self.name = name
-        if tag == "link" and len(self.links) < 8:
+        if tag == "link" and len(self.links) < 32:
             rel = attrs.get("rel", "").lower().split()
-            if "icon" in rel or "apple-touch-icon" in rel:
-                self.links.append(attrs.get("href", ""))
+            if "icon" in rel or "apple-touch-icon" in rel or "apple-touch-icon-precomposed" in rel:
+                self.links.append((attrs.get("href", "").strip(), attrs.get("sizes", "").lower(),
+                                   "icon" not in rel, attrs.get("type", "").split(";", 1)[0].strip().lower()))
+
+
+def declared_size(sizes):
+    dimensions = []
+    for token in sizes.split():
+        if match := re.fullmatch(r"([0-9]{1,5})x([0-9]{1,5})", token):
+            dimensions.append(tuple(map(int, match.groups())))
+    small = [small_edge(w, h) for w, h in dimensions if 1 <= w <= 64 and 1 <= h <= 64]
+    if small:
+        return min(small)
+    return False if dimensions else None
 
 
 def candidate_path(origin, page, links):
-    for href in links:
+    candidates = {}
+    for href, sizes, touch, media_type in links:
         if not 0 < len(href) <= 512 or href.lower().startswith("data:"):
+            continue
+        if media_type and media_type not in IMAGE_TYPES:
+            continue
+        size = declared_size(sizes)
+        if size is False or (touch and size is None):
             continue
         try:
             candidate, _, _ = public_url(urljoin(page, href))
             parts = urlsplit(candidate)
         except (Denied, ValueError):
             continue
-        if (parts.scheme + "://" + parts.netloc == origin and not parts.query and
-                parts.path.lower().endswith((".png", ".ico"))):
-            return candidate
-    return origin + "/favicon.ico"
+        extension = parts.path.lower()
+        if (parts.scheme + "://" + parts.netloc != origin or parts.query or
+                not extension.endswith((".png", ".ico"))):
+            continue
+        rank = (size is None, touch, size or (0, 0), extension.endswith(".ico"))
+        if candidate not in candidates or rank < candidates[candidate]:
+            candidates[candidate] = rank
+    return min(candidates, key=candidates.get) if candidates else origin + "/favicon.ico"
 
 
 class SiteIcons:
@@ -126,11 +164,14 @@ class SiteIcons:
         parser = PageIdentity()
         parser.feed(document.body[:128 * 1024].decode("utf-8", errors="replace"))
         result = {"siteName": parser.name or host}
-        for href in parser.links:
-            prefix = "data:image/png;base64,"
-            if href.startswith(prefix) and len(href) <= len(prefix) + 4 * (MAX_ICON_BYTES // 3):
+        seen_inline = set()
+        for href, _, _, _ in parser.links:
+            if href.startswith(INLINE_PNG) and len(href) <= len(INLINE_PNG) + 4 * (MAX_ICON_BYTES // 3):
+                if href in seen_inline:
+                    continue
+                seen_inline.add(href)
                 try:
-                    icon = icon_data_url(base64.b64decode(href[len(prefix):], validate=True))
+                    icon = icon_data_url(base64.b64decode(href[len(INLINE_PNG):], validate=True))
                 except binascii.Error:
                     continue
                 if icon:
@@ -173,8 +214,8 @@ class SiteIcons:
         icon = None
         try:
             document = read(candidate)
-            if document.content_type.split(";", 1)[0].strip().lower() in (
-                    "image/png", "image/x-icon", "image/vnd.microsoft.icon", "application/octet-stream"):
+            actual_url, _, _ = public_url(document.url)
+            if actual_url == candidate and document.content_type.split(";", 1)[0].strip().lower() in IMAGE_TYPES:
                 icon = raster_icon(document.body)
         except (Denied, OSError):
             pass
