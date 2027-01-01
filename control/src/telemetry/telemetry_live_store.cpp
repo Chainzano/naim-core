@@ -76,6 +76,26 @@ bool TelemetryLiveStore::Upsert(naim::HostTelemetryFrame frame) {
   return updated;
 }
 
+std::optional<naim::GpuTelemetrySnapshot> TelemetryLiveStore::LatestGpuObservation(
+    const std::string& node_name) const {
+  std::lock_guard lock(mutex_);
+  if (!live_nodes_.contains(node_name)) return std::nullopt;
+  const auto node = std::ranges::find_if(state_->nodes, [&](const auto& buffer) {
+    return buffer.latest.node_name == node_name;
+  });
+  if (node == state_->nodes.end()) return std::nullopt;
+  const auto& frame = node->latest;
+  const auto now_ms = services_->clock.CurrentUnixMillis();
+  if ((frame.lane != "fast" && frame.lane != "full") ||
+      frame.sequence == 0 || frame.ttl_ms <= 0 ||
+      IsFutureSequence(frame.sequence, now_ms) ||
+      (frame.sequence <= now_ms &&
+       now_ms - frame.sequence >= static_cast<std::uint64_t>(frame.ttl_ms))) {
+    return std::nullopt;
+  }
+  return frame.gpu;
+}
+
 TelemetryLiveStore::ReplicaStatusLookup TelemetryLiveStore::LatestReplicaStatus(
     const std::string& node_name,
     const std::string& plane_name,

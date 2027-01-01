@@ -239,28 +239,39 @@ HttpResponse
 ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
   auth_support_.CleanupExpiredPendingAuthFlows();
   RoutedRequest routed(request);
-  static const RouteActions<bool> dispatch_bind{{"runtime-callback.dispatch-bind", true}};
-  if (dispatch_bind.HasPath(routed)) {
-    if (dispatch_bind.Find(routed) == nullptr)
+  static const RouteActions<bool> dispatch_callbacks{{"runtime-callback.dispatch-bind", false},
+                                                      {"runtime-callback.dispatch-claim", true}};
+  if (dispatch_callbacks.HasPath(routed)) {
+    const auto* claim = dispatch_callbacks.Find(routed);
+    if (claim == nullptr)
       return deps_.build_json_response(405, json{{"status", "method_not_allowed"}}, {});
     const auto auth = request.headers.find("authorization");
     if (auth == request.headers.end() || auth->second.size() != 71 ||
         !auth->second.starts_with("Bearer "))
       return deps_.build_json_response(401, json{{"status", "unauthorized"}}, {});
     if (request.body.size() > 1024)
-      return deps_.build_json_response(400, json{{"status", "invalid_dispatch_bind"}}, {});
+      return deps_.build_json_response(400, json{{"status", "invalid_dispatch_callback"}}, {});
     const auto payload = json::parse(request.body, nullptr, false);
-    if (!payload.is_object() || payload.size() != 1 ||
-        !payload.value("replica", json{}).is_string())
-      return deps_.build_json_response(400, json{{"status", "invalid_dispatch_bind"}}, {});
+    // The single-field form allows an older Interaction to report shadow binds.
+    const bool legacy = !*claim && payload.is_object() && payload.size() == 1;
+    if (!payload.is_object() || !payload.value("replica", json{}).is_string() ||
+        (!legacy && (payload.size() != 3 || !payload.value("nonce", json{}).is_string() ||
+                     !payload.value("digest", json{}).is_string())))
+      return deps_.build_json_response(400, json{{"status", "invalid_dispatch_callback"}}, {});
     try {
-      const auto status = InteractionDispatchRegistry::Instance().BindReplica(
-          auth->second.substr(7), routed.Argument("id"), db_path_,
-          payload.at("replica").get_ref<const std::string&>());
+      auto& registry = InteractionDispatchRegistry::Instance();
+      const auto capability = auth->second.substr(7);
+      const auto plane = routed.Argument("id");
+      const auto& replica = payload.at("replica").get_ref<const std::string&>();
+      const auto nonce = payload.value("nonce", std::string{});
+      const auto digest = payload.value("digest", std::string{});
+      const auto status = *claim
+          ? registry.ClaimReplica(capability, plane, db_path_, replica, nonce, digest)
+          : registry.BindReplica(capability, plane, db_path_, replica, nonce, digest);
       if (status == 204) return HttpResponse{.status_code = 204};
-      return deps_.build_json_response(status, json{{"status", "dispatch_bind_refused"}}, {});
+      return deps_.build_json_response(status, json{{"status", "dispatch_callback_refused"}}, {});
     } catch (const std::exception&) {
-      return deps_.build_json_response(503, json{{"status", "dispatch_bind_unavailable"}}, {});
+      return deps_.build_json_response(503, json{{"status", "dispatch_callback_unavailable"}}, {});
     }
   }
   if (const auto response = ManagedOperationsHttpService(settings_.managed_operations)

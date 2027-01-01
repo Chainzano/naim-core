@@ -51,6 +51,7 @@ struct RuntimeConfig {
   bool calculate_kv_scales = false;
   bool enable_prefix_caching = true;
   std::string dispatch_reservation_key;
+  std::string dispatch_relay_url;
   int prefix_match_unit = 0;
   nlohmann::json speculative_config = nlohmann::json::object();
   nlohmann::json compilation_config = nlohmann::json::object();

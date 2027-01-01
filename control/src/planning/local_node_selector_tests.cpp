@@ -715,6 +715,79 @@ void TestSelectHostNoObservations() {
   std::cout << "ok: local-node-selector-select-host-no-observations\n";
 }
 
+void TestSharedSystemMemoryBudget() {
+  using naim::controller::ControllerTimeSupport;
+  using naim::controller::LocalNodeSelector;
+  const auto db_path = MakeTempDbPath("shared-memory");
+  {
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    const auto fresh = ControllerTimeSupport::UtcNowSqlTimestamp();
+    naim::DesiredState state;
+    state.plane_name = "selector-plane";
+    state.nodes = {
+        MakeStoreHost("gx10-fresh", {"0"}, 0),
+        MakeStoreHost("gx10-exhausted", {"0"}, 0),
+        MakeStoreHost("gx10-ambiguous", {"0", "1"}, 0),
+        MakeStoreHost("gx10-stale", {"0"}, 0),
+    };
+    for (const auto& node : state.nodes) {
+      naim::RegisteredHostRecord host;
+      host.node_name = node.name;
+      host.registration_state = "registered";
+      host.session_state = "connected";
+      host.last_heartbeat_at = fresh;
+      store.UpsertRegisteredHost(host);
+      auto observation = MakeHostObservation(node.name, fresh, {});
+      naim::GpuTelemetrySnapshot telemetry;
+      telemetry.backend = "cuda";
+      telemetry.source = "nvml";
+      telemetry.collected_at = node.name == "gx10-stale"
+          ? ControllerTimeSupport::SqlTimestampAfterSeconds(-25) : fresh;
+      for (const auto& id : node.gpu_devices) {
+        naim::GpuDeviceTelemetry gpu;
+        gpu.gpu_device = id;
+        const int available = node.name == "gx10-exhausted" ? 8192 : 65536;
+        gpu.shared_system_memory = naim::GpuSharedSystemMemoryTelemetry{122880, available};
+        telemetry.devices.push_back(gpu);
+      }
+      observation.gpu_telemetry_json = naim::SerializeGpuTelemetryJson(telemetry);
+      store.UpsertHostObservation(observation);
+    }
+    const auto inventory = LocalNodeSelector().CollectGpuInventory(store, state);
+    Expect(inventory.devices.size() == 1, "The same shared pool was counted twice");
+    const auto budget = inventory.devices.find({"gx10-fresh", "0"});
+    Expect(budget != inventory.devices.end() && budget->second.free_mb == 49152 &&
+               budget->second.total_mb == 106496,
+           "Fresh shared memory did not retain the 16 GiB system reserve");
+    Expect(inventory.rejections.at("gx10-exhausted/0") == "gpu_memory_budget_exhausted" &&
+               inventory.rejections.at("gx10-ambiguous/0") == "gpu_memory_budget_unknown" &&
+               inventory.rejections.at("gx10-stale/0") == "shared_memory_budget_stale",
+           "An exhausted, ambiguous or stale memory pool became eligible");
+
+    naim::controller::TelemetryLiveStore live;
+    naim::HostTelemetryFrame frame;
+    frame.node_name = "gx10-stale";
+    frame.sequence = static_cast<std::uint64_t>(std::chrono::duration_cast<
+        std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+    frame.lane = "fast";
+    frame.ttl_ms = 10000;
+    frame.gpu.backend = "cuda";
+    frame.gpu.source = "nvml";
+    frame.gpu.collected_at = fresh;
+    naim::GpuDeviceTelemetry gpu;
+    gpu.gpu_device = "0";
+    gpu.shared_system_memory = naim::GpuSharedSystemMemoryTelemetry{122880, 32768};
+    frame.gpu.devices.push_back(gpu);
+    Expect(live.Upsert(frame), "Fresh live GPU observation was not stored");
+    const auto live_inventory = LocalNodeSelector(60000, &live).CollectGpuInventory(store, state);
+    Expect(live_inventory.devices.at({"gx10-stale", "0"}).free_mb == 16384,
+           "Fresh live memory did not replace an older inventory observation");
+  }
+  std::filesystem::remove(db_path);
+  std::cout << "ok: local-node-selector-shared-system-memory\n";
+}
+
 int local_node_selector_tests() {
   TestAvailabilityMapping();
   TestStateBuildNormalizes();
@@ -734,5 +807,6 @@ int local_node_selector_tests() {
   TestSelectHostCapabilityFiltering();
   TestSelectHostAllocationLedger();
   TestSelectHostNoObservations();
+  TestSharedSystemMemoryBudget();
   return 0;
 }

@@ -83,10 +83,13 @@ naim::NodeSelectionAvailability MapNodeAvailability(
 //   availability overrides from the controller store, rebuilds the
 //   allocation ledger from the desired state, computes each host's load,
 //   and runs the pure core. It may read a clock; the pure core may not.
+class TelemetryLiveStore;
+
 class LocalNodeSelector final : public naim::INodeSelector {
  public:
   // max_age_ms matches the delegation observed_at window by default (60 s).
-  explicit LocalNodeSelector(std::int64_t max_age_ms = 60000);
+  explicit LocalNodeSelector(std::int64_t max_age_ms = 60000,
+                             const TelemetryLiveStore* telemetry = nullptr);
 
   std::vector<naim::NodeState> BuildNodeStates(
       const std::vector<LocalNodeInput>& inputs, std::int64_t now_ms) const;
@@ -118,6 +121,7 @@ class LocalNodeSelector final : public naim::INodeSelector {
       const naim::DesiredState& desired_state,
       const naim::InstanceSpec& worker) const;
 
+  const TelemetryLiveStore* telemetry_;
   naim::NodeFreshnessPolicy freshness_policy_;
   ControllerRuntimeSupportService runtime_support_;
 };

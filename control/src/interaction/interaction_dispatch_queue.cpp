@@ -1,6 +1,7 @@
 #include "naim/control/interaction/interaction_dispatch_queue.h"
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace naim::controller {
@@ -10,6 +11,13 @@ namespace {
 constexpr auto kIdleStartDelay = std::chrono::milliseconds(500);
 constexpr auto kInteractiveQuietTime = std::chrono::seconds(4);
 constexpr auto kBackgroundAge = std::chrono::seconds(30);
+constexpr auto kFairServiceQuantum = std::chrono::milliseconds(250);
+constexpr auto kFairHistory = std::chrono::seconds(30);
+constexpr auto kFairMaxMeasuredService = std::chrono::seconds(30);
+
+std::int64_t WeightedService(std::int64_t elapsed_ms, double weight) {
+  return static_cast<std::int64_t>(std::ceil(static_cast<double>(elapsed_ms) / weight));
+}
 
 bool Overlaps(const std::vector<std::string>& left,
               const std::vector<std::string>& right) {
@@ -91,6 +99,13 @@ bool InteractionDispatchQueue::Permit::BindReplica(
   return true;
 }
 
+bool InteractionDispatchQueue::Permit::CanClaimReplica(const std::string& replica) {
+  std::lock_guard released(release_mutex_);
+  if (!state_ || replica.empty()) return false;
+  std::lock_guard lock(domain_->mutex);
+  return state_->mode != InteractionDispatchMode::Off && ticket_->replica == replica;
+}
+
 void InteractionDispatchQueue::Permit::Release() {
   std::lock_guard released(release_mutex_);
   if (!state_) return;
@@ -114,7 +129,23 @@ void InteractionDispatchQueue::Permit::Release() {
         quiet.background_until = now + kInteractiveQuietTime;
       }
     }
+    if (ticket_->fair_epoch == domain_->fair_epoch) {
+      const auto service = std::min(now - ticket_->granted,
+          std::chrono::duration_cast<Clock::duration>(kFairMaxMeasuredService));
+      const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(service).count();
+      for (const auto& [device, weight] : ticket_->fair_devices) {
+        auto& service_by_class = domain_->device_service.at(device).at(ticket_->plane);
+        const bool used_device = std::find(ticket_->placement.begin(),
+            ticket_->placement.end(), device) != ticket_->placement.end();
+        const auto actual = used_device ? std::max<std::int64_t>(1, elapsed) : 0;
+        service_by_class[Rank(ticket_->request_class)] +=
+            WeightedService(actual, weight) - WeightedService(kFairServiceQuantum.count(), weight);
+      }
+    }
     domain_->running.remove(ticket_);
+    if (domain_->running.empty() && domain_->waiting.empty()) {
+      domain_->device_service.clear();
+    }
   }
   domain_->changed.notify_all();
 }
@@ -130,19 +161,22 @@ void InteractionDispatchQueue::Configure(InteractionDispatchMode mode,
                                          int capacity,
                                          std::vector<std::string> resources,
                                          std::string plane,
-                                         bool plane_wide_idle) {
+                                         bool plane_wide_idle,
+                                         std::map<std::string, double> device_weights) {
   capacity = std::clamp(capacity, 1, kMaxCapacity);
   {
     std::lock_guard lock(domain_->mutex);
     if (state_->capacity == capacity && state_->mode == mode &&
         state_->resources == resources && state_->plane == plane &&
-        state_->plane_wide_idle == plane_wide_idle)
+        state_->plane_wide_idle == plane_wide_idle &&
+        state_->device_weights == device_weights)
       return;
     state_->mode = mode;
     state_->capacity = capacity;
     state_->resources = std::move(resources);
     state_->plane = std::move(plane);
     state_->plane_wide_idle = plane_wide_idle;
+    state_->device_weights = std::move(device_weights);
     state_->higher_class_run = 0;
   }
   domain_->changed.notify_all();
@@ -289,7 +323,7 @@ bool InteractionDispatchQueue::CanStart(const Entry& ticket,
       (!selected->idle_only &&
        (selected->request_class != InteractionRequestClass::Background ||
         state_->mode != InteractionDispatchMode::InteractivePriority))) {
-    return selected == ticket;
+    return selected == ticket && HasFairTurn(ticket, now);
   }
   for (const auto& other : domain_->waiting) {
     if (other == selected) {
@@ -303,12 +337,72 @@ bool InteractionDispatchQueue::CanStart(const Entry& ticket,
     // A younger lane can use a free device while an older lane waits for
     // another device. After aging, let the older lane collect all its
     // devices before starting another overlapping background request.
-    if (SelectNext(*other->lane, now, false, true) == other) {
+    const bool preserve_order = state_->plane.empty() || other->lane->plane.empty() ||
+        state_->plane == other->lane->plane || HasAged(other, now) || other->idle_only;
+    if (preserve_order && SelectNext(*other->lane, now, false, true) == other) {
       return ticket->request_class != InteractionRequestClass::Background &&
-             SelectNext(*state_, now, true) == ticket;
+             SelectNext(*state_, now, true) == ticket && HasFairTurn(ticket, now);
     }
   }
-  return selected == ticket;
+  return selected == ticket && HasFairTurn(ticket, now);
+}
+
+bool InteractionDispatchQueue::HasFairTurn(const Entry& ticket, Clock::time_point now) const {
+  const auto& lane = *ticket->lane;
+  if (lane.plane.empty() || lane.resources.empty() || HasAged(ticket, now)) return true;
+  const bool history_expired = now - domain_->fair_epoch >= kFairHistory;
+  const auto rank = Rank(ticket->request_class);
+  const auto service = [&](const std::string& device, const std::string& plane) {
+    if (history_expired) return std::int64_t{0};
+    const auto ledger = domain_->device_service.find(device);
+    if (ledger == domain_->device_service.end()) return std::int64_t{0};
+    const auto account = ledger->second.find(plane);
+    return account == ledger->second.end() ? std::int64_t{0} : account->second[rank];
+  };
+
+  const auto score = [&](const Entry& entry) {
+    // Each contender is compared once against a common score on all
+    // of its devices. A pairwise device score could form a cycle.
+    std::int64_t result = 0;
+    for (const auto& device : entry->lane->resources) {
+      result = std::max(result, service(device, entry->lane->plane));
+    }
+    return result;
+  };
+  const auto own_score = score(ticket);
+  for (const auto& other : domain_->waiting) {
+    if (other == ticket || other->request_class != ticket->request_class ||
+        other->lane->plane.empty() || other->lane->plane == lane.plane ||
+        !Overlaps(lane.resources, other->lane->resources) ||
+        SelectNext(*other->lane, now) != other) continue;
+    const auto other_score = score(other);
+    if (HasAged(other, now) || other_score < own_score ||
+        (other_score == own_score && other->started < ticket->started)) return false;
+  }
+  return true;
+}
+
+std::map<std::string, double> InteractionDispatchQueue::ContestedDevices(
+    const Entry& ticket) const {
+  std::map<std::string, double> devices;
+  const auto& lane = *ticket->lane;
+  if (lane.plane.empty()) return devices;
+  for (const auto& device : lane.resources) {
+    if (std::any_of(domain_->waiting.begin(), domain_->waiting.end(), [&](const Entry& other) {
+          const auto& peer = *other->lane;
+          return other->request_class == ticket->request_class && !peer.plane.empty() &&
+                 peer.plane != lane.plane && peer.mode != InteractionDispatchMode::Off &&
+                 std::find(peer.resources.begin(), peer.resources.end(), device) !=
+                     peer.resources.end();
+        })) {
+      const auto configured = lane.device_weights.find(device);
+      const double weight = configured != lane.device_weights.end() &&
+          std::isfinite(configured->second)
+          ? std::clamp(configured->second, 0.001, 1.0) : 1.0;
+      devices.emplace(device, weight);
+    }
+  }
+  return devices;
 }
 
 std::shared_ptr<InteractionDispatchQueue::Permit>
@@ -334,7 +428,7 @@ InteractionDispatchQueue::Acquire(
       enqueued - std::clamp(prior_wait, std::chrono::milliseconds{0}, max_wait);
   const auto ticket = std::make_shared<Ticket>(Ticket{
       request_class, state.get(), started, enqueued, policy == BackgroundPolicy::IdleOnly,
-      {}, {}, {}});
+      {}, {}, {}, {}, {}, {}});
   const auto by_started = [](const Entry& left, const Entry& right) {
     return left->started < right->started;
   };
@@ -363,6 +457,16 @@ InteractionDispatchQueue::Acquire(
       if (CanStart(ticket, now)) {
         ticket->placement = state->resources;
         ticket->plane = state->plane;
+        ticket->granted = now;
+        if (now - domain_->fair_epoch >= kFairHistory) {
+          domain_->fair_epoch = now;
+          domain_->device_service.clear();
+        }
+        ticket->fair_epoch = domain_->fair_epoch;
+        ticket->fair_devices = ContestedDevices(ticket);
+        for (const auto& [device, weight] : ticket->fair_devices) {
+          domain_->device_service[device].try_emplace(ticket->plane);
+        }
         if (!ticket->plane.empty()) domain_->plane_quiet_until.try_emplace(ticket->plane);
         for (const auto& device : ticket->placement) {
           domain_->quiet_periods.try_emplace(device);
@@ -375,6 +479,11 @@ InteractionDispatchQueue::Acquire(
             domain_, state, ticket,
             std::chrono::duration_cast<std::chrono::milliseconds>(now - started)
                 .count());
+        for (const auto& [device, weight] : ticket->fair_devices) {
+          auto& service_by_class = domain_->device_service.at(device).at(ticket->plane);
+          service_by_class[Rank(request_class)] +=
+              WeightedService(kFairServiceQuantum.count(), weight);
+        }
         const bool lower_waiting =
             std::any_of(state->waiting.begin(), state->waiting.end(),
                         [&](const auto& other) {

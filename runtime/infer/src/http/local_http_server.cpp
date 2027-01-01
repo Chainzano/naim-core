@@ -18,12 +18,55 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/runtime/dispatch_http_callback.h"
 #include "naim/runtime/dispatch_reservation_contract.h"
 #include "naim/runtime/infer/runtime/infer_runtime_support.h"
+#include "naim/runtime/scheduling_telemetry.h"
 #include "naim/state/plane_runtime_token.h"
 
 namespace naim::infer {
 namespace {
+nlohmann::json ForecastEvent(
+    const RuntimeConfig& config, const HttpRequest& request, const ModelWork& work,
+    const std::string& worker, const std::vector<std::string>& devices,
+    const ReplicaAffinityRouter::RouteEstimate& estimate,
+    const ReplicaAffinityRouter::SlotStates& live, std::size_t eligible,
+    std::string_view decision, int status, const std::optional<ModelExecution>& actual) {
+  using Json = nlohmann::json;
+  const auto optional_ms = [](const std::optional<double>& value) {
+    return value ? Json(*value) : Json();
+  };
+  std::string request_id;
+  if (const auto found = request.headers.find("x-naim-request-id");
+      found != request.headers.end() && naim::IsSchedulingRequestId(found->second)) {
+    request_id = found->second;
+  }
+  const auto& forecast = estimate.forecast;
+  const auto first = forecast ? forecast->first_ms : std::nullopt;
+  const auto finish = forecast ? std::optional(forecast->finish_ms) : std::nullopt;
+  const auto actual_first = actual ? actual->first_ms : std::nullopt;
+  const auto actual_finish = actual ? std::optional(actual->finish_ms) : std::nullopt;
+  return Json{
+      {"request_id", request_id}, {"plane", config.plane_name},
+      {"engine", config.runtime_engine}, {"workload", ModelWorkloadName(work.workload)},
+      {"worker", worker}, {"devices", devices}, {"eligible", eligible},
+      {"size_class", work.size_class}, {"streaming", work.streaming},
+      {"warm", estimate.warm}, {"background", estimate.background},
+      {"probe_attempts", live.attempted}, {"probe_replies", live.size()},
+      {"decision", decision}, {"status", status},
+      {"sample_count", forecast ? forecast->samples : 0},
+      {"predicted_first_ms", optional_ms(first)}, {"predicted_finish_ms", optional_ms(finish)},
+      {"predicted_first_tail_ms", optional_ms(forecast ? forecast->first_tail_ms : std::nullopt)},
+      {"predicted_finish_tail_ms", optional_ms(
+          forecast ? std::optional(forecast->finish_tail_ms) : std::nullopt)},
+      {"actual_first_ms", optional_ms(actual_first)},
+      {"actual_finish_ms", optional_ms(actual_finish)},
+      {"first_error_ms", optional_ms(
+          first && actual_first ? std::optional(*actual_first - *first) : std::nullopt)},
+      {"finish_error_ms", optional_ms(
+          finish && actual_finish ? std::optional(*actual_finish - *finish) : std::nullopt)}};
+}
+
 struct RouteLease {
   ReplicaAffinityRouter& router;
   const std::string& upstream;
@@ -46,7 +89,7 @@ struct RouteLease {
 
 ReplicaAffinityRouter::SlotStates ReadSlots(
     ReplicaAffinityRouter& router, const std::vector<std::string>& eligible,
-    const std::string& body, int parallel_slots) {
+    const std::string& body, int parallel_slots, bool adaptive) {
   using Json = nlohmann::ordered_json;
   const auto payload = Json::parse(body, nullptr, false);
   ReplicaAffinityRouter::SlotStates states;
@@ -58,19 +101,32 @@ ReplicaAffinityRouter::SlotStates ReadSlots(
         field->get_ref<const std::string&>().size() != 64) return states;
     query[key] = *field;
   }
-  const auto plan = router.PlanProbes(eligible, body, parallel_slots,
-                                      ReplicaAffinityRouter::ConfiguredProbeMode());
+  const auto mode = adaptive ? ReplicaAffinityRouter::ProbeMode::Adaptive
+                             : ReplicaAffinityRouter::ConfiguredProbeMode();
+  const auto plan = router.PlanProbes(eligible, body, parallel_slots, mode);
   query["hashes"] = plan.hashes;
   const auto wire = query.dump();
   states.shortlist = plan.shortlist;
   states.adaptive = plan.adaptive;
-  const auto& workers = plan.workers;
-  std::vector<std::future<std::string>> replies;
-  for (const auto& worker : workers)
-    replies.push_back(std::async(std::launch::async, runtime_support::ProbeKvMatch,
-                                 worker, std::cref(wire)));
-  for (std::size_t i = 0; i < replies.size(); ++i) {
-    const auto result = Json::parse(replies[i].get(), nullptr, false);
+  static naim::core::ActiveConnectionLimiter probe_limit{16};
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(60);
+  std::vector<std::pair<const std::string*, std::future<std::string>>> replies;
+  replies.reserve(plan.workers.size());
+  for (const auto& worker : plan.workers) {
+    if (!probe_limit.TryAcquire()) break;
+    try {
+      replies.emplace_back(&worker, std::async(std::launch::async, [&wire, &worker, deadline] {
+        const naim::core::ActiveConnectionScope scope{&probe_limit};
+        return runtime_support::ProbeKvMatch(worker, wire, deadline);
+      }));
+      ++states.attempted;
+    } catch (const std::exception&) {
+      probe_limit.Release();
+      break;
+    }
+  }
+  for (auto& [worker, reply] : replies) {
+    const auto result = Json::parse(reply.get(), nullptr, false);
     if (!result.is_object() || !result.value("interactive", Json{}).is_boolean()) continue;
     const auto number = [&](const char* key) {
       auto value = result.find(key);
@@ -84,7 +140,7 @@ ReplicaAffinityRouter::SlotStates ReadSlots(
     if (state.slots && state.slots <= 65536 && state.busy <= state.slots &&
         state.reserved <= state.slots &&
         state.available <= state.slots - state.busy && state.matched <= plan.hashes.size())
-      states.emplace(workers[i], state);
+      states.emplace(*worker, state);
   }
   return states;
 }
@@ -327,6 +383,27 @@ void LocalHttpServer::ServeClient(int client_fd, bool& response_started) {
       const bool isolated = config_.protected_plane && config_.runtime_engine == "llama.cpp";
       const auto slots = isolated && config_.enable_prefix_caching ? config_.max_num_seqs : 1;
       std::optional<UpstreamTarget> upstream;
+      const auto model_work = request.method == "POST"
+          ? DescribeModelWork(request.path, request.body) : std::nullopt;
+      const bool adaptive_probes = (prepare_dispatch && !shadow_dispatch) ||
+                                   AdaptiveModelCostEnabled();
+      // A signed shadow preview forecasts the alternative without leasing it.
+      const bool adaptive_cost = prepare_dispatch || adaptive_probes;
+      const auto snapshot = runtime_support::SnapshotReplicaHealth(config_);
+      const auto report_forecast = [&](std::string_view decision, int status,
+                                       const std::optional<ModelExecution>& execution = std::nullopt) {
+        if (!model_work) return;
+        try {
+          const auto devices = snapshot.gpu_devices.find(lease);
+          std::osyncstream(std::clog) << "[naim-infer] forecast "
+              << ForecastEvent(config_, request, *model_work,
+                   upstream ? upstream->host : std::string{},
+                   devices != snapshot.gpu_devices.end() ? devices->second : config_.gpu_device_ids,
+                   estimate, live, eligible, decision, status, execution).dump() << '\n';
+        } catch (const std::exception&) {
+          // A forecast event must never interrupt the admitted request.
+        }
+      };
       const bool auto_draft = config_.runtime_engine == "llama.cpp" &&
                               config_.speculative_config.is_object() &&
                               config_.speculative_config.value("method", "") == "auto";
@@ -335,21 +412,25 @@ void LocalHttpServer::ServeClient(int client_fd, bool& response_started) {
         eligible = prepared->eligible;
         live = std::move(prepared->live);
         probe_ms = prepared->probe_ms;
-        const auto snapshot = runtime_support::SnapshotReplicaHealth(config_);
-        if (std::find(snapshot.ready_upstreams.begin(), snapshot.ready_upstreams.end(), lease) !=
-            snapshot.ready_upstreams.end())
+        if (config_.replica_upstreams.empty()) {
+          auto current = runtime_support::ResolveRuntimeUpstreamTarget(config_);
+          if (current && current->host + ':' + std::to_string(current->port) == lease)
+            upstream = std::move(current);
+        } else if (std::find(snapshot.ready_upstreams.begin(), snapshot.ready_upstreams.end(), lease) !=
+                   snapshot.ready_upstreams.end()) {
           upstream = runtime_support::ParseUpstreamUrl(lease);
+        }
       } else if (!config_.replica_upstreams.empty() && request.method == "POST" &&
           (request.path.rfind("/v1/chat/completions", 0) == 0 ||
-           (auto_draft && request.path.rfind("/v1/completions", 0) == 0))) {
-        const auto snapshot = runtime_support::SnapshotReplicaHealth(config_);
+           (auto_draft && request.path.rfind("/v1/completions", 0) == 0) ||
+           (adaptive_cost && model_work))) {
         auto candidates = snapshot.ready_upstreams;
         if (!excluded_replicas.empty()) {
           std::erase_if(candidates, [&](const auto& candidate) {
             return excluded_replicas.contains(runtime_support::ParseUpstreamUrl(candidate).host);
           });
         }
-        if (auto_draft) {
+        if (auto_draft && model_work && model_work->workload == ModelWorkload::Text) {
           candidates = naim::runtime::DraftCandidates(
               config_.speculative_config, config_.replica_upstreams, candidates, request.body);
         }
@@ -357,7 +438,7 @@ void LocalHttpServer::ServeClient(int client_fd, bool& response_started) {
         const bool verify = isolated && config_.enable_prefix_caching;
         if (verify && !candidates.empty()) {
           const auto start = std::chrono::steady_clock::now();
-          live = ReadSlots(affinity_router_, candidates, request.body, slots);
+          live = ReadSlots(affinity_router_, candidates, request.body, slots, adaptive_probes);
           probe_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
               std::chrono::steady_clock::now() - start).count();
         }
@@ -371,7 +452,8 @@ void LocalHttpServer::ServeClient(int client_fd, bool& response_started) {
         }
         lease = affinity_router_.Acquire(candidates, request.body, slots, &ticket, &estimate,
                                          isolated, config_.enable_prefix_caching,
-                                         verify ? &live : nullptr, shadow_dispatch);
+                                         verify ? &live : nullptr, shadow_dispatch,
+                                         model_work ? &*model_work : nullptr, adaptive_cost);
         if (!lease.empty()) {
           try {
             upstream = runtime_support::ParseUpstreamUrl(lease);
@@ -381,10 +463,27 @@ void LocalHttpServer::ServeClient(int client_fd, bool& response_started) {
         }
       } else {
         upstream = runtime_support::ResolveRuntimeUpstreamTarget(config_);
+        if (model_work) {
+          eligible = snapshot.ready_upstreams.size();
+          if (upstream) {
+            eligible = std::max<std::size_t>(eligible, 1);
+            const auto selected = std::find_if(
+                snapshot.ready_upstreams.begin(), snapshot.ready_upstreams.end(), [&](const auto& url) {
+                  const auto target = runtime_support::ParseUpstreamUrl(url);
+                  return target.host == upstream->host && target.port == upstream->port;
+                });
+            const auto key = selected != snapshot.ready_upstreams.end()
+                ? *selected : upstream->host + ':' + std::to_string(upstream->port);
+            lease = affinity_router_.Acquire({key}, request.body, slots, &ticket, &estimate,
+                                             false, false, nullptr, false, &*model_work);
+          }
+        }
       }
       if (prepare_dispatch) {
         response_started = true;
-        if (!upstream || lease.empty()) {
+        if (!upstream || lease.empty() ||
+            (!shadow_dispatch && config_.dispatch_relay_url.empty())) {
+          report_forecast("no_candidate", 503);
           runtime_support::SendErrorResponse(client_fd, 503, "no replica available for dispatch");
           return;
         }
@@ -404,23 +503,50 @@ void LocalHttpServer::ServeClient(int client_fd, bool& response_started) {
           }
           ticket = 0;
         }
+        if (shadow_dispatch) report_forecast("shadow", 200);
         runtime_support::SendResponse(client_fd, SimpleResponse{200, "application/json",
-            nlohmann::json{{"replica", upstream->host}, {"nonce", nonce}}.dump()});
+            nlohmann::json{{"replica", upstream->host}, {"nonce", nonce},
+                           {"claims_supported", !config_.dispatch_relay_url.empty()}}.dump()});
         return;
       }
-      bool proxied = false;
+      if (prepared && upstream) {
+        const auto claim_proof = naim::SignDispatchReservation(
+            config_.dispatch_reservation_key, "claim", reservation->second,
+            prepared->replica + ":" + prepared->nonce, prepared->digest);
+        const auto claim = naim::dispatch_http::Post(
+            config_.dispatch_relay_url + naim::kDispatchClaimRelayPath,
+            nlohmann::json{{"replica", prepared->replica}, {"nonce", prepared->nonce},
+                           {"digest", prepared->digest}}.dump(),
+            {{"Authorization", "Bearer " + reservation->second},
+             {naim::kDispatchProofHeader, claim_proof}});
+        if (!claim || claim->status_code != 204) {
+          response_started = true;
+          report_forecast("claim_failed", 503);
+          runtime_support::SendErrorResponse(client_fd, 503, "dispatch claim unavailable");
+          return;
+        }
+      }
+      ModelResponseObservation response_observation;
       std::string timings;
       const auto dispatch = std::chrono::steady_clock::now();
       std::optional<ReplicaAffinityRouter::PromptTiming> timing;
-      proxied = upstream.has_value() &&
-                runtime_support::ProxyHttpRequest(
-                    config_, client_fd, request_data, *upstream,
-                    lease.empty() ? nullptr : &timings, &response_started);
-      if (proxied && !timings.empty()) {
+      const bool proxied = upstream.has_value() &&
+          runtime_support::ProxyHttpRequest(
+              config_, client_fd, request_data, *upstream,
+              lease.empty() ? nullptr : &timings, &response_started,
+              model_work ? &response_observation : nullptr);
+      const auto elapsed = std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - dispatch).count();
+      std::optional<ModelExecution> execution;
+      if (model_work && proxied && response_observation.Succeeded()) {
+        execution = ModelExecution{elapsed, response_observation.FirstTextMs()};
+        if (!lease.empty()) affinity_router_.ObserveExecution(lease, *model_work, estimate, *execution);
+      }
+      report_forecast(upstream ? "routed" : "no_candidate",
+                      proxied ? response_observation.Status() : 503, execution);
+      if (proxied && (!model_work || response_observation.Succeeded()) && !timings.empty()) {
         timing = ReplicaAffinityRouter::ParseTimings(timings);
         if (timing) {
-          const auto elapsed = std::chrono::duration<double, std::milli>(
-              std::chrono::steady_clock::now() - dispatch).count();
           affinity_router_.Observe(lease, request.body.size(), *timing, elapsed, ticket);
         }
       }

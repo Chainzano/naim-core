@@ -17,8 +17,8 @@ int ControlNode::Serve(std::stop_token stop) const {
     store.Initialize();
     store.SaveRetention(settings.control.retention);
   }
-  const ControllerComponentFactory factory(settings);
   TelemetryLiveStore telemetry;
+  const ControllerComponentFactory factory(settings, &telemetry);
   AuthSupportService auth_support;
   const auto bundle_cli_service = factory.CreateBundleCliService();
   const auto assignment_orchestration_service = factory.CreateAssignmentOrchestrationService();

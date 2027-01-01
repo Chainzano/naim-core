@@ -19,6 +19,11 @@ RuntimeResult RuntimeResult::Local(ServiceResult result) {
 
 const ServiceResult* RuntimeResult::local() const { return std::get_if<ServiceResult>(&value_); }
 
+int RuntimeResult::status_code() const {
+  if (const auto* answer = std::get_if<HttpResponse>(&value_)) return answer->status_code;
+  return ServiceOutcomeCode::Of(std::get<ServiceResult>(value_).outcome);
+}
+
 HttpResponse RuntimeResult::AsAnswer() const {
   if (const auto* answer = std::get_if<HttpResponse>(&value_)) {
     return *answer;

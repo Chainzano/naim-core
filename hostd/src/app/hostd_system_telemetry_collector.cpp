@@ -469,6 +469,17 @@ naim::GpuTelemetrySnapshot HostdSystemTelemetryCollector::CollectGpuTelemetry(
     const std::string& node_name,
     const std::vector<naim::RuntimeProcessStatus>& instance_statuses) const {
   auto snapshot = CollectBackendGpuTelemetry(state, node_name, instance_statuses);
+#if defined(__linux__)
+  if ((snapshot.source == "nvml" || snapshot.source == "nvidia-smi") &&
+      snapshot.devices.size() == 1 &&
+      !snapshot.devices.front().total_vram_available) {
+    const auto gpu_query = command_support_.RunCommandCapture(
+        "nvidia-smi --query-gpu=index,name,memory.total "
+        "--format=csv,noheader,nounits 2>/dev/null");
+    std::ifstream meminfo("/proc/meminfo");
+    ApplyNvidiaSharedMemoryObservation(snapshot, gpu_query, meminfo);
+  }
+#endif
   snapshot.backend = kHostdGpuBackend;
   snapshot.contract_version = 2;
   return snapshot;
@@ -1189,6 +1200,57 @@ std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTel
   }
   populateGpuProcessesFromNvidiaSMI(&*snapshot, instance_statuses);
   return snapshot;
+}
+
+void HostdSystemTelemetryCollector::ApplyNvidiaSharedMemoryObservation(
+    GpuTelemetrySnapshot& snapshot, const std::string& gpu_query,
+    std::istream& meminfo) {
+  // A single index makes the host pool's identity unambiguous. Require the
+  // hardware name and unavailable framebuffer counters before using it.
+  if (snapshot.devices.size() != 1) return;
+  auto& device = snapshot.devices.front();
+  if (device.total_vram_available || device.free_vram_available ||
+      device.used_vram_available) return;
+
+  const HostdCommandSupport command;
+  std::istringstream query(command.Trim(gpu_query));
+  std::string line;
+  if (!std::getline(query, line)) return;
+  const auto first = line.find(',');
+  if (first == std::string::npos) return;
+  const auto second = line.find(',', first + 1);
+  if (second == std::string::npos ||
+      command.Trim(line.substr(0, first)) != device.gpu_device ||
+      command.Trim(line.substr(first + 1, second - first - 1)) != "NVIDIA GB10")
+    return;
+  const auto framebuffer = command.Trim(line.substr(second + 1));
+  if ((framebuffer != "N/A" && framebuffer != "[N/A]") || std::getline(query, line))
+    return;
+
+  std::optional<std::int64_t> total_kib;
+  std::optional<std::int64_t> available_kib;
+  while (std::getline(meminfo, line)) {
+    std::istringstream row(line);
+    std::string key;
+    row >> key;
+    if (key != "MemTotal:" && key != "MemAvailable:") continue;
+    auto& metric = key == "MemTotal:" ? total_kib : available_kib;
+    std::int64_t value = 0;
+    std::string unit;
+    std::string extra;
+    if (metric || !(row >> value >> unit) || value < 0 || unit != "kB" || row >> extra)
+      return;
+    metric = value;
+  }
+
+  constexpr std::int64_t kib_per_mib = 1024;
+  if (meminfo.bad() || !total_kib || !available_kib ||
+      *total_kib < kib_per_mib || *available_kib > *total_kib ||
+      *total_kib / kib_per_mib > std::numeric_limits<int>::max()) return;
+  device.shared_system_memory = GpuSharedSystemMemoryTelemetry{
+      static_cast<int>(*total_kib / kib_per_mib),
+      static_cast<int>(*available_kib / kib_per_mib)};
+  snapshot.degraded = false;
 }
 
 std::optional<GpuTelemetrySnapshot>

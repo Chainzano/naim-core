@@ -12,8 +12,10 @@
 
 #include "naim/http/controller_http_transport.h"
 #include "naim/runtime/dispatch_reservation_contract.h"
+#include "naim/runtime/scheduling_telemetry.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
+#include "naim/state/store_transaction.h"
 
 namespace naim::controller {
 
@@ -45,25 +47,32 @@ int DefaultCapacity(const DesiredState& state) {
   return std::min(max_capacity, slots * replicas);
 }
 
-std::vector<std::string> ModelResources(const DesiredState& state) {
+std::vector<std::string> ModelResources(const DesiredState& state,
+                                        std::map<std::string, double>& weights) {
   std::set<std::string> resources;
-  const auto add_gpu = [&](const std::string& node, const std::string& device) {
+  const auto add_gpu = [&](const std::string& node, const std::string& device,
+                           double fraction, bool authoritative) {
     if (!node.empty() && !device.empty() &&
         EffectiveNodeGpuBackend(state.inference, node) != "cpu") {
-      resources.insert("gpu:" + node + ":" + device);
+      const auto key = "gpu:" + node + ":" + device;
+      resources.insert(key);
+      if (fraction > 0) {
+        if (authoritative) weights[key] = std::min(1.0, weights[key] + fraction);
+        else weights.try_emplace(key, fraction);
+      }
     }
   };
   // Workers own the GPU assignment even when the infer process serves tokens.
   if (!state.runtime_gpu_nodes.empty()) {
     for (const auto& worker : state.runtime_gpu_nodes) {
       if (worker.enabled) {
-        add_gpu(worker.node_name, worker.gpu_device);
+        add_gpu(worker.node_name, worker.gpu_device, worker.gpu_fraction, true);
       }
     }
   } else {
     for (const auto& member : state.worker_group.members) {
       if (member.enabled) {
-        add_gpu(member.node_name, member.gpu_device);
+        add_gpu(member.node_name, member.gpu_device, member.gpu_fraction, true);
       }
     }
   }
@@ -71,7 +80,7 @@ std::vector<std::string> ModelResources(const DesiredState& state) {
     const bool worker_fallback = state.runtime_gpu_nodes.empty() &&
                                  instance.role == InstanceRole::Worker;
     if ((worker_fallback || IsModelInfer(instance)) && instance.gpu_device) {
-      add_gpu(instance.node_name, *instance.gpu_device);
+      add_gpu(instance.node_name, *instance.gpu_device, instance.gpu_fraction, false);
     }
   }
   const auto add_cpu = [&](const std::string& node) {
@@ -89,9 +98,7 @@ std::vector<std::string> ModelResources(const DesiredState& state) {
 using ReplicaDevices = std::map<std::string, std::vector<std::string>>;
 
 ReplicaDevices ModelReplicas(const DesiredState& state) {
-  if (state.inference.runtime_engine != "llama.cpp" || !state.protected_plane ||
-      !state.inference.enable_prefix_caching)
-    return {};
+  if (!state.protected_plane) return {};
   if (std::any_of(state.worker_group.members.begin(), state.worker_group.members.end(),
                   [](const auto& worker) { return worker.enabled && worker.infer_instance_name.empty(); }))
     return {};
@@ -145,7 +152,7 @@ ReplicaDevices ModelReplicas(const DesiredState& state) {
         !replicas.emplace(name, std::vector<std::string>(devices.begin(), devices.end())).second)
       return {};
   }
-  return replicas.size() > 1 ? replicas : ReplicaDevices{};
+  return replicas;
 }
 
 std::string_view Setting(const char* name) {
@@ -182,8 +189,10 @@ std::shared_ptr<InteractionDispatchQueue> InteractionDispatchRegistry::ForPlane(
   const auto mode = dispatch ? ParseMode(dispatch->mode)
                              : InteractionDispatchMode::InteractivePriority;
   const int capacity = dispatch ? dispatch->active_generations : DefaultCapacity(state);
-  return ConfigureLane(state.plane_name, mode, capacity, ModelResources(state),
-                       PausePlane(state));
+  std::map<std::string, double> weights;
+  auto resources = ModelResources(state, weights);
+  return ConfigureLane(state.plane_name, mode, capacity, std::move(resources),
+                       PausePlane(state), false, std::move(weights));
 }
 
 bool InteractionDispatchRegistry::ReplicaReservationsEnabled() {
@@ -191,10 +200,21 @@ bool InteractionDispatchRegistry::ReplicaReservationsEnabled() {
   return mode == "shadow" || mode == "enforce";
 }
 
+void InteractionDispatchRegistry::RequireCurrentGeneration(
+    const ControllerStore& store, const std::string& plane, int generation) {
+  if (Setting("NAIM_ADAPTIVE_DISPATCH") != "enforce") return;
+  const auto current = store.LoadPlane(plane);
+  if (!current || current->state != "running" || current->generation != generation ||
+      current->applied_generation != generation) {
+    throw InteractionDispatchError("dispatch_plane_changed", 409);
+  }
+}
+
 std::string InteractionDispatchRegistry::ReserveReplica(
     const std::shared_ptr<InteractionDispatchQueue::Permit>& permit,
     const DesiredState& state, const std::string& db_path, int generation,
-    std::chrono::steady_clock::time_point deadline, std::string* excluded) {
+    std::chrono::steady_clock::time_point deadline, std::string* excluded,
+    std::string request_id) {
   if (excluded) excluded->clear();
   const auto now = std::chrono::steady_clock::now();
   const auto mode = Setting("NAIM_ADAPTIVE_DISPATCH");
@@ -216,8 +236,10 @@ std::string InteractionDispatchRegistry::ReserveReplica(
   });
   if (reservations_.size() >= 4096 ||
       !reservations_.emplace(capability, ReplicaReservation{
-          permit, state.plane_name, db_path, generation, mode != "enforce",
-          deadline, std::move(replicas)}).second)
+          .permit = permit, .plane = state.plane_name, .db_path = db_path,
+          .generation = generation, .observe = mode != "enforce", .expires = deadline,
+          .replicas = std::move(replicas), .replica = {}, .nonce = {}, .digest = {},
+          .request_id = std::move(request_id)}).second)
     return {};
   if (excluded && !blocked.empty()) *excluded = nlohmann::json(blocked).dump();
   return mode == "shadow" ? std::string(naim::kDispatchShadowPrefix) + capability
@@ -227,24 +249,28 @@ std::string InteractionDispatchRegistry::ReserveReplica(
 int InteractionDispatchRegistry::BindReplica(const std::string& capability,
                                              const std::string& plane,
                                              const std::string& db_path,
-                                             const std::string& replica) {
+                                             const std::string& replica,
+                                             const std::string& nonce,
+                                             const std::string& digest) {
   if (!IsDispatchReservation(capability)) return 401;
   std::unique_lock lock(reservations_mutex_);
   const auto found = reservations_.find(capability);
   if (found == reservations_.end() || found->second.plane != plane ||
       found->second.db_path != db_path)
     return 401;
-  const auto& reservation = found->second;
+  auto& reservation = found->second;
   const auto permit = reservation.permit.lock();
   if (!permit || reservation.expires <= std::chrono::steady_clock::now()) return 409;
   const auto devices = reservation.replicas.find(replica);
   if (devices == reservation.replicas.end()) return 409;
+  if (!reservation.observe && (nonce.empty() || !IsDispatchReservation(digest))) return 409;
+  if (!reservation.replica.empty() &&
+      (reservation.replica != replica || reservation.nonce != nonce ||
+       reservation.digest != digest)) return 409;
   const int generation = reservation.generation;
   const bool observe = reservation.observe;
   const auto placement = devices->second;
   const auto expires = reservation.expires;
-  lock.unlock();
-
   const ControllerStore store(db_path);
   const auto current = [&] {
     const auto record = store.LoadPlane(plane);
@@ -255,11 +281,65 @@ int InteractionDispatchRegistry::BindReplica(const std::string& capability,
   // Repeat after the in-process update so a concurrent desired-state change
   // during the lock acquisition cannot authorize the stale route.
   const bool accepted = current() && permit->BindReplica(replica, placement, observe) && current();
+  if (accepted) {
+    reservation.replica = replica;
+    reservation.nonce = nonce;
+    reservation.digest = digest;
+  }
+  const auto request_id = reservation.request_id;
+  lock.unlock();
+  if (!request_id.empty()) LogSchedulingEvent({{"event", "dispatch.bind"},
+      {"request_id", request_id}, {"plane", plane}, {"generation", generation},
+      {"replica", replica}, {"devices", placement},
+      {"outcome", accepted ? "accepted" : "refused"},
+      {"reason", observe ? "shadow" : "enforce"}});
   std::clog << "[naim-dispatch] replica bind plane=" + plane +
       " generation=" + std::to_string(generation) + " replica=" + replica +
       " devices=" + std::to_string(placement.size()) + " shadow=" + std::to_string(observe) +
       " accepted=" + std::to_string(accepted) + '\n';
   return accepted ? 204 : 409;
+}
+
+int InteractionDispatchRegistry::ClaimReplica(const std::string& capability,
+                                              const std::string& plane,
+                                              const std::string& db_path,
+                                              const std::string& replica,
+                                              const std::string& nonce,
+                                              const std::string& digest) {
+  if (!IsDispatchReservation(capability)) return 401;
+  const auto matches = [&](const auto& entry) {
+    return entry != reservations_.end() && entry->second.plane == plane &&
+           entry->second.db_path == db_path && !entry->second.observe &&
+           !nonce.empty() && entry->second.replica == replica &&
+           entry->second.nonce == nonce && entry->second.digest == digest;
+  };
+  {
+    std::lock_guard lock(reservations_mutex_);
+    if (!matches(reservations_.find(capability))) return 409;
+  }
+  // Serialize the decision with desired/applied generation writes. The claim
+  // is the dispatch start. Consume it before acknowledging, even if the reply
+  // is lost. No grant can survive a controller restart.
+  ControllerStore store(db_path);
+  const auto transaction = store.BeginTransaction();
+  const auto record = store.LoadPlane(plane);
+  std::unique_lock lock(reservations_mutex_);
+  const auto found = reservations_.find(capability);
+  if (!matches(found)) return 409;
+  const auto permit = found->second.permit.lock();
+  if (!permit || !permit->CanClaimReplica(replica) || !record || record->state != "running" ||
+      record->generation != found->second.generation ||
+      record->applied_generation != record->generation ||
+      found->second.expires <= std::chrono::steady_clock::now()) return 409;
+  const auto request_id = found->second.request_id;
+  const auto devices = found->second.replicas.at(replica);
+  reservations_.erase(found);
+  transaction->Commit();
+  lock.unlock();
+  if (!request_id.empty()) LogSchedulingEvent({{"event", "dispatch.claim"},
+      {"request_id", request_id}, {"plane", plane}, {"generation", record->generation},
+      {"replica", replica}, {"devices", devices}, {"outcome", "accepted"}});
+  return 204;
 }
 
 bool InteractionDispatchRegistry::IsModelApp(const std::string& method,
@@ -286,9 +366,11 @@ std::shared_ptr<InteractionDispatchQueue> InteractionDispatchRegistry::ForImageA
     const auto id = app.environment.find("NAIM_APP_NAME");
     if (id == app.environment.end() || id->second != name) continue;
     std::vector<std::string> devices;
+    std::map<std::string, double> weights;
     if (!app.node_name.empty()) {
       if (app.gpu_device && !app.gpu_device->empty()) {
         devices.push_back("gpu:" + app.node_name + ":" + *app.gpu_device);
+        if (app.gpu_fraction > 0) weights.emplace(devices.back(), app.gpu_fraction);
       } else {
         devices.push_back("cpu:" + app.node_name);
       }
@@ -302,7 +384,8 @@ std::shared_ptr<InteractionDispatchQueue> InteractionDispatchRegistry::ForImageA
     return ConfigureLane(state.plane_name + "/apps/" + name,
                          disabled ? InteractionDispatchMode::Off
                                   : InteractionDispatchMode::InteractivePriority,
-                         1, std::move(devices), PausePlane(state), plane_wide_idle);
+                         1, std::move(devices), PausePlane(state), plane_wide_idle,
+                         std::move(weights));
   }
   return nullptr;
 }
@@ -319,9 +402,11 @@ std::shared_ptr<InteractionDispatchQueue> InteractionDispatchRegistry::ForVoice(
     return nullptr;
   }
   std::vector<std::string> resources;
+  std::map<std::string, double> weights;
   if (!instance->node_name.empty()) {
     if (instance->gpu_device && !instance->gpu_device->empty()) {
       resources.push_back("gpu:" + instance->node_name + ":" + *instance->gpu_device);
+      if (instance->gpu_fraction > 0) weights.emplace(resources.back(), instance->gpu_fraction);
     } else {
       resources.push_back("cpu:" + instance->node_name);
     }
@@ -332,7 +417,8 @@ std::shared_ptr<InteractionDispatchQueue> InteractionDispatchRegistry::ForVoice(
   return ConfigureLane(state.plane_name + lane,
                        disabled ? InteractionDispatchMode::Off
                                 : InteractionDispatchMode::InteractivePriority,
-                       1, std::move(resources), PausePlane(state));
+                       1, std::move(resources), PausePlane(state), false,
+                       std::move(weights));
 }
 
 bool InteractionDispatchRegistry::IsVoiceWork(InstanceRole role, const std::string& method,
@@ -361,17 +447,19 @@ bool InteractionDispatchRegistry::IsVoiceWork(InstanceRole role, const std::stri
 std::shared_ptr<InteractionDispatchQueue> InteractionDispatchRegistry::ConfigureLane(
     const std::string& key, InteractionDispatchMode mode, int capacity,
     std::vector<std::string> resources, const std::string& plane,
-    bool plane_wide_idle) {
+    bool plane_wide_idle, std::map<std::string, double> device_weights) {
   std::lock_guard lock(mutex_);
   const auto existing = queues_.find(key);
   if (existing != queues_.end()) {
     // Keep active permits and waiting requests across changes to the plane.
-    existing->second->Configure(mode, capacity, std::move(resources), plane, plane_wide_idle);
+    existing->second->Configure(mode, capacity, std::move(resources), plane, plane_wide_idle,
+                               std::move(device_weights));
     return mode == InteractionDispatchMode::Off ? nullptr : existing->second;
   }
   auto queue =
       std::make_shared<InteractionDispatchQueue>(mode, capacity, domain_);
-  queue->Configure(mode, capacity, std::move(resources), plane, plane_wide_idle);
+  queue->Configure(mode, capacity, std::move(resources), plane, plane_wide_idle,
+                   std::move(device_weights));
   queues_.emplace(key, queue);
   return mode == InteractionDispatchMode::Off ? nullptr : queue;
 }

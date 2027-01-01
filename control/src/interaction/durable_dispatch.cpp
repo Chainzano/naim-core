@@ -11,6 +11,7 @@
 #include "naim/control/plane/plane_app_service.h"
 #include "naim/http/controller_request_context.h"
 #include "naim/http/scoped_interaction_client_cancellation.h"
+#include "naim/runtime/scheduling_telemetry.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 
@@ -181,11 +182,34 @@ Ticket Enqueue(Journal& db, const std::string& lane, const std::string& owner,
   return t;
 }
 
+void LogQueueEvent(const std::string& request_id, const std::string& lane,
+                   InteractionRequestClass kind, const char* outcome,
+                   const std::string& reason, std::int64_t wait_ms) noexcept {
+  if (!IsSchedulingRequestId(request_id)) return;
+  try {
+    constexpr std::string_view classes[] = {"interactive", "orchestrator", "background"};
+    LogSchedulingEvent({
+        {"event", "queue"},
+        {"request_id", request_id},
+        {"plane", lane.substr(0, lane.find('/'))},
+        {"lane", lane},
+        {"request_class", classes[static_cast<std::size_t>(kind)]},
+        {"outcome", outcome},
+        {"reason", reason},
+        {"queue_wait_ms", wait_ms},
+    });
+  } catch (...) {
+    // Preserve the queue decision when an event cannot be written.
+  }
+}
+
 std::shared_ptr<Queue::Permit> Admit(const std::shared_ptr<Queue>& queue,
                                      Journal& db, const Ticket& t,
                                      InteractionRequestClass kind,
                                      steady_clock::time_point deadline,
                                      Queue::BackgroundPolicy policy,
+                                     const std::string& lane,
+                                     const std::string& request_id,
                                      std::stop_token stop = {}) {
   const auto now = Now();
   auto until =
@@ -211,8 +235,18 @@ std::shared_ptr<Queue::Permit> Admit(const std::shared_ptr<Queue>& queue,
         .Next();
     if (sqlite3_changes(db.get()) != 1)
       throw InteractionDispatchError("dispatch_expired", 504);
+    LogQueueEvent(request_id, lane, kind, "granted", "none", permit->wait_ms());
     return permit;
   } catch (...) {
+    try {
+      throw;
+    } catch (const InteractionDispatchError& error) {
+      LogQueueEvent(request_id, lane, kind, "blocked", error.code,
+                    std::max<std::int64_t>(0, Now() - t.started));
+    } catch (...) {
+      LogQueueEvent(request_id, lane, kind, "interrupted", "exception",
+                    std::max<std::int64_t>(0, Now() - t.started));
+    }
     if (!closing && !stop.stop_requested())
       Statement(db.get(),
                 "DELETE FROM dispatch_wait_v1 WHERE id=? AND state='waiting'")
@@ -239,6 +273,7 @@ HttpResponse ExecuteImage(Journal& db, const Ticket& t, const std::string& path,
   const auto job = Json::parse(t.work);
   const auto plane = job.at("plane").get<std::string>();
   const auto app = job.at("app").get<std::string>();
+  const auto request_id = SchedulingRequestId(job.value("request_id", std::string{}));
   ControllerStore store(path);
   store.Initialize();
   auto state = store.LoadDesiredState(plane);
@@ -254,13 +289,15 @@ HttpResponse ExecuteImage(Journal& db, const Ticket& t, const std::string& path,
   if (!queue) throw InteractionDispatchError("dispatch_unavailable", 409);
   auto permit = Admit(queue, db, t, InteractionRequestClass::Background,
                       steady_clock::now() + seconds(90),
-                      Queue::BackgroundPolicy::IdleOnly, stop);
+                      Queue::BackgroundPolicy::IdleOnly, plane + "/apps/" + app,
+                      request_id, stop);
   if (!valid()) throw InteractionDispatchError("dispatch_plane_changed", 409);
   ScopedInteractionClientDetach detached;
   const auto sent = PlaneAppService(nodes).Send(
       path, *state, app, "POST", "/v1/images/generations",
       job.at("body").get<std::string>(),
-      {{"Content-Type", "application/json"}});
+      {{"Content-Type", "application/json"},
+       {std::string(kSchedulingRequestHeader), request_id}});
   if (!sent) throw InteractionDispatchError("dispatch_app_unavailable", 503);
   auto r = sent->AsAnswer();
   if (r.body.size() <= 4 * 1024 * 1024 && Json::accept(r.body)) {
@@ -284,7 +321,8 @@ HttpResponse ExecuteImage(Journal& db, const Ticket& t, const std::string& path,
 std::shared_ptr<Queue::Permit> AcquireDurable(
     const std::shared_ptr<Queue>& queue, const std::string& path,
     const std::string& lane, InteractionRequestClass kind,
-    steady_clock::time_point deadline, Queue::BackgroundPolicy policy) {
+    steady_clock::time_point deadline, Queue::BackgroundPolicy policy,
+    const std::string& request_id) {
   if (!queue) return {};
   auto* request = ControllerRequestContext::Current();
   if (!request || path.empty() || path == ":memory:")
@@ -300,7 +338,7 @@ std::shared_ptr<Queue::Permit> AcquireDurable(
       Now() +
       duration_cast<milliseconds>(deadline - steady_clock::now()).count();
   auto t = Enqueue(db, lane, owner, digest, expiry, {});
-  return Admit(queue, db, t, kind, deadline, policy);
+  return Admit(queue, db, t, kind, deadline, policy, lane, request_id);
 }
 
 std::optional<HttpResponse> RunDurableImage(const std::string& path,
@@ -308,7 +346,8 @@ std::optional<HttpResponse> RunDurableImage(const std::string& path,
                                             const std::string& plane,
                                             int generation,
                                             const std::string& app,
-                                            const std::string& body) {
+                                            const std::string& body,
+                                            const std::string& request_id) {
   auto* request = ControllerRequestContext::Current();
   if (!request || path.empty() || path == ":memory:") return {};
   const auto key = Header(*request, "idempotency-key");
@@ -316,14 +355,18 @@ std::optional<HttpResponse> RunDurableImage(const std::string& path,
   if (key.size() > 160 || body.size() > 65536 || !Json::accept(body))
     throw InteractionDispatchError("invalid_dispatch_job", 400);
   const auto lane = plane + "/apps/" + app;
-  const auto work = Json{
+  Json work{
       {"plane", plane},
       {"generation", generation},
       {"app", app},
-      {"body", body}}.dump();
+      {"body", body}};
+  // Keep the content digest independent of the correlation ID so clients
+  // can retry a durable operation without substituting its original ID.
+  const auto digest = ComputeSha256Hex(work.dump());
+  work["request_id"] = SchedulingRequestId(request_id);
   Journal db(path);
-  auto t = Enqueue(db, lane, Owner(*request, lane, key), ComputeSha256Hex(work),
-                   Now() + 90000, work);
+  auto t = Enqueue(db, lane, Owner(*request, lane, key), digest,
+                   Now() + 90000, work.dump());
   return ExecuteImage(db, t, path, nodes);
 }
 

@@ -8213,6 +8213,11 @@
    "path": "/api/v1/planes/{id}/interaction/dispatch/bind"
   },
   {
+   "exempt": "runtime-callback.dispatch-claim",
+   "method": "POST",
+   "path": "/api/v1/planes/{id}/interaction/dispatch/claim"
+  },
+  {
    "method": "GET",
    "operations": [
     "chat.models"

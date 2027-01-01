@@ -10,6 +10,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "naim/runtime/infer/runtime/replica_cost_profile.h"
+
 namespace naim::infer {
 
 // Rank eligible replicas by remaining prefill, generation and outstanding
@@ -31,6 +33,7 @@ class ReplicaAffinityRouter final {
   };
 
   static constexpr std::size_t kMaxProbePoints = 1024;
+  static constexpr std::size_t kMaxShadowProbes = 8;
   struct SlotState {
     std::size_t matched = 0;
     std::size_t busy = 0;
@@ -43,6 +46,7 @@ class ReplicaAffinityRouter final {
     using std::unordered_map<std::string, SlotState>::unordered_map;
     std::vector<std::string> shortlist;
     bool adaptive = false;
+    std::size_t attempted = 0;
   };
   enum class ProbeMode { Shadow, Adaptive };
   struct ProbePlan {
@@ -72,6 +76,10 @@ class ReplicaAffinityRouter final {
     double reserved_compute_ms = 0;
     std::optional<bool> shadow_contains_chosen;
     bool shortlist_fallback = false;
+    double prediction_wait_ms = 0;
+    bool warm = false;
+    bool background = false;
+    std::optional<ModelForecast> forecast;
   };
 
   explicit ReplicaAffinityRouter(std::size_t capacity = 16384);
@@ -83,7 +91,8 @@ class ReplicaAffinityRouter final {
                       std::uint64_t* ticket = nullptr,
                       RouteEstimate* estimate = nullptr,
                       bool require_signed_scope = false, bool allow_cache = true,
-                      const SlotStates* live = nullptr, bool observe = false);
+                      const SlotStates* live = nullptr, bool observe = false,
+                      const ModelWork* model_work = nullptr, bool adaptive_cost = false);
   // A ticket identifies the exact request even when replies arrive out of order.
 
   void Release(const std::string& upstream, std::uint64_t ticket = 0,
@@ -92,6 +101,8 @@ class ReplicaAffinityRouter final {
   void Observe(const std::string& upstream, std::size_t request_bytes,
                const PromptTiming& timing, double elapsed_ms = 0,
                std::uint64_t ticket = 0);
+  void ObserveExecution(const std::string& upstream, const ModelWork& work,
+                        const RouteEstimate& estimate, const ModelExecution& execution);
   // The timings of a llama-server response, or none when it has no complete
   // timings object.
   static std::optional<PromptTiming> ParseTimings(const std::string& json);
@@ -189,6 +200,7 @@ class ReplicaAffinityRouter final {
   std::uint64_t turn_ = 0;
   std::uint64_t probe_turn_ = 0;
   ProbeMetrics probe_metrics_;
+  ReplicaCostProfile cost_profile_;
   std::unordered_map<std::string, PromptHistory> probe_history_;
   struct SlotObservation {
     SlotState state;

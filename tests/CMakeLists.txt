@@ -184,6 +184,8 @@ if(NAIM_ENABLE_TESTS AND NOT WIN32)
         "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/infer_replica_support.cpp"
         "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/llama_prompt_cache_policy.cpp"
         "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/replica_affinity_router.cpp"
+        "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/replica_cost_profile.cpp"
+        "${CMAKE_SOURCE_DIR}/runtime/infer/src/http/model_response_observation.cpp"
         "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/vllm_launch_argument_builder.cpp"
     )
   endif()

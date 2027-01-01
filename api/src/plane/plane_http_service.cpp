@@ -29,6 +29,7 @@
 #include "naim/control/skills/plane_skills_service.h"
 #include "naim/control/voice/plane_voice_service.h"
 #include "naim/http/controller_http_server_support.h"
+#include "naim/runtime/scheduling_telemetry.h"
 #include "naim/state/plane_request_refused.h"
 #include "naim/state/sqlite_store.h"
 
@@ -37,6 +38,14 @@ namespace naim::controller {
 using nlohmann::json;
 
 namespace {
+
+std::string ForwardSchedulingId(const HttpRequest& request,
+    std::vector<std::pair<std::string, std::string>>& headers) {
+  const auto id = SchedulingRequestId(ControllerHttpServerSupport::FindHeaderString(
+      request, std::string(kSchedulingRequestHeader)).value_or(""));
+  headers.emplace_back(kSchedulingRequestHeader, id);
+  return id;
+}
 
 std::optional<std::string> VoiceListenerPathAndQuery(
     const std::string& path, const HttpRequest& request) {
@@ -706,11 +715,15 @@ HttpResponse PlaneHttpService::HandleVoiceListener(
                                                       request.method, path_suffix)
         ? InteractionDispatchRegistry::Instance().ForVoice(*desired_state, InstanceRole::VoiceModule)
         : nullptr;
+    const auto request_id = queue ? ForwardSchedulingId(request, upstream_headers) : "";
     const auto permit = queue ? AcquireDurable(
         queue, db_path, plane_name + "/voice-listener", InteractionRequestClass::Interactive,
-        std::chrono::steady_clock::now() + std::chrono::seconds(90)) : nullptr;
+        std::chrono::steady_clock::now() + std::chrono::seconds(90),
+        InteractionDispatchQueue::BackgroundPolicy::AllowAging, request_id) : nullptr;
     std::string error_code;
     std::string error_message;
+    if (permit) InteractionDispatchRegistry::RequireCurrentGeneration(
+        store, plane_name, plane->generation);
     const auto proxied = voice_service.ProxyPlaneVoiceRequest(
         db_path, *desired_state, request.method, *upstream_path, request.body,
         upstream_headers, &error_code, &error_message);
@@ -808,11 +821,15 @@ HttpResponse PlaneHttpService::HandleVoiceMaker(
                                                       request.method, path_suffix)
         ? InteractionDispatchRegistry::Instance().ForVoice(*desired_state, InstanceRole::VoiceMaker)
         : nullptr;
+    const auto request_id = queue ? ForwardSchedulingId(request, upstream_headers) : "";
     const auto permit = queue ? AcquireDurable(
         queue, db_path, plane_name + "/voice-maker", InteractionRequestClass::Interactive,
-        std::chrono::steady_clock::now() + std::chrono::seconds(90)) : nullptr;
+        std::chrono::steady_clock::now() + std::chrono::seconds(90),
+        InteractionDispatchQueue::BackgroundPolicy::AllowAging, request_id) : nullptr;
     std::string error_code;
     std::string error_message;
+    if (permit) InteractionDispatchRegistry::RequireCurrentGeneration(
+        store, plane_name, plane->generation);
     const auto proxied = voice_service.ProxyPlaneVoiceMakerRequest(
         db_path, *desired_state, request.method, path_suffix, request.body,
         upstream_headers, &error_code, &error_message);
@@ -889,10 +906,11 @@ HttpResponse PlaneHttpService::HandleApp(
     if (InteractionDispatchRegistry::IsModelApp(request.method, path_suffix)) {
       const auto queue = InteractionDispatchRegistry::Instance().ForImageApp(*desired_state, app_name);
       if (queue) {
+        const auto request_id = ForwardSchedulingId(request, upstream_headers);
         const bool image = InteractionDispatchRegistry::IsImageGeneration(request.method, path_suffix);
         if (image) {
           if (auto result = RunDurableImage(db_path, support_.settings().node_names, plane_name,
-                                            plane->generation, app_name, request.body)) {
+                                            plane->generation, app_name, request.body, request_id)) {
             return *result;
           }
         }
@@ -901,9 +919,11 @@ HttpResponse PlaneHttpService::HandleApp(
                                 image ? InteractionRequestClass::Background
                                       : InteractionRequestClass::Interactive,
                                 std::chrono::steady_clock::now() + std::chrono::seconds(90),
-                                image ? Policy::IdleOnly : Policy::AllowAging);
+                                image ? Policy::IdleOnly : Policy::AllowAging, request_id);
       }
     }
+    if (permit) InteractionDispatchRegistry::RequireCurrentGeneration(
+        store, plane_name, plane->generation);
     const auto proxied = naim::controller::PlaneAppService(support_.settings().node_names).Send(
         db_path, *desired_state, app_name, request.method, path_suffix,
         request.body, upstream_headers);

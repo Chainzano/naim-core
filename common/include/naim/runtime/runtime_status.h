@@ -83,6 +83,11 @@ struct GpuProcessTelemetry {
   std::string instance_name = "unknown";
 };
 
+struct GpuSharedSystemMemoryTelemetry {
+  int total_mb = 0;
+  int available_mb = 0;
+};
+
 struct GpuDeviceTelemetry {
   std::string gpu_device;
   int total_vram_mb = 0;
@@ -96,6 +101,9 @@ struct GpuDeviceTelemetry {
   bool used_vram_available = false;
   bool free_vram_available = false;
   bool utilization_available = false;
+  // Linux MemAvailable for the one pool shared with the CPU on GB10.
+  // This is an observation of the host pool and does not reserve GPU memory.
+  std::optional<GpuSharedSystemMemoryTelemetry> shared_system_memory;
 
   std::optional<int> FreeMemoryBudgetMb() const;
   std::optional<int> UtilizationPercent() const;

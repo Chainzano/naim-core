@@ -38,6 +38,7 @@
 #include "naim/state/plane_runtime_token.h"
 #include "naim/control/interaction/interaction_kv_scope.h"
 #include "dispatch_reservation_transport.h"
+#include "naim/runtime/dispatch_reservation_contract.h"
 #include "naim/state/state_json.h"
 
 namespace naim::interaction_runtime {
@@ -663,6 +664,11 @@ HttpResponse InteractionRuntimeServer::HandleGet(const HttpRequest& request) {
 }
 
 HttpResponse InteractionRuntimeServer::HandlePost(const HttpRequest& request) {
+  if (request.path == naim::kDispatchClaimRelayPath) {
+    const auto status = RelayDispatchClaim(request, config_);
+    if (status == 204) return HttpResponse{.status_code = 204};
+    return BuildJsonResponse(status, {{"error", "dispatch_claim_refused"}});
+  }
   if (request.path == "/v1/chat/completions" ||
       request.path == "/v1/chat/completions/stream" ||
       request.path == "/v1/chat/completions/prepare") {
@@ -795,11 +801,14 @@ HttpResponse InteractionRuntimeServer::ExecuteNonStream(const HttpRequest& reque
   if (!disclosure.completed) {
     if (const auto error = InteractionPromptBudget{UpstreamTarget()}.Prepare(&disclosure.body)) return *error;
   }
+  std::vector<std::pair<std::string, std::string>> headers{{"Accept", "application/json"}};
+  if (!disclosure.completed && !PrepareDispatchReservation(
+          request, config_, execution.local_raw_execution, disclosure.body, headers))
+    return BuildJsonResponse(503, {{"error", "dispatch_replica_unavailable"}, {"retryable", true}});
   HttpResponse response = disclosure.completed.has_value()
       ? *disclosure.completed
       : SendControllerHttpRequest(
-            UpstreamTarget(), "POST", "/chat/completions", disclosure.body,
-            {{"Accept", "application/json"}});
+            UpstreamTarget(), "POST", "/chat/completions", disclosure.body, headers);
   permit.reset();
   response.headers["x-naim-tool-disclosure"] = disclosure.active ? "active" : "off";
   ReviewPlaneOwnedBrowsingResponse(
@@ -950,9 +959,16 @@ void InteractionRuntimeServer::ExecuteStream(
       reviewed_response = *budget_error;
     } else {
       const auto permit = acquire_dispatch();
+      std::vector<std::pair<std::string, std::string>> headers{{"Accept", "application/json"}};
+      if (!PrepareDispatchReservation(request, config_, execution.local_raw_execution,
+                                      reviewed_body, headers)) {
+        naim::controller::ControllerNetworkManager::SendHttpResponse(client_fd,
+            BuildJsonResponse(503, {{"error", "dispatch_replica_unavailable"}, {"retryable", true}}));
+        naim::controller::ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
+        return;
+      }
       reviewed_response = SendControllerHttpRequest(
-          UpstreamTarget(), "POST", "/chat/completions", reviewed_body,
-          {{"Accept", "application/json"}});
+          UpstreamTarget(), "POST", "/chat/completions", reviewed_body, headers);
     }
     ReviewPlaneOwnedBrowsingResponse(
         execution.resolution, execution.request_context, &reviewed_response);
@@ -1033,11 +1049,17 @@ void InteractionRuntimeServer::ExecuteStream(
   }
   auto stream_body = nlohmann::json::parse(disclosure.body, nullptr, false);
   if (stream_body.is_object()) stream_body["stream"] = true;
+  const auto wire_body = stream_body.is_object() ? stream_body.dump() : upstream_body;
+  std::vector<std::pair<std::string, std::string>> upstream_headers;
+  if (!PrepareDispatchReservation(request, config_, execution.local_raw_execution,
+                                  wire_body, upstream_headers)) {
+    naim::controller::ControllerNetworkManager::SendHttpResponse(client_fd,
+        BuildJsonResponse(503, {{"error", "dispatch_replica_unavailable"}, {"retryable", true}}));
+    naim::controller::ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
+    return;
+  }
   auto upstream = OpenInteractionStreamRequest(
-      UpstreamTarget(),
-      "interaction-runtime",
-      stream_body.is_object() ? stream_body.dump() : upstream_body,
-      "/chat/completions");
+      UpstreamTarget(), "interaction-runtime", wire_body, "/chat/completions", upstream_headers);
   auto response_headers = BuildCompressionHeaders(execution.request_context);
   response_headers["x-naim-tool-disclosure"] = disclosure.active ? "active" : "off";
   response_headers["x-naim-local-raw-execution"] =

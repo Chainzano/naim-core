@@ -13,6 +13,7 @@ namespace naim {
 inline constexpr char kDispatchReservationHeader[] = "x-naim-dispatch-reservation";
 inline constexpr char kDispatchProofHeader[] = "x-naim-dispatch-proof";
 inline constexpr char kDispatchExcludedHeader[] = "x-naim-dispatch-excluded";
+inline constexpr char kDispatchClaimRelayPath[] = "/internal/dispatch/claim";
 inline constexpr std::size_t kMaxDispatchExcludedBytes = 8192;
 inline constexpr std::string_view kDispatchShadowPrefix = "shadow ";
 inline bool IsDispatchReservation(std::string_view value) {

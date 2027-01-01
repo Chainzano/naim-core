@@ -1,5 +1,7 @@
 #include "naim/runtime/infer/runtime/replica_affinity_router.h"
 
+#include "naim/runtime/infer/http/model_response_observation.h"
+
 #include <algorithm>
 #include <iostream>
 #include <set>
@@ -1023,6 +1025,119 @@ void AdaptiveProbePlanningUsesSpeedAndSpreadsColdTraffic() {
   std::cout << "ok: adaptive-kv-probes-measured-cold-fairness\n";
 }
 
+void ProfileRoutesMeasuredColdAndWarmWorkers() {
+  using Router = naim::infer::ReplicaAffinityRouter;
+  const std::vector<std::string> workers{"a", "b", "c"};
+  const auto request = ScopedChat(std::string(4096, 'z'));
+  auto work = *naim::infer::DescribeModelWork("/v1/chat/completions", request);
+  work.streaming = true;
+  Router router;
+  const auto train = [&](const std::string& worker, Router::SlotState state,
+                         double first, double finish) {
+    Router::SlotStates live{{worker, state}};
+    Router::RouteEstimate estimate;
+    for (std::size_t i = 0; i < Router::kMaxShadowProbes; ++i) {
+      auto chosen = router.Acquire({worker}, request, 1, nullptr, &estimate,
+                                   true, true, &live, false, &work, true);
+      Expect(chosen == worker, "training worker must be eligible");
+      router.ObserveExecution(chosen, work, estimate, {finish, first});
+      router.Release(chosen);
+    }
+  };
+  const Router::SlotState cold{0, 0, 1, 1, true, 0};
+  const Router::SlotState warm{2, 0, 1, 1, true, 0};
+  train("a", cold, 100, 800);
+  train("b", cold, 250, 400);
+  train("c", cold, 350, 600);
+  train("b", warm, 25, 100);
+
+  Router::SlotStates live{{"a", cold}, {"b", cold}, {"c", cold}};
+  Router::RouteEstimate estimate;
+  const auto route = [&] {
+    return router.Acquire(workers, request, 1, nullptr, &estimate,
+                          true, true, &live, true, &work, true);
+  };
+  Expect(route() == "a" && estimate.forecast && estimate.forecast->first_ms == 100 &&
+             estimate.forecast->finish_ms == 800,
+         "interactive streams must choose the calibrated first-text cost");
+  live["b"] = warm;
+  Expect(route() == "b" && estimate.warm && estimate.forecast->first_ms == 25,
+         "a verified warm cost should change the preferred worker");
+  live["b"] = {2, 1, 1, 0, true, 0};
+  Expect(route() == "a" && !estimate.warm, "a full warm worker must be excluded");
+  live["a"] = {0, 1, 1, 0, true, 0};
+  live.erase("c");
+  Expect(route() == "c" && !estimate.warm,
+         "a missing probe can fall back to a ready cold peer without cache credit");
+  live["c"] = {0, 1, 1, 0, true, 0};
+  Expect(route().empty(), "an entirely saturated group must not produce a binding");
+  Expect(router.Acquire({}, request, 1, nullptr, &estimate, true, true,
+                        &live, true, &work, true).empty(),
+         "no ready replicas must fail without a route");
+  std::cout << "ok: model-profiles-measured-routes-and-availability\n";
+}
+
+void ModelProfileKindsAndBounds() {
+  using namespace naim::infer;
+  using Router = ReplicaAffinityRouter;
+  const auto image = DescribeModelWork("/v1/images/generations",
+      R"({"width":1024,"height":1024,"steps":40,"n":2})");
+  const auto audio = DescribeModelWork("/v1/audio/transcriptions", "multipart");
+  const auto embedding = DescribeModelWork("/v1/embeddings", R"({"input":"hello"})");
+  const auto rerank = DescribeModelWork("/v1/rerank", "{}");
+  Expect(image && image->workload == ModelWorkload::Image && image->size_class == 2 &&
+             audio && audio->workload == ModelWorkload::Audio &&
+             embedding && embedding->workload == ModelWorkload::Embedding &&
+             rerank && rerank->workload == ModelWorkload::Rerank &&
+             !DescribeModelWork("/health", ""),
+         "workload profiles must match only supported inference routes");
+  ReplicaCostProfile profile;
+  for (int i = 0; i < 36; ++i) {
+    const auto forecast = profile.Predict("a", *image, false, false, 40, 0, 0);
+    profile.Observe("a", *image, false, false, 40, forecast, {i == 35 ? 200.0 : 140.0, {}});
+  }
+  const auto forecast = profile.Predict("a", *image, false, false, 40, 0, 0);
+  Expect(forecast.samples == 32 && forecast.finish_ms == 158 &&
+             forecast.finish_tail_ms >= forecast.finish_ms && !forecast.first_ms,
+         "image calibration must bound history and measure completion only");
+  Expect(profile.Predict("a", *audio, false, false, 0, 0, 0).samples == 0,
+         "measurements must not transfer between workload types");
+  std::vector<std::string> workers;
+  for (int i = 0; i < 30; ++i) workers.push_back(std::to_string(i));
+  Router router;
+  const auto body = ScopedChat("stable prefix");
+  Expect(router.PlanProbes(workers, body, 1, Router::ProbeMode::Shadow).workers.size() ==
+             Router::kMaxShadowProbes &&
+             router.PlanProbes(workers, body, 1, Router::ProbeMode::Adaptive).workers.size() == 2,
+         "probe fan-out must remain bounded as the group grows");
+  std::cout << "ok: model-profiles-workloads-and-probe-bounds\n";
+}
+
+void StreamForecastMeasuresOnlyFirstText() {
+  using naim::infer::ModelResponseObservation;
+  ModelResponseObservation response;
+  response.Read("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n", 1);
+  response.Read("Transfer-Encoding: chunked\r\n\r\n", 2);
+  const auto chunk = [&response](std::string_view text, double elapsed) {
+    std::ostringstream size;
+    size << std::hex << text.size();
+    response.Read(size.str() + "\r\n" + std::string(text) + "\r\n", elapsed);
+  };
+  chunk("data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n", 3);
+  chunk("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"private\"}}]}\n\n", 4);
+  Expect(!response.FirstTextMs(), "role and reasoning must not count as text");
+  chunk("data: {\"choices\":[{\"delta\":", 5);
+  chunk("{\"content\":\"ok\"}}]}\n\n", 6);
+  Expect(response.FirstTextMs() == 6 && !response.Succeeded(),
+         "the first complete text delta must be measured across chunk boundaries");
+  chunk("data: [DONE]\n\n", 7);
+  Expect(response.Status() == 200 && response.Succeeded(), "the terminal marker closes the sample");
+  ModelResponseObservation rejected;
+  rejected.Read("HTTP/1.1 503 Service Unavailable\r\n\r\n", 1);
+  Expect(!rejected.Succeeded() && rejected.Status() == 503, "failed replies must not train profiles");
+  std::cout << "ok: model-forecast-stream-first-text\n";
+}
+
 void TimingsAreRead() {
   const auto timing = naim::infer::ReplicaAffinityRouter::ParseTimings(
       R"({"cache_n":21,"prompt_n":4,"prompt_ms":60.9,"predicted_ms":31.9,"predicted_n":2})");
@@ -1074,6 +1189,9 @@ int replica_affinity_router_tests() {
   ComparableBulkKeepsFasterInteractiveComputeFree();
   AdaptiveProbePlanningPreservesDetailedRouting();
   AdaptiveProbePlanningUsesSpeedAndSpreadsColdTraffic();
+  ProfileRoutesMeasuredColdAndWarmWorkers();
+  ModelProfileKindsAndBounds();
+  StreamForecastMeasuresOnlyFirstText();
   TimingsAreRead();
   return 0;
 }

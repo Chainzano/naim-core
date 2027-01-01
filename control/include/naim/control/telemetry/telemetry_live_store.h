@@ -48,6 +48,8 @@ class TelemetryLiveStore final {
       const std::string& node_name,
       const std::string& plane_name,
       const std::string& instance_name) const;
+  std::optional<naim::GpuTelemetrySnapshot> LatestGpuObservation(
+      const std::string& node_name) const;
   nlohmann::json BuildSnapshot(
       const std::optional<std::string>& plane_name,
       int history_seconds) const;

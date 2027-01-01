@@ -7,13 +7,14 @@
 
 namespace naim::controller {
 
-ControllerCoreServices::ControllerCoreServices(const ControlSettings& control_settings)
+ControllerCoreServices::ControllerCoreServices(const ControlSettings& control_settings,
+                                               const TelemetryLiveStore* telemetry)
     : settings(control_settings),
       defaults{},
       request_support{},
       runtime_support{},
       events{},
-      desired_state_policy{},
+      desired_state_policy(telemetry),
       realization(&runtime_support, defaults.DefaultStaleAfterSeconds(), settings.compose),
       print(runtime_support),
       bundles(print, desired_state_policy, realization, settings, runtime_support,

@@ -366,7 +366,7 @@ class ProvidedPayloadCaptureServer final {
       dispatch_exclusions_received_.store(
           request.find("x-naim-dispatch-excluded: [\"infer-occupied\"]\r\n") !=
           std::string::npos);
-      const std::string body = R"({"replica":"infer-test","nonce":"fixture"})";
+      const std::string body = R"({"replica":"infer-test","nonce":"0123456789ABCDEF01234567","claims_supported":true})";
       const auto response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
           std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
       (void)send(client_fd, response.data(), response.size(), 0);

@@ -4,9 +4,10 @@
 
 namespace naim::controller {
 
-ControllerComponentFactory::ControllerComponentFactory(const ControlNodeSettings& settings)
+ControllerComponentFactory::ControllerComponentFactory(const ControlNodeSettings& settings,
+                                                         const TelemetryLiveStore* telemetry)
     : settings_(settings),
-      core_(settings.control),
+      core_(settings.control, telemetry),
       planes_(core_),
       schedulers_(core_),
       interaction_runtime_{} {}

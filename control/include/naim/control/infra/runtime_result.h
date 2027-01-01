@@ -19,6 +19,7 @@ class RuntimeResult final {
   // The result as an answer for a client in the controller. A result of the
   // controller has the status code of its outcome and its payload as the body.
   HttpResponse AsAnswer() const;
+  int status_code() const;
 
  private:
   explicit RuntimeResult(std::variant<HttpResponse, ServiceResult> value);
