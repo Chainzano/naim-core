@@ -200,6 +200,16 @@ bool InteractionDispatchRegistry::ReplicaReservationsEnabled() {
   return mode == "shadow" || mode == "enforce";
 }
 
+InteractionDispatchQueue::AdmissionCheck InteractionDispatchRegistry::ReplicaAdmission(
+    const DesiredState& state, const std::string& db_path, const std::string& request_id) {
+  if (Setting("NAIM_ADAPTIVE_DISPATCH") != "enforce") return {};
+  std::vector<std::vector<std::string>> placements;
+  for (auto& [replica, devices] : ModelReplicas(state))
+    placements.push_back(std::move(devices));
+  return ActiveDeviceDispatch::WaitForDevices(
+      db_path, std::move(placements), state.plane_name, request_id);
+}
+
 std::vector<std::string> InteractionDispatchRegistry::ModelDevices(const DesiredState& state) {
   std::map<std::string, double> weights;
   return ModelResources(state, weights);
@@ -255,6 +265,8 @@ std::string InteractionDispatchRegistry::ReserveReplica(
     if (overlaps) blocked.push_back(candidate.first);
     return overlaps;
   });
+  if (mode == "enforce" && replicas.empty())
+    throw InteractionDispatchError("dispatch_replica_became_unavailable", 503);
   const auto secret = RandomTokenBase64(32);
   if (secret.empty()) return {};
   const auto capability = ComputeSha256Hex(secret);

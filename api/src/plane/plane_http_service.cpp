@@ -931,11 +931,15 @@ HttpResponse PlaneHttpService::HandleApp(
           }
         }
         using Policy = InteractionDispatchQueue::BackgroundPolicy;
-        permit = AcquireDurable(queue, db_path, plane_name + "/apps/" + app_name,
+        const auto lane = plane_name + "/apps/" + app_name;
+        const auto admission = image ? ActiveDeviceDispatch::WaitForDevices(db_path,
+            {InteractionDispatchRegistry::InstanceDevices(*desired_state, InstanceRole::App, app_name)},
+            lane, request_id) : InteractionDispatchQueue::AdmissionCheck{};
+        permit = AcquireDurable(queue, db_path, lane,
                                 image ? InteractionRequestClass::Background
                                       : InteractionRequestClass::Interactive,
                                 std::chrono::steady_clock::now() + std::chrono::seconds(90),
-                                image ? Policy::IdleOnly : Policy::AllowAging, request_id);
+                                image ? Policy::IdleOnly : Policy::AllowAging, request_id, admission);
       }
     }
     if (permit) InteractionDispatchRegistry::RequireCurrentGeneration(

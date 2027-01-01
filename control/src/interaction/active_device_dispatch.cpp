@@ -5,8 +5,10 @@
 #include <iostream>
 #include <map>
 #include <mutex>
+#include <set>
 
 #include "naim/runtime/dispatch_reservation_contract.h"
+#include "naim/runtime/scheduling_telemetry.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/store_transaction.h"
@@ -34,6 +36,7 @@ std::mutex retained_mutex;
 struct Quarantine {
   std::string path;
   std::vector<std::string> devices;
+  bool requires_reconciliation;
 };
 std::map<std::string, Quarantine> retained_devices;
 
@@ -50,20 +53,33 @@ bool Persistent(const std::string& path) {
   return !path.empty() && path != ":memory:";
 }
 
-std::vector<std::string> Blocked(sqlite3* db, const std::string& path) {
+struct BlockedDevice {
+  std::string device;
+  bool requires_reconciliation;
+};
+
+std::vector<BlockedDevice> Blocked(sqlite3* db, const std::string& path) {
   SqliteStatement rows(db,
-      "SELECT DISTINCT device FROM dispatch_active_devices_v1 WHERE owner<>? OR uncertain=1");
+      "SELECT DISTINCT device, completion_proof='' FROM dispatch_active_devices_v1 "
+      "WHERE owner<>? OR uncertain=1");
   rows.BindText(1, Owner());
-  std::vector<std::string> blocked;
+  std::vector<BlockedDevice> blocked;
   while (rows.StepRow()) {
-    blocked.emplace_back(reinterpret_cast<const char*>(sqlite3_column_text(rows.raw(), 0)));
+    blocked.push_back({reinterpret_cast<const char*>(sqlite3_column_text(rows.raw(), 0)),
+                       sqlite3_column_int(rows.raw(), 1) != 0});
   }
   std::lock_guard lock(retained_mutex);
   for (const auto& [id, quarantine] : retained_devices) {
-    if (quarantine.path == path)
-      blocked.insert(blocked.end(), quarantine.devices.begin(), quarantine.devices.end());
+    if (quarantine.path != path) continue;
+    for (const auto& device : quarantine.devices)
+      blocked.push_back({device, quarantine.requires_reconciliation});
   }
   return blocked;
+}
+
+bool BlocksPlacement(const std::string& device, const std::vector<std::string>& placement) {
+  return device == "*" || std::ranges::find(placement, "*") != placement.end() ||
+         std::ranges::find(placement, device) != placement.end();
 }
 
 bool Insert(sqlite3* db, const std::string& path, const std::string& id,
@@ -73,8 +89,7 @@ bool Insert(sqlite3* db, const std::string& path, const std::string& id,
   if (devices.empty()) devices.emplace_back("*");
   const auto blocked = Blocked(db, path);
   if (std::ranges::any_of(blocked, [&](const auto& device) {
-        return device == "*" || std::ranges::find(devices, "*") != devices.end() ||
-               std::ranges::find(devices, device) != devices.end();
+        return BlocksPlacement(device.device, devices);
       })) return false;
 
   for (const auto& device : devices) {
@@ -138,7 +153,7 @@ ActiveDeviceDispatch::~ActiveDeviceDispatch() {
     auto devices = permit_ ? permit_->Devices() : fallback_devices_;
     if (devices.empty()) devices.emplace_back("*");
     std::lock_guard lock(retained_mutex);
-    retained_devices.emplace(id_, Quarantine{path_, std::move(devices)});
+    retained_devices.emplace(id_, Quarantine{path_, std::move(devices), !exact_});
     std::clog << "[naim-dispatch] could not mark device reservation outcome unknown\n";
   }
   if (permit_) permit_->Release();
@@ -181,7 +196,42 @@ void ActiveDeviceDispatch::Complete() noexcept {
 }
 
 std::vector<std::string> ActiveDeviceDispatch::BlockedDevices(const std::string& path) {
-  return Persistent(path) ? Blocked(Open(path).get(), path) : std::vector<std::string>{};
+  if (!Persistent(path)) return {};
+  std::set<std::string> devices;
+  for (const auto& entry : Blocked(Open(path).get(), path)) devices.insert(entry.device);
+  return {devices.begin(), devices.end()};
+}
+
+InteractionDispatchQueue::AdmissionCheck ActiveDeviceDispatch::WaitForDevices(
+    const std::string& path, std::vector<std::vector<std::string>> placements,
+    const std::string& lane, const std::string& request_id) {
+  if (!Persistent(path) || placements.empty()) return {};
+  for (auto& placement : placements) {
+    if (placement.empty()) placement.emplace_back("*");
+  }
+  auto probe = [path, choices = placements, lane, request_id, waiting = false]() mutable {
+    const auto blocked = Blocked(Open(path).get(), path);
+    const auto all_placements_blocked = [&](bool direct_only) {
+      return std::ranges::all_of(choices, [&](const auto& placement) {
+        return std::ranges::any_of(blocked, [&](const auto& entry) {
+          return (!direct_only || entry.requires_reconciliation) &&
+                 BlocksPlacement(entry.device, placement);
+        });
+      });
+    };
+    if (all_placements_blocked(true))
+      throw InteractionDispatchError("dispatch_device_outcome_pending", 503);
+    if (!waiting && !request_id.empty() && all_placements_blocked(false)) {
+      waiting = true;
+      LogSchedulingEvent({{"event", "admission"}, {"outcome", "waiting"},
+                          {"reason", "dispatch_finish_pending"}, {"lane", lane},
+                          {"request_id", request_id}});
+    }
+    std::set<std::string> devices;
+    for (const auto& entry : blocked) devices.insert(entry.device);
+    return std::vector<std::string>{devices.begin(), devices.end()};
+  };
+  return {std::move(placements), std::move(probe)};
 }
 
 bool ActiveDeviceDispatch::Claim(

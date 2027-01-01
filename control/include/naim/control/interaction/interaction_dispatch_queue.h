@@ -37,6 +37,13 @@ class InteractionDispatchError : public std::runtime_error {
 // first, a lower class starts after three higher grants in a row, and one
 // slot of a queue with more than one slot stays free for interactive work.
 class InteractionDispatchQueue {
+ public:
+  struct AdmissionCheck {
+    std::vector<std::vector<std::string>> placements;
+    std::function<std::vector<std::string>()> blocked_devices;
+  };
+
+ private:
   using Clock = std::chrono::steady_clock;
   struct State;
   struct Ticket {
@@ -52,6 +59,8 @@ class InteractionDispatchQueue {
     Clock::time_point granted{};
     std::map<std::string, double> fair_devices;
     Clock::time_point fair_epoch{};
+    const AdmissionCheck* admission = nullptr;
+    std::optional<std::vector<std::string>> blocked_devices;
   };
   using Entry = std::shared_ptr<Ticket>;
   struct State {
@@ -147,7 +156,8 @@ class InteractionDispatchQueue {
       const std::function<void()>& check_cancelled = [] {},
       BackgroundPolicy policy = BackgroundPolicy::AllowAging,
       std::chrono::milliseconds prior_wait = {},
-      DecisionMetrics* metrics = nullptr);
+      DecisionMetrics* metrics = nullptr,
+      const AdmissionCheck& admission = {});
   struct Snapshot {
     int capacity;
     std::size_t active;
@@ -168,6 +178,7 @@ class InteractionDispatchQueue {
   static bool HasFreeSlot(const State& state,
                           InteractionRequestClass request_class);
   static bool HasAged(const Entry& ticket, Clock::time_point now);
+  bool PlacementReady(const Entry& ticket) const;
   bool ResourcesReady(const Entry& ticket, Clock::time_point now) const;
   bool CanStart(const Entry& ticket, Clock::time_point now,
                 bool apply_cross_plane_fairness = true) const;

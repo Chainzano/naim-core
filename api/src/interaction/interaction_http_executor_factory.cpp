@@ -51,34 +51,45 @@ std::shared_ptr<InteractionDispatchQueue::Permit>
 AcquireDispatch(const PlaneInteractionResolution &resolution,
                 InteractionRequestClass request_class,
                 std::chrono::steady_clock::time_point deadline,
-                const std::string& request_id) {
+                const std::string& request_id, bool reserve_replica) {
   const auto queue =
       InteractionDispatchRegistry::Instance().ForPlane(resolution.desired_state);
+  const auto admission = reserve_replica ? InteractionDispatchRegistry::ReplicaAdmission(
+      resolution.desired_state, resolution.db_path, request_id)
+      : InteractionDispatchQueue::AdmissionCheck{};
   return AcquireDurable(queue, resolution.db_path, resolution.desired_state.plane_name,
                         request_class, deadline,
-                        InteractionDispatchQueue::BackgroundPolicy::AllowAging, request_id);
+                        InteractionDispatchQueue::BackgroundPolicy::AllowAging, request_id,
+                        admission);
 }
 
-std::string ReserveModelRequest(
+bool CanReserveModelRequest(
     const PlaneInteractionResolution& resolution, const ControllerEndpointTarget& target,
-    const std::shared_ptr<InteractionDispatchQueue::Permit>& permit, const std::string& body,
-    std::chrono::steady_clock::time_point deadline, std::string* excluded,
-    const std::string& request_id) {
-  if (!InteractionDispatchRegistry::ReplicaReservationsEnabled() || !permit ||
+    const std::string& body) {
+  if (!InteractionDispatchRegistry::ReplicaReservationsEnabled() ||
       !resolution.plane_record || target.direct_proxy_token.empty() ||
       !resolution.desired_state.protected_plane ||
       resolution.plane_record->generation != resolution.plane_record->applied_generation)
-    return {};
+    return false;
   const auto envelope = json::parse(body, nullptr, false);
   if (!envelope.is_object() || !envelope.contains("desired_state") ||
       !envelope.value("payload", json{}).is_object())
-    return {};
+    return false;
   const auto& payload = envelope.at("payload");
   if (!ProvidedContextPolicy{}.IsProvidedOnly(payload) &&
       resolution.desired_state.tool_disclosure && resolution.desired_state.tool_disclosure->enabled)
-    return {};
+    return false;
   const auto warmup = json::json_pointer("/response_format/json_schema/name");
-  if (payload.contains(warmup) && payload.at(warmup) == "naim_cache_warmup_v1") return {};
+  return !payload.contains(warmup) || payload.at(warmup) != "naim_cache_warmup_v1";
+}
+
+std::string ReserveModelRequest(
+    const PlaneInteractionResolution& resolution,
+    const std::shared_ptr<InteractionDispatchQueue::Permit>& permit,
+    std::chrono::steady_clock::time_point deadline, std::string* excluded,
+    const std::string& request_id) {
+  if (std::chrono::steady_clock::now() >= deadline)
+    throw InteractionDispatchError("interaction_queue_timeout", 504);
   return InteractionDispatchRegistry::Instance().ReserveReplica(
       permit, resolution.desired_state, resolution.db_path, resolution.plane_record->generation,
       deadline, excluded, request_id);
@@ -89,6 +100,38 @@ void CheckGeneration(const PlaneInteractionResolution& resolution) {
     return;
   InteractionDispatchRegistry::RequireCurrentGeneration(ControllerStore(resolution.db_path),
       resolution.desired_state.plane_name, resolution.plane_record->generation);
+}
+
+struct ModelDispatch {
+  std::shared_ptr<InteractionDispatchQueue::Permit> permit;
+  std::string reservation;
+  std::string excluded;
+};
+
+ModelDispatch PrepareModelDispatch(
+    const PlaneInteractionResolution& resolution, const ControllerEndpointTarget& target,
+    const std::string& body, InteractionRequestClass request_class,
+    std::chrono::steady_clock::time_point deadline, const std::string& request_id) {
+  const bool reserve_replica = CanReserveModelRequest(resolution, target, body);
+  for (;;) {
+    ModelDispatch dispatch;
+    dispatch.permit = AcquireDispatch(resolution, request_class, deadline, request_id,
+                                       reserve_replica);
+    if (dispatch.permit) CheckGeneration(resolution);
+    if (!reserve_replica || !dispatch.permit) return dispatch;
+    try {
+      dispatch.reservation = ReserveModelRequest(
+          resolution, dispatch.permit, deadline, &dispatch.excluded, request_id);
+      return dispatch;
+    } catch (const InteractionDispatchError& error) {
+      if (error.code != "dispatch_replica_became_unavailable") throw;
+      // The ledger changed after the grant. Return the permit and wait in the
+      // queue again. No request has been sent to Interaction or Infer yet.
+      LogSchedulingEvent({{"event", "admission"}, {"outcome", "waiting"},
+                          {"reason", error.code}, {"request_id", request_id},
+                          {"plane", resolution.desired_state.plane_name}});
+    }
+  }
 }
 
 json DispatchErrorPayload(const InteractionDispatchError &error) {
@@ -109,8 +152,9 @@ HttpResponse InteractionHttpExecutorFactory::SendWithDispatch(
     const auto deadline = DispatchDeadline();
     const auto scheduling_id = naim::SchedulingRequestId(request_id);
     const bool model_work = method == "POST" && path == "/v1/chat/completions";
-    const auto permit = model_work
-        ? AcquireDispatch(resolution, request_class_, deadline, scheduling_id) : nullptr;
+    const auto [permit, reservation, excluded] = model_work
+        ? PrepareModelDispatch(resolution, target, body, request_class_, deadline, scheduling_id)
+        : ModelDispatch{};
     auto trusted_headers = headers;
     std::erase_if(trusted_headers, [](const auto& header) {
       auto name = header.first;
@@ -120,15 +164,11 @@ HttpResponse InteractionHttpExecutorFactory::SendWithDispatch(
              name == naim::kDispatchExcludedHeader || name == "x-naim-request-id";
     });
     trusted_headers.emplace_back(naim::kSchedulingRequestHeader, scheduling_id);
-    std::string excluded;
-    const auto reservation = ReserveModelRequest(resolution, target, permit, body, deadline,
-                                                 &excluded, scheduling_id);
     if (!reservation.empty()) {
       trusted_headers.emplace_back(naim::kDispatchReservationHeader, reservation);
       if (!excluded.empty())
         trusted_headers.emplace_back(naim::kDispatchExcludedHeader, excluded);
     }
-    if (permit) CheckGeneration(resolution);
     ActiveDeviceDispatch active(resolution.db_path, resolution.desired_state.plane_name,
         resolution.plane_record ? resolution.plane_record->generation : 0,
         "interaction", permit, reservation, model_work && !permit
@@ -170,10 +210,11 @@ InteractionHttpExecutorFactory::OpenWithDispatch(
     // JSON response construction to preserve the interaction stream contract.
     std::optional<ControllerRequestContext::Scope> dispatch_context;
     if (stream_request_) dispatch_context.emplace(*stream_request_);
-    permit = AcquireDispatch(resolution, request_class_, deadline, scheduling_id);
-    if (permit) CheckGeneration(resolution);
-    reservation = ReserveModelRequest(resolution, target, permit, body, deadline,
-                                      &excluded, scheduling_id);
+    auto dispatch = PrepareModelDispatch(resolution, target, body, request_class_, deadline,
+                                         scheduling_id);
+    permit = std::move(dispatch.permit);
+    reservation = std::move(dispatch.reservation);
+    excluded = std::move(dispatch.excluded);
     active = std::make_shared<ActiveDeviceDispatch>(resolution.db_path,
         resolution.desired_state.plane_name,
         resolution.plane_record ? resolution.plane_record->generation : 0,

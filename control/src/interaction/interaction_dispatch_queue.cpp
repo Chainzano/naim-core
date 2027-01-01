@@ -216,6 +216,7 @@ InteractionDispatchQueue::Entry InteractionDispatchQueue::SelectNext(
     return (!skip_background ||
             ticket->request_class != InteractionRequestClass::Background) &&
            HasFreeSlot(state, ticket->request_class) &&
+           PlacementReady(ticket) &&
            (ResourcesReady(ticket, now) ||
             (reserve_for_aged && HasAged(ticket, now)));
   };
@@ -323,6 +324,23 @@ bool InteractionDispatchQueue::ResourcesReady(const Entry& ticket,
                       });
 }
 
+bool InteractionDispatchQueue::PlacementReady(const Entry& ticket) const {
+  if (!ticket->admission) return true;
+  if (!ticket->blocked_devices) return false;
+  if (std::ranges::find(*ticket->blocked_devices, "*") != ticket->blocked_devices->end())
+    return false;
+  return std::ranges::any_of(ticket->admission->placements, [&](const auto& devices) {
+    const bool any_device = std::ranges::find(devices, "*") != devices.end();
+    if (any_device ? !ticket->blocked_devices->empty() : Overlaps(devices, *ticket->blocked_devices))
+      return false;
+    return std::none_of(domain_->running.begin(), domain_->running.end(),
+                        [&](const auto& running) {
+                          return running->idle_only &&
+                                 (any_device || Overlaps(running->placement, devices));
+                        });
+  });
+}
+
 bool InteractionDispatchQueue::CanStart(const Entry& ticket,
                                         Clock::time_point now,
                                         bool apply_cross_plane_fairness) const {
@@ -424,7 +442,8 @@ InteractionDispatchQueue::Acquire(
     InteractionRequestClass request_class,
     std::chrono::steady_clock::time_point deadline,
     const std::function<void()>& check_cancelled, BackgroundPolicy policy,
-    std::chrono::milliseconds prior_wait, DecisionMetrics* metrics) {
+    std::chrono::milliseconds prior_wait, DecisionMetrics* metrics,
+    const AdmissionCheck& admission) {
   if (metrics) *metrics = {};
   auto state = state_;
   std::unique_lock lock(domain_->mutex);
@@ -443,7 +462,7 @@ InteractionDispatchQueue::Acquire(
       enqueued - std::clamp(prior_wait, std::chrono::milliseconds{0}, max_wait);
   const auto ticket = std::make_shared<Ticket>(Ticket{
       request_class, state.get(), started, enqueued, policy == BackgroundPolicy::IdleOnly,
-      {}, {}, {}, {}, {}, {}});
+      {}, {}, {}, {}, {}, {}, admission.blocked_devices ? &admission : nullptr, {}});
   const auto by_started = [](const Entry& left, const Entry& right) {
     return left->started < right->started;
   };
@@ -456,10 +475,20 @@ InteractionDispatchQueue::Acquire(
     domain_->waiting.insert(domain_position, ticket);
     domain_->state_changed_at = Clock::now();
     for (;;) {
+      const auto before_check = domain_->state_changed_at;
       lock.unlock();
       check_cancelled();
+      std::optional<std::vector<std::string>> blocked;
+      if (ticket->admission) blocked = admission.blocked_devices();
       lock.lock();
       const auto now = std::chrono::steady_clock::now();
+      // A release can publish a quarantine between the snapshot and the lock.
+      // Sample again before a grant if the scheduler changed in that window.
+      const bool current = !ticket->admission || domain_->state_changed_at == before_check;
+      if (current && ticket->blocked_devices != blocked) {
+        ticket->blocked_devices = std::move(blocked);
+        domain_->state_changed_at = now;
+      }
       if (now >= deadline) {
         if (metrics && state->mode != InteractionDispatchMode::Off &&
             domain_->state_changed_at < deadline) {
@@ -478,9 +507,11 @@ InteractionDispatchQueue::Acquire(
         domain_->changed.notify_all();
         return {};
       }
-      const bool ready = CanStart(ticket, now);
+      const bool ready = current && CanStart(ticket, now);
       if (metrics) metrics->decision_time += Clock::now() - now;
       if (ready) {
+        ticket->admission = nullptr;
+        ticket->blocked_devices.reset();
         ticket->placement = state->resources;
         ticket->plane = state->plane;
         ticket->granted = now;
@@ -531,6 +562,7 @@ InteractionDispatchQueue::Acquire(
         domain_->changed.notify_all();
         return permit;
       }
+      if (!current) continue;
       domain_->changed.wait_until(
           lock, std::min(deadline, now + std::chrono::milliseconds(25)));
     }

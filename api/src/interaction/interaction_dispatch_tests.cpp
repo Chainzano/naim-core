@@ -437,12 +437,24 @@ void RegistryReplicaCapabilities() {
   const auto reserve = [&] {
     return registry.ReserveReplica(contested, state, db_path, 1, Clock::now() + 2s, &excluded);
   };
-  const auto all_busy = reserve();
-  Expect(!all_busy.empty() && excluded == R"(["infer-a","infer-b"])" &&
-             registry.BindReplica(all_busy, state.plane_name, db_path, "infer-a") == 409 &&
-             registry.BindReplica(all_busy, state.plane_name, db_path, "infer-b") == 409,
-         "An all-busy pool could fall back to an occupied device");
+  try {
+    (void)reserve();
+    throw std::runtime_error("An all-busy pool could fall back to an occupied device");
+  } catch (const InteractionDispatchError& error) {
+    Expect(error.code == "dispatch_replica_became_unavailable",
+           "An all-busy pool did not return the control flow for a new queue wait");
+  }
+  auto pending_chat = std::async(std::launch::async, [&] {
+    const auto admission = registry.ReplicaAdmission(state, db_path, "pool-availability");
+    return queue->Acquire(Class::Interactive, Clock::now() + 2s, [] {},
+                          Policy::AllowAging, {}, nullptr, admission);
+  });
+  WaitPending(*queue, 1);
+  const bool waited_for_replica = pending_chat.wait_for(100ms) == std::future_status::timeout;
   cover_a->Release();
+  auto available_chat = pending_chat.get();
+  Expect(waited_for_replica && available_chat,
+         "An interactive request did not wait for an available replica");
   const auto one_free = reserve();
   const std::string nonce(24, 'a');
   const std::string digest(64, 'b');
@@ -452,6 +464,7 @@ void RegistryReplicaCapabilities() {
                                   digest) == 204,
          "An active cover did not leave the independent replica available");
   cover_b->Release();
+  available_chat->Release();
   contested->Release();
   auto permit = queue->Acquire(Class::Interactive, Clock::now() + 2s);
   auto no_cache = state;
@@ -583,6 +596,67 @@ void RegistryReplicaCapabilities() {
   Expect(!expiring.empty(), "Could not register the deadline fixture");
   std::this_thread::sleep_for(60ms);
   Expect(bind(expiring, "infer-a") == 409, "An expired capability accepted a callback");
+  expired->Release();
+
+  InteractionDispatchRegistry finish_registry;
+  const auto model_queue = finish_registry.ForPlane(state);
+  const auto cover_queue = finish_registry.ForImageApp(with_covers, "cover-infer-a");
+  const auto device_a = InteractionDispatchRegistry::InstanceDevices(
+      with_covers, naim::InstanceRole::App, "cover-infer-a");
+  auto background = model_queue->Acquire(Class::Background, Clock::now() + 2s);
+  const auto running = finish_registry.ReserveReplica(
+      background, state, db_path, 1, Clock::now() + 2s);
+  Expect(finish_registry.BindReplica(running, state.plane_name, db_path, "infer-a",
+                                    nonce, digest) == 204,
+         "The finish fixture could not bind a background request");
+  {
+    ActiveDeviceDispatch dispatched(db_path, state.plane_name, 1, "interaction", background,
+                                    running);
+    dispatched.Start();
+    Expect(finish_registry.ClaimReplica(running, state.plane_name, db_path, "infer-a",
+                                        nonce, digest) == 204,
+           "The finish fixture could not claim a background request");
+    // The Controller releases its permit when its stream ends early.
+  }
+  Expect(model_queue->Active() == 0 && ActiveDeviceDispatch::BlockedDevices(db_path) == device_a,
+         "Early stream closure did not retain the running device");
+  const auto cover_admission = ActiveDeviceDispatch::WaitForDevices(
+      db_path, {device_a}, state.plane_name + "/apps/cover-infer-a", "cover-wait");
+  auto pending_cover = std::async(std::launch::async, [&] {
+    return cover_queue->Acquire(Class::Background, Clock::now() + 8s, [] {},
+                                Policy::IdleOnly, {}, nullptr, cover_admission);
+  });
+  WaitPending(*cover_queue, 1);
+  const bool waited_past_idle = pending_cover.wait_for(650ms) == std::future_status::timeout;
+  const auto chat_admission = finish_registry.ReplicaAdmission(state, db_path, "independent-chat");
+  auto chat = model_queue->Acquire(Class::Interactive, Clock::now() + 1s, [] {},
+                                   Policy::AllowAging, {}, nullptr, chat_admission);
+  const auto chat_token = finish_registry.ReserveReplica(
+      chat, state, db_path, 1, Clock::now() + 1s, &excluded);
+  Expect(!chat_token.empty() && excluded == R"(["infer-a"])",
+         "The waiting cover prevented use of the independent replica");
+  chat->Release();
+  ActiveDeviceDispatch::Finish(db_path, state.plane_name, "infer-a", running, nonce,
+                               std::string(64, 'c'));
+  Expect(ActiveDeviceDispatch::BlockedDevices(db_path) == device_a,
+         "An unrelated completion released the device held by the background model");
+  ActiveDeviceDispatch::Finish(db_path, state.plane_name, "infer-a", running, nonce, digest);
+  auto cover = pending_cover.get();
+  Expect(cover && waited_past_idle,
+         "The idle-only cover did not wait for the matching finish");
+  {
+    ActiveDeviceDispatch dispatch(db_path, state.plane_name, 1, "app:cover", cover);
+    dispatch.Start();
+    // A direct app has no authenticated completion after disconnect.
+  }
+  try {
+    (void)cover_queue->Acquire(Class::Background, Clock::now() + 1s, [] {},
+                               Policy::IdleOnly, {}, nullptr, cover_admission);
+    throw std::runtime_error("The cover used a device with an unknown direct outcome");
+  } catch (const InteractionDispatchError& error) {
+    Expect(error.status == 503 && error.code == "dispatch_device_outcome_pending",
+           "The cover waited for a finish that a direct operation cannot send");
+  }
 }
 
 void IdleOnlyRechecksSharedActivityAndPendingChat() {
