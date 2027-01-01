@@ -23,6 +23,7 @@
 #include "naim/api/skills/plane_skill_egress_grant_http_service.h"
 #include "naim/control/infra/controller_action.h"
 #include "naim/control/interaction/interaction_conversation_service.h"
+#include "naim/control/interaction/interaction_dispatch_registry.h"
 #include "naim/control/knowledge/knowledge_vault_service.h"
 #include "naim/control/knowledge/knowledge_vault_service_repository.h"
 #include "naim/control/office/plane_office_service.h"
@@ -238,6 +239,30 @@ HttpResponse
 ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
   auth_support_.CleanupExpiredPendingAuthFlows();
   RoutedRequest routed(request);
+  static const RouteActions<bool> dispatch_bind{{"runtime-callback.dispatch-bind", true}};
+  if (dispatch_bind.HasPath(routed)) {
+    if (dispatch_bind.Find(routed) == nullptr)
+      return deps_.build_json_response(405, json{{"status", "method_not_allowed"}}, {});
+    const auto auth = request.headers.find("authorization");
+    if (auth == request.headers.end() || auth->second.size() != 71 ||
+        !auth->second.starts_with("Bearer "))
+      return deps_.build_json_response(401, json{{"status", "unauthorized"}}, {});
+    if (request.body.size() > 1024)
+      return deps_.build_json_response(400, json{{"status", "invalid_dispatch_bind"}}, {});
+    const auto payload = json::parse(request.body, nullptr, false);
+    if (!payload.is_object() || payload.size() != 1 ||
+        !payload.value("replica", json{}).is_string())
+      return deps_.build_json_response(400, json{{"status", "invalid_dispatch_bind"}}, {});
+    try {
+      const auto status = InteractionDispatchRegistry::Instance().BindReplica(
+          auth->second.substr(7), routed.Argument("id"), db_path_,
+          payload.at("replica").get_ref<const std::string&>());
+      if (status == 204) return HttpResponse{.status_code = 204};
+      return deps_.build_json_response(status, json{{"status", "dispatch_bind_refused"}}, {});
+    } catch (const std::exception&) {
+      return deps_.build_json_response(503, json{{"status", "dispatch_bind_unavailable"}}, {});
+    }
+  }
   if (const auto response = ManagedOperationsHttpService(settings_.managed_operations)
                                 .TryHandle(db_path_, auth_support_, routed))
     return *response;

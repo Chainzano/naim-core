@@ -272,6 +272,11 @@ std::vector<ExemptRoute> ExemptRoutes::Collect() {
        .method = "POST",
        .path = "/api/v1/planes/{id}/reflection",
        .reason = kRuntimeCallback},
+      {.name = "runtime-callback.dispatch-bind",
+       .category = "runtime-callback",
+       .method = "POST",
+       .path = "/api/v1/planes/{id}/interaction/dispatch/bind",
+       .reason = "The infer gateway proves an active reservation with its per-request capability."},
   };
 }
 

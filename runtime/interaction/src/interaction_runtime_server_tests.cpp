@@ -305,6 +305,7 @@ class ProvidedPayloadCaptureServer final {
   std::string request_line() const { return request_line_; }
   std::string request_body() const { return request_body_; }
   bool client_disconnected() const { return client_disconnected_.load(); }
+  bool dispatch_proof_received() const { return dispatch_proof_received_.load(); }
 
  private:
   void Serve() {
@@ -351,10 +352,28 @@ class ProvidedPayloadCaptureServer final {
       request_body_ = request.substr(headers_end + 4, length);
     }
     request_received_.store(true);
+    dispatch_proof_received_.store(request.find("x-naim-dispatch-proof:") != std::string::npos);
     if (request_line_.starts_with("POST /v1/chat/completions "))
       ++chat_requests_;
     if (request_line_.starts_with("POST /tokenize "))
       ++tokenizer_requests_;
+    if (mode_ == -4 && request_line_.starts_with("POST /v1/chat/completions/dispatch/prepare ")) {
+      const std::string body = R"({"replica":"infer-test","nonce":"fixture"})";
+      const auto response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+          std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+      (void)send(client_fd, response.data(), response.size(), 0);
+      naim::platform::CloseSocket(client_fd);
+      Serve();
+      return;
+    }
+    if (mode_ == -5 || mode_ == -6) {
+      const std::string reply = mode_ == -5
+          ? "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+          : "HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+      (void)send(client_fd, reply.data(), reply.size(), 0);
+      naim::platform::CloseSocket(client_fd);
+      return;
+    }
     if (mode_ == -3 && request_line_.starts_with("POST /tokenize ")) {
       const std::string body = R"({"count":42,"max_model_len":8192})";
       const std::string reply = "HTTP/1.1 200 OK\r\nContent-Type: "
@@ -404,7 +423,7 @@ class ProvidedPayloadCaptureServer final {
       return;
     }
     const std::string body =
-        mode_ < 0 && mode_ != -3
+        mode_ < 0 && mode_ != -3 && mode_ != -4
             ? nlohmann::json{{"count", mode_ == -1 ? 42 : 2000000},
                              {"max_model_len", 1048576}}
                   .dump()
@@ -472,6 +491,7 @@ class ProvidedPayloadCaptureServer final {
   std::atomic<bool> stop_requested_{false};
   int mode_ = 0;
   std::atomic<bool> request_received_{false};
+  std::atomic<bool> dispatch_proof_received_{false};
   std::atomic<bool> connection_received_{false};
   std::atomic<int> chat_requests_{0};
   std::atomic<int> tokenizer_requests_{0};
@@ -1126,6 +1146,45 @@ void TestWrappedGenerationDoesNotReenterController() {
     Expect(response.starts_with("HTTP/1.1 200") && infer.chat_requests() == 1 &&
                !controller.connection_pending(),
            "authenticated Controller generation must reach Infer exactly once");
+  }
+}
+
+void TestWrappedDispatchPreviewAndBind() {
+  for (const int fixture : {0, 1, 2}) {
+    const bool shadow = fixture == 2;
+    const bool accepted = fixture == 0;
+    TempDir temp;
+    ProvidedPayloadCaptureServer controller(accepted ? -5 : -6);
+    ProvidedPayloadCaptureServer infer(-4);
+    auto runtime = BuildServer(temp.path());
+    runtime.config_.controller_url = "http://127.0.0.1:" + std::to_string(controller.port());
+    runtime.config_.upstream_base = "http://127.0.0.1:" + std::to_string(infer.port()) + "/v1";
+    runtime.config_.direct_proxy_token = "internal-auth";
+    naim::controller::InteractionRuntimeExecutionRequest execution;
+    execution.desired_state = BuildDesiredState();
+    execution.desired_state.interaction->max_prompt_tokens = 0;
+    execution.payload = ProvidedPayload();
+    const auto body = naim::controller::InteractionRuntimeRequestCodec{}.Serialize(execution);
+    const std::string reservation = (shadow ? "shadow " : "") + std::string(64, 'a');
+    const auto response = ExchangeRuntimeRequest(runtime,
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\n"
+        "x-naim-interaction-direct-proxy-token: internal-auth\r\n"
+        "x-naim-dispatch-reservation: " + reservation + "\r\n"
+        "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
+    controller.Wait();
+    Expect(controller.request_line() ==
+               "POST /api/v1/planes/test-plane/interaction/dispatch/bind HTTP/1.1" &&
+               nlohmann::json::parse(controller.request_body()).at("replica") == "infer-test",
+           "Interaction did not ask Controller to bind the prepared replica");
+    if (accepted || shadow) {
+      infer.Wait();
+      Expect(response.starts_with("HTTP/1.1 200") && infer.chat_requests() == 1 &&
+                 infer.dispatch_proof_received() == accepted,
+             "Interaction did not enforce or observe the reservation as requested");
+    } else {
+      Expect(response.starts_with("HTTP/1.1 503") && infer.chat_requests() == 0,
+             "Refused binding reached inference");
+    }
   }
 }
 
@@ -2142,6 +2201,7 @@ int interaction_runtime_server_tests() {
   TestRuntimeHttpTokenGateCoversAllExecutionPaths();
   TestRawGenerationsUseControllerWithLocalSnapshot();
   TestWrappedGenerationDoesNotReenterController();
+  TestWrappedDispatchPreviewAndBind();
   TestProvidedContextRejectsInvalidWrappedRequestsBeforeConnect();
   TestProvidedStreamFinalPayloadAndCancellation();
   TestControllerProvidedStreamAcknowledgementBeforePublication();

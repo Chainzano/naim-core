@@ -45,12 +45,16 @@ class InteractionDispatchQueue {
     bool idle_only;
     // A grant keeps the actual placement even if the plane changes later.
     std::vector<std::string> placement;
+    std::string replica;
+    std::string plane;
   };
   using Entry = std::shared_ptr<Ticket>;
   struct State {
     InteractionDispatchMode mode = InteractionDispatchMode::Off;
     int capacity = 0;
     std::vector<std::string> resources;
+    std::string plane;
+    bool plane_wide_idle = false;
     std::deque<Entry> waiting;
     std::size_t active = 0;
     std::size_t active_non_interactive = 0;
@@ -72,6 +76,7 @@ class InteractionDispatchQueue {
       Clock::time_point background_until{};
     };
     std::map<std::string, QuietPeriod> quiet_periods;
+    std::map<std::string, Clock::time_point> plane_quiet_until;
   };
 
   class Permit {
@@ -83,6 +88,10 @@ class InteractionDispatchQueue {
     Permit& operator=(const Permit&) = delete;
     void Release();
     std::int64_t wait_ms() const { return wait_ms_; }
+    // Starts with the conservative union. An authenticated callback can narrow
+    // this grant before it sends work to one replica.
+    bool BindReplica(const std::string& replica,
+                     const std::vector<std::string>& devices, bool observe);
 
    private:
     std::mutex release_mutex_;
@@ -100,7 +109,8 @@ class InteractionDispatchQueue {
       std::shared_ptr<Domain> domain = std::make_shared<Domain>(),
       std::vector<std::string> resources = {});
   void Configure(InteractionDispatchMode mode, int capacity,
-                 std::vector<std::string> resources);
+                 std::vector<std::string> resources, std::string plane = {},
+                 bool plane_wide_idle = false);
 
   enum class BackgroundPolicy { AllowAging, IdleOnly };
   // Restored wait restores queue order. IdleOnly still waits from this enqueue.

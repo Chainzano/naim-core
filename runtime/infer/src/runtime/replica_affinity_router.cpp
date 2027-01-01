@@ -3,7 +3,11 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstdlib>
+#include <string_view>
+#include <tuple>
 #include <functional>
+#include <iterator>
 #include <limits>
 
 #include <nlohmann/json.hpp>
@@ -322,13 +326,127 @@ double ReplicaAffinityRouter::EstimateWait(
   return queue + 2 * contention;
 }
 
-std::string ReplicaAffinityRouter::Acquire(
+ReplicaAffinityRouter::ProbeMode ReplicaAffinityRouter::ConfiguredProbeMode() {
+  const auto* value = std::getenv("NAIM_INFER_REPLICA_PROBE_MODE");
+  return value && std::string_view(value) == "adaptive" ? ProbeMode::Adaptive : ProbeMode::Shadow;
+}
+
+ReplicaAffinityRouter::ProbeMetrics ReplicaAffinityRouter::ProbeStatistics() {
+  const std::lock_guard lock(mutex_);
+  return probe_metrics_;
+}
+
+ReplicaAffinityRouter::ProbePlan ReplicaAffinityRouter::PlanProbes(
     const std::vector<std::string>& routable, const std::string& body,
+    int parallel_slots, ProbeMode mode) {
+  ProbePlan plan{routable, {}, {}, false};
+  if (routable.empty()) return plan;
+  const auto shape = Describe(body);
+  if (shape.points.size() <= kMaxProbePoints) {
+    plan.hashes.reserve(shape.points.size());
+    for (const auto& point : shape.points) plan.hashes.push_back(point.hash);
+  }
+  const std::lock_guard lock(mutex_);
+  ++probe_metrics_.batches;
+  probe_metrics_.eligible += routable.size();
+  if (routable.size() <= 2 || !shape.has_scope || !shape.affinity_allowed) {
+    // An unsupported request cannot establish live affinity. In adaptive
+    // mode do not fan it out to every worker just to confirm a miss.
+    if (mode == ProbeMode::Adaptive && routable.size() > 2)
+      plan.workers.clear();
+    probe_metrics_.requested += plan.workers.size();
+    return plan;
+  }
+
+  const auto now = Clock::now();
+  const auto slots = static_cast<std::size_t>(std::max(1, parallel_slots));
+  const auto total_bytes = shape.points.empty() ? 0 : shape.points.back().bytes;
+  const auto bucket = OutputBucket(shape.max_output);
+  const auto estimated_output = [&](const auto& samples) {
+    for (auto index = bucket; index > 0; --index)
+      if (samples[index] > 0) return samples[index];
+    return samples[0];
+  };
+  const auto output_tokens = std::max(estimated_output(output_by_limit_),
+                                       estimated_output(background_output_by_limit_));
+  std::vector<double> known_rates;
+  for (const auto& worker : routable) {
+    if (const auto speed = speeds_.find(worker); speed != speeds_.end()) {
+      if (const auto rate = PrefillRate(speed->second, false); rate > 0)
+        known_rates.push_back(rate);
+    }
+  }
+  std::sort(known_rates.begin(), known_rates.end());
+  const double prior_rate = known_rates.empty() ? 1.0 : known_rates[known_rates.size() / 2];
+  const auto start = probe_turn_++ % routable.size();
+  struct Candidate {
+    std::string worker;
+    std::size_t pending = 0;
+    std::size_t matched = 0;
+    double cost = 0;
+    bool saturated = false;
+    Clock::time_point sampled;
+  };
+  std::vector<Candidate> candidates;
+  candidates.reserve(routable.size());
+  for (std::size_t i = 0; i < routable.size(); ++i) {
+    const auto& worker = routable[(start + i) % routable.size()];
+    const auto leases = open_.find(worker);
+    const auto pending = leases == open_.end() ? 0 : leases->second.size();
+    const auto previous = observed_slots_.find(worker);
+    const bool fresh = previous != observed_slots_.end() &&
+                       now - previous->second.sampled < std::chrono::seconds(2);
+    const auto busy = fresh ? std::max(pending, previous->second.state.busy) : pending;
+    const auto history = probe_history_.find(worker);
+    const auto prefix = history == probe_history_.end()
+                            ? PrefixMatch{} : MatchPrefix(shape.points, history->second);
+    // Historical cache entries only help select a probe. Discount possible
+    // reuse because another gateway can change a slot before this request.
+    const auto candidate_bytes = prefix.bytes - prefix.bytes / 4;
+    const auto observed_speed = speeds_.find(worker);
+    const Speed speed = observed_speed == speeds_.end() ? Speed{} : observed_speed->second;
+    const double own_rate = PrefillRate(speed, false);
+    const double prefill = EstimatePrefill(speed, own_rate > 0 ? own_rate : prior_rate,
+                                           total_bytes, candidate_bytes);
+    const double service = std::max(1.0, EstimateService(speed, prefill, output_tokens, false));
+    const auto capacity = fresh ? previous->second.state.slots : slots;
+    const double wait = leases == open_.end()
+                            ? 0 : EstimateWait(leases->second, parallel_slots, now, service);
+    const double shared_compute = service * static_cast<double>(busy) /
+                                  static_cast<double>(std::max<std::size_t>(1, capacity));
+    const bool saturated = busy >= capacity;
+    candidates.push_back({worker, busy, prefix.bytes, service + wait + shared_compute, saturated,
+                          previous == observed_slots_.end() ? Clock::time_point{} : previous->second.sampled});
+  }
+  std::stable_sort(candidates.begin(), candidates.end(), [](const auto& a, const auto& b) {
+    return std::tie(a.saturated, a.cost, a.pending) < std::tie(b.saturated, b.cost, b.pending);
+  });
+  const auto& fastest = candidates.front();
+  auto second = std::next(candidates.begin());
+  if (fastest.matched == 0) {
+    // One probe follows the measured cost. The other gives ready cold
+    // peers a chance to get fresh state or their first speed sample.
+    second = std::min_element(second, candidates.end(), [](const auto& a, const auto& b) {
+      return std::tie(a.saturated, a.pending, a.sampled, a.cost) <
+             std::tie(b.saturated, b.pending, b.sampled, b.cost);
+    });
+  }
+  plan.shortlist = {fastest.worker, second->worker};
+  if (mode == ProbeMode::Adaptive) {
+    plan.workers = plan.shortlist;
+    plan.adaptive = true;
+  }
+  probe_metrics_.requested += plan.workers.size();
+  return plan;
+}
+
+std::string ReplicaAffinityRouter::Acquire(
+    const std::vector<std::string>& eligible, const std::string& body,
     int parallel_slots, std::uint64_t* ticket, RouteEstimate* estimate,
-    bool require_signed_scope, bool allow_cache, const SlotStates* live) {
+    bool require_signed_scope, bool allow_cache, const SlotStates* live, bool observe) {
   if (ticket != nullptr) *ticket = 0;
   if (estimate != nullptr) *estimate = {};
-  if (routable.empty()) return {};
+  if (eligible.empty()) return {};
   const auto shape = Describe(body);
   const auto& points = shape.points;
   const bool allow_affinity = allow_cache && shape.affinity_allowed &&
@@ -336,6 +454,35 @@ std::string ReplicaAffinityRouter::Acquire(
   const auto total_bytes = points.empty() ? 0 : points.back().bytes;
   const std::lock_guard lock(mutex_);
   const auto now = Clock::now();
+  bool shortlist_usable = false;
+  if (live) {
+    for (const auto& url : eligible) {
+      const auto probe = live->find(url);
+      if (!observe && probe != live->end())
+        observed_slots_.insert_or_assign(url, SlotObservation{probe->second, now});
+    }
+    if (live->adaptive && require_signed_scope && shape.has_scope && live->shortlist.size() == 2 &&
+        live->shortlist.front() != live->shortlist.back()) {
+      std::optional<bool> interactive;
+      bool available = false;
+      const bool complete = std::all_of(live->shortlist.begin(), live->shortlist.end(), [&](const auto& url) {
+        const auto probe = live->find(url);
+        if (probe == live->end() || std::find(eligible.begin(), eligible.end(), url) == eligible.end())
+          return false;
+        const auto& state = probe->second;
+        if (interactive && *interactive != state.interactive) return false;
+        interactive = state.interactive;
+        const auto leases = open_.find(url);
+        const auto pending = leases == open_.end() ? 0 : leases->second.size();
+        available |= state.available > pending - std::min(pending, state.busy);
+        return true;
+      });
+      shortlist_usable = complete && available;
+    }
+  }
+  const bool shortlist_fallback = live && live->adaptive && !shortlist_usable;
+  if (!observe && shortlist_fallback) ++probe_metrics_.fallback;
+  const auto& routable = shortlist_usable ? live->shortlist : eligible;
   const auto bucket = OutputBucket(shape.max_output);
   // A missing or disagreeing probe cannot establish a trusted class.
   const auto verified_class = [&](bool interactive) {
@@ -483,7 +630,8 @@ std::string ReplicaAffinityRouter::Acquire(
     }
   }
   const bool interactive_cold_order = verified_interactive && !measured;
-  const auto start = interactive_cold_order ? cold_interactive_turn_ : turn_++;
+  const auto start = interactive_cold_order ? cold_interactive_turn_ : turn_;
+  if (!observe && !interactive_cold_order) ++turn_;
   std::size_t best_ties = 0;
   for (std::size_t index = 0; index < routable.size(); ++index) {
     const auto& upstream = routable[(start + index) % routable.size()];
@@ -648,7 +796,17 @@ std::string ReplicaAffinityRouter::Acquire(
     selected_prefix = match;
   }
 
+  std::optional<bool> shadow_contains;
+  if (live && !live->adaptive && !live->shortlist.empty() && !chosen.empty()) {
+    shadow_contains = std::find(live->shortlist.begin(), live->shortlist.end(), chosen) != live->shortlist.end();
+    if (!observe) {
+      ++probe_metrics_.shadow_compared;
+      if (!*shadow_contains) ++probe_metrics_.shadow_missed;
+    }
+  }
   if (estimate != nullptr) {
+    estimate->shadow_contains_chosen = shadow_contains;
+    estimate->shortlist_fallback = shortlist_fallback;
     estimate->prefix_bytes = selected_prefix.bytes;
     estimate->service_ms = selected_service;
     estimate->wait_ms = selected_wait;
@@ -656,15 +814,21 @@ std::string ReplicaAffinityRouter::Acquire(
     estimate->reserved_compute_ms = reserved_compute;
     if (measured) estimate->cost_ms = best_cost;
   }
+  if (observe) return chosen;
   Work work{++next_ticket_, now, selected_service, selected_prefill, total_bytes,
             total_bytes - selected_prefix.bytes, bucket, {}, slots,
             interactive_cold_order && selected_prefix.bytes == 0 && best_ties > 1,
-            verified_background, verified_interactive, selected_overlap};
+            verified_background, verified_interactive, selected_overlap, {}};
   if (ticket != nullptr) *ticket = work.ticket;
   if (allow_affinity && !live) {
     const auto count = std::min(points.size(), capacity_);
     work.hashes.reserve(count);
     for (std::size_t i = 0; i < count; ++i) work.hashes.push_back(points[i].hash);
+  }
+  if (allow_affinity && require_signed_scope && live && live->contains(chosen)) {
+    const auto count = std::min(points.size(), capacity_);
+    work.probe_hashes.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) work.probe_hashes.push_back(points[i].hash);
   }
   auto& running = open_[chosen];
   if (auto recent = history_.find(chosen); !live && recent != history_.end()) {
@@ -699,6 +863,15 @@ void ReplicaAffinityRouter::Release(const std::string& upstream,
     recent.push_back(std::move(completed->hashes));
     while (recent.size() + std::min(work.size() - 1, slots - 1) > slots)
       recent.pop_front();
+  }
+  if (!completed->probe_hashes.empty()) {
+    const auto slots = completed->slots;
+    if (keep_prefix) probe_history_[upstream].push_back(std::move(completed->probe_hashes));
+    if (const auto prior = probe_history_.find(upstream); prior != probe_history_.end()) {
+      auto& recent = prior->second;
+      while (recent.size() + std::min(work.size() - 1, slots - 1) > slots)
+        recent.pop_front();
+    }
   }
   work.erase(completed);
   if (work.empty()) open_.erase(found);

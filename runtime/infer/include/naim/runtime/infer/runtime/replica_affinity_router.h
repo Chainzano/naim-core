@@ -39,7 +39,30 @@ class ReplicaAffinityRouter final {
     bool interactive = false;
     std::size_t reserved = 0;
   };
-  using SlotStates = std::unordered_map<std::string, SlotState>;
+  struct SlotStates : std::unordered_map<std::string, SlotState> {
+    using std::unordered_map<std::string, SlotState>::unordered_map;
+    std::vector<std::string> shortlist;
+    bool adaptive = false;
+  };
+  enum class ProbeMode { Shadow, Adaptive };
+  struct ProbePlan {
+    std::vector<std::string> workers;
+    std::vector<std::string> shortlist;
+    std::vector<std::uint64_t> hashes;
+    bool adaptive = false;
+  };
+  struct ProbeMetrics {
+    std::uint64_t batches = 0;
+    std::uint64_t eligible = 0;
+    std::uint64_t requested = 0;
+    std::uint64_t fallback = 0;
+    std::uint64_t shadow_compared = 0;
+    std::uint64_t shadow_missed = 0;
+  };
+  static ProbeMode ConfiguredProbeMode();
+  ProbePlan PlanProbes(const std::vector<std::string>& routable,
+                       const std::string& body, int parallel_slots, ProbeMode mode);
+  ProbeMetrics ProbeStatistics();
   struct RouteEstimate {
     std::size_t prefix_bytes = 0;
     double service_ms = 0;
@@ -47,6 +70,8 @@ class ReplicaAffinityRouter final {
     std::optional<double> cost_ms;
     std::optional<double> idle_cost_ms;
     double reserved_compute_ms = 0;
+    std::optional<bool> shadow_contains_chosen;
+    bool shortlist_fallback = false;
   };
 
   explicit ReplicaAffinityRouter(std::size_t capacity = 16384);
@@ -58,7 +83,7 @@ class ReplicaAffinityRouter final {
                       std::uint64_t* ticket = nullptr,
                       RouteEstimate* estimate = nullptr,
                       bool require_signed_scope = false, bool allow_cache = true,
-                      const SlotStates* live = nullptr);
+                      const SlotStates* live = nullptr, bool observe = false);
   // A ticket identifies the exact request even when replies arrive out of order.
 
   void Release(const std::string& upstream, std::uint64_t ticket = 0,
@@ -118,6 +143,7 @@ class ReplicaAffinityRouter final {
     bool verified_background = false;
     bool verified_interactive = false;
     bool protected_overlap = false;
+    std::vector<std::uint64_t> probe_hashes;
   };
   struct RequestShape {
     std::vector<PrefixPoint> points;
@@ -161,6 +187,14 @@ class ReplicaAffinityRouter final {
   std::array<double, 33> background_output_by_limit_{};
   std::uint64_t next_ticket_ = 0;
   std::uint64_t turn_ = 0;
+  std::uint64_t probe_turn_ = 0;
+  ProbeMetrics probe_metrics_;
+  std::unordered_map<std::string, PromptHistory> probe_history_;
+  struct SlotObservation {
+    SlotState state;
+    Clock::time_point sampled;
+  };
+  std::unordered_map<std::string, SlotObservation> observed_slots_;
   std::uint64_t cold_interactive_turn_ = 0;
   // Recent successful foreground completions across the replica group.
   std::array<Clock::time_point, 3> recent_foreground_{};

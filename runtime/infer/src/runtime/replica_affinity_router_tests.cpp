@@ -1,6 +1,8 @@
 #include "naim/runtime/infer/runtime/replica_affinity_router.h"
 
+#include <algorithm>
 #include <iostream>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -69,6 +71,25 @@ void NewRequestsGoToTheFreeReplica() {
   router.Release(busy);
   router.Release(other);
   std::cout << "ok: replica-affinity-least-open\n";
+}
+
+void ShadowPreviewPreservesColdRotation() {
+  using Router = naim::infer::ReplicaAffinityRouter;
+  Router router;
+  const std::vector<std::string> workers{"http://a:1", "http://b:2"};
+  const auto body = Chat({"cold request"});
+  const auto preview = [&] {
+    std::uint64_t ticket = 42;
+    auto chosen = router.Acquire(workers, body, 1, &ticket, nullptr, false, false, nullptr, true);
+    Expect(ticket == 0, "A shadow preview reserved a request");
+    return chosen;
+  };
+  const auto first = preview();
+  Expect(!first.empty() && preview() == first, "A shadow preview changed cold rotation");
+  const auto actual = router.Acquire(workers, body, 1, nullptr, nullptr, false, false);
+  Expect(actual == first, "The preview advanced the next real route");
+  router.Release(actual, 0, false);
+  Expect(preview() != first, "The real route did not advance rotation");
 }
 
 void BusyReplicaGivesWayAndGoneReplicaIsSkipped() {
@@ -925,6 +946,83 @@ void ComparableBulkKeepsFasterInteractiveComputeFree() {
   std::cout << "ok: replica-reserve-interactive-compute\n";
 }
 
+void AdaptiveProbePlanningPreservesDetailedRouting() {
+  using Router = naim::infer::ReplicaAffinityRouter;
+  const std::vector<std::string> workers{"a", "b", "c", "d"};
+  const auto warm = ScopedChat(std::string(4096, 'z'));
+  Router shadow;
+  const auto forecast = shadow.PlanProbes(workers, warm, 2, Router::ProbeMode::Shadow);
+  Expect(forecast.workers == workers && !forecast.adaptive && forecast.shortlist.size() == 2,
+         "Shadow must probe all workers and retain a two-worker forecast");
+  Router::SlotStates live;
+  live.shortlist = forecast.shortlist;
+  const auto outside = std::find_if(workers.begin(), workers.end(), [&](const auto& worker) {
+    return std::find(forecast.shortlist.begin(), forecast.shortlist.end(), worker) == forecast.shortlist.end();
+  });
+  for (const auto& worker : workers)
+    live[worker] = {worker == *outside ? 2u : 0u, 0, 2, 1, true, 1};
+  Router::RouteEstimate estimate;
+  const auto selected = shadow.Acquire(workers, warm, 2, nullptr, &estimate, true, true, &live);
+  Expect(selected == *outside && estimate.shadow_contains_chosen == false &&
+             shadow.ProbeStatistics().shadow_missed == 1,
+         "Shadow must record an excluded winner without changing its route");
+  shadow.Release(selected);
+
+  Router router;
+  Router::SlotStates warm_live{{"c", {0, 0, 2, 1, true, 1}}};
+  router.Release(router.Acquire({"c"}, warm, 2, nullptr, nullptr, true, true, &warm_live));
+  const auto warm_plan = router.PlanProbes(workers, warm, 2, Router::ProbeMode::Adaptive);
+  Expect(warm_plan.adaptive && warm_plan.workers == warm_plan.shortlist &&
+             warm_plan.workers.size() == 2 && warm_plan.workers.front() == "c",
+         "A warm continuation should probe its historically warm worker first");
+  Router::SlotStates incomplete{{warm_plan.workers.back(), {0, 0, 2, 1, false, 1}}};
+  incomplete.shortlist = warm_plan.shortlist;
+  incomplete.adaptive = true;
+  const auto fallback = router.Acquire(workers, warm, 2, nullptr, &estimate, true, true, &incomplete);
+  Expect(fallback == warm_plan.workers.back() && estimate.shortlist_fallback &&
+             estimate.prefix_bytes == 0 && router.ProbeStatistics().fallback == 1,
+         "A failed probe must not turn historical affinity into a cache match");
+  router.Release(fallback, 0, false);
+  const auto after_failure = router.PlanProbes(workers, warm, 2, Router::ProbeMode::Adaptive);
+  Expect(after_failure.workers.front() == "c", "A probe failure must not erase a successful history");
+  Router::SlotStates full{{after_failure.workers.front(), {2, 2, 2, 0, false, 1}},
+                          {after_failure.workers.back(), {0, 2, 2, 0, false, 1}}};
+  full.shortlist = after_failure.shortlist;
+  full.adaptive = true;
+  const auto other = router.Acquire(workers, warm, 2, nullptr, &estimate, true, true, &full);
+  Expect(!other.empty() && std::find(full.shortlist.begin(), full.shortlist.end(), other) == full.shortlist.end() &&
+             estimate.shortlist_fallback && estimate.prefix_bytes == 0,
+         "A saturated shortlist must allow a cold fallback outside the pair");
+  router.Release(other, 0, false);
+  std::cout << "ok: adaptive-kv-probes-safe-fallback\n";
+}
+
+void AdaptiveProbePlanningUsesSpeedAndSpreadsColdTraffic() {
+  using Router = naim::infer::ReplicaAffinityRouter;
+  Router router;
+  const std::vector<std::string> workers{"a", "b", "c", "d"};
+  const auto request = ScopedChat(std::string(16000, 'v'));
+  std::set<std::string> first_workers;
+  for (int i = 0; i < 12; ++i) {
+    const auto plan = router.PlanProbes(workers, request, 1, Router::ProbeMode::Adaptive);
+    Expect(plan.workers.size() == 2 && plan.workers.front() != plan.workers.back(),
+           "Adaptive mode must not exceed two distinct probes");
+    first_workers.insert(plan.workers.front());
+  }
+  Expect(first_workers.size() == workers.size(), "Cold unmeasured workers must share probe opportunities");
+  for (std::size_t i = 0; i < workers.size(); ++i)
+    router.Observe(workers[i], request.size(), {4000, 0, i == 2 ? 200.0 : 1600.0, 400, 50});
+  const auto calibrated = router.PlanProbes(workers, request, 1, Router::ProbeMode::Adaptive);
+  Expect(calibrated.workers.front() == "c", "A large cold prefill should probe the measured faster worker");
+  Router::SlotStates solo{{"c", {0, 0, 1, 1, false, 0}}};
+  const auto busy = router.Acquire({"c"}, request, 1, nullptr, nullptr, true, true, &solo);
+  const auto contention = router.PlanProbes(workers, request, 1, Router::ProbeMode::Adaptive);
+  Expect(std::find(contention.workers.begin(), contention.workers.end(), busy) == contention.workers.end(),
+         "A fully occupied faster worker should give way to free compute");
+  router.Release(busy, 0, false);
+  std::cout << "ok: adaptive-kv-probes-measured-cold-fairness\n";
+}
+
 void TimingsAreRead() {
   const auto timing = naim::infer::ReplicaAffinityRouter::ParseTimings(
       R"({"cache_n":21,"prompt_n":4,"prompt_ms":60.9,"predicted_ms":31.9,"predicted_n":2})");
@@ -943,6 +1041,7 @@ int replica_affinity_router_tests() {
   ConversationStaysOnItsReplica();
   SharedSystemPrefixSurvivesSuffixChanges();
   NewRequestsGoToTheFreeReplica();
+  ShadowPreviewPreservesColdRotation();
   BusyReplicaGivesWayAndGoneReplicaIsSkipped();
   RecordStaysBounded();
   ColdConversationGoesToTheFastFreeReplica();
@@ -973,6 +1072,8 @@ int replica_affinity_router_tests() {
   BusyReplicaCannotBorrowAFullPrefixSpeedup();
   SingleForegroundWorkerKeepsComputeDuringBurst();
   ComparableBulkKeepsFasterInteractiveComputeFree();
+  AdaptiveProbePlanningPreservesDetailedRouting();
+  AdaptiveProbePlanningUsesSpeedAndSpreadsColdTraffic();
   TimingsAreRead();
   return 0;
 }

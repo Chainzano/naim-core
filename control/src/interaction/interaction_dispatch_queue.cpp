@@ -48,6 +48,34 @@ InteractionDispatchQueue::Permit::Permit(std::shared_ptr<Domain> domain,
 
 InteractionDispatchQueue::Permit::~Permit() { Release(); }
 
+bool InteractionDispatchQueue::Permit::BindReplica(
+    const std::string& replica, const std::vector<std::string>& devices, bool observe) {
+  auto selected = replica;
+  auto placement = observe ? std::vector<std::string>{} : devices;
+  std::lock_guard released(release_mutex_);
+  if (!state_ || replica.empty() || devices.empty()) return false;
+  {
+    std::lock_guard lock(domain_->mutex);
+    if (state_->mode == InteractionDispatchMode::Off) return false;
+    if (!ticket_->replica.empty()) return ticket_->replica == replica;
+    if (!std::all_of(devices.begin(), devices.end(), [&](const auto& device) {
+          return std::find(ticket_->placement.begin(), ticket_->placement.end(), device) !=
+                 ticket_->placement.end();
+        }))
+      return false;
+    if (std::any_of(domain_->running.begin(), domain_->running.end(),
+                    [&](const auto& other) {
+                      return other != ticket_ && other->idle_only &&
+                             Overlaps(other->placement, devices);
+                    }))
+      return false;
+    if (!observe) ticket_->placement = std::move(placement);
+    ticket_->replica = std::move(selected);
+  }
+  domain_->changed.notify_all();
+  return true;
+}
+
 void InteractionDispatchQueue::Permit::Release() {
   std::lock_guard released(release_mutex_);
   if (!state_) return;
@@ -60,6 +88,8 @@ void InteractionDispatchQueue::Permit::Release() {
     --state->active;
     if (!interactive) {
       --state->active_non_interactive;
+    } else if (!ticket_->plane.empty()) {
+      domain_->plane_quiet_until.at(ticket_->plane) = now + kInteractiveQuietTime;
     }
     state->idle_only_until = now + kIdleStartDelay;
     for (const auto& device : ticket_->placement) {
@@ -83,16 +113,21 @@ InteractionDispatchQueue::InteractionDispatchQueue(
 
 void InteractionDispatchQueue::Configure(InteractionDispatchMode mode,
                                          int capacity,
-                                         std::vector<std::string> resources) {
+                                         std::vector<std::string> resources,
+                                         std::string plane,
+                                         bool plane_wide_idle) {
   capacity = std::clamp(capacity, 1, kMaxCapacity);
   {
     std::lock_guard lock(domain_->mutex);
     if (state_->capacity == capacity && state_->mode == mode &&
-        state_->resources == resources)
+        state_->resources == resources && state_->plane == plane &&
+        state_->plane_wide_idle == plane_wide_idle)
       return;
     state_->mode = mode;
     state_->capacity = capacity;
     state_->resources = std::move(resources);
+    state_->plane = std::move(plane);
+    state_->plane_wide_idle = plane_wide_idle;
     state_->higher_class_run = 0;
   }
   domain_->changed.notify_all();
@@ -181,6 +216,16 @@ bool InteractionDispatchQueue::ResourcesReady(const Entry& ticket,
        lane.idle_only_until > now)) {
     return false;
   }
+  const bool pause_plane = ticket->idle_only && lane.plane_wide_idle && !lane.plane.empty();
+  if (pause_plane) {
+    const auto quiet = domain_->plane_quiet_until.find(lane.plane);
+    if (quiet != domain_->plane_quiet_until.end() && quiet->second > now) return false;
+    if (std::any_of(domain_->running.begin(), domain_->running.end(), [&](const auto& other) {
+          return other->plane == lane.plane &&
+                 other->request_class == InteractionRequestClass::Interactive;
+        }))
+      return false;
+  }
 
   // Aging can bypass the interactive quiet period for ordinary background
   // work. Idle-only work always waits for a quiet device.
@@ -213,6 +258,7 @@ bool InteractionDispatchQueue::ResourcesReady(const Entry& ticket,
                                other->lane->mode != InteractionDispatchMode::Off &&
                                other->request_class == InteractionRequestClass::Interactive &&
                                ((ticket->idle_only && other->lane == ticket->lane) ||
+                                (pause_plane && other->lane->plane == lane.plane) ||
                                 (other->lane != ticket->lane &&
                                  Overlaps(other->lane->resources, resources)));
                       });
@@ -272,7 +318,8 @@ InteractionDispatchQueue::Acquire(
   const auto started =
       enqueued - std::clamp(prior_wait, std::chrono::milliseconds{0}, max_wait);
   const auto ticket = std::make_shared<Ticket>(Ticket{
-      request_class, state.get(), started, enqueued, policy == BackgroundPolicy::IdleOnly, {}});
+      request_class, state.get(), started, enqueued, policy == BackgroundPolicy::IdleOnly,
+      {}, {}, {}});
   const auto by_started = [](const Entry& left, const Entry& right) {
     return left->started < right->started;
   };
@@ -300,6 +347,8 @@ InteractionDispatchQueue::Acquire(
       }
       if (CanStart(ticket, now)) {
         ticket->placement = state->resources;
+        ticket->plane = state->plane;
+        if (!ticket->plane.empty()) domain_->plane_quiet_until.try_emplace(ticket->plane);
         for (const auto& device : ticket->placement) {
           domain_->quiet_periods.try_emplace(device);
         }

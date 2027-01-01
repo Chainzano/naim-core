@@ -18,6 +18,8 @@ target_link_libraries(
     naim-common
     naim-http
     naim-control
+  PRIVATE
+    CURL::libcurl
 )
 naim_enable_strict_warnings(naim-interaction-runtime)
 naim_package_library(naim-interaction-runtime Runtime::Interaction)
