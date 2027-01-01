@@ -1,6 +1,7 @@
 #pragma once
 
 #include <optional>
+#include <cstddef>
 #include <string>
 #include <string_view>
 
@@ -10,7 +11,10 @@ namespace naim::infer {
 class ModelResponseObservation {
  public:
   void Read(std::string_view bytes, double elapsed_ms);
-  void SetStatus(int status) { status_ = status; }
+  void SetStatus(int status) { status_ = status; complete_ = true; }
+  void MarkHandoff() { handed_off_ = true; }
+  bool HandedOff() const { return handed_off_; }
+  bool Completed() const { return event_stream_ ? stream_done_ : complete_; }
   int Status() const { return status_; }
   bool Succeeded() const {
     return status_ >= 200 && status_ < 300 && (!event_stream_ || stream_done_);
@@ -24,6 +28,9 @@ class ModelResponseObservation {
   std::string event_;
   std::optional<double> first_text_ms_;
   int status_ = 0;
+  std::optional<std::size_t> body_remaining_;
+  bool complete_ = false;
+  bool handed_off_ = false;
   bool event_stream_ = false;
   bool chunked_ = false;
   bool stream_done_ = false;

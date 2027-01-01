@@ -307,6 +307,8 @@ class ProvidedPayloadCaptureServer final {
   bool client_disconnected() const { return client_disconnected_.load(); }
   bool dispatch_proof_received() const { return dispatch_proof_received_.load(); }
   bool dispatch_exclusions_received() const { return dispatch_exclusions_received_.load(); }
+  bool fixture_request_id_received() const { return fixture_request_id_received_.load(); }
+  bool preview_request_id_received() const { return preview_request_id_received_.load(); }
   bool dispatch_exclusions_forwarded() const { return dispatch_exclusions_forwarded_.load(); }
 
  private:
@@ -355,6 +357,10 @@ class ProvidedPayloadCaptureServer final {
     }
     request_received_.store(true);
     dispatch_proof_received_.store(request.find("x-naim-dispatch-proof:") != std::string::npos);
+    constexpr std::string_view fixture_header = "X-Naim-Request-Id: dispatch-fixture-request\r\n";
+    const auto request_id_at = request.find(fixture_header);
+    fixture_request_id_received_.store(request_id_at != std::string::npos &&
+        request.find(fixture_header, request_id_at + fixture_header.size()) == std::string::npos);
     if (request_line_.starts_with("POST /v1/chat/completions ")) {
       ++chat_requests_;
       dispatch_exclusions_forwarded_.store(request.find("x-naim-dispatch-excluded:") !=
@@ -363,6 +369,7 @@ class ProvidedPayloadCaptureServer final {
     if (request_line_.starts_with("POST /tokenize "))
       ++tokenizer_requests_;
     if (mode_ == -4 && request_line_.starts_with("POST /v1/chat/completions/dispatch/prepare ")) {
+      preview_request_id_received_.store(fixture_request_id_received_.load());
       dispatch_exclusions_received_.store(
           request.find("x-naim-dispatch-excluded: [\"infer-occupied\"]\r\n") !=
           std::string::npos);
@@ -502,6 +509,8 @@ class ProvidedPayloadCaptureServer final {
   std::atomic<bool> dispatch_proof_received_{false};
   std::atomic<bool> dispatch_exclusions_received_{false};
   std::atomic<bool> dispatch_exclusions_forwarded_{false};
+  std::atomic<bool> fixture_request_id_received_{false};
+  std::atomic<bool> preview_request_id_received_{false};
   std::atomic<bool> connection_received_{false};
   std::atomic<int> chat_requests_{0};
   std::atomic<int> tokenizer_requests_{0};
@@ -1179,6 +1188,7 @@ void TestWrappedDispatchPreviewAndBind() {
     const auto response = ExchangeRuntimeRequest(runtime,
         "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\n"
         "x-naim-interaction-direct-proxy-token: internal-auth\r\n"
+        "x-naim-request-id: dispatch-fixture-request\r\n"
         "x-naim-dispatch-reservation: " + reservation + "\r\n"
         "x-naim-dispatch-excluded: [\"infer-occupied\"]\r\n"
         "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
@@ -1186,12 +1196,14 @@ void TestWrappedDispatchPreviewAndBind() {
     Expect(controller.request_line() ==
                "POST /api/v1/planes/test-plane/interaction/dispatch/bind HTTP/1.1" &&
                nlohmann::json::parse(controller.request_body()).at("replica") == "infer-test" &&
-               infer.dispatch_exclusions_received(),
+               infer.dispatch_exclusions_received() && infer.preview_request_id_received() &&
+               controller.fixture_request_id_received(),
            "Interaction did not ask Controller to bind the prepared replica");
     if (accepted || shadow) {
       infer.Wait();
       Expect(response.starts_with("HTTP/1.1 200") && infer.chat_requests() == 1 &&
-                 infer.dispatch_proof_received() == accepted && !infer.dispatch_exclusions_forwarded(),
+                 infer.dispatch_proof_received() == accepted && !infer.dispatch_exclusions_forwarded() &&
+                 infer.fixture_request_id_received(),
              "Interaction did not enforce or observe the reservation as requested");
     } else {
       Expect(response.starts_with("HTTP/1.1 503") && infer.chat_requests() == 0,

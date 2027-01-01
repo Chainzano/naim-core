@@ -2899,6 +2899,7 @@ InteractionStreamSegmentExecutor::ExecuteAttempt(
 
       const auto handle_frame = [&](const InteractionSseFrame& frame) {
         if (frame.data == "[DONE]") {
+          if (stream.complete) stream.complete();
           emit_openai_stream_progress(result.model, true);
           if (!saw_complete) {
             complete_payload = nlohmann::json{
@@ -3307,6 +3308,9 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
   naim::ControllerStore store(db_path);
   store.Initialize();
 
+  // Capture the generation first. Admission checks this generation again
+  // before using any routes from the desired state.
+  auto plane_record = store.LoadPlane(plane_name);
   const auto desired_state = store.LoadDesiredState(plane_name);
   if (!desired_state.has_value()) {
     throw std::runtime_error("plane '" + plane_name + "' not found");
@@ -3314,7 +3318,7 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
   PlaneInteractionResolution resolution;
   resolution.db_path = db_path;
   resolution.desired_state = *desired_state;
-  resolution.plane_record = store.LoadPlane(plane_name);
+  resolution.plane_record = std::move(plane_record);
   const std::string primary_node = desired_state->inference.primary_infer_node;
   const auto plane_local_interaction_target =
       resolve_plane_local_interaction_target_(*desired_state);

@@ -28,6 +28,7 @@ struct ModelForecast {
   std::optional<double> first_ms;
   std::optional<double> first_tail_ms;
   std::size_t samples = 0;
+  std::size_t first_samples = 0;
 };
 
 struct ModelExecution {
@@ -40,6 +41,7 @@ struct ModelExecution {
 class ReplicaCostProfile {
  public:
   static constexpr std::size_t kMinSamples = 3;
+  static constexpr std::size_t kRankingSamples = 8;
 
   ModelForecast Predict(const std::string& worker, const ModelWork& work,
                         bool background, bool warm, double wait_ms,

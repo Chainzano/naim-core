@@ -50,14 +50,8 @@ def summarize(records):
     timings = defaultdict(lambda: defaultdict(list))
     outcomes = defaultdict(Counter)
     blockers = Counter()
-    seen = set()
+    baselines = defaultdict(Counter)
     for event in records:
-        # Docker and journald can capture the same event twice. Keep multiple
-        # attempts with the same request ID when their event records differ.
-        fingerprint = json.dumps(event, sort_keys=True)
-        if fingerprint in seen:
-            continue
-        seen.add(fingerprint)
         workload = event.get("workload") or event.get("request_class") or "unknown"
         if event.get("engine"):
             workload = f"{workload}/{event['engine']}"
@@ -69,12 +63,11 @@ def summarize(records):
             if value is not None:
                 timings[workload][field].append(value)
         actual = number(event, "actual_finish_ms")
-        if actual is not None and (
-            outcome == "answered" or 200 <= (event.get("status") or 0) < 300
-        ):
-            timings[workload]["finish_ms"].append(actual)
         status = event.get("status")
-        if type(status) is int and 200 <= status < 300:
+        success = type(status) is int and 200 <= status < 300
+        if actual is not None and success:
+            timings[workload]["finish_ms"].append(actual)
+        if success:
             for stage in ("first", "finish"):
                 predicted = number(event, f"predicted_{stage}_ms")
                 observed = number(event, f"actual_{stage}_ms")
@@ -83,7 +76,7 @@ def summarize(records):
                 error = observed - predicted
                 timings[workload][f"{stage}_signed_error_ms"].append(error)
                 timings[workload][f"{stage}_absolute_error_ms"].append(abs(error))
-        if outcome in ("blocked", "no_candidate", "denied", "rejected"):
+        if outcome in ("blocked", "no_candidate", "claim_failed", "denied", "rejected"):
             blockers["observed"] += 1
             # A replay or a controlled shadow comparison must use the same
             # request, generation, timestamp and policy. A later successful
@@ -93,6 +86,12 @@ def summarize(records):
                 blockers["verified"] += 1
                 if verdict:
                     blockers["false"] += 1
+            baseline = event.get("baseline_policy")
+            baseline_eligible = event.get("baseline_eligible")
+            if isinstance(baseline, str) and type(baseline_eligible) is bool:
+                baselines[baseline]["verified"] += 1
+                if baseline_eligible and verdict is False:
+                    baselines[baseline]["new_policy_only_blocks"] += 1
     verified = blockers["verified"]
     return {
         "workloads": {
@@ -105,6 +104,7 @@ def summarize(records):
             }
             for workload in sorted(outcomes)
         },
+        "baseline_comparisons": dict(sorted(baselines.items())),
         "blocked_decisions": {
             "observed": blockers["observed"],
             "verified": verified,

@@ -24,6 +24,8 @@
 #include "naim/control/infra/controller_action.h"
 #include "naim/control/interaction/interaction_conversation_service.h"
 #include "naim/control/interaction/interaction_dispatch_registry.h"
+#include "naim/control/interaction/active_device_dispatch.h"
+#include "naim/runtime/dispatch_reservation_contract.h"
 #include "naim/control/knowledge/knowledge_vault_service.h"
 #include "naim/control/knowledge/knowledge_vault_service_repository.h"
 #include "naim/control/office/plane_office_service.h"
@@ -239,11 +241,14 @@ HttpResponse
 ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
   auth_support_.CleanupExpiredPendingAuthFlows();
   RoutedRequest routed(request);
-  static const RouteActions<bool> dispatch_callbacks{{"runtime-callback.dispatch-bind", false},
-                                                      {"runtime-callback.dispatch-claim", true}};
+  enum class DispatchCallback { Bind, Claim, Finish };
+  static const RouteActions<DispatchCallback> dispatch_callbacks{
+      {"runtime-callback.dispatch-bind", DispatchCallback::Bind},
+      {"runtime-callback.dispatch-claim", DispatchCallback::Claim},
+      {"runtime-callback.dispatch-finish", DispatchCallback::Finish}};
   if (dispatch_callbacks.HasPath(routed)) {
-    const auto* claim = dispatch_callbacks.Find(routed);
-    if (claim == nullptr)
+    const auto* callback = dispatch_callbacks.Find(routed);
+    if (callback == nullptr)
       return deps_.build_json_response(405, json{{"status", "method_not_allowed"}}, {});
     const auto auth = request.headers.find("authorization");
     if (auth == request.headers.end() || auth->second.size() != 71 ||
@@ -253,7 +258,7 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
       return deps_.build_json_response(400, json{{"status", "invalid_dispatch_callback"}}, {});
     const auto payload = json::parse(request.body, nullptr, false);
     // The single-field form allows an older Interaction to report shadow binds.
-    const bool legacy = !*claim && payload.is_object() && payload.size() == 1;
+    const bool legacy = *callback == DispatchCallback::Bind && payload.is_object() && payload.size() == 1;
     if (!payload.is_object() || !payload.value("replica", json{}).is_string() ||
         (!legacy && (payload.size() != 3 || !payload.value("nonce", json{}).is_string() ||
                      !payload.value("digest", json{}).is_string())))
@@ -265,7 +270,14 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
       const auto& replica = payload.at("replica").get_ref<const std::string&>();
       const auto nonce = payload.value("nonce", std::string{});
       const auto digest = payload.value("digest", std::string{});
-      const auto status = *claim
+      if (*callback == DispatchCallback::Finish) {
+        if (!IsDispatchReservation(capability) || replica.empty() || nonce.empty() ||
+            !IsDispatchReservation(digest))
+          return deps_.build_json_response(400, json{{"status", "invalid_dispatch_callback"}}, {});
+        ActiveDeviceDispatch::Finish(db_path_, plane, replica, capability, nonce, digest);
+        return HttpResponse{.status_code = 204};
+      }
+      const auto status = *callback == DispatchCallback::Claim
           ? registry.ClaimReplica(capability, plane, db_path_, replica, nonce, digest)
           : registry.BindReplica(capability, plane, db_path_, replica, nonce, digest);
       if (status == 204) return HttpResponse{.status_code = 204};

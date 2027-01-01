@@ -27,6 +27,7 @@
 #include "naim/control/interaction/interaction_dispatch_registry.h"
 #include "naim/control/interaction/interaction_payload_builder.h"
 #include "naim/control/interaction/interaction_response_features.h"
+#include "naim/runtime/scheduling_telemetry.h"
 #include "naim/control/interaction/interaction_runtime_request_codec.h"
 #include "naim/control/interaction/interaction_text_post_processor.h"
 #include "naim/control/skills/plane_skills_service.h"
@@ -664,8 +665,9 @@ HttpResponse InteractionRuntimeServer::HandleGet(const HttpRequest& request) {
 }
 
 HttpResponse InteractionRuntimeServer::HandlePost(const HttpRequest& request) {
-  if (request.path == naim::kDispatchClaimRelayPath) {
-    const auto status = RelayDispatchClaim(request, config_);
+  if (request.path == naim::kDispatchClaimRelayPath || request.path == naim::kDispatchFinishRelayPath) {
+    const auto event = request.path == naim::kDispatchFinishRelayPath ? "finish" : "claim";
+    const auto status = RelayDispatchEvent(request, config_, event);
     if (status == 204) return HttpResponse{.status_code = 204};
     return BuildJsonResponse(status, {{"error", "dispatch_claim_refused"}});
   }
@@ -1183,10 +1185,8 @@ HttpResponse InteractionRuntimeServer::ProxyRawRequestThroughController(
       {"Content-Type", "application/json"},
   };
   AddControllerProxyCredentials(request, &headers);
-  if (const auto request_id = FindRequestHeader(request, "x-naim-request-id");
-      request_id.has_value()) {
-    headers.emplace_back("X-Naim-Request-Id", *request_id);
-  }
+  headers.emplace_back(naim::kSchedulingRequestHeader, naim::SchedulingRequestId(
+      FindRequestHeader(request, "x-naim-request-id").value_or("")));
   HttpResponse response = SendControllerHttpRequest(
       ParseControllerEndpointTarget(config_.controller_url),
       "POST",
@@ -1210,8 +1210,8 @@ void InteractionRuntimeServer::ProxyRawStreamThroughController(
       {"Accept", "text/event-stream"},
       {"Content-Type", "application/json"},
   };
-  const std::string request_id =
-      FindRequestHeader(request, "x-naim-request-id").value_or("interaction-runtime");
+  const auto request_id = naim::SchedulingRequestId(
+      FindRequestHeader(request, "x-naim-request-id").value_or(""));
   AddControllerProxyCredentials(request, &headers);
   naim::controller::InteractionStreamingUpstreamConnection upstream;
   try {

@@ -182,7 +182,9 @@ HttpResponse InteractionHttpSupport::SendRuntimeHttpRequest(
     const std::string& path,
     const std::string& body,
     const std::string& request_id,
-    const std::vector<std::pair<std::string, std::string>>& headers) const {
+    const std::vector<std::pair<std::string, std::string>>& headers,
+    bool* answered) const {
+  if (answered) *answered = false;
   auto effective_headers = headers;
   if (!target.direct_proxy_token.empty()) {
     effective_headers.emplace_back(
@@ -205,11 +207,12 @@ HttpResponse InteractionHttpSupport::SendRuntimeHttpRequest(
   };
   if (target.route_via_hostd_proxy) {
     return annotate_response(SendHostdRuntimeProxyRequest(
-        resolution, HostdRuntimeRequest(
-                        resolution, target, method, path, body, request_id, effective_headers)));
+        resolution, HostdRuntimeRequest(resolution, target, method, path, body,
+                                       request_id, effective_headers), answered));
   }
-  return annotate_response(
-      SendControllerHttpRequest(target, method, path, body, effective_headers));
+  auto response = SendControllerHttpRequest(target, method, path, body, effective_headers);
+  if (answered) *answered = true;
+  return annotate_response(std::move(response));
 }
 
 naim::controller::RuntimeProxyRequest InteractionHttpSupport::HostdRuntimeRequest(
@@ -238,8 +241,10 @@ naim::controller::RuntimeProxyRequest InteractionHttpSupport::HostdRuntimeReques
 
 HttpResponse InteractionHttpSupport::SendHostdRuntimeProxyRequest(
     const naim::controller::PlaneInteractionResolution& resolution,
-    const naim::controller::RuntimeProxyRequest& request) const {
+    const naim::controller::RuntimeProxyRequest& request,
+    bool* answered) const {
   const auto result = naim::controller::RuntimeProxyQueue(resolution.db_path).Send(request);
+  if (answered) *answered = result.OutcomeKnown();
   if (const auto* local = result.local()) {
     return BuildJsonResponse(
         naim::controller::ServiceOutcomeCode::Of(local->outcome), local->payload, {});

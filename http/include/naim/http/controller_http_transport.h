@@ -17,7 +17,12 @@ namespace naim {
 
 class ControllerTransportError final : public std::runtime_error {
 public:
-  using std::runtime_error::runtime_error;
+  explicit ControllerTransportError(const std::string& message, bool may_have_started = true)
+      : std::runtime_error(message), may_have_started_(may_have_started) {}
+  bool MayHaveStarted() const { return may_have_started_; }
+
+private:
+  bool may_have_started_;
 };
 
 struct HttpResponse {

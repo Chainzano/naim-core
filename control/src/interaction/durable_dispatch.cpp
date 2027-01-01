@@ -7,6 +7,7 @@
 #include <nlohmann/json.hpp>
 #include <vector>
 
+#include "naim/control/interaction/active_device_dispatch.h"
 #include "naim/control/interaction/interaction_dispatch_registry.h"
 #include "naim/control/plane/plane_app_service.h"
 #include "naim/http/controller_request_context.h"
@@ -184,11 +185,12 @@ Ticket Enqueue(Journal& db, const std::string& lane, const std::string& owner,
 
 void LogQueueEvent(const std::string& request_id, const std::string& lane,
                    InteractionRequestClass kind, const char* outcome,
-                   const std::string& reason, std::int64_t wait_ms) noexcept {
+                   const std::string& reason, std::int64_t wait_ms,
+                   const Queue::DecisionMetrics& metrics) noexcept {
   if (!IsSchedulingRequestId(request_id)) return;
   try {
     constexpr std::string_view classes[] = {"interactive", "orchestrator", "background"};
-    LogSchedulingEvent({
+    Json event{
         {"event", "queue"},
         {"request_id", request_id},
         {"plane", lane.substr(0, lane.find('/'))},
@@ -197,7 +199,14 @@ void LogQueueEvent(const std::string& request_id, const std::string& lane,
         {"outcome", outcome},
         {"reason", reason},
         {"queue_wait_ms", wait_ms},
-    });
+        {"decision_ms", duration<double, std::milli>(metrics.decision_time).count()},
+    };
+    if (metrics.same_snapshot_eligible) {
+      event["same_snapshot_eligible"] = *metrics.same_snapshot_eligible;
+      event["baseline_eligible"] = *metrics.baseline_eligible;
+      event["baseline_policy"] = "queue_without_cross_plane_fairness";
+    }
+    LogSchedulingEvent(event);
   } catch (...) {
     // Preserve the queue decision when an event cannot be written.
   }
@@ -214,6 +223,7 @@ std::shared_ptr<Queue::Permit> Admit(const std::shared_ptr<Queue>& queue,
   const auto now = Now();
   auto until =
       std::min(deadline, steady_clock::now() + milliseconds(t.expires - now));
+  Queue::DecisionMetrics metrics;
   try {
     auto permit = queue->Acquire(
         kind, until,
@@ -222,7 +232,8 @@ std::shared_ptr<Queue::Permit> Admit(const std::shared_ptr<Queue>& queue,
             throw InteractionDispatchError("dispatch_restarting", 503);
           if (t.work.empty()) ScopedInteractionClientCancellation::Check();
         },
-        policy, milliseconds(std::max<int64_t>(0, now - t.started)));
+        policy, milliseconds(std::max<int64_t>(0, now - t.started)),
+        request_id.empty() ? nullptr : &metrics);
     if (!permit) throw InteractionDispatchError("dispatch_policy_changed", 409);
     Statement(db.get(), t.work.empty()
                             ? "DELETE FROM dispatch_wait_v1 WHERE id=? AND "
@@ -235,17 +246,17 @@ std::shared_ptr<Queue::Permit> Admit(const std::shared_ptr<Queue>& queue,
         .Next();
     if (sqlite3_changes(db.get()) != 1)
       throw InteractionDispatchError("dispatch_expired", 504);
-    LogQueueEvent(request_id, lane, kind, "granted", "none", permit->wait_ms());
+    LogQueueEvent(request_id, lane, kind, "granted", "none", permit->wait_ms(), metrics);
     return permit;
   } catch (...) {
     try {
       throw;
     } catch (const InteractionDispatchError& error) {
       LogQueueEvent(request_id, lane, kind, "blocked", error.code,
-                    std::max<std::int64_t>(0, Now() - t.started));
+                    std::max<std::int64_t>(0, Now() - t.started), metrics);
     } catch (...) {
       LogQueueEvent(request_id, lane, kind, "interrupted", "exception",
-                    std::max<std::int64_t>(0, Now() - t.started));
+                    std::max<std::int64_t>(0, Now() - t.started), metrics);
     }
     if (!closing && !stop.stop_requested())
       Statement(db.get(),
@@ -273,16 +284,17 @@ HttpResponse ExecuteImage(Journal& db, const Ticket& t, const std::string& path,
   const auto job = Json::parse(t.work);
   const auto plane = job.at("plane").get<std::string>();
   const auto app = job.at("app").get<std::string>();
+  const int generation = job.at("generation").get<int>();
   const auto request_id = SchedulingRequestId(job.value("request_id", std::string{}));
   ControllerStore store(path);
   store.Initialize();
-  auto state = store.LoadDesiredState(plane);
   const auto valid = [&] {
-    auto record = store.LoadPlane(plane);
+    const auto record = store.LoadPlane(plane);
     return record && record->state == "running" &&
-           record->generation == job.at("generation") &&
-           record->applied_generation == record->generation;
+           record->generation == generation && record->applied_generation == generation;
   };
+  if (!valid()) throw InteractionDispatchError("dispatch_plane_changed", 409);
+  const auto state = store.LoadDesiredState(plane);
   if (!state || !valid())
     throw InteractionDispatchError("dispatch_plane_changed", 409);
   auto queue = InteractionDispatchRegistry::Instance().ForImageApp(*state, app);
@@ -293,11 +305,18 @@ HttpResponse ExecuteImage(Journal& db, const Ticket& t, const std::string& path,
                       request_id, stop);
   if (!valid()) throw InteractionDispatchError("dispatch_plane_changed", 409);
   ScopedInteractionClientDetach detached;
-  const auto sent = PlaneAppService(nodes).Send(
-      path, *state, app, "POST", "/v1/images/generations",
-      job.at("body").get<std::string>(),
-      {{"Content-Type", "application/json"},
-       {std::string(kSchedulingRequestHeader), request_id}});
+  ActiveDeviceDispatch active(path, plane, generation, "app:" + app, permit);
+  active.Start();
+  std::optional<RuntimeResult> sent;
+  try {
+    sent = PlaneAppService(nodes).Send(path, *state, app, "POST", "/v1/images/generations",
+        job.at("body").get<std::string>(), {{"Content-Type", "application/json"},
+         {std::string(kSchedulingRequestHeader), request_id}});
+  } catch (const ControllerTransportError& error) {
+    if (!error.MayHaveStarted()) active.Complete();
+    throw;
+  }
+  if (!sent || sent->OutcomeKnown()) active.Complete();
   if (!sent) throw InteractionDispatchError("dispatch_app_unavailable", 503);
   auto r = sent->AsAnswer();
   if (r.body.size() <= 4 * 1024 * 1024 && Json::accept(r.body)) {

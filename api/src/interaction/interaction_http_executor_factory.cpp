@@ -1,5 +1,6 @@
 #include "naim/api/interaction/interaction_http_executor_factory.h"
 
+#include "naim/control/interaction/active_device_dispatch.h"
 #include "naim/control/interaction/durable_dispatch.h"
 #include "naim/control/interaction/interaction_completion_policy_support.h"
 #include "naim/control/interaction/interaction_continuation_payload_builder.h"
@@ -107,10 +108,9 @@ HttpResponse InteractionHttpExecutorFactory::SendWithDispatch(
   try {
     const auto deadline = DispatchDeadline();
     const auto scheduling_id = naim::SchedulingRequestId(request_id);
-    const auto permit =
-        method == "POST" && path == "/v1/chat/completions"
-            ? AcquireDispatch(resolution, request_class_, deadline, scheduling_id)
-            : nullptr;
+    const bool model_work = method == "POST" && path == "/v1/chat/completions";
+    const auto permit = model_work
+        ? AcquireDispatch(resolution, request_class_, deadline, scheduling_id) : nullptr;
     auto trusted_headers = headers;
     std::erase_if(trusted_headers, [](const auto& header) {
       auto name = header.first;
@@ -129,8 +129,22 @@ HttpResponse InteractionHttpExecutorFactory::SendWithDispatch(
         trusted_headers.emplace_back(naim::kDispatchExcludedHeader, excluded);
     }
     if (permit) CheckGeneration(resolution);
-    auto response = support_.SendRuntimeHttpRequest(
-        resolution, target, method, path, body, scheduling_id, trusted_headers);
+    ActiveDeviceDispatch active(resolution.db_path, resolution.desired_state.plane_name,
+        resolution.plane_record ? resolution.plane_record->generation : 0,
+        "interaction", permit, reservation, model_work && !permit
+            ? InteractionDispatchRegistry::ModelDevices(resolution.desired_state)
+            : std::vector<std::string>{});
+    active.Start();
+    bool answered = false;
+    HttpResponse response;
+    try {
+      response = support_.SendRuntimeHttpRequest(
+          resolution, target, method, path, body, scheduling_id, trusted_headers, &answered);
+    } catch (const ControllerTransportError& error) {
+      if (!error.MayHaveStarted()) active.Complete();
+      throw;
+    }
+    if (answered && response.status_code >= 200 && response.status_code < 500) active.Complete();
     response.headers["x-naim-dispatch-queue-wait-ms"] =
         std::to_string(permit ? permit->wait_ms() : 0);
     return response;
@@ -146,6 +160,9 @@ InteractionHttpExecutorFactory::OpenWithDispatch(
     const ControllerEndpointTarget &target, const std::string &request_id,
     const std::string &body) const {
   std::shared_ptr<InteractionDispatchQueue::Permit> permit;
+  std::shared_ptr<ActiveDeviceDispatch> active;
+  std::string excluded;
+  std::string reservation;
   const auto deadline = DispatchDeadline();
   const auto scheduling_id = naim::SchedulingRequestId(request_id);
   try {
@@ -155,29 +172,38 @@ InteractionHttpExecutorFactory::OpenWithDispatch(
     if (stream_request_) dispatch_context.emplace(*stream_request_);
     permit = AcquireDispatch(resolution, request_class_, deadline, scheduling_id);
     if (permit) CheckGeneration(resolution);
+    reservation = ReserveModelRequest(resolution, target, permit, body, deadline,
+                                      &excluded, scheduling_id);
+    active = std::make_shared<ActiveDeviceDispatch>(resolution.db_path,
+        resolution.desired_state.plane_name,
+        resolution.plane_record ? resolution.plane_record->generation : 0,
+        "interaction", permit, reservation, !permit
+            ? InteractionDispatchRegistry::ModelDevices(resolution.desired_state)
+            : std::vector<std::string>{});
+    active->Start();
   } catch (const InteractionDispatchError &error) {
     throw InteractionUpstreamHttpError(error.status,
                                        DispatchErrorPayload(error).dump());
   }
-  std::string excluded;
-  const auto reservation = ReserveModelRequest(resolution, target, permit, body, deadline,
-                                               &excluded, scheduling_id);
-  auto stream = support_.OpenRuntimeStream(resolution, target, scheduling_id, body,
-                                           reservation, excluded);
+  InteractionStreamingUpstreamConnection stream;
+  try {
+    stream = support_.OpenRuntimeStream(resolution, target, scheduling_id, body, reservation, excluded);
+  } catch (const ControllerTransportError& error) {
+    if (!error.MayHaveStarted()) active->Complete();
+    throw;
+  } catch (const InteractionUpstreamHttpError& error) {
+    if (error.status_code() >= 400 && error.status_code() < 500) active->Complete();
+    throw;
+  }
   stream.headers["x-naim-dispatch-queue-wait-ms"] =
       std::to_string(permit ? permit->wait_ms() : 0);
-  if (permit) {
+  if (active) {
     auto close = std::move(stream.close);
-    stream.close = [close = std::move(close), permit] {
-      try {
-        if (close)
-          close();
-      } catch (...) {
-        permit->Release();
-        throw;
-      }
-      permit->Release();
+    stream.close = [close = std::move(close), active]() mutable {
+      if (close) close();
+      active.reset();
     };
+    stream.complete = [active = std::move(active)] { active->Complete(); };
   }
   return stream;
 }

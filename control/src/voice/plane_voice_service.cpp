@@ -231,7 +231,8 @@ std::optional<RuntimeResult> PlaneVoiceService::ProxyPlaneVoiceRequest(
     const std::string& body,
     const std::vector<std::pair<std::string, std::string>>& headers,
     std::string* error_code,
-    std::string* error_message) const {
+    std::string* error_message, bool* definitely_not_sent) const {
+  if (definitely_not_sent) *definitely_not_sent = true;
   DispatchExecutionTelemetry telemetry(headers, desired_state.plane_name,
       "voice_listener", FindVoiceInstance(desired_state));
   if (!IsEnabled(desired_state)) {
@@ -254,6 +255,7 @@ std::optional<RuntimeResult> PlaneVoiceService::ProxyPlaneVoiceRequest(
     return std::nullopt;
   }
 
+  if (definitely_not_sent) *definitely_not_sent = false;
   try {
     auto result = SendPlaneVoiceRequest(
         db_path,
@@ -268,6 +270,10 @@ std::optional<RuntimeResult> PlaneVoiceService::ProxyPlaneVoiceRequest(
     telemetry.Report(result.status_code(), !result.local());
     return result;
   } catch (const std::exception& error) {
+    if (definitely_not_sent) {
+      const auto* transport = dynamic_cast<const ControllerTransportError*>(&error);
+      *definitely_not_sent = transport && !transport->MayHaveStarted();
+    }
     if (error_code != nullptr) {
       *error_code = "voice_listener_upstream_failed";
     }
@@ -395,7 +401,8 @@ std::optional<RuntimeResult> PlaneVoiceMakerService::ProxyPlaneVoiceMakerRequest
     const std::string& body,
     const std::vector<std::pair<std::string, std::string>>& headers,
     std::string* error_code,
-    std::string* error_message) const {
+    std::string* error_message, bool* definitely_not_sent) const {
+  if (definitely_not_sent) *definitely_not_sent = true;
   DispatchExecutionTelemetry telemetry(headers, desired_state.plane_name,
       "voice_maker", FindVoiceMakerInstance(desired_state));
   if (!IsEnabled(desired_state)) {
@@ -418,6 +425,7 @@ std::optional<RuntimeResult> PlaneVoiceMakerService::ProxyPlaneVoiceMakerRequest
     return std::nullopt;
   }
 
+  if (definitely_not_sent) *definitely_not_sent = false;
   try {
     auto result = SendPlaneVoiceRequest(
         db_path,
@@ -432,6 +440,10 @@ std::optional<RuntimeResult> PlaneVoiceMakerService::ProxyPlaneVoiceMakerRequest
     telemetry.Report(result.status_code(), !result.local());
     return result;
   } catch (const std::exception& error) {
+    if (definitely_not_sent) {
+      const auto* transport = dynamic_cast<const ControllerTransportError*>(&error);
+      *definitely_not_sent = transport && !transport->MayHaveStarted();
+    }
     if (error_code != nullptr) {
       *error_code = "voice_maker_upstream_failed";
     }

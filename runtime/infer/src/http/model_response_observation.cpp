@@ -59,6 +59,12 @@ void ModelResponseObservation::ReadEvents(std::string_view bytes, double elapsed
 
 void ModelResponseObservation::Read(std::string_view bytes, double elapsed_ms) {
   if (stopped_) return;
+  if (body_remaining_) {
+    complete_ = bytes.size() >= *body_remaining_;
+    if (complete_) stopped_ = true;
+    else *body_remaining_ -= bytes.size();
+    return;
+  }
   if (status_ == 0) {
     wire_.append(bytes);
     const auto end = wire_.find("\r\n\r\n");
@@ -80,9 +86,23 @@ void ModelResponseObservation::Read(std::string_view bytes, double elapsed_ms) {
     event_stream_ = headers.find("text/event-stream") != std::string::npos;
     chunked_ = headers.find("transfer-encoding: chunked") != std::string::npos;
     wire_.erase(0, end + 4);
-    if (!event_stream_) {
+    if (!event_stream_ && !chunked_) {
+      const auto length = headers.find("\r\ncontent-length:");
+      if (length != std::string::npos) {
+        const auto start = headers.find_first_not_of(" \t", length + 17);
+        if (start != std::string::npos) {
+          const auto count = std::string_view(headers).substr(start).substr(
+              0, std::string_view(headers).substr(start).find('\r'));
+          std::size_t size = 0;
+          const auto parsed = std::from_chars(count.data(), count.data() + count.size(), size);
+          if (parsed.ec == std::errc{} && parsed.ptr == count.data() + count.size()) {
+            complete_ = wire_.size() >= size;
+            if (!complete_) body_remaining_ = size - wire_.size();
+          }
+        }
+      }
       wire_.clear();
-      stopped_ = true;
+      stopped_ = !body_remaining_;
       return;
     }
   } else {
@@ -103,13 +123,19 @@ void ModelResponseObservation::Read(std::string_view bytes, double elapsed_ms) {
     const auto parsed = std::from_chars(size_text.data(), size_text.data() + size_text.size(),
                                         size, 16);
     if (parsed.ec != std::errc{} || parsed.ptr != size_text.data() + size_text.size() ||
-        size > kMaxPendingBytes || size == 0) {
+        size > kMaxPendingBytes) {
       stopped_ = true;
       break;
     }
     const auto start = end + 2;
+    if (size == 0) {
+      complete_ = std::string_view(wire_).substr(start).starts_with("\r\n") ||
+                  wire_.find("\r\n\r\n", start) != std::string::npos;
+      stopped_ = complete_;
+      break;
+    }
     if (wire_.size() - start < size + 2) break;
-    ReadEvents(std::string_view(wire_).substr(start, size), elapsed_ms);
+    if (event_stream_) ReadEvents(std::string_view(wire_).substr(start, size), elapsed_ms);
     consumed = start + size + 2;
   }
   wire_.erase(0, consumed);

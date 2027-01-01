@@ -12,7 +12,7 @@ namespace naim::controller {
 class RuntimeResult final {
  public:
   static RuntimeResult Answer(HttpResponse answer);
-  static RuntimeResult Local(ServiceResult result);
+  static RuntimeResult Local(ServiceResult result, bool definitely_not_sent = false);
 
   // The result of the controller, or nullptr when the runtime answered.
   const ServiceResult* local() const;
@@ -20,11 +20,13 @@ class RuntimeResult final {
   // controller has the status code of its outcome and its payload as the body.
   HttpResponse AsAnswer() const;
   int status_code() const;
+  bool OutcomeKnown() const { return local() == nullptr || definitely_not_sent_; }
 
  private:
   explicit RuntimeResult(std::variant<HttpResponse, ServiceResult> value);
 
   std::variant<HttpResponse, ServiceResult> value_;
+  bool definitely_not_sent_ = false;
 };
 
 }  // namespace naim::controller

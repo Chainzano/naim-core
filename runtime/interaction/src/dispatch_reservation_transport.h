@@ -4,7 +4,8 @@
 
 namespace naim::interaction_runtime {
 
-int RelayDispatchClaim(const HttpRequest& request, const InteractionRuntimeConfig& config);
+int RelayDispatchEvent(const HttpRequest& request, const InteractionRuntimeConfig& config,
+                       const char* event);
 
 bool PrepareDispatchReservation(
     const HttpRequest& request, const InteractionRuntimeConfig& config,

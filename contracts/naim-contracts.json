@@ -8218,6 +8218,11 @@
    "path": "/api/v1/planes/{id}/interaction/dispatch/claim"
   },
   {
+   "exempt": "runtime-callback.dispatch-finish",
+   "method": "POST",
+   "path": "/api/v1/planes/{id}/interaction/dispatch/finish"
+  },
+  {
    "method": "GET",
    "operations": [
     "chat.models"

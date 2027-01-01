@@ -7,6 +7,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -47,6 +48,7 @@ class ReplicaAffinityRouter final {
     std::vector<std::string> shortlist;
     bool adaptive = false;
     std::size_t attempted = 0;
+    std::vector<std::string> timed_out_workers;
   };
   enum class ProbeMode { Shadow, Adaptive };
   struct ProbePlan {
@@ -54,6 +56,7 @@ class ReplicaAffinityRouter final {
     std::vector<std::string> shortlist;
     std::vector<std::uint64_t> hashes;
     bool adaptive = false;
+    std::string fallback_worker;
   };
   struct ProbeMetrics {
     std::uint64_t batches = 0;
@@ -65,7 +68,8 @@ class ReplicaAffinityRouter final {
   };
   static ProbeMode ConfiguredProbeMode();
   ProbePlan PlanProbes(const std::vector<std::string>& routable,
-                       const std::string& body, int parallel_slots, ProbeMode mode);
+                       const std::string& body, int parallel_slots, ProbeMode mode,
+                       bool avoid_recent_failures = false);
   ProbeMetrics ProbeStatistics();
   struct RouteEstimate {
     std::size_t prefix_bytes = 0;
@@ -79,6 +83,8 @@ class ReplicaAffinityRouter final {
     double prediction_wait_ms = 0;
     bool warm = false;
     bool background = false;
+    bool profile_selected = false;
+    std::size_t timed_out_workers_skipped = 0;
     std::optional<ModelForecast> forecast;
   };
 
@@ -92,7 +98,8 @@ class ReplicaAffinityRouter final {
                       RouteEstimate* estimate = nullptr,
                       bool require_signed_scope = false, bool allow_cache = true,
                       const SlotStates* live = nullptr, bool observe = false,
-                      const ModelWork* model_work = nullptr, bool adaptive_cost = false);
+                      const ModelWork* model_work = nullptr, bool adaptive_cost = false,
+                      std::string_view baseline_upstream = {});
   // A ticket identifies the exact request even when replies arrive out of order.
 
   void Release(const std::string& upstream, std::uint64_t ticket = 0,
@@ -207,6 +214,7 @@ class ReplicaAffinityRouter final {
     Clock::time_point sampled;
   };
   std::unordered_map<std::string, SlotObservation> observed_slots_;
+  std::unordered_map<std::string, Clock::time_point> probe_retry_after_;
   std::uint64_t cold_interactive_turn_ = 0;
   // Recent successful foreground completions across the replica group.
   std::array<Clock::time_point, 3> recent_foreground_{};

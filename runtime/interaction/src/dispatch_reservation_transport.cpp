@@ -18,7 +18,8 @@ std::string JoinUrl(const std::string& base, std::string_view suffix) {
 }
 
 bool Bind(const InteractionRuntimeConfig& config, const std::string& reservation,
-          std::string_view excluded, bool shadow, const std::string& body, Headers& headers) {
+          std::string_view excluded, bool shadow, const std::string& body,
+          const std::string& request_id, Headers& headers) {
   if (excluded.size() > naim::kMaxDispatchExcludedBytes) return false;
   const auto key = naim::DispatchReservationKey(
       naim::ComputeHmacSha256Hex(config.direct_proxy_token, "naim-infer-kv-v1"));
@@ -26,6 +27,7 @@ bool Bind(const InteractionRuntimeConfig& config, const std::string& reservation
   Headers preview_headers{{naim::kDispatchReservationHeader, reservation},
                           {naim::kDispatchProofHeader, naim::SignDispatchReservation(
                               key, "prepare", reservation, excluded, digest)}};
+  preview_headers.emplace_back(naim::kSchedulingRequestHeader, request_id);
   if (!excluded.empty())
     preview_headers.emplace_back(naim::kDispatchExcludedHeader, excluded);
   const auto preview = naim::dispatch_http::Post(
@@ -42,10 +44,12 @@ bool Bind(const InteractionRuntimeConfig& config, const std::string& reservation
     return false;
   const auto capability = shadow ? reservation.substr(naim::kDispatchShadowPrefix.size())
                                  : reservation;
+  Headers bind_headers{{"Authorization", "Bearer " + capability}};
+  bind_headers.emplace_back(naim::kSchedulingRequestHeader, request_id);
   const auto bound = naim::dispatch_http::Post(
       naim::dispatch_http::CallbackUrl(config.controller_url, config.plane_name, "bind"),
       json{{"replica", replica}, {"nonce", nonce}, {"digest", digest}}.dump(),
-      {{"Authorization", "Bearer " + capability}});
+      bind_headers);
   if (!bound || bound->status_code != 204) return false;
   if (!shadow) {
     const auto proof = naim::SignDispatchReservation(
@@ -58,7 +62,8 @@ bool Bind(const InteractionRuntimeConfig& config, const std::string& reservation
 
 }  // namespace
 
-int RelayDispatchClaim(const HttpRequest& request, const InteractionRuntimeConfig& config) {
+int RelayDispatchEvent(const HttpRequest& request, const InteractionRuntimeConfig& config,
+                       const char* event) {
   const auto auth = request.headers.find("authorization");
   const auto proof = request.headers.find(naim::kDispatchProofHeader);
   if (config.direct_proxy_token.empty() || auth == request.headers.end() ||
@@ -79,10 +84,15 @@ int RelayDispatchClaim(const HttpRequest& request, const InteractionRuntimeConfi
   const auto key = naim::DispatchReservationKey(
       naim::ComputeHmacSha256Hex(config.direct_proxy_token, "naim-infer-kv-v1"));
   if (!naim::PlaneRuntimeTokenMatches(proof->second, naim::SignDispatchReservation(
-          key, "claim", capability, replica + ":" + nonce, digest))) return 403;
+          key, event, capability, replica + ":" + nonce, digest))) return 403;
+  Headers claim_headers{{"Authorization", auth->second}};
+  if (const auto id = request.headers.find("x-naim-request-id"); id != request.headers.end() &&
+      naim::IsSchedulingRequestId(id->second)) {
+    claim_headers.emplace_back(naim::kSchedulingRequestHeader, id->second);
+  }
   const auto claim = naim::dispatch_http::Post(
-      naim::dispatch_http::CallbackUrl(config.controller_url, config.plane_name, "claim"),
-      request.body, {{"Authorization", auth->second}});
+      naim::dispatch_http::CallbackUrl(config.controller_url, config.plane_name, event),
+      request.body, claim_headers);
   if (!claim || (claim->status_code != 204 && claim->status_code != 409)) return 503;
   return claim->status_code;
 }
@@ -90,10 +100,10 @@ int RelayDispatchClaim(const HttpRequest& request, const InteractionRuntimeConfi
 bool PrepareDispatchReservation(
     const HttpRequest& request, const InteractionRuntimeConfig& config,
     bool local_raw_execution, const std::string& body, Headers& headers) {
-  if (const auto id = request.headers.find("x-naim-request-id"); id != request.headers.end() &&
-      naim::IsSchedulingRequestId(id->second)) {
-    headers.emplace_back(naim::kSchedulingRequestHeader, id->second);
-  }
+  const auto id = request.headers.find("x-naim-request-id");
+  const auto request_id = naim::SchedulingRequestId(
+      id != request.headers.end() ? std::string_view(id->second) : std::string_view{});
+  headers.emplace_back(naim::kSchedulingRequestHeader, request_id);
   if (local_raw_execution || config.direct_proxy_token.empty()) return true;
   const auto caller = request.headers.find("x-naim-interaction-direct-proxy-token");
   if (caller == request.headers.end() ||
@@ -110,7 +120,8 @@ bool PrepareDispatchReservation(
   const auto start = std::chrono::steady_clock::now();
   bool confirmed = false;
   try {
-    confirmed = Bind(config, reservation->second, excluded, shadow, body, headers);
+    confirmed = Bind(config, reservation->second, excluded, shadow, body,
+                     request_id, headers);
   } catch (const std::exception&) {
     // Keep shadow observational even when an upstream transport fails.
   }

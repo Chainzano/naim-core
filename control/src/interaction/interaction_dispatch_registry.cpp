@@ -10,12 +10,12 @@
 #include <utility>
 #include <vector>
 
+#include "naim/control/interaction/active_device_dispatch.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/runtime/dispatch_reservation_contract.h"
 #include "naim/runtime/scheduling_telemetry.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
-#include "naim/state/store_transaction.h"
 
 namespace naim::controller {
 
@@ -200,6 +200,26 @@ bool InteractionDispatchRegistry::ReplicaReservationsEnabled() {
   return mode == "shadow" || mode == "enforce";
 }
 
+std::vector<std::string> InteractionDispatchRegistry::ModelDevices(const DesiredState& state) {
+  std::map<std::string, double> weights;
+  return ModelResources(state, weights);
+}
+
+std::vector<std::string> InteractionDispatchRegistry::InstanceDevices(
+    const DesiredState& state, InstanceRole role, const std::string& app) {
+  for (const auto& instance : state.instances) {
+    if (instance.role != role || instance.node_name.empty()) continue;
+    if (role == InstanceRole::App) {
+      const auto name = instance.environment.find("NAIM_APP_NAME");
+      if (name == instance.environment.end() || name->second != app) continue;
+    }
+    if (instance.gpu_device && !instance.gpu_device->empty())
+      return {"gpu:" + instance.node_name + ":" + *instance.gpu_device};
+    return {"cpu:" + instance.node_name};
+  }
+  return {};
+}
+
 void InteractionDispatchRegistry::RequireCurrentGeneration(
     const ControllerStore& store, const std::string& plane, int generation) {
   if (Setting("NAIM_ADAPTIVE_DISPATCH") != "enforce") return;
@@ -225,8 +245,16 @@ std::string InteractionDispatchRegistry::ReserveReplica(
   if (replicas.empty()) return {};
   // The granted permit holds all candidate devices until bind. An idle-only
   // job can finish during prepare, but a new one cannot take a reserved device.
-  const auto blocked = permit->ReplicasWithIdleWork(replicas);
+  auto blocked = permit->ReplicasWithIdleWork(replicas);
   for (const auto& replica : blocked) replicas.erase(replica);
+  const auto occupied = ActiveDeviceDispatch::BlockedDevices(db_path);
+  std::erase_if(replicas, [&](const auto& candidate) {
+    const bool overlaps = std::ranges::any_of(occupied, [&](const auto& device) {
+      return device == "*" || std::ranges::find(candidate.second, device) != candidate.second.end();
+    });
+    if (overlaps) blocked.push_back(candidate.first);
+    return overlaps;
+  });
   const auto secret = RandomTokenBase64(32);
   if (secret.empty()) return {};
   const auto capability = ComputeSha256Hex(secret);
@@ -313,31 +341,26 @@ int InteractionDispatchRegistry::ClaimReplica(const std::string& capability,
            !nonce.empty() && entry->second.replica == replica &&
            entry->second.nonce == nonce && entry->second.digest == digest;
   };
-  {
-    std::lock_guard lock(reservations_mutex_);
-    if (!matches(reservations_.find(capability))) return 409;
-  }
   // Serialize the decision with desired/applied generation writes. The claim
   // is the dispatch start. Consume it before acknowledging, even if the reply
   // is lost. No grant can survive a controller restart.
-  ControllerStore store(db_path);
-  const auto transaction = store.BeginTransaction();
-  const auto record = store.LoadPlane(plane);
   std::unique_lock lock(reservations_mutex_);
   const auto found = reservations_.find(capability);
   if (!matches(found)) return 409;
-  const auto permit = found->second.permit.lock();
-  if (!permit || !permit->CanClaimReplica(replica) || !record || record->state != "running" ||
-      record->generation != found->second.generation ||
-      record->applied_generation != record->generation ||
-      found->second.expires <= std::chrono::steady_clock::now()) return 409;
-  const auto request_id = found->second.request_id;
-  const auto devices = found->second.replicas.at(replica);
+  const auto& reservation = found->second;
+  const auto permit = reservation.permit.lock();
+  const auto generation = reservation.generation;
+  const auto request_id = reservation.request_id;
+  const auto devices = reservation.replicas.at(replica);
+  if (!ActiveDeviceDispatch::Claim(db_path, plane, generation, replica, capability,
+                                    nonce, digest, devices, [&] {
+        return permit && permit->CanClaimReplica(replica) &&
+               reservation.expires > std::chrono::steady_clock::now();
+      })) return 409;
   reservations_.erase(found);
-  transaction->Commit();
   lock.unlock();
   if (!request_id.empty()) LogSchedulingEvent({{"event", "dispatch.claim"},
-      {"request_id", request_id}, {"plane", plane}, {"generation", record->generation},
+      {"request_id", request_id}, {"plane", plane}, {"generation", generation},
       {"replica", replica}, {"devices", devices}, {"outcome", "accepted"}});
   return 204;
 }

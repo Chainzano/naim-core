@@ -23,6 +23,9 @@ class InteractionDispatchRegistry final {
   // The most recently configured queue of the plane, or nullptr if off or unknown.
   std::shared_ptr<InteractionDispatchQueue> Find(const std::string& plane_name) const;
   static bool ReplicaReservationsEnabled();
+  static std::vector<std::string> ModelDevices(const DesiredState& state);
+  static std::vector<std::string> InstanceDevices(const DesiredState& state,
+                                                  InstanceRole role, const std::string& app = {});
   static void RequireCurrentGeneration(const ControllerStore& store, const std::string& plane,
                                        int generation);
   std::string ReserveReplica(

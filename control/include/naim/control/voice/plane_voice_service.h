@@ -36,7 +36,7 @@ class PlaneVoiceService final {
       const std::string& body,
       const std::vector<std::pair<std::string, std::string>>& headers,
       std::string* error_code,
-      std::string* error_message) const;
+      std::string* error_message, bool* definitely_not_sent = nullptr) const;
 
  private:
   const ControllerNodeNames& nodes_;
@@ -64,7 +64,7 @@ class PlaneVoiceMakerService final {
       const std::string& body,
       const std::vector<std::pair<std::string, std::string>>& headers,
       std::string* error_code,
-      std::string* error_message) const;
+      std::string* error_message, bool* definitely_not_sent = nullptr) const;
 
  private:
   const ControllerNodeNames& nodes_;

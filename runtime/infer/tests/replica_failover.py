@@ -444,7 +444,7 @@ def check_failover(inferctl, root):
                 replica.stop()
 
 
-def assert_dispatch_exclusions(gateway, kv_seed, ledger, probes, claims, lost_reply):
+def assert_dispatch_exclusions(gateway, kv_seed, ledger, probes, claims, finishes, lost_reply):
     key = hmac.new(kv_seed.encode(), b"naim-dispatch-reservation-v1", sha256).hexdigest()
     body = json.dumps({
         "model": MODEL, "messages": [{"role": "user", "content": "Long context " * 1200}],
@@ -493,13 +493,17 @@ def assert_dispatch_exclusions(gateway, kv_seed, ledger, probes, claims, lost_re
     assert request("execute", uncertain, binding)[0] == 503
     assert request("execute", uncertain, binding)[0] == 403
     assert claims == [capability, uncertain] and ledger == [("reserved", "A")], (claims, ledger)
+    finish_deadline = time.monotonic() + 1
+    while len(finishes) != 2 and time.monotonic() < finish_deadline:
+        time.sleep(0.01)
+    assert finishes == [capability, uncertain], finishes
     print("Blocked warm replica skipped, one execution on the free replica, all-blocked refused",
           flush=True)
 
 
 def check_protected_dispatch(inferctl, root):
     ledger, probes = [], []
-    claims, lost_reply = [], set()
+    claims, finishes, lost_reply = [], [], set()
     seed = secrets.token_hex(32)
 
     class ClaimRelay(BaseHTTPRequestHandler):
@@ -507,19 +511,24 @@ def check_protected_dispatch(inferctl, root):
             pass
 
         def do_POST(self):
-            assert self.path == "/internal/dispatch/claim"
+            event = self.path.removeprefix("/internal/dispatch/")
+            assert event in ("claim", "finish")
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             capability = self.headers["Authorization"].removeprefix("Bearer ")
             key = hmac.new(seed.encode(), b"naim-dispatch-reservation-v1", sha256).hexdigest()
-            signed = ["claim", capability, body["replica"] + ":" + body["nonce"], body["digest"]]
+            signed = [event, capability, body["replica"] + ":" + body["nonce"], body["digest"]]
             expected = hmac.new(key.encode(), json.dumps(signed, separators=(",", ":")).encode(),
                                 sha256).hexdigest()
             assert hmac.compare_digest(self.headers["X-Naim-Dispatch-Proof"], expected)
-            assert capability not in claims
-            claims.append(capability)
-            if capability in lost_reply:
-                self.close_connection = True
-                return
+            if event == "claim":
+                assert capability not in claims
+                claims.append(capability)
+                if capability in lost_reply:
+                    self.close_connection = True
+                    return
+            else:
+                assert capability in claims
+                finishes.append(capability)
             self.send_response(204)
             self.end_headers()
 
@@ -546,7 +555,7 @@ def check_protected_dispatch(inferctl, root):
                 env={**os.environ, "NAIM_INFER_KV_KEY": seed,
                      "NAIM_DISPATCH_RELAY_URL": f"http://{HOST}:{relay.server_port}"})
         wait_status(root, process, urls, (True, True))
-        assert_dispatch_exclusions(gateway, seed, ledger, probes, claims, lost_reply)
+        assert_dispatch_exclusions(gateway, seed, ledger, probes, claims, finishes, lost_reply)
     finally:
         if process is not None and process.poll() is None:
             process.terminate()

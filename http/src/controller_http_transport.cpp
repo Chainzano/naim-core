@@ -72,7 +72,7 @@ SocketHandle ConnectHttpTarget(
   if (lookup != 0) {
     throw ControllerTransportError(
         "failed to resolve controller target '" + target.raw +
-        "': " + gai_strerror(lookup));
+        "': " + gai_strerror(lookup), false);
   }
 
   SocketHandle fd = naim::platform::kInvalidSocket;
@@ -116,7 +116,7 @@ SocketHandle ConnectHttpTarget(
   freeaddrinfo(results);
   if (!naim::platform::IsSocketValid(fd)) {
     throw ControllerTransportError(
-        "failed to connect to controller target '" + target.raw + "'");
+        "failed to connect to controller target '" + target.raw + "'", false);
   }
   return fd;
 }

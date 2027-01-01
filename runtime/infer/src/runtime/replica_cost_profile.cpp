@@ -150,7 +150,8 @@ ModelForecast ReplicaCostProfile::Predict(
   result.finish_tail_ms = result.finish_ms +
       (measured ? sample->finish.TailError() : finish / 2);
   if (work.workload == ModelWorkload::Text && work.streaming) {
-    const bool first_measured = sample && sample->first.count >= kMinSamples;
+    result.first_samples = sample ? sample->first.count : 0;
+    const bool first_measured = result.first_samples >= kMinSamples;
     const auto first = engine_first_ms > 0 ? engine_first_ms : finish;
     result.first_ms = std::min(result.finish_ms,
         wait_ms + (first_measured ? sample->first.duration_ms : first));

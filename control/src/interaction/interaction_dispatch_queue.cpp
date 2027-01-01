@@ -94,6 +94,7 @@ bool InteractionDispatchQueue::Permit::BindReplica(
     if (HasIdleWork(devices)) return false;
     if (!observe) ticket_->placement = std::move(placement);
     ticket_->replica = std::move(selected);
+    domain_->state_changed_at = Clock::now();
   }
   domain_->changed.notify_all();
   return true;
@@ -104,6 +105,13 @@ bool InteractionDispatchQueue::Permit::CanClaimReplica(const std::string& replic
   if (!state_ || replica.empty()) return false;
   std::lock_guard lock(domain_->mutex);
   return state_->mode != InteractionDispatchMode::Off && ticket_->replica == replica;
+}
+
+std::vector<std::string> InteractionDispatchQueue::Permit::Devices() {
+  std::lock_guard released(release_mutex_);
+  if (!state_) return {};
+  std::lock_guard lock(domain_->mutex);
+  return ticket_->placement;
 }
 
 void InteractionDispatchQueue::Permit::Release() {
@@ -146,6 +154,7 @@ void InteractionDispatchQueue::Permit::Release() {
     if (domain_->running.empty() && domain_->waiting.empty()) {
       domain_->device_service.clear();
     }
+    domain_->state_changed_at = Clock::now();
   }
   domain_->changed.notify_all();
 }
@@ -178,6 +187,7 @@ void InteractionDispatchQueue::Configure(InteractionDispatchMode mode,
     state_->plane_wide_idle = plane_wide_idle;
     state_->device_weights = std::move(device_weights);
     state_->higher_class_run = 0;
+    domain_->state_changed_at = Clock::now();
   }
   domain_->changed.notify_all();
 }
@@ -314,7 +324,11 @@ bool InteractionDispatchQueue::ResourcesReady(const Entry& ticket,
 }
 
 bool InteractionDispatchQueue::CanStart(const Entry& ticket,
-                                        Clock::time_point now) const {
+                                        Clock::time_point now,
+                                        bool apply_cross_plane_fairness) const {
+  const auto fair = [&] {
+    return !apply_cross_plane_fairness || HasFairTurn(ticket, now);
+  };
   const auto selected = SelectNext(*state_, now);
   if (!selected) {
     return false;
@@ -323,7 +337,7 @@ bool InteractionDispatchQueue::CanStart(const Entry& ticket,
       (!selected->idle_only &&
        (selected->request_class != InteractionRequestClass::Background ||
         state_->mode != InteractionDispatchMode::InteractivePriority))) {
-    return selected == ticket && HasFairTurn(ticket, now);
+    return selected == ticket && fair();
   }
   for (const auto& other : domain_->waiting) {
     if (other == selected) {
@@ -341,10 +355,10 @@ bool InteractionDispatchQueue::CanStart(const Entry& ticket,
         state_->plane == other->lane->plane || HasAged(other, now) || other->idle_only;
     if (preserve_order && SelectNext(*other->lane, now, false, true) == other) {
       return ticket->request_class != InteractionRequestClass::Background &&
-             SelectNext(*state_, now, true) == ticket && HasFairTurn(ticket, now);
+             SelectNext(*state_, now, true) == ticket && fair();
     }
   }
-  return selected == ticket && HasFairTurn(ticket, now);
+  return selected == ticket && fair();
 }
 
 bool InteractionDispatchQueue::HasFairTurn(const Entry& ticket, Clock::time_point now) const {
@@ -410,7 +424,8 @@ InteractionDispatchQueue::Acquire(
     InteractionRequestClass request_class,
     std::chrono::steady_clock::time_point deadline,
     const std::function<void()>& check_cancelled, BackgroundPolicy policy,
-    std::chrono::milliseconds prior_wait) {
+    std::chrono::milliseconds prior_wait, DecisionMetrics* metrics) {
+  if (metrics) *metrics = {};
   auto state = state_;
   std::unique_lock lock(domain_->mutex);
   if (state->mode == InteractionDispatchMode::Off) return {};
@@ -439,22 +454,33 @@ InteractionDispatchQueue::Acquire(
     const auto domain_position = std::upper_bound(
         domain_->waiting.begin(), domain_->waiting.end(), ticket, by_started);
     domain_->waiting.insert(domain_position, ticket);
+    domain_->state_changed_at = Clock::now();
     for (;;) {
       lock.unlock();
       check_cancelled();
       lock.lock();
       const auto now = std::chrono::steady_clock::now();
       if (now >= deadline) {
+        if (metrics && state->mode != InteractionDispatchMode::Off &&
+            domain_->state_changed_at < deadline) {
+          const auto last_eligible_time = deadline - Clock::duration{1};
+          metrics->same_snapshot_eligible = CanStart(ticket, last_eligible_time);
+          metrics->decision_time += Clock::now() - now;
+          metrics->baseline_eligible = CanStart(ticket, last_eligible_time, false);
+        }
         throw InteractionDispatchError("interaction_queue_timeout", 504);
       }
       if (state->mode == InteractionDispatchMode::Off) {
         std::erase(state->waiting, ticket);
         domain_->waiting.remove(ticket);
+        domain_->state_changed_at = Clock::now();
         lock.unlock();
         domain_->changed.notify_all();
         return {};
       }
-      if (CanStart(ticket, now)) {
+      const bool ready = CanStart(ticket, now);
+      if (metrics) metrics->decision_time += Clock::now() - now;
+      if (ready) {
         ticket->placement = state->resources;
         ticket->plane = state->plane;
         ticket->granted = now;
@@ -500,6 +526,7 @@ InteractionDispatchQueue::Acquire(
         }
         state->higher_class_run =
             lower_waiting ? std::min(3U, state->higher_class_run + 1) : 0;
+        domain_->state_changed_at = Clock::now();
         lock.unlock();
         domain_->changed.notify_all();
         return permit;
@@ -513,6 +540,7 @@ InteractionDispatchQueue::Acquire(
     }
     std::erase(state->waiting, ticket);
     domain_->waiting.remove(ticket);
+    domain_->state_changed_at = Clock::now();
     lock.unlock();
     domain_->changed.notify_all();
     throw;

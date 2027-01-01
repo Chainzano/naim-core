@@ -184,6 +184,7 @@
 {"method":"POST","path":"/api/v1/planes/{id}/interaction/chat/completions/stream","operations":["chat.stream"]},
 {"method":"POST","path":"/api/v1/planes/{id}/interaction/dispatch/bind","exempt":"runtime-callback.dispatch-bind"},
 {"method":"POST","path":"/api/v1/planes/{id}/interaction/dispatch/claim","exempt":"runtime-callback.dispatch-claim"},
+{"method":"POST","path":"/api/v1/planes/{id}/interaction/dispatch/finish","exempt":"runtime-callback.dispatch-finish"},
 {"method":"GET","path":"/api/v1/planes/{id}/interaction/models","operations":["chat.models"]},
 {"method":"GET","path":"/api/v1/planes/{id}/interaction/sessions","operations":["chat.sessions.list"]},
 {"method":"GET","path":"/api/v1/planes/{id}/interaction/sessions/search","operations":["chat.sessions.search"],"query":["q"]},

@@ -985,6 +985,21 @@ void AdaptiveProbePlanningPreservesDetailedRouting() {
              estimate.prefix_bytes == 0 && router.ProbeStatistics().fallback == 1,
          "A failed probe must not turn historical affinity into a cache match");
   router.Release(fallback, 0, false);
+  incomplete.timed_out_workers = {warm_plan.workers.front()};
+  auto timed_out = router.Acquire(workers, warm, 2, nullptr, nullptr, true, true, &incomplete);
+  router.Release(timed_out, 0, false);
+  const auto backed_off = router.PlanProbes(workers, warm, 2, Router::ProbeMode::Adaptive, true);
+  Expect(std::find(backed_off.workers.begin(), backed_off.workers.end(), incomplete.timed_out_workers.front()) ==
+             backed_off.workers.end() && !backed_off.fallback_worker.empty(),
+         "a slow KV probe must leave space for a bounded alternate");
+  const auto slow = incomplete.timed_out_workers.front();
+  const auto responsive = router.Acquire(workers, warm, 2, nullptr, &estimate,
+                                         true, true, nullptr, true, nullptr, true, slow);
+  Expect(responsive != slow && estimate.timed_out_workers_skipped == 1,
+         "a known KV timeout should also protect an ordinary model route");
+  Expect(router.Acquire({slow}, warm, 2, nullptr, &estimate,
+                        true, true, nullptr, true, nullptr, true) == slow,
+         "KV timeout must not block the last ready model endpoint");
   const auto after_failure = router.PlanProbes(workers, warm, 2, Router::ProbeMode::Adaptive);
   Expect(after_failure.workers.front() == "c", "A probe failure must not erase a successful history");
   Router::SlotStates full{{after_failure.workers.front(), {2, 2, 2, 0, false, 1}},
@@ -1036,7 +1051,7 @@ void ProfileRoutesMeasuredColdAndWarmWorkers() {
                          double first, double finish) {
     Router::SlotStates live{{worker, state}};
     Router::RouteEstimate estimate;
-    for (std::size_t i = 0; i < Router::kMaxShadowProbes; ++i) {
+    for (std::size_t i = 0; i < naim::infer::ReplicaCostProfile::kRankingSamples; ++i) {
       auto chosen = router.Acquire({worker}, request, 1, nullptr, &estimate,
                                    true, true, &live, false, &work, true);
       Expect(chosen == worker, "training worker must be eligible");
@@ -1046,7 +1061,7 @@ void ProfileRoutesMeasuredColdAndWarmWorkers() {
   };
   const Router::SlotState cold{0, 0, 1, 1, true, 0};
   const Router::SlotState warm{2, 0, 1, 1, true, 0};
-  train("a", cold, 100, 800);
+  train("a", cold, 100, 450);
   train("b", cold, 250, 400);
   train("c", cold, 350, 600);
   train("b", warm, 25, 100);
@@ -1055,11 +1070,15 @@ void ProfileRoutesMeasuredColdAndWarmWorkers() {
   Router::RouteEstimate estimate;
   const auto route = [&] {
     return router.Acquire(workers, request, 1, nullptr, &estimate,
-                          true, true, &live, true, &work, true);
+                          true, true, &live, true, &work, true, "c");
   };
-  Expect(route() == "a" && estimate.forecast && estimate.forecast->first_ms == 100 &&
-             estimate.forecast->finish_ms == 800,
+  Expect(route() == "a" && estimate.profile_selected && estimate.forecast &&
+             estimate.forecast->first_ms == 100 &&
+             estimate.forecast->finish_ms == 450,
          "interactive streams must choose the calibrated first-text cost");
+  Expect(router.Acquire(workers, request, 1, nullptr, &estimate, true, true,
+                        &live, true, &work, true, "b") == "b" && !estimate.profile_selected,
+         "first-text gains must preserve the baseline completion tail");
   live["b"] = warm;
   Expect(route() == "b" && estimate.warm && estimate.forecast->first_ms == 25,
          "a verified warm cost should change the preferred worker");
@@ -1070,7 +1089,8 @@ void ProfileRoutesMeasuredColdAndWarmWorkers() {
   Expect(route() == "c" && !estimate.warm,
          "a missing probe can fall back to a ready cold peer without cache credit");
   live["c"] = {0, 1, 1, 0, true, 0};
-  Expect(route().empty(), "an entirely saturated group must not produce a binding");
+  Expect(route() == "c" && !estimate.profile_selected,
+         "a transient full-slot snapshot must preserve the eligible queue route");
   Expect(router.Acquire({}, request, 1, nullptr, &estimate, true, true,
                         &live, true, &work, true).empty(),
          "no ready replicas must fail without a route");
