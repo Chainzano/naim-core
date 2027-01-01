@@ -2,6 +2,7 @@
 #include "naim/runtime/gpu_telemetry_policy.h"
 
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 
@@ -59,6 +60,41 @@ int hostd_system_telemetry_collector_tests() {
   Expect(unified_device.temperature_available &&
              unified_device.temperature_c == 48,
          "GPU temperature mismatch");
+
+  constexpr auto gb10_query = "0, NVIDIA GB10, [N/A]\n";
+  auto observed_shared = *unified_memory;
+  std::istringstream host_memory(
+      "MemTotal: 125829120 kB\nHugePages_Total: 0\nMemAvailable: 0 kB\n");
+  HostdSystemTelemetryCollector::ApplyNvidiaSharedMemoryObservation(
+      observed_shared, gb10_query, host_memory);
+  const auto parsed_shared = naim::DeserializeGpuTelemetryJson(
+      naim::SerializeGpuTelemetryJson(observed_shared));
+  const auto& shared = parsed_shared.devices.front().shared_system_memory;
+  Expect(shared && shared->total_mb == 122880 && shared->available_mb == 0 &&
+             !parsed_shared.devices.front().FreeMemoryBudgetMb(),
+         "measured zero GB10 headroom must survive without creating dedicated VRAM");
+
+  for (const auto* invalid : {
+       "MemTotal: 10000 kB\n", "MemTotal: 10000 kB\nMemAvailable: 10001 kB\n",
+       "MemTotal: 10000 kB\nMemAvailable: 5 MB\n",
+       "MemTotal: 10000 kB\nMemAvailable: 5 kB\nMemAvailable: 4 kB\n"}) {
+    auto snapshot = *unified_memory;
+    std::istringstream memory(invalid);
+    HostdSystemTelemetryCollector::ApplyNvidiaSharedMemoryObservation(
+        snapshot, gb10_query, memory);
+    Expect(!snapshot.devices.front().shared_system_memory,
+           "invalid MemAvailable evidence created a GB10 budget");
+  }
+  for (const auto* invalid : {
+       "0, NVIDIA RTX, N/A", "0, NVIDIA GB10, 0", "1, NVIDIA GB10, N/A",
+       "0, NVIDIA GB10, N/A\n1, NVIDIA GB10, N/A"}) {
+    auto snapshot = *unified_memory;
+    std::istringstream memory("MemTotal: 10000 kB\nMemAvailable: 5000 kB\n");
+    HostdSystemTelemetryCollector::ApplyNvidiaSharedMemoryObservation(
+        snapshot, invalid, memory);
+    Expect(!snapshot.devices.front().shared_system_memory,
+           "unconfirmed GPU identity created a shared memory budget");
+  }
 
   const auto discrete_memory =
       HostdSystemTelemetryCollector::ParseNvidiaSmiQueryOutput(

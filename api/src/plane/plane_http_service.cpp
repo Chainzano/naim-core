@@ -14,6 +14,7 @@
 #include "naim/api/plane/plane_desired_state_update_handler.h"
 #include "naim/control/browsing/plane_browsing_service.h"
 #include "naim/control/infra/service_outcome_code.h"
+#include "naim/control/interaction/active_device_dispatch.h"
 #include "naim/control/interaction/durable_dispatch.h"
 #include "naim/control/interaction/interaction_dispatch_registry.h"
 #include "naim/http/scoped_interaction_client_cancellation.h"
@@ -29,6 +30,7 @@
 #include "naim/control/skills/plane_skills_service.h"
 #include "naim/control/voice/plane_voice_service.h"
 #include "naim/http/controller_http_server_support.h"
+#include "naim/runtime/scheduling_telemetry.h"
 #include "naim/state/plane_request_refused.h"
 #include "naim/state/sqlite_store.h"
 
@@ -37,6 +39,14 @@ namespace naim::controller {
 using nlohmann::json;
 
 namespace {
+
+std::string ForwardSchedulingId(const HttpRequest& request,
+    std::vector<std::pair<std::string, std::string>>& headers) {
+  const auto id = SchedulingRequestId(ControllerHttpServerSupport::FindHeaderString(
+      request, std::string(kSchedulingRequestHeader)).value_or(""));
+  headers.emplace_back(kSchedulingRequestHeader, id);
+  return id;
+}
 
 std::optional<std::string> VoiceListenerPathAndQuery(
     const std::string& path, const HttpRequest& request) {
@@ -641,6 +651,7 @@ HttpResponse PlaneHttpService::HandleVoiceListener(
   try {
     naim::ControllerStore store(db_path);
     store.Initialize();
+    const auto plane = store.LoadPlane(plane_name);
     const auto desired_state = store.LoadDesiredState(plane_name);
     if (!desired_state.has_value()) {
       return support_.build_json_response(
@@ -650,7 +661,6 @@ HttpResponse PlaneHttpService::HandleVoiceListener(
                {"path", request.path}},
           {});
     }
-    const auto plane = store.LoadPlane(plane_name);
     const std::optional<std::string> plane_state =
         plane.has_value() ? std::optional<std::string>(plane->state)
                           : std::nullopt;
@@ -701,19 +711,30 @@ HttpResponse PlaneHttpService::HandleVoiceListener(
     }
     if (encoding.has_value()) upstream_headers.emplace_back("X-Maglev-Pcm-Encoding", *encoding);
 
-    const auto queue = voice_service.IsEnabled(*desired_state) &&
+    const bool model_work = voice_service.IsEnabled(*desired_state) &&
             InteractionDispatchRegistry::IsVoiceWork(InstanceRole::VoiceModule,
-                                                      request.method, path_suffix)
+                                                      request.method, path_suffix);
+    const auto queue = model_work
         ? InteractionDispatchRegistry::Instance().ForVoice(*desired_state, InstanceRole::VoiceModule)
         : nullptr;
+    const auto request_id = queue ? ForwardSchedulingId(request, upstream_headers) : "";
     const auto permit = queue ? AcquireDurable(
         queue, db_path, plane_name + "/voice-listener", InteractionRequestClass::Interactive,
-        std::chrono::steady_clock::now() + std::chrono::seconds(90)) : nullptr;
+        std::chrono::steady_clock::now() + std::chrono::seconds(90),
+        InteractionDispatchQueue::BackgroundPolicy::AllowAging, request_id) : nullptr;
     std::string error_code;
     std::string error_message;
+    if (permit) InteractionDispatchRegistry::RequireCurrentGeneration(
+        store, plane_name, plane->generation);
+    ActiveDeviceDispatch active(db_path, plane_name, plane->generation, "voice-listener", permit,
+        {}, model_work && !permit ? InteractionDispatchRegistry::InstanceDevices(
+            *desired_state, InstanceRole::VoiceModule) : std::vector<std::string>{});
+    active.Start();
+    bool definitely_not_sent = false;
     const auto proxied = voice_service.ProxyPlaneVoiceRequest(
         db_path, *desired_state, request.method, *upstream_path, request.body,
-        upstream_headers, &error_code, &error_message);
+        upstream_headers, &error_code, &error_message, &definitely_not_sent);
+    if (definitely_not_sent || (proxied && proxied->OutcomeKnown())) active.Complete();
     if (!proxied.has_value()) {
       const int status_code =
           error_code == "voice_listener_disabled" ? 409 : 503;
@@ -752,6 +773,7 @@ HttpResponse PlaneHttpService::HandleVoiceMaker(
   try {
     naim::ControllerStore store(db_path);
     store.Initialize();
+    const auto plane = store.LoadPlane(plane_name);
     const auto desired_state = store.LoadDesiredState(plane_name);
     if (!desired_state.has_value()) {
       return support_.build_json_response(
@@ -761,7 +783,6 @@ HttpResponse PlaneHttpService::HandleVoiceMaker(
                {"path", request.path}},
           {});
     }
-    const auto plane = store.LoadPlane(plane_name);
     const std::optional<std::string> plane_state =
         plane.has_value() ? std::optional<std::string>(plane->state)
                           : std::nullopt;
@@ -803,19 +824,30 @@ HttpResponse PlaneHttpService::HandleVoiceMaker(
       upstream_headers.emplace_back("Content-Type", "application/json");
     }
 
-    const auto queue = voice_service.IsEnabled(*desired_state) &&
+    const bool model_work = voice_service.IsEnabled(*desired_state) &&
             InteractionDispatchRegistry::IsVoiceWork(InstanceRole::VoiceMaker,
-                                                      request.method, path_suffix)
+                                                      request.method, path_suffix);
+    const auto queue = model_work
         ? InteractionDispatchRegistry::Instance().ForVoice(*desired_state, InstanceRole::VoiceMaker)
         : nullptr;
+    const auto request_id = queue ? ForwardSchedulingId(request, upstream_headers) : "";
     const auto permit = queue ? AcquireDurable(
         queue, db_path, plane_name + "/voice-maker", InteractionRequestClass::Interactive,
-        std::chrono::steady_clock::now() + std::chrono::seconds(90)) : nullptr;
+        std::chrono::steady_clock::now() + std::chrono::seconds(90),
+        InteractionDispatchQueue::BackgroundPolicy::AllowAging, request_id) : nullptr;
     std::string error_code;
     std::string error_message;
+    if (permit) InteractionDispatchRegistry::RequireCurrentGeneration(
+        store, plane_name, plane->generation);
+    ActiveDeviceDispatch active(db_path, plane_name, plane->generation, "voice-maker", permit,
+        {}, model_work && !permit ? InteractionDispatchRegistry::InstanceDevices(
+            *desired_state, InstanceRole::VoiceMaker) : std::vector<std::string>{});
+    active.Start();
+    bool definitely_not_sent = false;
     const auto proxied = voice_service.ProxyPlaneVoiceMakerRequest(
         db_path, *desired_state, request.method, path_suffix, request.body,
-        upstream_headers, &error_code, &error_message);
+        upstream_headers, &error_code, &error_message, &definitely_not_sent);
+    if (definitely_not_sent || (proxied && proxied->OutcomeKnown())) active.Complete();
     if (!proxied.has_value()) {
       const int status_code =
           error_code == "voice_maker_disabled" ? 409 : 503;
@@ -855,6 +887,7 @@ HttpResponse PlaneHttpService::HandleApp(
   try {
     naim::ControllerStore store(db_path);
     store.Initialize();
+    const auto plane = store.LoadPlane(plane_name);
     const auto desired_state = store.LoadDesiredState(plane_name);
     if (!desired_state.has_value()) {
       return support_.build_json_response(
@@ -864,7 +897,6 @@ HttpResponse PlaneHttpService::HandleApp(
                {"path", request.path}},
           {});
     }
-    const auto plane = store.LoadPlane(plane_name);
     if (!plane.has_value() || plane->state != "running") {
       return support_.build_json_response(
           409,
@@ -886,13 +918,15 @@ HttpResponse PlaneHttpService::HandleApp(
       upstream_headers.emplace_back("Content-Type", "application/json");
     }
     std::shared_ptr<InteractionDispatchQueue::Permit> permit;
-    if (InteractionDispatchRegistry::IsModelApp(request.method, path_suffix)) {
+    const bool model_work = InteractionDispatchRegistry::IsModelApp(request.method, path_suffix);
+    if (model_work) {
       const auto queue = InteractionDispatchRegistry::Instance().ForImageApp(*desired_state, app_name);
       if (queue) {
+        const auto request_id = ForwardSchedulingId(request, upstream_headers);
         const bool image = InteractionDispatchRegistry::IsImageGeneration(request.method, path_suffix);
         if (image) {
           if (auto result = RunDurableImage(db_path, support_.settings().node_names, plane_name,
-                                            plane->generation, app_name, request.body)) {
+                                            plane->generation, app_name, request.body, request_id)) {
             return *result;
           }
         }
@@ -901,12 +935,25 @@ HttpResponse PlaneHttpService::HandleApp(
                                 image ? InteractionRequestClass::Background
                                       : InteractionRequestClass::Interactive,
                                 std::chrono::steady_clock::now() + std::chrono::seconds(90),
-                                image ? Policy::IdleOnly : Policy::AllowAging);
+                                image ? Policy::IdleOnly : Policy::AllowAging, request_id);
       }
     }
-    const auto proxied = naim::controller::PlaneAppService(support_.settings().node_names).Send(
-        db_path, *desired_state, app_name, request.method, path_suffix,
-        request.body, upstream_headers);
+    if (permit) InteractionDispatchRegistry::RequireCurrentGeneration(
+        store, plane_name, plane->generation);
+    ActiveDeviceDispatch active(db_path, plane_name, plane->generation, "app:" + app_name, permit,
+        {}, model_work && !permit ? InteractionDispatchRegistry::InstanceDevices(
+            *desired_state, InstanceRole::App, app_name) : std::vector<std::string>{});
+    active.Start();
+    std::optional<RuntimeResult> proxied;
+    try {
+      proxied = naim::controller::PlaneAppService(support_.settings().node_names).Send(
+          db_path, *desired_state, app_name, request.method, path_suffix,
+          request.body, upstream_headers);
+    } catch (const ControllerTransportError& error) {
+      if (!error.MayHaveStarted()) active.Complete();
+      throw;
+    }
+    if (!proxied || proxied->OutcomeKnown()) active.Complete();
     if (!proxied.has_value()) {
       return support_.build_json_response(
           404,

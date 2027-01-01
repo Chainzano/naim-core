@@ -12,6 +12,7 @@ struct InteractionStreamingUpstreamConnection {
   std::string initial_body;
   std::function<std::string()> read_next_chunk;
   std::function<void()> close;
+  std::function<void()> complete;
 };
 
 }  // namespace naim::controller

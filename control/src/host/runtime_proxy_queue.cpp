@@ -182,7 +182,8 @@ RuntimeResult RuntimeProxyQueue::Failure(const RuntimeProxyRequest& request, Ser
   auto code = request.subject + "_proxy_" + reason;
   std::ranges::replace(code, ' ', '_');
   return RuntimeResult::Local(
-      ServiceResult{outcome, json{{"status", "error"}, {"code", code}, {"message", message}}});
+      ServiceResult{outcome, json{{"status", "error"}, {"code", code}, {"message", message}}},
+      reason == "route_missing" || reason == "target_rejected");
 }
 
 }  // namespace naim::controller

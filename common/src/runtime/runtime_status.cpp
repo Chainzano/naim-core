@@ -1,5 +1,7 @@
 #include "naim/runtime/runtime_status.h"
 
+#include <limits>
+
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -180,7 +182,7 @@ json ToJson(const GpuDeviceTelemetry& device) {
   for (const auto& process : device.processes) {
     processes.push_back(ToJson(process));
   }
-  return json{
+  json result{
       {"gpu_device", device.gpu_device},
       {"total_vram_mb", device.total_vram_mb},
       {"used_vram_mb", device.used_vram_mb},
@@ -194,6 +196,15 @@ json ToJson(const GpuDeviceTelemetry& device) {
       {"free_vram_available", device.free_vram_available},
       {"utilization_available", device.utilization_available},
   };
+  if (device.shared_system_memory) {
+    const auto& memory = *device.shared_system_memory;
+    result["shared_system_memory"] = {
+        {"source", "linux-meminfo"},
+        {"total_mb", memory.total_mb},
+        {"available_mb", memory.available_mb},
+    };
+  }
+  return result;
 }
 
 GpuDeviceTelemetry GpuDeviceTelemetryFromJson(const json& value, bool legacy) {
@@ -221,6 +232,17 @@ GpuDeviceTelemetry GpuDeviceTelemetryFromJson(const json& value, bool legacy) {
       has_free && value.value("free_vram_available", complete_memory);
   device.utilization_available = value.contains("gpu_utilization_pct") &&
       value.value("utilization_available", legacy && device.gpu_utilization_pct > 0);
+  const auto shared = value.find("shared_system_memory");
+  if (shared != value.end() && shared->is_object() &&
+      shared->value("source", std::string{}) == "linux-meminfo") {
+    const auto total = shared->value("total_mb", std::int64_t{0});
+    const auto available = shared->value("available_mb", std::int64_t{-1});
+    if (total > 0 && total <= std::numeric_limits<int>::max() &&
+        available >= 0 && available <= total) {
+      device.shared_system_memory = GpuSharedSystemMemoryTelemetry{
+          static_cast<int>(total), static_cast<int>(available)};
+    }
+  }
   for (const auto& process : value.value("processes", json::array())) {
     if (process.is_object()) {
       device.processes.push_back(GpuProcessTelemetryFromJson(process));

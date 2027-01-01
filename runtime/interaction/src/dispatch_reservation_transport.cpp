@@ -2,12 +2,9 @@
 
 #include <chrono>
 #include <iostream>
-#include <memory>
-
-#include <curl/curl.h>
-
-#include "naim/http/controller_http_server_support.h"
+#include "naim/runtime/dispatch_http_callback.h"
 #include "naim/runtime/dispatch_reservation_contract.h"
+#include "naim/runtime/scheduling_telemetry.h"
 #include "naim/state/plane_runtime_token.h"
 
 namespace naim::interaction_runtime {
@@ -16,68 +13,13 @@ namespace {
 using Headers = std::vector<std::pair<std::string, std::string>>;
 using nlohmann::json;
 
-std::size_t WriteReply(char* data, std::size_t size, std::size_t count, void* target) {
-  auto& body = *static_cast<std::string*>(target);
-  const auto bytes = size * count;
-  if (bytes > 4096 - body.size()) return 0;
-  try {
-    body.append(data, bytes);
-    return bytes;
-  } catch (...) {
-    return 0;
-  }
-}
-
-std::optional<HttpResponse> Post(const std::string& url, const std::string& body,
-                                 const Headers& headers) {
-  static const bool curl_ready = [] {
-    if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) return false;
-    const auto* version = curl_version_info(CURLVERSION_NOW);
-    return version && (version->features & CURL_VERSION_ASYNCHDNS) != 0;
-  }();
-  if (!curl_ready || !url.starts_with("http://")) return std::nullopt;
-  const std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(), curl_easy_cleanup);
-  if (!curl) return std::nullopt;
-  std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> list(nullptr, curl_slist_free_all);
-  const auto append_header = [&](const std::string& line) {
-    auto* next = curl_slist_append(list.get(), line.c_str());
-    if (!next) return false;
-    (void)list.release();
-    list.reset(next);
-    return true;
-  };
-  if (!append_header("Content-Type: application/json") || !append_header("Expect:"))
-    return std::nullopt;
-  for (const auto& [key, value] : headers) {
-    if (!append_header(key + ": " + value)) return std::nullopt;
-  }
-  HttpResponse reply;
-  long status = 0;
-  constexpr long timeout_ms = 250;
-  if (curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L) != CURLE_OK ||
-      curl_easy_setopt(curl.get(), CURLOPT_PROXY, "") != CURLE_OK ||
-      curl_easy_setopt(curl.get(), CURLOPT_PROTOCOLS_STR, "http") != CURLE_OK ||
-      curl_easy_setopt(curl.get(), CURLOPT_FOLLOWLOCATION, 0L) != CURLE_OK ||
-      curl_easy_setopt(curl.get(), CURLOPT_CONNECTTIMEOUT_MS, timeout_ms) != CURLE_OK ||
-      curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, timeout_ms) != CURLE_OK ||
-      curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str()) != CURLE_OK ||
-      curl_easy_setopt(curl.get(), CURLOPT_HTTPHEADER, list.get()) != CURLE_OK ||
-      curl_easy_setopt(curl.get(), CURLOPT_POSTFIELDS, body.c_str()) != CURLE_OK ||
-      curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, WriteReply) != CURLE_OK ||
-      curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &reply.body) != CURLE_OK ||
-      curl_easy_perform(curl.get()) != CURLE_OK ||
-      curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &status) != CURLE_OK)
-    return std::nullopt;
-  reply.status_code = static_cast<int>(status);
-  return reply;
-}
-
 std::string JoinUrl(const std::string& base, std::string_view suffix) {
   return base.substr(0, base.find_last_not_of('/') + 1) + std::string(suffix);
 }
 
 bool Bind(const InteractionRuntimeConfig& config, const std::string& reservation,
-          std::string_view excluded, bool shadow, const std::string& body, Headers& headers) {
+          std::string_view excluded, bool shadow, const std::string& body,
+          const std::string& request_id, Headers& headers) {
   if (excluded.size() > naim::kMaxDispatchExcludedBytes) return false;
   const auto key = naim::DispatchReservationKey(
       naim::ComputeHmacSha256Hex(config.direct_proxy_token, "naim-infer-kv-v1"));
@@ -85,9 +27,10 @@ bool Bind(const InteractionRuntimeConfig& config, const std::string& reservation
   Headers preview_headers{{naim::kDispatchReservationHeader, reservation},
                           {naim::kDispatchProofHeader, naim::SignDispatchReservation(
                               key, "prepare", reservation, excluded, digest)}};
+  preview_headers.emplace_back(naim::kSchedulingRequestHeader, request_id);
   if (!excluded.empty())
     preview_headers.emplace_back(naim::kDispatchExcludedHeader, excluded);
-  const auto preview = Post(
+  const auto preview = naim::dispatch_http::Post(
       JoinUrl(config.upstream_base, "/chat/completions/dispatch/prepare"), body,
       preview_headers);
   if (!preview || preview->status_code != 200) return false;
@@ -96,14 +39,17 @@ bool Bind(const InteractionRuntimeConfig& config, const std::string& reservation
       !choice.value("nonce", json{}).is_string()) return false;
   const auto& replica = choice.at("replica").get_ref<const std::string&>();
   const auto& nonce = choice.at("nonce").get_ref<const std::string&>();
-  if (replica.empty() || replica.size() > 255 || (!shadow && nonce.empty())) return false;
+  if (replica.empty() || replica.size() > 255 || (!shadow &&
+      (nonce.size() != 24 || choice.value("claims_supported", json(false)) != true)))
+    return false;
   const auto capability = shadow ? reservation.substr(naim::kDispatchShadowPrefix.size())
                                  : reservation;
-  const auto bound = Post(
-      JoinUrl(config.controller_url, "/api/v1/planes/" +
-          naim::controller::ControllerHttpServerSupport::UrlEncode(config.plane_name) +
-          "/interaction/dispatch/bind"),
-      json{{"replica", replica}}.dump(), {{"Authorization", "Bearer " + capability}});
+  Headers bind_headers{{"Authorization", "Bearer " + capability}};
+  bind_headers.emplace_back(naim::kSchedulingRequestHeader, request_id);
+  const auto bound = naim::dispatch_http::Post(
+      naim::dispatch_http::CallbackUrl(config.controller_url, config.plane_name, "bind"),
+      json{{"replica", replica}, {"nonce", nonce}, {"digest", digest}}.dump(),
+      bind_headers);
   if (!bound || bound->status_code != 204) return false;
   if (!shadow) {
     const auto proof = naim::SignDispatchReservation(
@@ -116,9 +62,48 @@ bool Bind(const InteractionRuntimeConfig& config, const std::string& reservation
 
 }  // namespace
 
+int RelayDispatchEvent(const HttpRequest& request, const InteractionRuntimeConfig& config,
+                       const char* event) {
+  const auto auth = request.headers.find("authorization");
+  const auto proof = request.headers.find(naim::kDispatchProofHeader);
+  if (config.direct_proxy_token.empty() || auth == request.headers.end() ||
+      !auth->second.starts_with("Bearer ") || proof == request.headers.end()) return 401;
+  const auto capability = auth->second.substr(7);
+  if (!naim::IsDispatchReservation(capability) || !naim::IsDispatchReservation(proof->second))
+    return 401;
+  if (request.body.size() > 1024) return 400;
+  const auto body = json::parse(request.body, nullptr, false);
+  if (!body.is_object() || body.size() != 3 || !body.value("replica", json{}).is_string() ||
+      !body.value("nonce", json{}).is_string() || !body.value("digest", json{}).is_string())
+    return 400;
+  const auto replica = body.at("replica").get<std::string>();
+  const auto nonce = body.at("nonce").get<std::string>();
+  const auto digest = body.at("digest").get<std::string>();
+  if (replica.empty() || replica.size() > 255 || nonce.size() != 24 ||
+      !naim::IsDispatchReservation(digest)) return 400;
+  const auto key = naim::DispatchReservationKey(
+      naim::ComputeHmacSha256Hex(config.direct_proxy_token, "naim-infer-kv-v1"));
+  if (!naim::PlaneRuntimeTokenMatches(proof->second, naim::SignDispatchReservation(
+          key, event, capability, replica + ":" + nonce, digest))) return 403;
+  Headers claim_headers{{"Authorization", auth->second}};
+  if (const auto id = request.headers.find("x-naim-request-id"); id != request.headers.end() &&
+      naim::IsSchedulingRequestId(id->second)) {
+    claim_headers.emplace_back(naim::kSchedulingRequestHeader, id->second);
+  }
+  const auto claim = naim::dispatch_http::Post(
+      naim::dispatch_http::CallbackUrl(config.controller_url, config.plane_name, event),
+      request.body, claim_headers);
+  if (!claim || (claim->status_code != 204 && claim->status_code != 409)) return 503;
+  return claim->status_code;
+}
+
 bool PrepareDispatchReservation(
     const HttpRequest& request, const InteractionRuntimeConfig& config,
     bool local_raw_execution, const std::string& body, Headers& headers) {
+  const auto id = request.headers.find("x-naim-request-id");
+  const auto request_id = naim::SchedulingRequestId(
+      id != request.headers.end() ? std::string_view(id->second) : std::string_view{});
+  headers.emplace_back(naim::kSchedulingRequestHeader, request_id);
   if (local_raw_execution || config.direct_proxy_token.empty()) return true;
   const auto caller = request.headers.find("x-naim-interaction-direct-proxy-token");
   if (caller == request.headers.end() ||
@@ -135,7 +120,8 @@ bool PrepareDispatchReservation(
   const auto start = std::chrono::steady_clock::now();
   bool confirmed = false;
   try {
-    confirmed = Bind(config, reservation->second, excluded, shadow, body, headers);
+    confirmed = Bind(config, reservation->second, excluded, shadow, body,
+                     request_id, headers);
   } catch (const std::exception&) {
     // Keep shadow observational even when an upstream transport fails.
   }

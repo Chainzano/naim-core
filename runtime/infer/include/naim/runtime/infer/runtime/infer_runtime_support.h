@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -9,6 +10,7 @@
 #include <nlohmann/json.hpp>
 
 #include "naim/runtime/infer/http/infer_http_types.h"
+#include "naim/runtime/infer/http/model_response_observation.h"
 #include "naim/runtime/infer/runtime/infer_replica_support.h"
 #include "naim/runtime/infer/runtime/infer_runtime_types.h"
 #include "naim/runtime/infer/runtime/llama_library_engine.h"
@@ -29,7 +31,9 @@ bool ProxyHttpRequest(
     const std::string& request_data,
     const UpstreamTarget& upstream,
     std::string* timings_json = nullptr,
-    bool* response_started = nullptr);
+    bool* response_started = nullptr,
+    ModelResponseObservation* observation = nullptr,
+    bool drain_on_disconnect = false);
 // A valid client_fd is watched while the upstream works. When that client
 // closes, the upstream connection closes and the result is empty.
 std::optional<SimpleResponse> ForwardHttpRequest(
@@ -55,7 +59,11 @@ SimpleResponse HandleLocalRequest(
 void SendResponse(int client_fd, const SimpleResponse& response);
 HttpRequest ParseHttpRequest(const std::string& request_text);
 // Short, bounded probe against an already healthy internal worker.
-std::string ProbeKvMatch(const std::string& upstream, const std::string& query);
+std::string ProbeKvMatch(
+    const std::string& upstream, const std::string& query,
+    std::chrono::steady_clock::time_point deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(60),
+    bool* timed_out = nullptr);
 bool ProbeUrl(const std::string& url);
 bool ProbeModelsUrl(const std::string& url);
 std::string RuntimeUpstreamHealthUrl(const RuntimeConfig& config);

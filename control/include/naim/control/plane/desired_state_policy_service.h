@@ -13,6 +13,9 @@ namespace naim::controller {
 
 class DesiredStatePolicyService {
  public:
+  explicit DesiredStatePolicyService(const TelemetryLiveStore* telemetry = nullptr)
+      : host_selector_(60000, telemetry) {}
+
   std::optional<std::string> DescribeUnsupportedControllerLocalRuntime(
       const naim::DesiredState& desired_state,
       const std::string& node_name) const;

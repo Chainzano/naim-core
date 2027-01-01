@@ -1,5 +1,6 @@
 #include "naim/api/interaction/interaction_http_executor_factory.h"
 
+#include "naim/control/interaction/active_device_dispatch.h"
 #include "naim/control/interaction/durable_dispatch.h"
 #include "naim/control/interaction/interaction_completion_policy_support.h"
 #include "naim/control/interaction/interaction_continuation_payload_builder.h"
@@ -11,6 +12,8 @@
 #include "naim/http/controller_request_context.h"
 #include "naim/http/scoped_interaction_client_cancellation.h"
 #include "naim/runtime/dispatch_reservation_contract.h"
+#include "naim/runtime/scheduling_telemetry.h"
+#include "naim/state/sqlite_store.h"
 
 #include <algorithm>
 #include <cctype>
@@ -47,35 +50,45 @@ namespace {
 std::shared_ptr<InteractionDispatchQueue::Permit>
 AcquireDispatch(const PlaneInteractionResolution &resolution,
                 InteractionRequestClass request_class,
-                std::chrono::steady_clock::time_point deadline) {
+                std::chrono::steady_clock::time_point deadline,
+                const std::string& request_id) {
   const auto queue =
       InteractionDispatchRegistry::Instance().ForPlane(resolution.desired_state);
   return AcquireDurable(queue, resolution.db_path, resolution.desired_state.plane_name,
-                        request_class, deadline);
+                        request_class, deadline,
+                        InteractionDispatchQueue::BackgroundPolicy::AllowAging, request_id);
 }
 
-std::string ReserveProvidedRequest(
+std::string ReserveModelRequest(
     const PlaneInteractionResolution& resolution, const ControllerEndpointTarget& target,
     const std::shared_ptr<InteractionDispatchQueue::Permit>& permit, const std::string& body,
-    std::chrono::steady_clock::time_point deadline, std::string* excluded) {
+    std::chrono::steady_clock::time_point deadline, std::string* excluded,
+    const std::string& request_id) {
   if (!InteractionDispatchRegistry::ReplicaReservationsEnabled() || !permit ||
       !resolution.plane_record || target.direct_proxy_token.empty() ||
       !resolution.desired_state.protected_plane ||
-      resolution.desired_state.inference.runtime_engine != "llama.cpp" ||
-      !resolution.desired_state.inference.enable_prefix_caching ||
       resolution.plane_record->generation != resolution.plane_record->applied_generation)
     return {};
   const auto envelope = json::parse(body, nullptr, false);
   if (!envelope.is_object() || !envelope.contains("desired_state") ||
-      !envelope.contains("payload") ||
-      !ProvidedContextPolicy{}.IsProvidedOnly(envelope.at("payload")))
+      !envelope.value("payload", json{}).is_object())
     return {};
   const auto& payload = envelope.at("payload");
+  if (!ProvidedContextPolicy{}.IsProvidedOnly(payload) &&
+      resolution.desired_state.tool_disclosure && resolution.desired_state.tool_disclosure->enabled)
+    return {};
   const auto warmup = json::json_pointer("/response_format/json_schema/name");
   if (payload.contains(warmup) && payload.at(warmup) == "naim_cache_warmup_v1") return {};
   return InteractionDispatchRegistry::Instance().ReserveReplica(
       permit, resolution.desired_state, resolution.db_path, resolution.plane_record->generation,
-      deadline, excluded);
+      deadline, excluded, request_id);
+}
+
+void CheckGeneration(const PlaneInteractionResolution& resolution) {
+  if (!resolution.plane_record || resolution.db_path.empty() || resolution.db_path == ":memory:")
+    return;
+  InteractionDispatchRegistry::RequireCurrentGeneration(ControllerStore(resolution.db_path),
+      resolution.desired_state.plane_name, resolution.plane_record->generation);
 }
 
 json DispatchErrorPayload(const InteractionDispatchError &error) {
@@ -94,28 +107,44 @@ HttpResponse InteractionHttpExecutorFactory::SendWithDispatch(
     const std::vector<std::pair<std::string, std::string>> &headers) const {
   try {
     const auto deadline = DispatchDeadline();
-    const auto permit =
-        method == "POST" && path == "/v1/chat/completions"
-            ? AcquireDispatch(resolution, request_class_, deadline)
-            : nullptr;
+    const auto scheduling_id = naim::SchedulingRequestId(request_id);
+    const bool model_work = method == "POST" && path == "/v1/chat/completions";
+    const auto permit = model_work
+        ? AcquireDispatch(resolution, request_class_, deadline, scheduling_id) : nullptr;
     auto trusted_headers = headers;
     std::erase_if(trusted_headers, [](const auto& header) {
       auto name = header.first;
       std::transform(name.begin(), name.end(), name.begin(),
                      [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
       return name == naim::kDispatchReservationHeader || name == naim::kDispatchProofHeader ||
-             name == naim::kDispatchExcludedHeader;
+             name == naim::kDispatchExcludedHeader || name == "x-naim-request-id";
     });
+    trusted_headers.emplace_back(naim::kSchedulingRequestHeader, scheduling_id);
     std::string excluded;
-    const auto reservation = ReserveProvidedRequest(resolution, target, permit, body, deadline,
-                                                    &excluded);
+    const auto reservation = ReserveModelRequest(resolution, target, permit, body, deadline,
+                                                 &excluded, scheduling_id);
     if (!reservation.empty()) {
       trusted_headers.emplace_back(naim::kDispatchReservationHeader, reservation);
       if (!excluded.empty())
         trusted_headers.emplace_back(naim::kDispatchExcludedHeader, excluded);
     }
-    auto response = support_.SendRuntimeHttpRequest(
-        resolution, target, method, path, body, request_id, trusted_headers);
+    if (permit) CheckGeneration(resolution);
+    ActiveDeviceDispatch active(resolution.db_path, resolution.desired_state.plane_name,
+        resolution.plane_record ? resolution.plane_record->generation : 0,
+        "interaction", permit, reservation, model_work && !permit
+            ? InteractionDispatchRegistry::ModelDevices(resolution.desired_state)
+            : std::vector<std::string>{});
+    active.Start();
+    bool answered = false;
+    HttpResponse response;
+    try {
+      response = support_.SendRuntimeHttpRequest(
+          resolution, target, method, path, body, scheduling_id, trusted_headers, &answered);
+    } catch (const ControllerTransportError& error) {
+      if (!error.MayHaveStarted()) active.Complete();
+      throw;
+    }
+    if (answered && response.status_code >= 200 && response.status_code < 500) active.Complete();
     response.headers["x-naim-dispatch-queue-wait-ms"] =
         std::to_string(permit ? permit->wait_ms() : 0);
     return response;
@@ -131,36 +160,50 @@ InteractionHttpExecutorFactory::OpenWithDispatch(
     const ControllerEndpointTarget &target, const std::string &request_id,
     const std::string &body) const {
   std::shared_ptr<InteractionDispatchQueue::Permit> permit;
+  std::shared_ptr<ActiveDeviceDispatch> active;
+  std::string excluded;
+  std::string reservation;
   const auto deadline = DispatchDeadline();
+  const auto scheduling_id = naim::SchedulingRequestId(request_id);
   try {
     // The durable queue needs the original request. Keep this scope out of
     // JSON response construction to preserve the interaction stream contract.
     std::optional<ControllerRequestContext::Scope> dispatch_context;
     if (stream_request_) dispatch_context.emplace(*stream_request_);
-    permit = AcquireDispatch(resolution, request_class_, deadline);
+    permit = AcquireDispatch(resolution, request_class_, deadline, scheduling_id);
+    if (permit) CheckGeneration(resolution);
+    reservation = ReserveModelRequest(resolution, target, permit, body, deadline,
+                                      &excluded, scheduling_id);
+    active = std::make_shared<ActiveDeviceDispatch>(resolution.db_path,
+        resolution.desired_state.plane_name,
+        resolution.plane_record ? resolution.plane_record->generation : 0,
+        "interaction", permit, reservation, !permit
+            ? InteractionDispatchRegistry::ModelDevices(resolution.desired_state)
+            : std::vector<std::string>{});
+    active->Start();
   } catch (const InteractionDispatchError &error) {
     throw InteractionUpstreamHttpError(error.status,
                                        DispatchErrorPayload(error).dump());
   }
-  std::string excluded;
-  const auto reservation = ReserveProvidedRequest(resolution, target, permit, body, deadline,
-                                                  &excluded);
-  auto stream = support_.OpenRuntimeStream(resolution, target, request_id, body,
-                                           reservation, excluded);
+  InteractionStreamingUpstreamConnection stream;
+  try {
+    stream = support_.OpenRuntimeStream(resolution, target, scheduling_id, body, reservation, excluded);
+  } catch (const ControllerTransportError& error) {
+    if (!error.MayHaveStarted()) active->Complete();
+    throw;
+  } catch (const InteractionUpstreamHttpError& error) {
+    if (error.status_code() >= 400 && error.status_code() < 500) active->Complete();
+    throw;
+  }
   stream.headers["x-naim-dispatch-queue-wait-ms"] =
       std::to_string(permit ? permit->wait_ms() : 0);
-  if (permit) {
+  if (active) {
     auto close = std::move(stream.close);
-    stream.close = [close = std::move(close), permit] {
-      try {
-        if (close)
-          close();
-      } catch (...) {
-        permit->Release();
-        throw;
-      }
-      permit->Release();
+    stream.close = [close = std::move(close), active]() mutable {
+      if (close) close();
+      active.reset();
     };
+    stream.complete = [active = std::move(active)] { active->Complete(); };
   }
   return stream;
 }

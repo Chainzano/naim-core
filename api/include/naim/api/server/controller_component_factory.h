@@ -16,7 +16,8 @@ namespace naim::controller {
 // must live longer than its parts, and the settings longer than the factory.
 class ControllerComponentFactory final {
  public:
-  explicit ControllerComponentFactory(const ControlNodeSettings& settings);
+  explicit ControllerComponentFactory(const ControlNodeSettings& settings,
+                                      const TelemetryLiveStore* telemetry = nullptr);
   ControllerComponentFactory(const ControllerComponentFactory&) = delete;
   ControllerComponentFactory& operator=(const ControllerComponentFactory&) = delete;
 

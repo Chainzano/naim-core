@@ -214,7 +214,9 @@ std::size_t WriteProbeBody(char* data, std::size_t size, std::size_t count, void
 bool ProbeReplicaRoute(CURL* curl,
                        const std::string& url,
                        std::chrono::steady_clock::time_point deadline,
-                       std::string* body) {
+                       std::string* body,
+                       bool* timed_out = nullptr) {
+  if (timed_out) *timed_out = false;
   const auto left = std::chrono::ceil<std::chrono::milliseconds>(
       deadline - std::chrono::steady_clock::now());
   if (left.count() <= 0) {
@@ -224,13 +226,16 @@ bool ProbeReplicaRoute(CURL* curl,
   body->clear();
   const auto timeout_ms = static_cast<long>(left.count());
   long status = 0;
-  return curl_easy_setopt(curl, CURLOPT_URL, url.c_str()) == CURLE_OK &&
-         curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeout_ms) == CURLE_OK &&
-         curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, timeout_ms) == CURLE_OK &&
-         curl_easy_setopt(curl, CURLOPT_WRITEDATA, body) == CURLE_OK &&
-         curl_easy_perform(curl) == CURLE_OK &&
-         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status) == CURLE_OK &&
-         status == 200;
+  if (curl_easy_setopt(curl, CURLOPT_URL, url.c_str()) != CURLE_OK ||
+      curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeout_ms) != CURLE_OK ||
+      curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, timeout_ms) != CURLE_OK ||
+      curl_easy_setopt(curl, CURLOPT_WRITEDATA, body) != CURLE_OK) {
+    return false;
+  }
+  const auto result = curl_easy_perform(curl);
+  if (timed_out) *timed_out = result == CURLE_OPERATION_TIMEDOUT;
+  return result == CURLE_OK &&
+         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status) == CURLE_OK && status == 200;
 }
 
 bool ProbeReplica(const std::string& upstream) {
@@ -567,18 +572,22 @@ RuntimeConfig LoadRuntimeConfig(const std::string& path_str) {
       config.replica_upstreams.push_back(upstream.get<std::string>());
     }
   }
-  if (config.protected_plane && config.runtime_engine == "llama.cpp" &&
-      config.enable_prefix_caching) {
-    const char* key = std::getenv("NAIM_INFER_KV_KEY");
-    if (config.replica_upstreams.empty()) {
+  const char* key = std::getenv("NAIM_INFER_KV_KEY");
+  if (config.protected_plane) {
+    if (config.replica_upstreams.empty() && config.runtime_engine == "llama.cpp" &&
+        config.enable_prefix_caching) {
       config.user_kv_slots = std::make_shared<naim::infer::UserKvSlots>(
           config.max_num_seqs, key ? key : "");
-    } else if (key) {
+    } else if (!config.replica_upstreams.empty() && key) {
       config.dispatch_reservation_key = naim::DispatchReservationKey(key);
+      if (const char* controller = std::getenv("NAIM_DISPATCH_RELAY_URL")) {
+        config.dispatch_relay_url = controller;
+      }
     }
-    // The local model process does not need the verification key.
-    unsetenv("NAIM_INFER_KV_KEY");
   }
+  // The model process does not need a verification key or callback address.
+  unsetenv("NAIM_INFER_KV_KEY");
+  unsetenv("NAIM_DISPATCH_RELAY_URL");
   if (config.runtime_engine == "llama.cpp" && !config.speculative_config.empty()) {
     naim::runtime::ValidateDraftConfig(config.speculative_config);
     if (config.speculative_config.at("method") == "auto" &&
@@ -1349,7 +1358,9 @@ bool ProxyHttpRequest(
     const std::string& request_data,
     const UpstreamTarget& upstream,
     std::string* timings_json,
-    bool* response_started) {
+    bool* response_started,
+    naim::infer::ModelResponseObservation* observation,
+    bool drain_on_disconnect) {
   if (response_started != nullptr) {
     *response_started = false;
   }
@@ -1359,10 +1370,12 @@ bool ProxyHttpRequest(
     }
   };
   const auto send_response = [&](const SimpleResponse& response) {
+    if (observation) observation->SetStatus(response.status_code);
     mark_response_started();
     SendResponse(client_fd, response);
   };
 
+  const auto started = std::chrono::steady_clock::now();
   HttpRequest request =
       naim::infer::runtime_support::ParseHttpRequest(request_data);
   // The Controller capability terminates at the replica gateway.
@@ -1562,6 +1575,7 @@ bool ProxyHttpRequest(
           (request.method == "POST" && request.path == "/v1/chat/completions")
           ? BuildUpstreamRequest(request, upstream)
           : ForceConnectionClose(request_data);
+  if (observation) observation->MarkHandoff();
   if (!SendAll(upstream_fd, proxied_request)) {
     std::cerr << "[naim-infer] proxy send failed upstream="
               << upstream.host << ":" << upstream.port << std::endl;
@@ -1573,7 +1587,8 @@ bool ProxyHttpRequest(
   std::array<char, 8192> buffer{};
   bool received_any_response = false;
   std::string stream_tail;
-  int watched_client_fd = client_fd;
+  int watched_client_fd = drain_on_disconnect ? -1 : client_fd;
+  bool client_available = true;
   while (true) {
     if (!WaitForUpstreamWhileClientConnected(upstream_fd, &watched_client_fd)) {
       std::cerr << "[naim-infer] proxy client closed; upstream request closed upstream="
@@ -1603,12 +1618,22 @@ bool ProxyHttpRequest(
       }
     }
     mark_response_started();
-    if (!SendAll(client_fd, std::string(buffer.data(), static_cast<std::size_t>(read_count)))) {
-      std::cerr << "[naim-infer] proxy send-to-client failed upstream="
-                << upstream.host << ":" << upstream.port << std::endl;
-      shutdown(upstream_fd, SHUT_RDWR);
-      close(upstream_fd);
-      return false;
+    if (client_available &&
+        !SendAll(client_fd, std::string(buffer.data(), static_cast<std::size_t>(read_count)))) {
+      client_available = false;
+      if (!drain_on_disconnect) {
+        std::cerr << "[naim-infer] proxy send-to-client failed upstream="
+                  << upstream.host << ":" << upstream.port << std::endl;
+        shutdown(upstream_fd, SHUT_RDWR);
+        close(upstream_fd);
+        return false;
+      }
+    }
+    if (observation) {
+      const auto elapsed = std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - started).count();
+      observation->Read(std::string_view(buffer.data(), static_cast<std::size_t>(read_count)),
+                        elapsed);
     }
   }
 
@@ -2174,9 +2199,11 @@ bool ProxyHttpRequest(
     const std::string& request_data,
     const UpstreamTarget& upstream,
     std::string* timings_json,
-    bool* response_started) {
+    bool* response_started,
+    naim::infer::ModelResponseObservation* observation,
+    bool drain_on_disconnect) {
   return ::ProxyHttpRequest(config, client_fd, request_data, upstream, timings_json,
-                            response_started);
+                            response_started, observation, drain_on_disconnect);
 }
 
 std::optional<SimpleResponse> ForwardHttpRequest(
@@ -2285,7 +2312,8 @@ HttpRequest ParseHttpRequest(const std::string& request_text) {
   return ::ParseHttpRequest(request_text);
 }
 
-std::string ProbeKvMatch(const std::string& upstream, const std::string& query) {
+std::string ProbeKvMatch(const std::string& upstream, const std::string& query,
+                         std::chrono::steady_clock::time_point deadline, bool* timed_out) {
   // Health probes already verified async DNS support. Never redirect a
   // signed capability or use an environment proxy for an internal request.
   const std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(), curl_easy_cleanup);
@@ -2298,8 +2326,7 @@ std::string ProbeKvMatch(const std::string& upstream, const std::string& query) 
   }
   std::string body;
   const auto base = upstream.substr(0, upstream.find_last_not_of('/') + 1);
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(60);
-  return ProbeReplicaRoute(curl.get(), base + "/internal/kv-match", deadline, &body)
+  return ProbeReplicaRoute(curl.get(), base + "/internal/kv-match", deadline, &body, timed_out)
              ? body : std::string{};
 }
 

@@ -40,7 +40,8 @@ bool SetPlaneRuntimeToken(DesiredState* state, const std::string& token) {
   bool updated = false;
   for (auto& instance : state->instances) {
     if (instance.role == InstanceRole::Infer && state->protected_plane &&
-        state->inference.runtime_engine == "llama.cpp" && state->inference.enable_prefix_caching) {
+        (instance.environment.contains("NAIM_REPLICA_UPSTREAMS") ||
+         (state->inference.runtime_engine == "llama.cpp" && state->inference.enable_prefix_caching))) {
       instance.environment["NAIM_INFER_KV_KEY"] = ComputeHmacSha256Hex(token, "naim-infer-kv-v1");
       updated = true;
     }

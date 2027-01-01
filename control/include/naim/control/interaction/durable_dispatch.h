@@ -16,7 +16,8 @@ std::shared_ptr<InteractionDispatchQueue::Permit> AcquireDurable(
     InteractionRequestClass kind,
     std::chrono::steady_clock::time_point deadline,
     InteractionDispatchQueue::BackgroundPolicy policy =
-        InteractionDispatchQueue::BackgroundPolicy::AllowAging);
+        InteractionDispatchQueue::BackgroundPolicy::AllowAging,
+    const std::string& request_id = {});
 
 // Only an explicitly keyed image operation can continue without its HTTP
 // caller.
@@ -25,7 +26,8 @@ std::optional<HttpResponse> RunDurableImage(const std::string& db_path,
                                             const std::string& plane,
                                             int generation,
                                             const std::string& app,
-                                            const std::string& body);
+                                            const std::string& body,
+                                            const std::string& request_id = {});
 
 std::jthread RecoverDispatch(const std::string& db_path,
                              ControllerNodeNames nodes,

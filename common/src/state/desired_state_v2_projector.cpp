@@ -585,6 +585,12 @@ void DesiredStateV2Projector::ProjectInfer() {
       port->second != std::to_string(state_.gateway.listen_port)) {
     env[port->first] = port->second;
   }
+  // The model cost mode is an operator setting, independent of the derived
+  // runtime identity and token variables.
+  const auto cost_mode = infer_instance_->environment.find("NAIM_INFER_MODEL_COST_MODE");
+  if (cost_mode != infer_instance_->environment.end()) {
+    env[cost_mode->first] = cost_mode->second;
+  }
   if (!env.empty()) {
     infer["env"] = env;
   }

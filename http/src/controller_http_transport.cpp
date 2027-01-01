@@ -72,7 +72,7 @@ SocketHandle ConnectHttpTarget(
   if (lookup != 0) {
     throw ControllerTransportError(
         "failed to resolve controller target '" + target.raw +
-        "': " + gai_strerror(lookup));
+        "': " + gai_strerror(lookup), false);
   }
 
   SocketHandle fd = naim::platform::kInvalidSocket;
@@ -116,7 +116,7 @@ SocketHandle ConnectHttpTarget(
   freeaddrinfo(results);
   if (!naim::platform::IsSocketValid(fd)) {
     throw ControllerTransportError(
-        "failed to connect to controller target '" + target.raw + "'");
+        "failed to connect to controller target '" + target.raw + "'", false);
   }
   return fd;
 }
@@ -402,7 +402,11 @@ OpenInteractionStreamRequest(
     upstream_request << "Host: " << target.host << ":" << target.port << "\r\n";
     upstream_request << "Connection: close\r\n";
     upstream_request << "Accept: text/event-stream\r\n";
-    upstream_request << "X-Naim-Request-Id: " << request_id << "\r\n";
+    if (std::none_of(headers.begin(), headers.end(), [](const auto& header) {
+          return LowercaseCopy(header.first) == "x-naim-request-id";
+        })) {
+      upstream_request << "X-Naim-Request-Id: " << request_id << "\r\n";
+    }
     bool content_type_written = false;
     for (const auto& [key, value] : headers) {
       upstream_request << key << ": " << value << "\r\n";

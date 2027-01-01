@@ -93,7 +93,8 @@ class InteractionHttpSupport final {
       const std::string& path,
       const std::string& body,
       const std::string& request_id,
-      const std::vector<std::pair<std::string, std::string>>& headers) const;
+      const std::vector<std::pair<std::string, std::string>>& headers,
+      bool* answered = nullptr) const;
   naim::controller::InteractionStreamingUpstreamConnection OpenRuntimeStream(
       const naim::controller::PlaneInteractionResolution& resolution,
       const naim::controller::ControllerEndpointTarget& target,
@@ -120,7 +121,8 @@ class InteractionHttpSupport final {
       const std::vector<std::pair<std::string, std::string>>& headers);
   HttpResponse SendHostdRuntimeProxyRequest(
       const naim::controller::PlaneInteractionResolution& resolution,
-      const naim::controller::RuntimeProxyRequest& request) const;
+      const naim::controller::RuntimeProxyRequest& request,
+      bool* answered) const;
 
   const naim::controller::ControllerRuntimeSupportService& runtime_support_service_;
   const naim::controller::DesiredStatePolicyService& desired_state_policy_service_;

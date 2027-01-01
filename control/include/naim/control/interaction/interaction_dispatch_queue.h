@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -10,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -47,6 +49,9 @@ class InteractionDispatchQueue {
     std::vector<std::string> placement;
     std::string replica;
     std::string plane;
+    Clock::time_point granted{};
+    std::map<std::string, double> fair_devices;
+    Clock::time_point fair_epoch{};
   };
   using Entry = std::shared_ptr<Ticket>;
   struct State {
@@ -55,6 +60,7 @@ class InteractionDispatchQueue {
     std::vector<std::string> resources;
     std::string plane;
     bool plane_wide_idle = false;
+    std::map<std::string, double> device_weights;
     std::deque<Entry> waiting;
     std::size_t active = 0;
     std::size_t active_non_interactive = 0;
@@ -77,6 +83,11 @@ class InteractionDispatchQueue {
     };
     std::map<std::string, QuietPeriod> quiet_periods;
     std::map<std::string, Clock::time_point> plane_quiet_until;
+    // Only shared-device grants with a waiting peer use this ledger.
+    using ServiceByClass = std::array<std::int64_t, 3>;
+    std::map<std::string, std::map<std::string, ServiceByClass>> device_service;
+    Clock::time_point fair_epoch{};
+    Clock::time_point state_changed_at{};
   };
 
   class Permit {
@@ -92,6 +103,8 @@ class InteractionDispatchQueue {
     // this grant before it sends work to one replica.
     bool BindReplica(const std::string& replica,
                      const std::vector<std::string>& devices, bool observe);
+    bool CanClaimReplica(const std::string& replica);
+    std::vector<std::string> Devices();
     std::vector<std::string> ReplicasWithIdleWork(
         const std::map<std::string, std::vector<std::string>>& devices);
 
@@ -114,16 +127,27 @@ class InteractionDispatchQueue {
       std::vector<std::string> resources = {});
   void Configure(InteractionDispatchMode mode, int capacity,
                  std::vector<std::string> resources, std::string plane = {},
-                 bool plane_wide_idle = false);
+                 bool plane_wide_idle = false,
+                 std::map<std::string, double> device_weights = {});
 
   enum class BackgroundPolicy { AllowAging, IdleOnly };
+  struct DecisionMetrics {
+    std::chrono::steady_clock::duration decision_time{};
+    // Replay the final instant before the deadline when there has been no
+    // scheduling state change since that instant.
+    std::optional<bool> same_snapshot_eligible;
+    // The same instant and hard policy with the cross-plane preference removed.
+    std::optional<bool> baseline_eligible;
+  };
+
   // Restored wait restores queue order. IdleOnly still waits from this enqueue.
   std::shared_ptr<Permit> Acquire(
       InteractionRequestClass request_class,
       std::chrono::steady_clock::time_point deadline,
       const std::function<void()>& check_cancelled = [] {},
       BackgroundPolicy policy = BackgroundPolicy::AllowAging,
-      std::chrono::milliseconds prior_wait = {});
+      std::chrono::milliseconds prior_wait = {},
+      DecisionMetrics* metrics = nullptr);
   struct Snapshot {
     int capacity;
     std::size_t active;
@@ -145,7 +169,10 @@ class InteractionDispatchQueue {
                           InteractionRequestClass request_class);
   static bool HasAged(const Entry& ticket, Clock::time_point now);
   bool ResourcesReady(const Entry& ticket, Clock::time_point now) const;
-  bool CanStart(const Entry& ticket, Clock::time_point now) const;
+  bool CanStart(const Entry& ticket, Clock::time_point now,
+                bool apply_cross_plane_fairness = true) const;
+  bool HasFairTurn(const Entry& ticket, Clock::time_point now) const;
+  std::map<std::string, double> ContestedDevices(const Entry& ticket) const;
 
   std::shared_ptr<Domain> domain_;
   std::shared_ptr<State> state_ = std::make_shared<State>();

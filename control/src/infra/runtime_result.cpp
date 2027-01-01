@@ -13,11 +13,18 @@ RuntimeResult RuntimeResult::Answer(HttpResponse answer) {
   return RuntimeResult(std::move(answer));
 }
 
-RuntimeResult RuntimeResult::Local(ServiceResult result) {
-  return RuntimeResult(std::move(result));
+RuntimeResult RuntimeResult::Local(ServiceResult result, bool definitely_not_sent) {
+  RuntimeResult local(std::move(result));
+  local.definitely_not_sent_ = definitely_not_sent;
+  return local;
 }
 
 const ServiceResult* RuntimeResult::local() const { return std::get_if<ServiceResult>(&value_); }
+
+int RuntimeResult::status_code() const {
+  if (const auto* answer = std::get_if<HttpResponse>(&value_)) return answer->status_code;
+  return ServiceOutcomeCode::Of(std::get<ServiceResult>(value_).outcome);
+}
 
 HttpResponse RuntimeResult::AsAnswer() const {
   if (const auto* answer = std::get_if<HttpResponse>(&value_)) {

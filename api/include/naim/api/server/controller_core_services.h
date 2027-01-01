@@ -22,7 +22,8 @@ namespace naim::controller {
 // settings must live longer.
 class ControllerCoreServices final {
  public:
-  explicit ControllerCoreServices(const ControlSettings& settings);
+  explicit ControllerCoreServices(const ControlSettings& settings,
+                                  const TelemetryLiveStore* telemetry = nullptr);
   ControllerCoreServices(const ControllerCoreServices&) = delete;
   ControllerCoreServices& operator=(const ControllerCoreServices&) = delete;
 

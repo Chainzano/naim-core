@@ -338,8 +338,8 @@ ReplicaAffinityRouter::ProbeMetrics ReplicaAffinityRouter::ProbeStatistics() {
 
 ReplicaAffinityRouter::ProbePlan ReplicaAffinityRouter::PlanProbes(
     const std::vector<std::string>& routable, const std::string& body,
-    int parallel_slots, ProbeMode mode) {
-  ProbePlan plan{routable, {}, {}, false};
+    int parallel_slots, ProbeMode mode, bool avoid_recent_failures) {
+  ProbePlan plan{routable, {}, {}, false, {}};
   if (routable.empty()) return plan;
   const auto shape = Describe(body);
   if (shape.points.size() <= kMaxProbePoints) {
@@ -349,16 +349,21 @@ ReplicaAffinityRouter::ProbePlan ReplicaAffinityRouter::PlanProbes(
   const std::lock_guard lock(mutex_);
   ++probe_metrics_.batches;
   probe_metrics_.eligible += routable.size();
-  if (routable.size() <= 2 || !shape.has_scope || !shape.affinity_allowed) {
-    // An unsupported request cannot establish live affinity. In adaptive
-    // mode do not fan it out to every worker just to confirm a miss.
-    if (mode == ProbeMode::Adaptive && routable.size() > 2)
+  const auto now = Clock::now();
+  if (avoid_recent_failures) {
+    std::erase_if(plan.workers, [&](const auto& worker) {
+      const auto retry = probe_retry_after_.find(worker);
+      return retry != probe_retry_after_.end() && now < retry->second;
+    });
+  }
+  if (plan.workers.size() <= 2 || !shape.has_scope || !shape.affinity_allowed) {
+    if (mode == ProbeMode::Adaptive && (!shape.has_scope || !shape.affinity_allowed))
       plan.workers.clear();
     probe_metrics_.requested += plan.workers.size();
     return plan;
   }
 
-  const auto now = Clock::now();
+  const auto probe_candidates = plan.workers;
   const auto slots = static_cast<std::size_t>(std::max(1, parallel_slots));
   const auto total_bytes = shape.points.empty() ? 0 : shape.points.back().bytes;
   const auto bucket = OutputBucket(shape.max_output);
@@ -370,7 +375,7 @@ ReplicaAffinityRouter::ProbePlan ReplicaAffinityRouter::PlanProbes(
   const auto output_tokens = std::max(estimated_output(output_by_limit_),
                                        estimated_output(background_output_by_limit_));
   std::vector<double> known_rates;
-  for (const auto& worker : routable) {
+  for (const auto& worker : probe_candidates) {
     if (const auto speed = speeds_.find(worker); speed != speeds_.end()) {
       if (const auto rate = PrefillRate(speed->second, false); rate > 0)
         known_rates.push_back(rate);
@@ -378,7 +383,7 @@ ReplicaAffinityRouter::ProbePlan ReplicaAffinityRouter::PlanProbes(
   }
   std::sort(known_rates.begin(), known_rates.end());
   const double prior_rate = known_rates.empty() ? 1.0 : known_rates[known_rates.size() / 2];
-  const auto start = probe_turn_++ % routable.size();
+  const auto start = probe_turn_++ % probe_candidates.size();
   struct Candidate {
     std::string worker;
     std::size_t pending = 0;
@@ -388,9 +393,9 @@ ReplicaAffinityRouter::ProbePlan ReplicaAffinityRouter::PlanProbes(
     Clock::time_point sampled;
   };
   std::vector<Candidate> candidates;
-  candidates.reserve(routable.size());
-  for (std::size_t i = 0; i < routable.size(); ++i) {
-    const auto& worker = routable[(start + i) % routable.size()];
+  candidates.reserve(probe_candidates.size());
+  for (std::size_t i = 0; i < probe_candidates.size(); ++i) {
+    const auto& worker = probe_candidates[(start + i) % probe_candidates.size()];
     const auto leases = open_.find(worker);
     const auto pending = leases == open_.end() ? 0 : leases->second.size();
     const auto previous = observed_slots_.find(worker);
@@ -435,6 +440,17 @@ ReplicaAffinityRouter::ProbePlan ReplicaAffinityRouter::PlanProbes(
   if (mode == ProbeMode::Adaptive) {
     plan.workers = plan.shortlist;
     plan.adaptive = true;
+    const auto spare = std::find_if(candidates.begin(), candidates.end(), [&](const auto& candidate) {
+      return candidate.worker != fastest.worker && candidate.worker != second->worker;
+    });
+    if (spare != candidates.end()) plan.fallback_worker = spare->worker;
+  } else if (plan.workers.size() > kMaxShadowProbes) {
+    plan.workers = plan.shortlist;
+    for (const auto& candidate : candidates) {
+      if (plan.workers.size() == kMaxShadowProbes) break;
+      if (candidate.worker != fastest.worker && candidate.worker != second->worker)
+        plan.workers.push_back(candidate.worker);
+    }
   }
   probe_metrics_.requested += plan.workers.size();
   return plan;
@@ -443,7 +459,8 @@ ReplicaAffinityRouter::ProbePlan ReplicaAffinityRouter::PlanProbes(
 std::string ReplicaAffinityRouter::Acquire(
     const std::vector<std::string>& eligible, const std::string& body,
     int parallel_slots, std::uint64_t* ticket, RouteEstimate* estimate,
-    bool require_signed_scope, bool allow_cache, const SlotStates* live, bool observe) {
+    bool require_signed_scope, bool allow_cache, const SlotStates* live, bool observe,
+    const ModelWork* model_work, bool adaptive_cost, std::string_view baseline_upstream) {
   if (ticket != nullptr) *ticket = 0;
   if (estimate != nullptr) *estimate = {};
   if (eligible.empty()) return {};
@@ -456,10 +473,16 @@ std::string ReplicaAffinityRouter::Acquire(
   const auto now = Clock::now();
   bool shortlist_usable = false;
   if (live) {
-    for (const auto& url : eligible) {
-      const auto probe = live->find(url);
-      if (!observe && probe != live->end())
-        observed_slots_.insert_or_assign(url, SlotObservation{probe->second, now});
+    if (!observe) {
+      for (const auto& url : eligible) {
+        const auto probe = live->find(url);
+        if (probe != live->end()) {
+          observed_slots_.insert_or_assign(url, SlotObservation{probe->second, now});
+          probe_retry_after_.erase(url);
+        }
+      }
+      for (const auto& worker : live->timed_out_workers)
+        probe_retry_after_.insert_or_assign(worker, now + std::chrono::seconds(2));
     }
     if (live->adaptive && require_signed_scope && shape.has_scope && live->shortlist.size() == 2 &&
         live->shortlist.front() != live->shortlist.back()) {
@@ -482,7 +505,18 @@ std::string ReplicaAffinityRouter::Acquire(
   }
   const bool shortlist_fallback = live && live->adaptive && !shortlist_usable;
   if (!observe && shortlist_fallback) ++probe_metrics_.fallback;
-  const auto& routable = shortlist_usable ? live->shortlist : eligible;
+  const auto& considered = shortlist_usable ? live->shortlist : eligible;
+  std::vector<std::string> responsive;
+  if (adaptive_cost && considered.size() > 1) {
+    for (const auto& worker : considered) {
+      const auto retry = probe_retry_after_.find(worker);
+      if (retry == probe_retry_after_.end() || now >= retry->second)
+        responsive.push_back(worker);
+    }
+  }
+  // A slow KV route is a temporary signal. Keep a last healthy model
+  // endpoint eligible even if its KV route timed out.
+  const auto& routable = responsive.empty() ? considered : responsive;
   const auto bucket = OutputBucket(shape.max_output);
   // A missing or disagreeing probe cannot establish a trusted class.
   const auto verified_class = [&](bool interactive) {
@@ -594,12 +628,27 @@ std::string ReplicaAffinityRouter::Acquire(
   std::string chosen;
   double best_cost = std::numeric_limits<double>::infinity();
   std::optional<double> idle_cost;
-  double reserved_compute = 0;
   bool best_blocking_prefill = true;
   double selected_service = 0;
   double selected_prefill = 0;
   double selected_wait = 0;
   bool selected_overlap = false;
+  std::optional<ModelForecast> selected_forecast;
+  double selected_prediction_wait_ms = 0;
+  bool selected_idle = false;
+  struct Alternative {
+    std::string worker;
+    PrefixMatch match;
+    ModelForecast forecast;
+    double score;
+    double service;
+    double prefill;
+    double wait;
+    double prediction_wait;
+    double cost;
+  };
+  std::optional<Alternative> alternative;
+  double considered_reservation_ms = 0;
   bool best_calibrated = false;
   PrefixMatch selected_prefix;
   std::size_t least_open = std::numeric_limits<std::size_t>::max();
@@ -632,6 +681,20 @@ std::string ReplicaAffinityRouter::Acquire(
   const bool interactive_cold_order = verified_interactive && !measured;
   const auto start = interactive_cold_order ? cold_interactive_turn_ : turn_;
   if (!observe && !interactive_cold_order) ++turn_;
+  const bool rank_by_profile = adaptive_cost && model_work &&
+      (!live || !allow_affinity || std::all_of(routable.begin(), routable.end(),
+          [&](const auto& worker) { return live->contains(worker); }));
+  constexpr auto kRankingSamples = ReplicaCostProfile::kRankingSamples;
+  const auto uses_first = [&](const ModelForecast& forecast) {
+    return !verified_background && forecast.first_ms.has_value();
+  };
+  const auto calibrated_forecast = [&](const ModelForecast& forecast) {
+    return forecast.samples >= kRankingSamples &&
+           (!uses_first(forecast) || forecast.first_samples >= kRankingSamples);
+  };
+  const auto tail = [&](const ModelForecast& forecast) {
+    return uses_first(forecast) ? *forecast.first_tail_ms : forecast.finish_tail_ms;
+  };
   std::size_t best_ties = 0;
   for (std::size_t index = 0; index < routable.size(); ++index) {
     const auto& upstream = routable[(start + index) % routable.size()];
@@ -701,13 +764,16 @@ std::string ReplicaAffinityRouter::Acquire(
       }
     }
     double wait = 0;
+    double reservation_ms = 0;
     bool overlap = false;
+    bool calibrated = false;
+    double legacy_cost = 0;
     if (measured) {
       // Background work yields at the next batch. Charge contention for
       // occupied lanes instead of waiting for a full decode. A worker with
       // no prefill measurements cannot beat the fastest measured rate on
       // borrowed data alone when an interactive lane is available.
-      const bool calibrated = own_rate > 0;
+      calibrated = own_rate > 0;
       const auto bytes_per_token = bytes_per_token_ > 0 ? bytes_per_token_ : kDefaultBytesPerToken;
       const auto prefill_ms_per_byte = 1.0 / bytes_per_token / rate;
       wait = priority_slots > 0
@@ -751,7 +817,7 @@ std::string ReplicaAffinityRouter::Acquire(
       }
       if (upstream == protected_worker) {
         if (!last_lane)
-          reserved_compute = std::clamp(prefill - protected_turn_ms, 0.0, protected_turn_ms);
+          reservation_ms = std::clamp(prefill - protected_turn_ms, 0.0, protected_turn_ms);
         // Long decodes also share memory bandwidth. Estimate how much of
         // this job overlaps the next turn. No alternate decode sample is
         // needed. Avoid a charge for short prefix hits or expired bursts.
@@ -762,18 +828,46 @@ std::string ReplicaAffinityRouter::Acquire(
           // to competition. Bound the premium by one overlapping pair.
           const double contention = last_lane
               ? 2 * exposure + std::min(prefill, exposure) : exposure;
-          reserved_compute = std::max(reserved_compute, contention);
+          reservation_ms = std::max(reservation_ms, contention);
         }
-        wait += reserved_compute;
+        considered_reservation_ms = std::max(considered_reservation_ms, reservation_ms);
+        wait += reservation_ms;
       }
       const auto uncertainty = verified_interactive && !calibrated && known == 0
                                    ? service / static_cast<double>(slots) : 0.0;
-      const auto cost = service + wait + uncertainty;
-      if (idle && calibrated && (!idle_cost || cost < *idle_cost)) idle_cost = cost;
-      if (cost > best_cost || (cost == best_cost && (!calibrated || best_calibrated))) continue;
+      legacy_cost = service + wait + uncertainty;
+      if (idle && calibrated && (!idle_cost || legacy_cost < *idle_cost)) idle_cost = legacy_cost;
+    } else if (model_work) {
+      const auto without_queue = cost_profile_.Predict(
+          upstream, *model_work, verified_background, false, 0, service, 0);
+      service = without_queue.finish_ms;
+      wait = (pending ? EstimateWait(found->second, parallel_slots, now, service) : 0) +
+             (active - pending) * service;
+    }
+    const double prediction_wait = wait - reservation_ms;
+    std::optional<ModelForecast> forecast;
+    if (model_work) {
+      const auto first = calibrated_speed && prefill > 0
+          ? prefill + calibrated_speed->proxy_ms + calibrated_speed->decode_ms_per_token : 0;
+      forecast = cost_profile_.Predict(upstream, *model_work, verified_background,
+                                      known > 0, prediction_wait, service, first);
+    }
+    const bool idle_for_profile = live && allow_affinity ? idle : active == 0;
+    if (forecast && rank_by_profile && idle_for_profile && calibrated_forecast(*forecast)) {
+      const double score = tail(*forecast) + reservation_ms;
+      if (!alternative || score < alternative->score) {
+        alternative = Alternative{upstream, match, *forecast, score, service, prefill, wait,
+                                  prediction_wait, legacy_cost};
+      }
+    }
+    const bool baseline_route = upstream == baseline_upstream;
+    if (!baseline_route && !baseline_upstream.empty() && chosen == baseline_upstream) continue;
+    if (!baseline_route && measured) {
+      if (legacy_cost > best_cost ||
+          (legacy_cost == best_cost && (!calibrated || best_calibrated))) continue;
       best_calibrated = calibrated;
-      best_cost = cost;
-    } else {
+      best_cost = legacy_cost;
+    } else if (!baseline_route) {
       // A bulk prefill can occupy compute even when a KV slot is free.
       // Before calibration, prefer a known noncompeting replica, then a prefix.
       if (!chosen.empty() && blocking_prefill > best_blocking_prefill) continue;
@@ -794,6 +888,33 @@ std::string ReplicaAffinityRouter::Acquire(
     selected_wait = wait;
     selected_overlap = overlap;
     selected_prefix = match;
+    selected_forecast = forecast;
+    selected_prediction_wait_ms = prediction_wait;
+    selected_idle = idle_for_profile;
+    if (measured) best_cost = legacy_cost;
+  }
+
+  // Keep the normal route unless comparable idle profiles show a clear
+  // gain after the candidate's tail error and any competing work.
+  if (alternative && selected_forecast && selected_idle && calibrated_forecast(*selected_forecast) &&
+      alternative->worker != chosen) {
+    const double baseline = uses_first(*selected_forecast) ? *selected_forecast->first_ms
+                                                           : selected_forecast->finish_ms;
+    const double minimum_gain = std::max(10.0, baseline * 0.15);
+    if (alternative->score + minimum_gain < baseline &&
+        alternative->forecast.finish_tail_ms <= selected_forecast->finish_tail_ms * 1.05) {
+      chosen = alternative->worker;
+      selected_prefix = alternative->match;
+      selected_forecast = alternative->forecast;
+      selected_wait = alternative->wait;
+      selected_prediction_wait_ms = alternative->prediction_wait;
+      selected_prefill = alternative->prefill;
+      selected_service = alternative->service;
+      selected_overlap = false;
+      best_ties = 0;
+      if (estimate) estimate->profile_selected = true;
+      if (measured) best_cost = alternative->cost;
+    }
   }
 
   std::optional<bool> shadow_contains;
@@ -811,10 +932,15 @@ std::string ReplicaAffinityRouter::Acquire(
     estimate->service_ms = selected_service;
     estimate->wait_ms = selected_wait;
     estimate->idle_cost_ms = idle_cost;
-    estimate->reserved_compute_ms = reserved_compute;
-    if (measured) estimate->cost_ms = best_cost;
+    estimate->reserved_compute_ms = considered_reservation_ms;
+    estimate->prediction_wait_ms = selected_prediction_wait_ms;
+    estimate->warm = selected_prefix.bytes > 0;
+    estimate->background = verified_background;
+    estimate->timed_out_workers_skipped = considered.size() - routable.size();
+    estimate->forecast = selected_forecast;
+    if (measured && !chosen.empty()) estimate->cost_ms = best_cost;
   }
-  if (observe) return chosen;
+  if (observe || chosen.empty()) return chosen;
   Work work{++next_ticket_, now, selected_service, selected_prefill, total_bytes,
             total_bytes - selected_prefix.bytes, bucket, {}, slots,
             interactive_cold_order && selected_prefix.bytes == 0 && best_ties > 1,
@@ -842,6 +968,15 @@ std::string ReplicaAffinityRouter::Acquire(
   }
   running.push_back(std::move(work));
   return chosen;
+}
+
+void ReplicaAffinityRouter::ObserveExecution(
+    const std::string& upstream, const ModelWork& work, const RouteEstimate& estimate,
+    const ModelExecution& execution) {
+  if (!estimate.forecast) return;
+  const std::lock_guard lock(mutex_);
+  cost_profile_.Observe(upstream, work, estimate.background, estimate.warm,
+                        estimate.prediction_wait_ms, *estimate.forecast, execution);
 }
 
 void ReplicaAffinityRouter::Release(const std::string& upstream,

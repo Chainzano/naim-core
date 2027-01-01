@@ -184,6 +184,8 @@ if(NAIM_ENABLE_TESTS AND NOT WIN32)
         "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/infer_replica_support.cpp"
         "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/llama_prompt_cache_policy.cpp"
         "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/replica_affinity_router.cpp"
+        "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/replica_cost_profile.cpp"
+        "${CMAKE_SOURCE_DIR}/runtime/infer/src/http/model_response_observation.cpp"
         "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/vllm_launch_argument_builder.cpp"
     )
   endif()
@@ -377,6 +379,8 @@ if(NAIM_ENABLE_TESTS AND NOT WIN32)
     set_tests_properties(training-group-runtime PROPERTIES TIMEOUT 100)
     add_test(NAME lora-pair-contract COMMAND "${Python3_EXECUTABLE}" -B
       "${CMAKE_CURRENT_SOURCE_DIR}/../runtime/training/lora_pair_tests.py")
+    add_test(NAME scheduling-report
+      COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scheduling_report_test.py")
     add_test(NAME interaction-dispatch-http COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/interaction_dispatch_http_contract.py"
       "$<TARGET_FILE:naim-http-transport-probe>")

@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <istream>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -28,6 +29,10 @@ class HostdSystemTelemetryCollector final {
 
   static std::optional<naim::GpuTelemetrySnapshot>
   ParseNvidiaSmiQueryOutput(const std::string& output);
+
+  static void ApplyNvidiaSharedMemoryObservation(
+      naim::GpuTelemetrySnapshot& snapshot, const std::string& gpu_query,
+      std::istream& meminfo);
 
   naim::DiskTelemetrySnapshot CollectDiskTelemetry(
       const naim::DesiredState& state,

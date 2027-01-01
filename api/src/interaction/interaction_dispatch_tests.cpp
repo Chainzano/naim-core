@@ -1,5 +1,7 @@
 #include "naim/api/http/controller_http_server.h"
 #include "naim/api/interaction/managed_operations_http_service.h"
+#include "naim/control/infra/runtime_result.h"
+#include "naim/control/interaction/active_device_dispatch.h"
 #include "naim/control/interaction/interaction_dispatch_identity.h"
 #include "naim/control/interaction/interaction_dispatch_queue.h"
 #include "naim/control/interaction/interaction_dispatch_registry.h"
@@ -14,6 +16,7 @@
 
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
+#include "naim/state/sqlite_statement.h"
 
 using naim::HttpRequest;
 
@@ -441,21 +444,24 @@ void RegistryReplicaCapabilities() {
          "An all-busy pool could fall back to an occupied device");
   cover_a->Release();
   const auto one_free = reserve();
+  const std::string nonce(24, 'a');
+  const std::string digest(64, 'b');
   Expect(excluded == R"(["infer-b"])" &&
              registry.BindReplica(one_free, state.plane_name, db_path, "infer-b") == 409 &&
-             registry.BindReplica(one_free, state.plane_name, db_path, "infer-a") == 204,
+             registry.BindReplica(one_free, state.plane_name, db_path, "infer-a", nonce,
+                                  digest) == 204,
          "An active cover did not leave the independent replica available");
   cover_b->Release();
   contested->Release();
   auto permit = queue->Acquire(Class::Interactive, Clock::now() + 2s);
   auto no_cache = state;
   no_cache.inference.enable_prefix_caching = false;
-  Expect(registry.ReserveReplica(permit, no_cache, db_path, 1, Clock::now() + 2s).empty(),
-         "A gateway without the required local key received a capability");
+  Expect(!registry.ReserveReplica(permit, no_cache, db_path, 1, Clock::now() + 2s).empty(),
+         "A gateway without prefix caching could not reserve an eligible device");
   const auto token = registry.ReserveReplica(permit, state, db_path, 1, Clock::now() + 2s);
   Expect(token.size() == 64, "Managed topology did not produce a capability");
   const auto bind = [&](const std::string& value, const std::string& replica) {
-    return registry.BindReplica(value, state.plane_name, db_path, replica);
+    return registry.BindReplica(value, state.plane_name, db_path, replica, nonce, digest);
   };
   Expect(bind(std::string(64, '0'), "infer-a") == 401 &&
              registry.BindReplica(token, "other-plane", db_path, "infer-a") == 401 &&
@@ -474,14 +480,104 @@ void RegistryReplicaCapabilities() {
   both.arrive_and_wait();
   const bool selected_a = first_bind.get() == 204;
   const bool selected_b = second_bind.get() == 204;
-  Expect(selected_a != selected_b && bind(token, selected_a ? "infer-a" : "infer-b") == 204,
+  const std::string selected = selected_a ? "infer-a" : "infer-b";
+  Expect(selected_a != selected_b && bind(token, selected) == 204,
          "Concurrent callbacks did not select exactly one replica");
+  const auto claim = [&](InteractionDispatchRegistry& source) {
+    return source.ClaimReplica(token, state.plane_name, db_path, selected, nonce, digest);
+  };
   db.UpdatePlaneAppliedGeneration(state.plane_name, 2);
-  Expect(bind(token, selected_a ? "infer-a" : "infer-b") == 409,
-         "An earlier plane generation could still authorize inference");
+  Expect(claim(registry) == 409, "A generation change after bind still authorized inference");
   db.UpdatePlaneAppliedGeneration(state.plane_name, 1);
+  Expect(registry.ClaimReplica(token, state.plane_name, db_path, selected, nonce,
+                               std::string(64, 'c')) == 409,
+         "A claim for a modified body was authorized");
+  InteractionDispatchRegistry restarted;
+  Expect(claim(restarted) == 409, "A restarted controller accepted an abandoned reservation");
+  std::barrier claim_start(3);
+  const auto race_claim = [&] {
+    claim_start.arrive_and_wait();
+    return claim(registry);
+  };
+  auto first_claim = std::async(std::launch::async, race_claim);
+  auto second_claim = std::async(std::launch::async, race_claim);
+  claim_start.arrive_and_wait();
+  const auto first_status = first_claim.get();
+  const auto second_status = second_claim.get();
+  Expect((first_status == 204 && second_status == 409) ||
+             (first_status == 409 && second_status == 204),
+         "Exactly one concurrent claim must succeed");
+  Expect(claim(registry) == 409 && claim(restarted) == 409,
+         "An accepted reservation could be replayed after its reply was lost");
+  sqlite3* handle = nullptr;
+  const int opened = sqlite3_open_v2(db_path.c_str(), &handle, SQLITE_OPEN_READWRITE, nullptr);
+  const std::unique_ptr<sqlite3, decltype(&sqlite3_close_v2)> session(handle, sqlite3_close_v2);
+  Expect(opened == SQLITE_OK, "Could not open the active device fixture");
+  naim::SqliteStatement mark_previous_owner(session.get(),
+      "UPDATE dispatch_active_devices_v1 SET owner='previous-controller' WHERE executor=?");
+  mark_previous_owner.BindText(1, selected);
+  mark_previous_owner.StepDone();
+  const auto devices = ActiveDeviceDispatch::BlockedDevices(db_path);
+  Expect(devices.size() == 1, "A restart did not retain the selected device");
+  ActiveDeviceDispatch direct(db_path, state.plane_name, 1, "direct", nullptr, {}, devices);
+  bool refused = false;
+  try {
+    direct.Start();
+  } catch (const InteractionDispatchError& error) {
+    refused = error.code == "dispatch_device_outcome_pending";
+  }
+  Expect(refused, "A direct request reused a device from a previous controller");
+  ActiveDeviceDispatch::Finish(db_path, state.plane_name, selected, token, nonce,
+                               std::string(64, 'c'));
+  Expect(ActiveDeviceDispatch::BlockedDevices(db_path) == devices,
+         "A completion for a different request released the running device");
+  ActiveDeviceDispatch::Finish(db_path, state.plane_name, selected, token, nonce, digest);
+  ActiveDeviceDispatch::Finish(db_path, state.plane_name, selected, token, nonce, digest);
+  direct.Start();
+  direct.Complete();
+  Expect(ActiveDeviceDispatch::BlockedDevices(db_path).empty(),
+         "An acknowledged completion left the device quarantined");
+  for (const int status : {400, 503}) {
+    {
+      ActiveDeviceDispatch app(db_path, state.plane_name, 1, "app:cover", nullptr, {}, devices);
+      app.Start();
+      const auto response = RuntimeResult::Answer(naim::HttpResponse{.status_code = status});
+      if (response.OutcomeKnown()) app.Complete();
+    }
+    Expect(ActiveDeviceDispatch::BlockedDevices(db_path).empty(),
+           "A complete app validation or busy response quarantined the device");
+  }
+  {
+    ActiveDeviceDispatch orphan(db_path, state.plane_name, 1, "app:cover", nullptr, {}, devices);
+    orphan.Start();
+  }
+  Expect(ActiveDeviceDispatch::BlockedDevices(db_path) == devices,
+         "A direct request of unknown outcome did not quarantine its device");
+  // The direct executor in this fixture has now stopped. The operation has no
+  // callback, so test the operator's confirmed release on the exact lease.
+  std::string orphan_id;
+  {
+    naim::SqliteStatement find(session.get(),
+        "SELECT lease_id FROM dispatch_active_devices_v1 WHERE executor='app:cover' AND uncertain=1");
+    Expect(find.StepRow(), "The orphan did not retain an operator-visible lease ID");
+    orphan_id = reinterpret_cast<const char*>(sqlite3_column_text(find.raw(), 0));
+  }
+  naim::SqliteStatement confirmed_stop(session.get(),
+      "DELETE FROM dispatch_active_devices_v1 WHERE lease_id=?");
+  confirmed_stop.BindText(1, orphan_id);
+  confirmed_stop.StepDone();
+  {
+    ActiveDeviceDispatch next(db_path, state.plane_name, 1, "app:cover", nullptr, {}, devices);
+    next.Start();
+    next.Complete();
+  }
+  const auto late = registry.ReserveReplica(permit, state, db_path, 1, Clock::now() + 2s);
+  Expect(!late.empty() && bind(late, selected) == 204, "Could not prepare the late claim fixture");
+  ActiveDeviceDispatch::Finish(db_path, state.plane_name, selected, late, nonce, digest);
+  Expect(registry.ClaimReplica(late, state.plane_name, db_path, selected, nonce, digest) == 409,
+         "A claim after a terminal receipt started work");
   permit->Release();
-  Expect(bind(token, "infer-a") == 409, "A released permit accepted a callback");
+  Expect(bind(token, "infer-a") == 401, "A consumed reservation could be rebound");
   auto expired = queue->Acquire(Class::Interactive, Clock::now() + 2s);
   const auto expiring = registry.ReserveReplica(expired, state, db_path, 1, Clock::now() + 50ms);
   Expect(!expiring.empty(), "Could not register the deadline fixture");
@@ -603,6 +699,99 @@ void AgedRequestCollectsSharedDevices() {
   Expect(younger.get() && reserved && still_waiting,
          "A newer lane starved a background request that had aged on two devices");
 }
+void SharedDeviceChargesPlaneService() {
+  using Class = InteractionRequestClass;
+  using namespace std::chrono_literals;
+  const auto mode = InteractionDispatchMode::InteractivePriority;
+  auto domain = std::make_shared<InteractionDispatchQueue::Domain>();
+  InteractionDispatchQueue holder(mode, 1, domain, {"gpu-0"});
+  InteractionDispatchQueue first(mode, 1, domain);
+  InteractionDispatchQueue second(mode, 1, domain);
+  InteractionDispatchQueue independent(mode, 1, domain);
+  first.Configure(mode, 1, {"gpu-0"}, "plane-a");
+  second.Configure(mode, 1, {"gpu-0"}, "plane-b");
+  independent.Configure(mode, 1, {"gpu-1"}, "plane-a");
+
+  const auto deadline = Clock::now() + 3s;
+  auto active = holder.Acquire(Class::Background, deadline);
+  const auto submit = [&](InteractionDispatchQueue& queue) {
+    return std::async(std::launch::async, [&, target = &queue] {
+      return target->Acquire(Class::Background, deadline);
+    });
+  };
+  auto first_start = submit(first);
+  WaitPending(first, 1);
+  auto first_backlog = submit(first);
+  WaitPending(first, 2);
+  auto second_start = submit(second);
+  WaitPending(second, 1);
+  auto other_device = independent.Acquire(Class::Background, deadline);
+  Expect(other_device != nullptr && other_device->wait_ms() < 250,
+         "Shared-device service accounting stalled a separate device");
+  other_device->Release();
+  active->Release();
+  auto first_grant = first_start.get();
+  std::this_thread::sleep_for(10ms);
+  first_grant->Release();
+  auto second_grant = second_start.get();
+  const bool first_waited = first_backlog.wait_for(10ms) == std::future_status::timeout;
+  second_grant->Release();
+  Expect(first_backlog.get() && first_waited,
+         "A plane with queued work ran again ahead of another plane's first turn");
+}
+
+void DeadlineReplayUsesTheSameStateAndPolicy() {
+  using Class = InteractionRequestClass;
+  using Queue = InteractionDispatchQueue;
+  using namespace std::chrono_literals;
+  const auto mode = InteractionDispatchMode::InteractivePriority;
+  Queue queue(mode, 1);
+  Queue::DecisionMetrics metrics;
+  auto held = queue.Acquire(Class::Interactive, Clock::now() + 1s);
+  const auto timeout = [&](Queue& target, std::function<void()> before_check) {
+    try {
+      target.Acquire(Class::Interactive, Clock::now() + 80ms, before_check,
+                     Queue::BackgroundPolicy::AllowAging, {}, &metrics);
+    } catch (const InteractionDispatchError& error) {
+      return error.code == "interaction_queue_timeout";
+    }
+    return false;
+  };
+  Expect(timeout(queue, [] {}) && metrics.same_snapshot_eligible == false &&
+             metrics.baseline_eligible == false,
+         "A capacity denial was reported as eligible in the unchanged snapshot");
+  held->Release();
+  Expect(timeout(queue, [] { std::this_thread::sleep_for(100ms); }) &&
+             metrics.same_snapshot_eligible == true && metrics.baseline_eligible == true,
+         "A missed eligible deadline was not identified");
+
+  const auto domain = std::make_shared<Queue::Domain>();
+  Queue earlier(mode, 1, domain);
+  Queue later(mode, 1, domain);
+  earlier.Configure(mode, 1, {"gpu-0"}, "plane-a");
+  later.Configure(mode, 1, {"gpu-0"}, "plane-b");
+  std::promise<void> early_check;
+  auto early_gate = early_check.get_future().share();
+  auto first = std::async(std::launch::async, [&] {
+    return earlier.Acquire(Class::Interactive, Clock::now() + 2s,
+                           [&] { early_gate.wait(); });
+  });
+  WaitPending(earlier, 1);
+  const bool timed_out = timeout(later, [] {});
+  early_check.set_value();
+  Expect(first.get() && timed_out && metrics.same_snapshot_eligible == false &&
+             metrics.baseline_eligible == true,
+         "A fair turn given to a competing plane was counted as a false block");
+
+  auto blocks_past_deadline = [&] {
+    std::this_thread::sleep_for(100ms);
+    queue.Configure(InteractionDispatchMode::Fifo, 1, {});
+  };
+  Expect(timeout(queue, blocks_past_deadline) && !metrics.same_snapshot_eligible &&
+             !metrics.baseline_eligible,
+         "Replay classified a snapshot after the queue configuration had changed");
+}
+
 void IdentityAndPolicy() {
   HttpRequest managed;
   managed.method = "POST";
@@ -686,6 +875,8 @@ int interaction_dispatch_tests() {
   IdleOnlyRechecksSharedActivityAndPendingChat();
   RestoredWaitKeepsLaneAndDeviceOrder();
   AgedRequestCollectsSharedDevices();
+  SharedDeviceChargesPlaneService();
+  DeadlineReplayUsesTheSameStateAndPolicy();
   Ordering(naim::controller::InteractionDispatchMode::Fifo);
   Ordering(naim::controller::InteractionDispatchMode::InteractivePriority);
   CancellationAndBounds();

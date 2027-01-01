@@ -4,9 +4,17 @@
 #include <chrono>
 #include <map>
 
+#include "naim/control/telemetry/telemetry_live_store.h"
 #include "naim/planning/node_load.h"
 
 namespace naim::controller {
+namespace {
+
+constexpr auto kSharedMemoryMaxAgeSeconds = 15;
+constexpr int kSharedMemoryMinimumReserveMb = 16 * 1024;
+constexpr int kSharedMemoryReserveDivisor = 8;
+
+}  // namespace
 
 naim::NodeSelectionAvailability MapNodeAvailability(
     naim::NodeAvailability availability) {
@@ -21,7 +29,9 @@ naim::NodeSelectionAvailability MapNodeAvailability(
   return naim::NodeSelectionAvailability::kUnavailable;
 }
 
-LocalNodeSelector::LocalNodeSelector(std::int64_t max_age_ms) {
+LocalNodeSelector::LocalNodeSelector(std::int64_t max_age_ms,
+                                     const TelemetryLiveStore* telemetry)
+    : telemetry_(telemetry) {
   freshness_policy_.max_age_ms = max_age_ms;
 }
 
@@ -133,6 +143,21 @@ PlacementGpuInventory LocalNodeSelector::CollectGpuInventory(
       newest_age = age;
       newest = std::move(snapshot);
     }
+    if (telemetry_ && !newest_failed) {
+      auto live = telemetry_->LatestGpuObservation(name);
+      const auto shared_pool = [](const GpuTelemetrySnapshot& snapshot) {
+        return std::ranges::any_of(snapshot.devices, [](const auto& device) {
+          return device.shared_system_memory.has_value();
+        });
+      };
+      if (live && (shared_pool(*live) || (newest && shared_pool(*newest)))) {
+        const auto age = fresh_age(live->collected_at);
+        if (age && (!newest_age || *age <= *newest_age)) {
+          newest = std::move(live);
+          newest_age = age;
+        }
+      }
+    }
     if (!newest) {
       inventory.rejections[name] = "gpu_telemetry_missing_or_stale";
       continue;
@@ -156,8 +181,27 @@ PlacementGpuInventory LocalNodeSelector::CollectGpuInventory(
       if (device.gpu_device.empty()) {
         continue;
       }
-      const auto free_mb = device.FreeMemoryBudgetMb();
+      auto free_mb = device.FreeMemoryBudgetMb();
+      int total_mb = device.total_vram_mb;
+      auto source = newest->source;
       const PlacementGpuKey key{name, device.gpu_device};
+      if (!free_mb && backend == "cuda" && newest->devices.size() == 1 &&
+          (source == "nvml" || source == "nvidia-smi") &&
+          device.shared_system_memory && !device.total_vram_available &&
+          !device.used_vram_available && !device.free_vram_available) {
+        if (*newest_age > kSharedMemoryMaxAgeSeconds) {
+          inventory.rejections[name + "/" + device.gpu_device] = "shared_memory_budget_stale";
+          continue;
+        }
+        // Keep a reserve for the OS and other CPU-side allocations. The
+        // existing device ledger deducts unapplied GPU reservations once.
+        const auto& memory = *device.shared_system_memory;
+        const int reserve_mb = std::max(kSharedMemoryMinimumReserveMb,
+                                       memory.total_mb / kSharedMemoryReserveDivisor);
+        total_mb = std::max(0, memory.total_mb - reserve_mb);
+        free_mb = std::max(0, memory.available_mb - reserve_mb);
+        source = "linux-meminfo";
+      }
       if (!free_mb) {
         inventory.rejections[name + "/" + device.gpu_device] = "gpu_memory_budget_unknown";
         continue;
@@ -167,7 +211,7 @@ PlacementGpuInventory LocalNodeSelector::CollectGpuInventory(
         continue;
       }
       inventory.devices.emplace(key, PlacementGpu{
-          backend, newest->source, device.total_vram_mb, *free_mb,
+          backend, std::move(source), total_mb, *free_mb,
           device.UtilizationPercent(),
           inventory.collected_at_ms - *newest_age * 1000LL});
     }
