@@ -31,118 +31,163 @@ bool HasTextDelta(const nlohmann::json& payload) {
 
 }  // namespace
 
-void ModelResponseObservation::ReadEvents(std::string_view bytes, double elapsed_ms) {
-  event_.append(bytes);
-  std::size_t consumed = 0;
-  for (auto end = event_.find('\n'); end != std::string::npos;
-       end = event_.find('\n', consumed)) {
-    auto line = std::string_view(event_).substr(consumed, end - consumed);
-    consumed = end + 1;
-    if (line.ends_with('\r')) line.remove_suffix(1);
-    if (!line.starts_with("data:")) continue;
-    line.remove_prefix(5);
-    if (line.starts_with(' ')) line.remove_prefix(1);
-    if (line == "[DONE]") {
-      stream_done_ = true;
-      stopped_ = true;
-      break;
+void ModelResponseObservation::ReadEvents(std::string_view bytes, std::size_t offset,
+                                          double elapsed_ms) {
+  if (terminal_boundary_) return;
+  for (std::size_t i = 0; i < bytes.size(); ++i) {
+    const char ch = bytes[i];
+    if (skip_line_feed_) {
+      skip_line_feed_ = false;
+      if (ch == '\n') continue;
     }
-    if (!first_text_ms_ && HasTextDelta(nlohmann::json::parse(line, nullptr, false)))
-      first_text_ms_ = elapsed_ms;
-  }
-  event_.erase(0, consumed);
-  if (event_.size() > kMaxPendingBytes) {
-    event_.clear();
-    stopped_ = true;
+    if (ch != '\r' && ch != '\n') {
+      line_ += ch;
+      if (line_.size() > kMaxPendingBytes) stopped_ = true;
+      if (stopped_) return;
+      continue;
+    }
+    skip_line_feed_ = ch == '\r';
+    if (line_.empty()) {
+      if (event_) {
+        if (*event_ == "[DONE]") {
+          terminal_boundary_ = pending_boundary_;
+          return;
+        }
+        if (!first_text_ms_ && HasTextDelta(nlohmann::json::parse(*event_, nullptr, false)))
+          first_text_ms_ = elapsed_ms;
+        event_.reset();
+      }
+    } else if (line_ == "data" || line_.starts_with("data:")) {
+      auto data = std::string_view(line_).substr(std::min(line_.size(), std::size_t{5}));
+      if (data.starts_with(' ')) data.remove_prefix(1);
+      if (event_) *event_ += '\n';
+      else event_.emplace();
+      event_->append(data);
+      pending_boundary_ = *event_ == "[DONE]"
+          ? std::optional<std::size_t>(offset + i) : std::nullopt;
+      if (event_->size() > kMaxPendingBytes) stopped_ = true;
+    }
+    line_.clear();
+    if (stopped_) return;
   }
 }
 
 void ModelResponseObservation::Read(std::string_view bytes, double elapsed_ms) {
   if (stopped_) return;
-  if (body_remaining_) {
-    complete_ = bytes.size() >= *body_remaining_;
-    if (complete_) stopped_ = true;
-    else *body_remaining_ -= bytes.size();
+  const auto offset = received_;
+  received_ += bytes.size();
+  if (status_ != 0) {
+    ReadBody(bytes, offset, elapsed_ms);
     return;
   }
-  if (status_ == 0) {
-    wire_.append(bytes);
-    const auto end = wire_.find("\r\n\r\n");
-    if (end == std::string::npos) {
-      if (wire_.size() > kMaxPendingBytes) stopped_ = true;
-      return;
-    }
-    const auto space = wire_.find(' ');
-    if (space == std::string::npos || space + 4 > end ||
-        std::from_chars(wire_.data() + space + 1, wire_.data() + space + 4, status_).ec !=
-            std::errc{}) {
-      stopped_ = true;
-      return;
-    }
-    auto headers = wire_.substr(0, end);
-    std::transform(headers.begin(), headers.end(), headers.begin(), [](unsigned char ch) {
-      return static_cast<char>(std::tolower(ch));
-    });
-    event_stream_ = headers.find("text/event-stream") != std::string::npos;
-    chunked_ = headers.find("transfer-encoding: chunked") != std::string::npos;
-    wire_.erase(0, end + 4);
-    if (!event_stream_ && !chunked_) {
-      const auto length = headers.find("\r\ncontent-length:");
-      if (length != std::string::npos) {
-        const auto start = headers.find_first_not_of(" \t", length + 17);
-        if (start != std::string::npos) {
-          const auto count = std::string_view(headers).substr(start).substr(
-              0, std::string_view(headers).substr(start).find('\r'));
-          std::size_t size = 0;
-          const auto parsed = std::from_chars(count.data(), count.data() + count.size(), size);
-          if (parsed.ec == std::errc{} && parsed.ptr == count.data() + count.size()) {
-            complete_ = wire_.size() >= size;
-            if (!complete_) body_remaining_ = size - wire_.size();
-          }
-        }
-      }
-      wire_.clear();
-      stopped_ = !body_remaining_;
-      return;
-    }
-  } else {
-    wire_.append(bytes);
-  }
-  if (!chunked_) {
-    ReadEvents(wire_, elapsed_ms);
-    wire_.clear();
+
+  wire_.append(bytes);
+  const auto end = wire_.find("\r\n\r\n");
+  if (end == std::string::npos) {
+    if (wire_.size() > kMaxPendingBytes) stopped_ = true;
     return;
   }
-  std::size_t consumed = 0;
-  while (!stopped_) {
-    const auto end = wire_.find("\r\n", consumed);
-    if (end == std::string::npos) break;
-    auto size_text = std::string_view(wire_).substr(consumed, end - consumed);
-    size_text = size_text.substr(0, size_text.find(';'));
-    std::size_t size = 0;
-    const auto parsed = std::from_chars(size_text.data(), size_text.data() + size_text.size(),
-                                        size, 16);
-    if (parsed.ec != std::errc{} || parsed.ptr != size_text.data() + size_text.size() ||
-        size > kMaxPendingBytes) {
-      stopped_ = true;
-      break;
-    }
-    const auto start = end + 2;
-    if (size == 0) {
-      complete_ = std::string_view(wire_).substr(start).starts_with("\r\n") ||
-                  wire_.find("\r\n\r\n", start) != std::string::npos;
-      stopped_ = complete_;
-      break;
-    }
-    if (wire_.size() - start < size + 2) break;
-    if (event_stream_) ReadEvents(std::string_view(wire_).substr(start, size), elapsed_ms);
-    consumed = start + size + 2;
-  }
-  wire_.erase(0, consumed);
-  if (wire_.size() > kMaxPendingBytes || stopped_) {
-    wire_.clear();
+  const auto space = wire_.find(' ');
+  if (space == std::string::npos || space + 4 > end ||
+      std::from_chars(wire_.data() + space + 1, wire_.data() + space + 4, status_).ec !=
+          std::errc{}) {
     stopped_ = true;
+    return;
   }
+  auto headers = wire_.substr(0, end);
+  std::transform(headers.begin(), headers.end(), headers.begin(), [](unsigned char ch) {
+    return static_cast<char>(std::tolower(ch));
+  });
+  event_stream_ = headers.find("text/event-stream") != std::string::npos;
+  chunked_ = headers.find("transfer-encoding: chunked") != std::string::npos;
+  if (!chunked_) {
+    const auto length = headers.find("\r\ncontent-length:");
+    if (length != std::string::npos) {
+      const auto start = headers.find_first_not_of(" \t", length + 17);
+      if (start != std::string::npos) {
+        auto count = std::string_view(headers).substr(start);
+        count = count.substr(0, count.find('\r'));
+        std::size_t size = 0;
+        const auto parsed = std::from_chars(count.data(), count.data() + count.size(), size);
+        if (parsed.ec == std::errc{} && parsed.ptr == count.data() + count.size())
+          body_remaining_ = size;
+      }
+      if (!body_remaining_) stopped_ = true;
+    }
+  }
+  const std::string head = std::move(wire_);
+  wire_.clear();
+  if (!stopped_) ReadBody(std::string_view(head).substr(end + 4), end + 4, elapsed_ms);
+}
+
+void ModelResponseObservation::ReadBody(std::string_view bytes, std::size_t offset,
+                                         double elapsed_ms) {
+  if (!chunked_) {
+    const auto size = std::min(bytes.size(), body_remaining_.value_or(bytes.size()));
+    if (event_stream_) ReadEvents(bytes.substr(0, size), offset, elapsed_ms);
+    if (body_remaining_ && !stopped_) {
+      *body_remaining_ -= size;
+      complete_ = *body_remaining_ == 0;
+      stopped_ = complete_;
+    }
+    return;
+  }
+
+  while (!bytes.empty() && !stopped_) {
+    if (chunk_part_ == ChunkPart::Data) {
+      const auto size = std::min(bytes.size(), chunk_remaining_);
+      if (event_stream_) ReadEvents(bytes.substr(0, size), offset, elapsed_ms);
+      offset += size;
+      bytes.remove_prefix(size);
+      chunk_remaining_ -= size;
+      if (chunk_remaining_ == 0) chunk_part_ = ChunkPart::End;
+      continue;
+    }
+
+    const auto newline = bytes.find('\n');
+    const auto count = newline == std::string_view::npos ? bytes.size() : newline + 1;
+    wire_.append(bytes.substr(0, count));
+    offset += count;
+    bytes.remove_prefix(count);
+    if (wire_.size() > kMaxPendingBytes) {
+      stopped_ = true;
+      break;
+    }
+    if (newline == std::string_view::npos) break;
+    if (!wire_.ends_with("\r\n")) {
+      stopped_ = true;
+      break;
+    }
+    auto line = std::string_view(wire_).substr(0, wire_.size() - 2);
+    switch (chunk_part_) {
+      case ChunkPart::Size: {
+        line = line.substr(0, line.find(';'));
+        const auto parsed = std::from_chars(line.data(), line.data() + line.size(),
+                                            chunk_remaining_, 16);
+        if (parsed.ec != std::errc{} || parsed.ptr != line.data() + line.size())
+          stopped_ = true;
+        else
+          chunk_part_ = chunk_remaining_ == 0 ? ChunkPart::Trailers : ChunkPart::Data;
+        break;
+      }
+      case ChunkPart::End:
+        if (!line.empty()) stopped_ = true;
+        chunk_part_ = ChunkPart::Size;
+        break;
+      case ChunkPart::Trailers:
+        if (line.empty()) complete_ = stopped_ = true;
+        else if (line.find(':') == std::string_view::npos) stopped_ = true;
+        break;
+      case ChunkPart::Data:
+        break;
+    }
+    wire_.clear();
+  }
+}
+
+void ModelResponseObservation::EndOfInput() {
+  if (!stopped_ && event_stream_ && !chunked_ && !body_remaining_) complete_ = true;
+  stopped_ = true;
 }
 
 }  // namespace naim::infer

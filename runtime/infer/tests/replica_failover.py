@@ -37,7 +37,12 @@ class ReplicaServer(ThreadingHTTPServer):
         self.release_probe = threading.Event()
         self.interrupted_streams = {marker: threading.Event() for marker in ("cut-a", "reset-a")}
         self.release_parallel = threading.Event()
+        self.json_started = threading.Event()
+        self.release_json = threading.Event()
         self.dispatch_probes = None
+        self.dispatch_slots = 2
+        self.terminal_written = threading.Event()
+        self.release_terminal = threading.Event()
         super().__init__((HOST, port), ReplicaHandler)
         self.thread = threading.Thread(
             target=self.serve_forever, kwargs={"poll_interval": 0.02})
@@ -52,6 +57,8 @@ class ReplicaServer(ThreadingHTTPServer):
         self.server_close()
         self.release_probe.set()
         self.release_parallel.set()
+        self.release_json.set()
+        self.release_terminal.set()
         for release in self.interrupted_streams.values():
             release.set()
         self.thread.join()
@@ -95,7 +102,8 @@ class ReplicaHandler(BaseHTTPRequestHandler):
         if self.path == "/internal/kv-match" and self.server.dispatch_probes is not None:
             self.server.dispatch_probes.append(self.server.name)
             self.send_json({"matched": len(data["hashes"]) if self.server.name == "B" else 0,
-                            "busy": 0, "slots": 2, "available": 2,
+                            "busy": 0, "slots": self.server.dispatch_slots,
+                            "available": self.server.dispatch_slots,
                             "interactive": True, "reserved": 0})
             return
         assert self.headers["X-Naim-Dispatch-Excluded"] is None
@@ -106,6 +114,20 @@ class ReplicaHandler(BaseHTTPRequestHandler):
             self.send_json({"error": "unknown fixture path"}, 404)
             return
         if not data["stream"]:
+            if marker == "short-json":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", "64")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(b'{"choices":')
+                self.close_connection = True
+                return
+            if marker == "disconnect-json":
+                self.server.json_started.set()
+                if not self.server.release_json.wait(10):
+                    self.close_connection = True
+                    return
             # Successful requests commit their routing hints when the engine
             # confirms processing. Keep these samples below the rate threshold
             # so this test isolates availability and affinity.
@@ -138,7 +160,18 @@ class ReplicaHandler(BaseHTTPRequestHandler):
         else:
             if marker == "parallel-first":
                 self.server.release_parallel.wait(30)
-            self.chunk(b'data: {"finish_reason":"stop"}\n\ndata: [DONE]\n\n')
+            if marker == "first-turn":
+                self.chunk(b'data: {"timings":{"prompt_n":24,"prompt_ms":5}}\r\n\r\n'
+                           b"data: [DO")
+                self.chunk(b"NE]\r\n\r\n")
+                self.server.terminal_written.set()
+                if not self.server.release_terminal.wait(5):
+                    self.close_connection = True
+                    return
+            elif marker == "bad-terminal":
+                self.chunk(b"data: [DONE]\n")
+            else:
+                self.chunk(b'data: {"finish_reason":"stop"}\n\ndata: [DONE]\n\n')
             self.wfile.write(b"0\r\n\r\n")
             self.wfile.flush()
         self.close_connection = True
@@ -444,7 +477,8 @@ def check_failover(inferctl, root):
                 replica.stop()
 
 
-def assert_dispatch_exclusions(gateway, kv_seed, ledger, probes, claims, finishes, lost_reply):
+def assert_dispatch_exclusions(gateway, kv_seed, ledger, probes, claims, finishes, lost_reply,
+                               worker):
     key = hmac.new(kv_seed.encode(), b"naim-dispatch-reservation-v1", sha256).hexdigest()
     body = json.dumps({
         "model": MODEL, "messages": [{"role": "user", "content": "Long context " * 1200}],
@@ -453,17 +487,20 @@ def assert_dispatch_exclusions(gateway, kv_seed, ledger, probes, claims, finishe
     }).encode()
     digest = sha256(body).hexdigest()
 
-    def request(stage, capability, binding, excluded=None):
+    def request(stage, capability, binding, excluded=None, marker="reserved", abandon=False):
         proof = hmac.new(key.encode(), json.dumps(
             [stage, capability, binding, digest], separators=(",", ":")).encode(),
             sha256).hexdigest()
-        headers = {"Content-Type": "application/json", "X-Test-Id": "reserved",
+        headers = {"Content-Type": "application/json", "X-Test-Id": marker,
                    "X-Naim-Dispatch-Reservation": capability, "X-Naim-Dispatch-Proof": proof}
         if excluded is not None:
             headers["X-Naim-Dispatch-Excluded"] = excluded
         path = CHAT_PATH if stage == "execute" else CHAT_PATH + "/dispatch/prepare"
         with closing(http.client.HTTPConnection(HOST, gateway, timeout=4)) as connection:
             connection.request("POST", path, body, headers)
+            if abandon:
+                assert worker.json_started.wait(3), "the worker did not receive the request"
+                return
             response = connection.getresponse()
             return response.status, json.loads(response.read())
 
@@ -497,7 +534,102 @@ def assert_dispatch_exclusions(gateway, kv_seed, ledger, probes, claims, finishe
     while len(finishes) != 2 and time.monotonic() < finish_deadline:
         time.sleep(0.01)
     assert finishes == [capability, uncertain], finishes
+
+    short = secrets.token_hex(32)
+    status, planned = request("prepare", short, excluded, excluded)
+    assert status == 200 and planned["replica"] == HOST
+    binding = planned["replica"] + ":" + planned["nonce"]
+    status, reply = request("execute", short, binding, marker="short-json")
+    assert status == 503 and "choices" not in reply, (status, reply)
+    assert request("execute", short, binding, marker="short-json")[0] == 403
+    assert claims.count(short) == 1 and ledger.count(("short-json", "A")) == 1
+
+    disconnected = secrets.token_hex(32)
+    status, planned = request("prepare", disconnected, excluded, excluded)
+    assert status == 200 and planned["replica"] == HOST
+    binding = planned["replica"] + ":" + planned["nonce"]
+    request("execute", disconnected, binding, marker="disconnect-json", abandon=True)
+    time.sleep(0.1)
+    assert disconnected not in finishes, finishes
+    worker.release_json.set()
+    finish_deadline = time.monotonic() + 2
+    while disconnected not in finishes and time.monotonic() < finish_deadline:
+        time.sleep(0.01)
+    assert finishes == [capability, uncertain, disconnected] and short not in finishes, finishes
+    assert request("execute", disconnected, binding, marker="disconnect-json")[0] == 403
+    assert claims.count(disconnected) == 1 and ledger.count(("disconnect-json", "A")) == 1
+    print("Claimed JSON drains after disconnect; truncated JSON retains unknown outcome",
+          flush=True)
     print("Blocked warm replica skipped, one execution on the free replica, all-blocked refused",
+          flush=True)
+
+
+def assert_immediate_continuation(gateway, seed, ledger, finishes, blocked_finish,
+                                  release_finish, replicas):
+    key = hmac.new(seed.encode(), b"naim-dispatch-reservation-v1", sha256).hexdigest()
+    scope = secrets.token_hex(32)
+    proof = hmac.new(seed.encode(), ("interactive:" + scope).encode(), sha256).hexdigest()
+    first, second, malformed = (secrets.token_hex(32) for _ in range(3))
+    blocked_finish.add(first)
+    for replica in replicas:
+        replica.dispatch_slots = 1
+
+    def turn(connection, capability, marker, messages, binding=None):
+        body = json.dumps({"model": MODEL, "messages": messages, "stream": True,
+                           "max_tokens": 8, "__naim_kv_scope": scope,
+                           "__naim_kv_proof": proof}).encode()
+        digest = sha256(body).hexdigest()
+        stage = "execute" if binding else "prepare"
+        signature = hmac.new(key.encode(), json.dumps(
+            [stage, capability, binding or "", digest], separators=(",", ":")).encode(),
+            sha256).hexdigest()
+        path = CHAT_PATH if binding else CHAT_PATH + "/dispatch/prepare"
+        connection.request("POST", path, body, {"Content-Type": "application/json",
+                           "X-Test-Id": marker, "X-Naim-Dispatch-Reservation": capability,
+                           "X-Naim-Dispatch-Proof": signature})
+        response = connection.getresponse()
+        assert response.status == 200, (marker, stage, response.status)
+        if binding:
+            return response
+        plan = json.loads(response.read())
+        assert plan["replica"] == "localhost", plan
+        return plan["replica"] + ":" + plan["nonce"]
+
+    messages = [{"role": "user", "content": "Long context " * 1200}]
+    with closing(http.client.HTTPConnection(HOST, gateway, timeout=3)) as connection:
+        binding = turn(connection, first, "first-turn", messages)
+    with closing(http.client.HTTPConnection(HOST, gateway, timeout=3)) as connection:
+        response = turn(connection, first, "first-turn", messages, binding)
+        assert b"fixture" in response.readline(), "first text waited for the terminal response"
+        assert replicas[1].terminal_written.wait(2)
+        assert first not in finishes, "finish ran before the complete HTTP response"
+        replicas[1].release_terminal.set()
+        while True:
+            line = response.readline()
+            assert line, "missing terminal event"
+            if line.strip() == b"data: [DONE]":
+                break
+        with closing(http.client.HTTPConnection(HOST, gateway, timeout=3)) as followup:
+            extended = messages + [{"role": "user", "content": "Continue."}]
+            second_binding = turn(followup, second, "second-turn", extended)
+        assert not release_finish.is_set(), "the continuation waited for the finish relay"
+    with closing(http.client.HTTPConnection(HOST, gateway, timeout=3)) as connection:
+        assert b"[DONE]" in turn(connection, second, "second-turn", extended,
+                                 second_binding).read()
+    assert ledger.count(("first-turn", "B")) == ledger.count(("second-turn", "B")) == 1
+    release_finish.set()
+
+    with closing(http.client.HTTPConnection(HOST, gateway, timeout=3)) as connection:
+        binding = turn(connection, malformed, "bad-terminal", messages)
+    with closing(http.client.HTTPConnection(HOST, gateway, timeout=3)) as connection:
+        response = turn(connection, malformed, "bad-terminal", messages, binding)
+        try:
+            body = response.read()
+        except http.client.IncompleteRead as incomplete:
+            body = incomplete.partial
+        assert b"data: [DONE]\n" not in body, body
+    assert malformed not in finishes, finishes
+    print("Immediate continuation retained warm replica during delayed finish; malformed DONE did not finish",
           flush=True)
 
 
@@ -505,6 +637,8 @@ def check_protected_dispatch(inferctl, root):
     ledger, probes = [], []
     claims, finishes, lost_reply = [], [], set()
     seed = secrets.token_hex(32)
+    blocked_finish = set()
+    release_finish = threading.Event()
 
     class ClaimRelay(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -529,6 +663,8 @@ def check_protected_dispatch(inferctl, root):
             else:
                 assert capability in claims
                 finishes.append(capability)
+                if capability in blocked_finish:
+                    release_finish.wait(5)
             self.send_response(204)
             self.end_headers()
 
@@ -555,8 +691,12 @@ def check_protected_dispatch(inferctl, root):
                 env={**os.environ, "NAIM_INFER_KV_KEY": seed,
                      "NAIM_DISPATCH_RELAY_URL": f"http://{HOST}:{relay.server_port}"})
         wait_status(root, process, urls, (True, True))
-        assert_dispatch_exclusions(gateway, seed, ledger, probes, claims, finishes, lost_reply)
+        assert_dispatch_exclusions(gateway, seed, ledger, probes, claims, finishes, lost_reply,
+                                   replicas[0])
+        assert_immediate_continuation(gateway, seed, ledger, finishes, blocked_finish,
+                                      release_finish, replicas)
     finally:
+        release_finish.set()
         if process is not None and process.poll() is None:
             process.terminate()
             try:

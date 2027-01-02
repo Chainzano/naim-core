@@ -21,6 +21,9 @@ namespace naim::infer {
 // the upstream response completes. Failure leaves no reusable owner.
 class UserKvSlots final {
  public:
+  static constexpr std::int64_t kHeavyBackgroundPromptTokens = 4096;
+  static constexpr std::size_t kHeavyBackgroundPromptBytes = 16 * 1024;
+
   class Lease final {
    public:
     Lease(const Lease&) = delete;
@@ -33,11 +36,12 @@ class UserKvSlots final {
 
    private:
     friend class UserKvSlots;
-    Lease(UserKvSlots& pool, std::size_t index, std::string scope)
-        : pool_(pool), index_(index), scope_(std::move(scope)) {}
+    Lease(UserKvSlots& pool, std::size_t index, std::string scope, bool heavy)
+        : pool_(pool), index_(index), scope_(std::move(scope)), heavy_(heavy) {}
     UserKvSlots& pool_;
     std::size_t index_;
     std::string scope_;
+    bool heavy_ = false;
     bool complete_ = false;
     std::int64_t prompt_tokens_ = 0;
   };
@@ -46,7 +50,8 @@ class UserKvSlots final {
   // A canceled wait returns no lease and does not change any slot metadata.
   std::unique_ptr<Lease> Acquire(
       nlohmann::ordered_json& payload, const std::function<bool()>& canceled = {},
-      std::size_t request_bytes = 0);
+      std::size_t request_bytes = 0,
+      std::optional<std::int64_t> counted_prompt_tokens = std::nullopt);
   std::optional<nlohmann::json> Query(const nlohmann::ordered_json& query);
   // Only a verified owner may query its own prefix. No slot handle or
   // checkpoint leaves the worker.
@@ -80,19 +85,21 @@ class UserKvSlots final {
   std::size_t SelectEvictionSlot(bool reserved) const;
   Selection Select(const std::string& scope, const std::vector<std::uint64_t>& hashes,
                    bool interactive, bool rank_eviction = false) const;
-  bool HasFreeSlot(bool interactive) const;
+  bool HasFreeSlot(bool interactive, bool heavy = false) const;
   void UpdateQueuePriority();
   void WakeSlotWaiters();
   bool WaitForQueuedSlot(std::unique_lock<std::mutex>& lock, bool short_request,
-                         bool interactive, const std::function<bool()>& canceled);
+                         bool interactive, bool heavy, const std::function<bool()>& canceled);
 
   struct Waiter {
     bool interactive;
+    bool heavy;
   };
   std::list<Waiter> short_waiters_;
   std::list<Waiter> regular_waiters_;
   int short_bypasses_ = 0;
   bool priority_active_ = false;
+  bool heavy_background_active_ = false;
 
   std::mutex mutex_;
   std::condition_variable available_;

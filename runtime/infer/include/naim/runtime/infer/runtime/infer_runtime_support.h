@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -25,6 +26,8 @@ UpstreamTarget ParseUpstreamUrl(const std::string& url);
 // timings_json, when set, gets the llama-server timings object of a chat
 // response (empty when the response has none). response_started, when set,
 // reports whether the proxy started writing a response to the client.
+// Before publishing a confirmed SSE terminal event, the proxy invokes
+// before_stream_done with the observation and timings ready.
 bool ProxyHttpRequest(
     const RuntimeConfig& config,
     int client_fd,
@@ -33,13 +36,15 @@ bool ProxyHttpRequest(
     std::string* timings_json = nullptr,
     bool* response_started = nullptr,
     ModelResponseObservation* observation = nullptr,
-    bool drain_on_disconnect = false);
+    bool drain_on_disconnect = false,
+    const std::function<void()>& before_stream_done = {});
 // A valid client_fd is watched while the upstream works. When that client
 // closes, the upstream connection closes and the result is empty.
 std::optional<SimpleResponse> ForwardHttpRequest(
     const HttpRequest& request,
     const UpstreamTarget& upstream,
-    int client_fd = -1);
+    int client_fd = -1,
+    ModelResponseObservation* observation = nullptr);
 std::optional<SimpleResponse> MeasureLlamaChatTokens(
     const HttpRequest& request, const UpstreamTarget& upstream, int client_fd,
     std::atomic<bool>& render_first);

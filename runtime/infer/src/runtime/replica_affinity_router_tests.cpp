@@ -1,8 +1,12 @@
 #include "naim/runtime/infer/runtime/replica_affinity_router.h"
 
 #include "naim/runtime/infer/http/model_response_observation.h"
+#include "naim/runtime/infer/runtime/llama_prompt_cache_policy.h"
+#include "naim/security/crypto_utils.h"
 
 #include <algorithm>
+#include <atomic>
+#include <future>
 #include <iostream>
 #include <set>
 #include <stdexcept>
@@ -1040,6 +1044,185 @@ void AdaptiveProbePlanningUsesSpeedAndSpreadsColdTraffic() {
   std::cout << "ok: adaptive-kv-probes-measured-cold-fairness\n";
 }
 
+void LongBackgroundRequestsQueueWithoutUsingInteractiveSlots() {
+  using namespace std::chrono_literals;
+  using naim::infer::UserKvSlots;
+  using Json = nlohmann::ordered_json;
+  const std::string key(64, 'a');
+  const std::string scope(64, 'b');
+  const auto ordinary = [&] {
+    return Json{{"__naim_kv_scope", scope},
+                {"__naim_kv_proof", naim::ComputeHmacSha256Hex(key, scope)}};
+  };
+  auto interactive = ordinary();
+  interactive["__naim_kv_proof"] = naim::ComputeHmacSha256Hex(key, "interactive:" + scope);
+  auto probe = interactive;
+  probe["hashes"] = Json::array();
+  UserKvSlots slots(4, key);
+  auto first = ordinary();
+  auto active = slots.Acquire(first, {}, 128, UserKvSlots::kHeavyBackgroundPromptTokens);
+  const bool visible_before_prefill = slots.Match(probe).at("heavy_background") == true;
+  auto turn = slots.Acquire(interactive, {}, UserKvSlots::kHeavyBackgroundPromptBytes);
+  const bool interactive_granted = turn != nullptr && interactive.at("__naim_interactive") == true;
+  turn.reset();
+
+  std::atomic<bool> cancel_first{false};
+  std::promise<void> first_entered;
+  auto canceled = std::async(std::launch::async, [&] {
+    auto request = ordinary();
+    bool entered = false;
+    return slots.Acquire(request, [&] {
+      if (!std::exchange(entered, true)) first_entered.set_value();
+      return cancel_first.load();
+    }, UserKvSlots::kHeavyBackgroundPromptBytes);
+  });
+  first_entered.get_future().wait();
+  std::promise<void> second_entered;
+  auto second = std::async(std::launch::async, [&] {
+    auto request = ordinary();
+    bool entered = false;
+    return slots.Acquire(request, [&] {
+      if (!std::exchange(entered, true)) second_entered.set_value();
+      return false;
+    }, UserKvSlots::kHeavyBackgroundPromptBytes);
+  });
+  second_entered.get_future().wait();
+  auto third = std::async(std::launch::async, [&] {
+    auto request = ordinary();
+    return slots.Acquire(request, {}, UserKvSlots::kHeavyBackgroundPromptBytes);
+  });
+
+  // Finish all waits before assertions. The later waiter deliberately has
+  // no cancellation poll and must be woken when the heavy lease releases.
+  const bool second_waited = second.wait_for(25ms) == std::future_status::timeout;
+  const bool third_waited = third.wait_for(0ms) == std::future_status::timeout;
+  auto small = ordinary();
+  auto small_lease = slots.Acquire(small, {}, UserKvSlots::kHeavyBackgroundPromptBytes, 12);
+  const bool known_small_granted = small_lease != nullptr;
+  small_lease.reset();
+  cancel_first = true;
+  const bool canceled_without_lease = canceled.get() == nullptr;
+  active.reset();
+  auto second_lease = second.get();
+  const bool third_still_waited = third.wait_for(25ms) == std::future_status::timeout;
+  second_lease.reset();
+  const bool third_woke = third.get() != nullptr;
+  const bool cleared = slots.Match(probe).at("heavy_background") == false;
+  Expect(visible_before_prefill && interactive_granted && known_small_granted && second_waited &&
+             third_waited && canceled_without_lease && third_still_waited && third_woke && cleared,
+         "heavy work must wait and wake in order while signed interactive and known small work proceed");
+  std::cout << "ok: worker-heavy-background-queue\n";
+}
+
+void ColdInteractivePrefersAnUncontestedWorker() {
+  using Router = naim::infer::ReplicaAffinityRouter;
+  const auto body = ScopedChat(std::string(4096, 'z'));
+  Router router;
+  Router::SlotStates live{{"a", {0, 0, 4, 4, true, 2, true}},
+                          {"b", {0, 0, 4, 4, true, 2, false}}};
+  Expect(router.Acquire({"a", "b"}, body, 4, nullptr, nullptr,
+                        true, true, &live, true) == "b",
+         "verified cold traffic must see the heavy reservation before the first KV batch");
+  live["a"].matched = router.PrefixHashes(body).size();
+  Expect(router.Acquire({"a", "b"}, body, 4, nullptr, nullptr,
+                        true, true, &live, true) == "a",
+         "an uncontested peer must not evict a useful warm prefix by default");
+  Expect(router.Acquire({"a"}, body, 4, nullptr, nullptr,
+                        true, true, &live, true) == "a",
+         "a heavy lease must not reject the last ready eligible worker");
+  live["a"].matched = 0;
+  live["a"].busy = 1;
+  live["a"].available = 3;
+  router.Observe("a", body.size(), {4096, 0, 100, 50, 20});
+  router.Observe("b", body.size(), {4096, 0, 900, 50, 20});
+  Expect(router.Acquire({"a", "b"}, body, 4, nullptr, nullptr,
+                        true, true, &live, true) == "a",
+         "a known faster cold route must not be discarded solely for a heavy lease");
+  std::cout << "ok: replica-heavy-background-cold-preference\n";
+}
+
+void IdleContinuationKeepsItsLivePrefixAfterBusySamples() {
+  using Router = naim::infer::ReplicaAffinityRouter;
+  const std::vector<std::string> workers{"a", "b"};
+  const auto seed = ScopedChat(std::string(5020, 'z'));
+  auto continuation = nlohmann::json::parse(seed);
+  continuation["messages"].push_back({{"role", "user"}, {"content", std::string(1300, 'n')}});
+  continuation["stream"] = true;
+  const auto body = continuation.dump();
+  Router router;
+  const auto matched = router.PrefixHashes(seed).size();
+  const Router::SlotState cold{0, 0, 2, 2, true, 1};
+  const Router::SlotState warm{matched, 0, 2, 2, true, 1};
+  Router::SlotStates live{{"a", cold}, {"b", cold}};
+  Router::RouteEstimate estimate;
+  const auto work = *naim::infer::DescribeModelWork("/v1/chat/completions", body);
+  const auto route = [&] {
+    return router.Acquire(workers, body, 2, nullptr, &estimate,
+                          true, true, &live, true, &work, false);
+  };
+  for (const auto& worker : workers) {
+    std::uint64_t ticket = 0;
+    router.Acquire({worker}, seed, 2, &ticket, nullptr, true, true, &live);
+    router.Observe(worker, seed.size(), {.prompt_tokens = 1800,
+        .prompt_ms = worker == "a" ? 400.0 : 5100.0,
+        .predicted_ms = worker == "a" ? 700.0 : 2300.0, .predicted_tokens = 30},
+        0, ticket);
+    router.Release(worker, ticket);
+  }
+  const auto sample_count = naim::infer::ReplicaCostProfile::kRankingSamples;
+  const auto observe_first = [&](const std::string& worker, double first, double finish,
+                                 std::size_t count) {
+    for (std::size_t i = 0; i < count; ++i) {
+      std::uint64_t ticket = 0;
+      router.Acquire({worker}, body, 2, &ticket, &estimate, true, true, &live, false, &work);
+      router.ObserveExecution(worker, work, estimate, {finish, first});
+      router.Release(worker, ticket);
+    }
+  };
+  observe_first("a", 400, 1100, sample_count);
+  live["b"] = {matched, 1, 2, 1, true, 1};
+  observe_first("b", 1000, 2100, sample_count);
+  for (int i = 0; i < 2; ++i) {
+    std::uint64_t ticket = 0;
+    router.Acquire({"b"}, body, 2, &ticket, nullptr, true, true, &live);
+    router.Observe("b", body.size(), {.prompt_tokens = 40, .cached_tokens = 1800,
+        .prompt_ms = 1000, .predicted_ms = 900, .predicted_tokens = 30}, 2100, ticket);
+    router.Release("b", ticket);
+  }
+  Expect(route() == "a", "a busy warm replica must use normal contention ranking");
+  live["b"] = warm;
+  Expect(route() == "b" && estimate.prefix_bytes >= 5084 && estimate.warm &&
+             estimate.wait_ms == 0 && estimate.forecast,
+         "an idle continuation must retain its live prefix after slow busy samples");
+  Expect(router.Acquire(workers, body, 2, nullptr, &estimate, true, true,
+                        &live, true, &work, false, "a") == "a",
+         "live-prefix preference must respect the explicit baseline");
+  live["b"].heavy_background = true;
+  Expect(route() == "a", "a heavy background reservation must disable the idle preference");
+  live["b"] = warm;
+  live["b"].matched = 1;
+  Expect(route() == "a", "a shared system header must use normal cost ranking");
+  live["b"] = warm;
+  live["a"].matched = matched;
+  Expect(route() == "a", "two substantial idle prefixes must use normal cost ranking");
+  live["a"] = cold;
+  std::uint64_t pending = 0;
+  router.Acquire({"b"}, seed, 2, &pending, nullptr, true, true, &live);
+  Expect(route() == "a", "a newer lease must disable the idle preference");
+  router.Release("b", pending);
+  live["b"].interactive = false;
+  Expect(route() == "a", "a disagreeing live probe must disable the idle preference");
+  live["b"] = warm;
+  Expect(router.Acquire({"a"}, body, 2, nullptr, &estimate, true, true, &live, true) == "a" &&
+             !estimate.warm,
+         "a live prefix on an ineligible worker must be skipped");
+  observe_first("b", 1000, 2100, sample_count - 1);
+  Expect(route() == "b", "too few idle first-text samples must keep the live prefix");
+  observe_first("b", 1000, 2100, 1);
+  Expect(route() == "a", "a measured idle first-text gain can justify cold prefill");
+  std::cout << "ok: replica-idle-continuation-live-prefix\n";
+}
+
 void ProfileRoutesMeasuredColdAndWarmWorkers() {
   using Router = naim::infer::ReplicaAffinityRouter;
   const std::vector<std::string> workers{"a", "b", "c"};
@@ -1151,7 +1334,28 @@ void StreamForecastMeasuresOnlyFirstText() {
   Expect(response.FirstTextMs() == 6 && !response.Succeeded(),
          "the first complete text delta must be measured across chunk boundaries");
   chunk("data: [DONE]\n\n", 7);
-  Expect(response.Status() == 200 && response.Succeeded(), "the terminal marker closes the sample");
+  Expect(response.HoldBoundary() && !response.Completed(),
+         "hold the terminal data line until the HTTP response is complete");
+  response.Read("0\r\n", 8);
+  Expect(!response.Completed(), "a partial final chunk must not confirm transport completion");
+  response.Read("\r\n", 9);
+  Expect(response.Status() == 200 && response.Succeeded(), "the final chunk closes the sample");
+
+  const std::string header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+  const std::string reply = "data: [DONE]\r\ndata: other\r\n\r\n: comment\r\n"
+      "data:[DONE]\r\n\r\n";
+  ModelResponseObservation split;
+  for (const char byte : header + reply) split.Read(std::string_view(&byte, 1), 0);
+  Expect(split.HoldBoundary() == header.size() + reply.rfind("\r\n\r\n") &&
+             !split.Completed(),
+         "a multiline event is not terminal; split CRLF preserves the terminal wire boundary");
+  split.EndOfInput();
+  Expect(split.Succeeded(), "EOF completes a close-delimited stream with a terminal event");
+
+  ModelResponseObservation malformed;
+  malformed.Read(header + "data: [DONE]\n", 0);
+  malformed.EndOfInput();
+  Expect(!malformed.Completed(), "an unterminated SSE event is not a successful response");
   ModelResponseObservation rejected;
   rejected.Read("HTTP/1.1 503 Service Unavailable\r\n\r\n", 1);
   Expect(!rejected.Succeeded() && rejected.Status() == 503, "failed replies must not train profiles");
@@ -1209,6 +1413,9 @@ int replica_affinity_router_tests() {
   ComparableBulkKeepsFasterInteractiveComputeFree();
   AdaptiveProbePlanningPreservesDetailedRouting();
   AdaptiveProbePlanningUsesSpeedAndSpreadsColdTraffic();
+  LongBackgroundRequestsQueueWithoutUsingInteractiveSlots();
+  ColdInteractivePrefersAnUncontestedWorker();
+  IdleContinuationKeepsItsLivePrefixAfterBusySamples();
   ProfileRoutesMeasuredColdAndWarmWorkers();
   ModelProfileKindsAndBounds();
   StreamForecastMeasuresOnlyFirstText();

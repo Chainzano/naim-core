@@ -117,14 +117,19 @@ naim::controller::InteractionSessionResult InteractionHttpService::ExecuteSessio
           request_context.payload)) {
     const auto factory = naim::controller::InteractionHttpExecutorFactory(
         support_, request_context.dispatch_class,
-        request_context.dispatch_timeout_ms);
+        request_context.dispatch_timeout_ms, nullptr, request_context.dispatch_no_wait);
     const auto executor = factory.MakeStreamSegmentExecutor();
-    return naim::controller::ExecutePublicResponse(resolution, request_context,
+    auto result = naim::controller::ExecutePublicResponse(resolution, request_context,
         naim::controller::InteractionCompletionPolicySupport{}.ResolvePolicy(resolution.desired_state, request_context.payload), executor, {});
+    if (request_context.dispatch_no_wait && result.stop_reason == "interaction_background_deferred") {
+      result.public_response["error"]["retryable"] = true;
+      throw InteractionUpstreamHttpError(429, result.public_response.dump());
+    }
+    return result;
   }
   return naim::controller::InteractionHttpExecutorFactory(
              support_, request_context.dispatch_class,
-             request_context.dispatch_timeout_ms)
+             request_context.dispatch_timeout_ms, nullptr, request_context.dispatch_no_wait)
       .MakeSessionExecutor()
       .Execute(resolution, request_context);
 }

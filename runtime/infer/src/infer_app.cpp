@@ -1360,7 +1360,8 @@ bool ProxyHttpRequest(
     std::string* timings_json,
     bool* response_started,
     naim::infer::ModelResponseObservation* observation,
-    bool drain_on_disconnect) {
+    bool drain_on_disconnect,
+    const std::function<void()>& before_stream_done) {
   if (response_started != nullptr) {
     *response_started = false;
   }
@@ -1456,6 +1457,7 @@ bool ProxyHttpRequest(
       payload.erase("__naim_kv_scope");
       payload.erase("__naim_kv_proof");
     }
+    std::optional<std::int64_t> counted_prompt_tokens;
     if (limit > 0) {
       auto token_request = request;
       token_request.path = "/tokenize";
@@ -1489,6 +1491,7 @@ bool ProxyHttpRequest(
             503, {{"error", {{"code", "token_count_unavailable"}, {"retryable", true}}}}));
         return true;
       }
+      counted_prompt_tokens = count;
       if (count > limit || count + output + 256 > maximum) {
         const json details{{"prompt_tokens", count},
                            {"max_prompt_tokens", limit},
@@ -1507,7 +1510,7 @@ bool ProxyHttpRequest(
         pollfd event{client_fd, POLLRDHUP, 0};
         return poll(&event, 1, 0) > 0 &&
                (event.revents & (POLLRDHUP | POLLHUP | POLLERR | POLLNVAL)) != 0;
-      }, request.body.size());
+      }, request.body.size(), counted_prompt_tokens);
       if (!kv_lease) return false;
     }
     naim::infer::LlamaPromptCachePolicy{}.ApplyToRequest(config, &payload);
@@ -1517,16 +1520,21 @@ bool ProxyHttpRequest(
   // Model launch metadata must not replace that per-request decision here.
   if (request.method == "POST" && request.path == "/v1/chat/completions" &&
       !RequestWantsStream(request)) {
+    // Observe the upstream framing separately. A short JSON reply must
+    // never become complete because we generated fresh downstream headers.
+    naim::infer::ModelResponseObservation wire;
     auto response = naim::infer::runtime_support::ForwardHttpRequest(
-        request,
-        upstream,
-        client_fd);
-    if (!response.has_value()) {
+        request, upstream, drain_on_disconnect || kv_lease ? -1 : client_fd,
+        observation ? &wire : nullptr);
+    if (observation && wire.HandedOff()) observation->MarkHandoff();
+    if (!response || (observation && !wire.Completed())) return false;
+    const bool is_json = response->content_type.starts_with("application/json");
+    if (observation && !is_json && response->status_code >= 200 && response->status_code < 300)
       return false;
-    }
-    if (response->content_type.starts_with("application/json")) {
+    if (is_json) {
+      auto payload = json::parse(response->body, nullptr, false);
+      if (observation && !payload.is_object()) return false;
       try {
-        json payload = json::parse(response->body);
         if (kv_lease && response->status_code == 200 && payload.contains("choices") &&
             payload.at("choices").is_array() && !payload.at("choices").empty() &&
             !payload.contains("error")) {
@@ -1559,6 +1567,7 @@ bool ProxyHttpRequest(
       } catch (const std::exception&) {
       }
     }
+    kv_lease.reset();
     send_response(*response);
     return true;
   }
@@ -1587,14 +1596,31 @@ bool ProxyHttpRequest(
   std::array<char, 8192> buffer{};
   bool received_any_response = false;
   std::string stream_tail;
-  int watched_client_fd = drain_on_disconnect ? -1 : client_fd;
+  // A protected worker must finish its native request even if its proxy
+  // disappears. Only a complete reply can publish a reusable KV prefix.
+  const bool drain = drain_on_disconnect || kv_lease != nullptr;
+  const bool gate_done = kv_lease != nullptr || bool(before_stream_done);
+  naim::infer::ModelResponseObservation local_observation;
+  auto* watched = observation ? observation : gate_done ? &local_observation : nullptr;
+  std::string held;
+  std::size_t received = 0;
+  bool terminal_too_large = false;
+  int watched_client_fd = drain ? -1 : client_fd;
   bool client_available = true;
+  const auto forward = [&](std::string_view bytes) {
+    if (client_available && !bytes.empty() && !SendAll(client_fd, std::string(bytes)))
+      client_available = false;
+    return client_available || drain;
+  };
+  const auto close_upstream = [&] {
+    shutdown(upstream_fd, SHUT_RDWR);
+    close(upstream_fd);
+  };
   while (true) {
     if (!WaitForUpstreamWhileClientConnected(upstream_fd, &watched_client_fd)) {
       std::cerr << "[naim-infer] proxy client closed; upstream request closed upstream="
                 << upstream.host << ":" << upstream.port << std::endl;
-      shutdown(upstream_fd, SHUT_RDWR);
-      close(upstream_fd);
+      close_upstream();
       return false;
     }
     const ssize_t read_count = recv(upstream_fd, buffer.data(), buffer.size(), 0);
@@ -1602,49 +1628,61 @@ bool ProxyHttpRequest(
       std::cerr << "[naim-infer] proxy recv failed upstream="
                 << upstream.host << ":" << upstream.port
                 << " errno=" << errno << std::endl;
-      shutdown(upstream_fd, SHUT_RDWR);
-      close(upstream_fd);
+      close_upstream();
       return false;
     }
     if (read_count == 0) {
+      if (watched) watched->EndOfInput();
       break;
     }
     received_any_response = true;
+    const auto bytes = std::string_view(buffer.data(), static_cast<std::size_t>(read_count));
     if (timings_json != nullptr || kv_lease) {
-      // The last stream chunk has the timings; keep a bounded tail.
-      stream_tail.append(buffer.data(), static_cast<std::size_t>(read_count));
-      if (stream_tail.size() > 65536) {
-        stream_tail.erase(0, stream_tail.size() - 32768);
-      }
+      stream_tail.append(bytes);
+      if (stream_tail.size() > 65536) stream_tail.erase(0, stream_tail.size() - 32768);
     }
     mark_response_started();
-    if (client_available &&
-        !SendAll(client_fd, std::string(buffer.data(), static_cast<std::size_t>(read_count)))) {
-      client_available = false;
-      if (!drain_on_disconnect) {
-        std::cerr << "[naim-infer] proxy send-to-client failed upstream="
-                  << upstream.host << ":" << upstream.port << std::endl;
-        shutdown(upstream_fd, SHUT_RDWR);
-        close(upstream_fd);
-        return false;
-      }
-    }
-    if (observation) {
+    if (watched) {
       const auto elapsed = std::chrono::duration<double, std::milli>(
           std::chrono::steady_clock::now() - started).count();
-      observation->Read(std::string_view(buffer.data(), static_cast<std::size_t>(read_count)),
-                        elapsed);
+      watched->Read(bytes, elapsed);
     }
+    if (!terminal_too_large) {
+      const auto boundary = gate_done ? watched->HoldBoundary() : std::nullopt;
+      const auto before = received - held.size();
+      auto prefix = boundary ? *boundary - before : held.size() + bytes.size();
+      if (!held.empty()) {
+        // A second data line can turn a candidate marker into ordinary SSE.
+        const auto count = std::min(prefix, held.size());
+        if (!forward(std::string_view(held).substr(0, count))) {
+          close_upstream();
+          return false;
+        }
+        held.erase(0, count);
+        prefix -= count;
+      }
+      if (!forward(bytes.substr(0, prefix))) {
+        close_upstream();
+        return false;
+      }
+      held.append(bytes.substr(prefix));
+      if (held.size() > 65536) terminal_too_large = true;
+    }
+    received += bytes.size();
+    if (gate_done && !held.empty() && watched->Completed()) break;
   }
 
-  shutdown(upstream_fd, SHUT_RDWR);
-  close(upstream_fd);
-  if (kv_lease && stream_tail.find("data: [DONE]") != std::string::npos &&
-      !StreamTimings(stream_tail).empty()) {
-    kv_lease->Commit(RetainedPromptTokenCount(StreamTimings(stream_tail)));
+  close_upstream();
+  if (timings_json != nullptr || kv_lease) {
+    auto timings = StreamTimings(stream_tail);
+    if (kv_lease && watched->Succeeded() && !timings.empty())
+      kv_lease->Commit(RetainedPromptTokenCount(timings));
+    if (timings_json != nullptr) *timings_json = std::move(timings);
   }
-  if (timings_json != nullptr) {
-    *timings_json = StreamTimings(stream_tail);
+  kv_lease.reset();
+  if (!held.empty() && !terminal_too_large && watched->Completed()) {
+    if (before_stream_done) before_stream_done();
+    if (!forward(held)) return false;
   }
   if (!received_any_response) {
     const std::size_t line_end = request_data.find("\r\n");
@@ -1660,7 +1698,8 @@ bool ProxyHttpRequest(
 std::optional<SimpleResponse> ForwardHttpRequest(
     const HttpRequest& request,
     const UpstreamTarget& upstream,
-    int client_fd) {
+    int client_fd,
+    naim::infer::ModelResponseObservation* observation) {
   const int upstream_fd = ConnectTcpHost(upstream.host, upstream.port);
   if (upstream_fd < 0) {
     std::cerr << "[naim-infer] forward connect failed upstream="
@@ -1669,6 +1708,7 @@ std::optional<SimpleResponse> ForwardHttpRequest(
   }
 
   const std::string proxied_request = BuildUpstreamRequest(request, upstream);
+  if (observation) observation->MarkHandoff();
   if (!SendAll(upstream_fd, proxied_request)) {
     std::cerr << "[naim-infer] forward send failed upstream="
               << upstream.host << ":" << upstream.port << std::endl;
@@ -1699,7 +1739,9 @@ std::optional<SimpleResponse> ForwardHttpRequest(
     if (read_count == 0) {
       break;
     }
-    response.append(buffer.data(), static_cast<std::size_t>(read_count));
+    const std::string_view chunk(buffer.data(), static_cast<std::size_t>(read_count));
+    if (observation) observation->Read(chunk, 0);
+    response.append(chunk);
   }
 
   shutdown(upstream_fd, SHUT_RDWR);
@@ -2201,16 +2243,19 @@ bool ProxyHttpRequest(
     std::string* timings_json,
     bool* response_started,
     naim::infer::ModelResponseObservation* observation,
-    bool drain_on_disconnect) {
+    bool drain_on_disconnect,
+    const std::function<void()>& before_stream_done) {
   return ::ProxyHttpRequest(config, client_fd, request_data, upstream, timings_json,
-                            response_started, observation, drain_on_disconnect);
+                            response_started, observation, drain_on_disconnect,
+                            before_stream_done);
 }
 
 std::optional<SimpleResponse> ForwardHttpRequest(
     const HttpRequest& request,
     const UpstreamTarget& upstream,
-    int client_fd) {
-  return ::ForwardHttpRequest(request, upstream, client_fd);
+    int client_fd,
+    naim::infer::ModelResponseObservation* observation) {
+  return ::ForwardHttpRequest(request, upstream, client_fd, observation);
 }
 
 namespace {

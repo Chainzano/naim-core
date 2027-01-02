@@ -1,5 +1,7 @@
 #include "naim/runtime/infer/runtime/replica_affinity_router.h"
 
+#include "naim/runtime/infer/runtime/llama_prompt_cache_policy.h"
+
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -394,6 +396,7 @@ ReplicaAffinityRouter::ProbePlan ReplicaAffinityRouter::PlanProbes(
   };
   std::vector<Candidate> candidates;
   candidates.reserve(probe_candidates.size());
+  const Speed unmeasured_speed;
   for (std::size_t i = 0; i < probe_candidates.size(); ++i) {
     const auto& worker = probe_candidates[(start + i) % probe_candidates.size()];
     const auto leases = open_.find(worker);
@@ -409,7 +412,7 @@ ReplicaAffinityRouter::ProbePlan ReplicaAffinityRouter::PlanProbes(
     // reuse because another gateway can change a slot before this request.
     const auto candidate_bytes = prefix.bytes - prefix.bytes / 4;
     const auto observed_speed = speeds_.find(worker);
-    const Speed speed = observed_speed == speeds_.end() ? Speed{} : observed_speed->second;
+    const auto& speed = observed_speed == speeds_.end() ? unmeasured_speed : observed_speed->second;
     const double own_rate = PrefillRate(speed, false);
     const double prefill = EstimatePrefill(speed, own_rate > 0 ? own_rate : prior_rate,
                                            total_bytes, candidate_bytes);
@@ -629,6 +632,7 @@ std::string ReplicaAffinityRouter::Acquire(
   double best_cost = std::numeric_limits<double>::infinity();
   std::optional<double> idle_cost;
   bool best_blocking_prefill = true;
+  std::optional<bool> selected_heavy_background;
   double selected_service = 0;
   double selected_prefill = 0;
   double selected_wait = 0;
@@ -636,11 +640,12 @@ std::string ReplicaAffinityRouter::Acquire(
   std::optional<ModelForecast> selected_forecast;
   double selected_prediction_wait_ms = 0;
   bool selected_idle = false;
+  std::optional<bool> selected_idle_prefix_hit;
   struct Alternative {
     std::string worker;
     PrefixMatch match;
-    ModelForecast forecast;
-    double score;
+    std::optional<ModelForecast> forecast;
+    std::optional<bool> idle_prefix_hit;
     double service;
     double prefill;
     double wait;
@@ -648,6 +653,8 @@ std::string ReplicaAffinityRouter::Acquire(
     double cost;
   };
   std::optional<Alternative> alternative;
+  double alternative_score = std::numeric_limits<double>::infinity();
+  std::optional<Alternative> idle_prefix;
   double considered_reservation_ms = 0;
   bool best_calibrated = false;
   PrefixMatch selected_prefix;
@@ -678,6 +685,11 @@ std::string ReplicaAffinityRouter::Acquire(
         idle_warm_bytes = std::max(idle_warm_bytes, points[state.matched - 1].bytes);
     }
   }
+  const auto bytes_per_token = bytes_per_token_ > 0 ? bytes_per_token_ : kDefaultBytesPerToken;
+  const auto substantial_prefix = [=](std::size_t bytes) {
+    return bytes >= total_bytes - total_bytes / 4 &&
+           bytes / bytes_per_token >= kMinSpeedSampleTokens;
+  };
   const bool interactive_cold_order = verified_interactive && !measured;
   const auto start = interactive_cold_order ? cold_interactive_turn_ : turn_;
   if (!observe && !interactive_cold_order) ++turn_;
@@ -704,6 +716,7 @@ std::string ReplicaAffinityRouter::Acquire(
     std::size_t priority_slots = 0;
     bool idle = false;
     bool blocking_prefill = false;
+    std::optional<bool> heavy_background;
     PrefixMatch match;
     if (live) {
       const auto probe = live->find(upstream);
@@ -724,6 +737,15 @@ std::string ReplicaAffinityRouter::Acquire(
         if (allow_affinity && available && state.matched > 0 &&
             state.matched <= points.size() && active < state.slots)
           match.bytes = points[state.matched - 1].bytes;
+        if (verified_interactive) {
+          heavy_background = state.heavy_background;
+          if (pending && std::any_of(found->second.begin(), found->second.end(), [](const Work& w) {
+                return w.verified_background &&
+                       w.uncached_bytes >= UserKvSlots::kHeavyBackgroundPromptBytes;
+              })) {
+            heavy_background = true;
+          }
+        }
         if (interactive_cold_order && pending) {
           blocking_prefill = std::any_of(found->second.begin(), found->second.end(),
               [&](const Work& w) {
@@ -731,6 +753,8 @@ std::string ReplicaAffinityRouter::Acquire(
               });
           if (priority_slots > 0 && !blocking_prefill) active = 0;
         }
+        if (heavy_background == true && match.bytes <= total_bytes / 2)
+          blocking_prefill = true;
       } else if (free_worker) {
         continue;
       }
@@ -774,7 +798,6 @@ std::string ReplicaAffinityRouter::Acquire(
       // no prefill measurements cannot beat the fastest measured rate on
       // borrowed data alone when an interactive lane is available.
       calibrated = own_rate > 0;
-      const auto bytes_per_token = bytes_per_token_ > 0 ? bytes_per_token_ : kDefaultBytesPerToken;
       const auto prefill_ms_per_byte = 1.0 / bytes_per_token / rate;
       wait = priority_slots > 0
           ? EstimatePriorityWait(found->second, priority_slots, now, service,
@@ -853,18 +876,37 @@ std::string ReplicaAffinityRouter::Acquire(
                                       known > 0, prediction_wait, service, first);
     }
     const bool idle_for_profile = live && allow_affinity ? idle : active == 0;
+    std::optional<bool> idle_prefix_hit;
+    if (verified_interactive && allow_affinity && idle && heavy_background != true)
+      idle_prefix_hit = substantial_prefix(known);
+    const auto candidate = [&] {
+      return Alternative{upstream, match, forecast, idle_prefix_hit, service, prefill,
+                         wait, prediction_wait, legacy_cost};
+    };
+    if (idle_prefix_hit == true && (!idle_prefix || (measured ? legacy_cost < idle_prefix->cost
+                                                             : known > idle_prefix->match.bytes))) {
+      idle_prefix = candidate();
+    }
     if (forecast && rank_by_profile && idle_for_profile && calibrated_forecast(*forecast)) {
       const double score = tail(*forecast) + reservation_ms;
-      if (!alternative || score < alternative->score) {
-        alternative = Alternative{upstream, match, *forecast, score, service, prefill, wait,
-                                  prediction_wait, legacy_cost};
+      if (score < alternative_score) {
+        alternative = candidate();
+        alternative_score = score;
       }
     }
     const bool baseline_route = upstream == baseline_upstream;
     if (!baseline_route && !baseline_upstream.empty() && chosen == baseline_upstream) continue;
     if (!baseline_route && measured) {
-      if (legacy_cost > best_cost ||
-          (legacy_cost == best_cost && (!calibrated || best_calibrated))) continue;
+      // Prefer free compute for a cold, verified turn within a small
+      // measured cost difference. A useful warm prefix or a materially
+      // faster device still uses the normal ranking.
+      const double near = std::min(300.0, std::min(legacy_cost, best_cost) * 0.1);
+      const bool heavy_tiebreak = heavy_background && selected_heavy_background &&
+          heavy_background != selected_heavy_background && known == 0 &&
+          selected_prefix.bytes == 0 && std::abs(legacy_cost - best_cost) <= near;
+      if (heavy_tiebreak ? *heavy_background
+                        : legacy_cost > best_cost ||
+                          (legacy_cost == best_cost && (!calibrated || best_calibrated))) continue;
       best_calibrated = calibrated;
       best_cost = legacy_cost;
     } else if (!baseline_route) {
@@ -887,34 +929,60 @@ std::string ReplicaAffinityRouter::Acquire(
     selected_prefill = prefill;
     selected_wait = wait;
     selected_overlap = overlap;
+    selected_heavy_background = heavy_background;
     selected_prefix = match;
     selected_forecast = forecast;
     selected_prediction_wait_ms = prediction_wait;
     selected_idle = idle_for_profile;
+    selected_idle_prefix_hit = idle_prefix_hit;
     if (measured) best_cost = legacy_cost;
   }
 
+  const auto select_alternative = [&](const Alternative& candidate, bool from_profile) {
+    chosen = candidate.worker;
+    selected_prefix = candidate.match;
+    selected_forecast = candidate.forecast;
+    selected_idle_prefix_hit = candidate.idle_prefix_hit;
+    selected_wait = candidate.wait;
+    selected_prediction_wait_ms = candidate.prediction_wait;
+    selected_prefill = candidate.prefill;
+    selected_service = candidate.service;
+    selected_overlap = false;
+    best_ties = 0;
+    if (estimate) estimate->profile_selected = from_profile;
+    if (measured) best_cost = candidate.cost;
+  };
+  const auto minimum_gain = [](double baseline) { return std::max(10.0, baseline * 0.15); };
   // Keep the normal route unless comparable idle profiles show a clear
   // gain after the candidate's tail error and any competing work.
   if (alternative && selected_forecast && selected_idle && calibrated_forecast(*selected_forecast) &&
       alternative->worker != chosen) {
     const double baseline = uses_first(*selected_forecast) ? *selected_forecast->first_ms
                                                            : selected_forecast->finish_ms;
-    const double minimum_gain = std::max(10.0, baseline * 0.15);
-    if (alternative->score + minimum_gain < baseline &&
-        alternative->forecast.finish_tail_ms <= selected_forecast->finish_tail_ms * 1.05) {
-      chosen = alternative->worker;
-      selected_prefix = alternative->match;
-      selected_forecast = alternative->forecast;
-      selected_wait = alternative->wait;
-      selected_prediction_wait_ms = alternative->prediction_wait;
-      selected_prefill = alternative->prefill;
-      selected_service = alternative->service;
-      selected_overlap = false;
-      best_ties = 0;
-      if (estimate) estimate->profile_selected = true;
-      if (measured) best_cost = alternative->cost;
+    if (alternative_score + minimum_gain(baseline) < baseline &&
+        alternative->forecast->finish_tail_ms <= selected_forecast->finish_tail_ms * 1.05) {
+      select_alternative(*alternative, true);
     }
+  }
+
+  // Keep a substantial live prefix while both routes are idle. Completion
+  // estimates can favor a faster decoder even when it must repeat prefill.
+  // Only first text observed on idle routes can establish a cold advantage.
+  if (baseline_upstream.empty() && idle_prefix && selected_idle_prefix_hit == false) {
+    const auto idle_first = [&](const std::string& worker, bool warm) -> std::optional<double> {
+      if (!model_work || model_work->workload != ModelWorkload::Text || !model_work->streaming)
+        return std::nullopt;
+      const auto speed = speeds_.find(worker);
+      if (speed == speeds_.end()) return std::nullopt;
+      const auto size = speed->second.idle_first_text.find(model_work->size_class);
+      if (size == speed->second.idle_first_text.end()) return std::nullopt;
+      const auto& sample = size->second[warm];
+      return sample.count >= kRankingSamples ? std::optional(sample.ms) : std::nullopt;
+    };
+    const auto cold_first = idle_first(chosen, false);
+    const auto warm_first = idle_first(idle_prefix->worker, true);
+    if (!cold_first || !warm_first || *cold_first + minimum_gain(*warm_first) >= *warm_first)
+      select_alternative(*idle_prefix, false);
   }
 
   std::optional<bool> shadow_contains;
@@ -938,6 +1006,7 @@ std::string ReplicaAffinityRouter::Acquire(
     estimate->background = verified_background;
     estimate->timed_out_workers_skipped = considered.size() - routable.size();
     estimate->forecast = selected_forecast;
+    estimate->idle_prefix_hit = selected_idle_prefix_hit;
     if (measured && !chosen.empty()) estimate->cost_ms = best_cost;
   }
   if (observe || chosen.empty()) return chosen;
@@ -977,6 +1046,14 @@ void ReplicaAffinityRouter::ObserveExecution(
   const std::lock_guard lock(mutex_);
   cost_profile_.Observe(upstream, work, estimate.background, estimate.warm,
                         estimate.prediction_wait_ms, *estimate.forecast, execution);
+  const auto first_ms = execution.first_ms.value_or(0);
+  if (estimate.idle_prefix_hit && work.workload == ModelWorkload::Text && work.streaming &&
+      std::isfinite(first_ms) && first_ms > 0 && first_ms <= execution.finish_ms &&
+      std::isfinite(execution.finish_ms)) {
+    auto& sample = speeds_[upstream].idle_first_text[work.size_class][*estimate.idle_prefix_hit];
+    sample.ms = Mean(sample.ms, first_ms);
+    sample.count = std::min(sample.count + 1, ReplicaCostProfile::kRankingSamples);
+  }
 }
 
 void ReplicaAffinityRouter::Release(const std::string& upstream,

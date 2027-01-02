@@ -207,7 +207,14 @@ void LogQueueEvent(const std::string& request_id, const std::string& lane,
       event["baseline_policy"] = "queue_without_cross_plane_fairness";
     }
     if (metrics.learned_background) event["aging_protected"] = true;
-    if (metrics.drained_background) event["aging_drain_grant"] = true;
+    if (kind == InteractionRequestClass::Background) {
+      event["isolated_background"] = metrics.isolated_background;
+      event["background_cost_class"] = metrics.background_cost_class;
+      if (metrics.background_input_tokens_estimate > 0)
+        event["background_input_tokens_estimate"] = metrics.background_input_tokens_estimate;
+    }
+    if (metrics.waited_for_long_background_quiet) event["waited_for_long_background_quiet"] = true;
+    if (metrics.compact_background_quiet) event["compact_background_quiet"] = true;
     LogSchedulingEvent(event);
   } catch (...) {
     // Preserve the queue decision when an event cannot be written.
@@ -222,7 +229,7 @@ std::shared_ptr<Queue::Permit> Admit(const std::shared_ptr<Queue>& queue,
                                      const std::string& lane,
                                      const std::string& request_id,
                                      const Queue::AdmissionCheck& admission,
-                                     std::stop_token stop = {}) {
+                                     std::stop_token stop = {}, bool no_wait = false) {
   const auto now = Now();
   auto until =
       std::min(deadline, steady_clock::now() + milliseconds(t.expires - now));
@@ -236,7 +243,7 @@ std::shared_ptr<Queue::Permit> Admit(const std::shared_ptr<Queue>& queue,
           if (t.work.empty()) ScopedInteractionClientCancellation::Check();
         },
         policy, milliseconds(std::max<int64_t>(0, now - t.started)),
-        request_id.empty() ? nullptr : &metrics, admission);
+        request_id.empty() ? nullptr : &metrics, admission, no_wait);
     if (!permit) throw InteractionDispatchError("dispatch_policy_changed", 409);
     Statement(db.get(), t.work.empty()
                             ? "DELETE FROM dispatch_wait_v1 WHERE id=? AND "
@@ -303,9 +310,7 @@ HttpResponse ExecuteImage(Journal& db, const Ticket& t, const std::string& path,
   auto queue = InteractionDispatchRegistry::Instance().ForImageApp(*state, app);
   if (!queue) throw InteractionDispatchError("dispatch_unavailable", 409);
   const auto lane = plane + "/apps/" + app;
-  const auto admission = ActiveDeviceDispatch::WaitForDevices(
-      path, {InteractionDispatchRegistry::InstanceDevices(*state, InstanceRole::App, app)},
-      lane, request_id);
+  const auto admission = InteractionDispatchRegistry::ImageAdmission(*state, app, path, request_id);
   auto permit = Admit(queue, db, t, InteractionRequestClass::Background,
                       steady_clock::now() + seconds(90),
                       Queue::BackgroundPolicy::IdleOnly, lane, request_id, admission, stop);
@@ -347,13 +352,28 @@ std::shared_ptr<Queue::Permit> AcquireDurable(
     const std::shared_ptr<Queue>& queue, const std::string& path,
     const std::string& lane, InteractionRequestClass kind,
     steady_clock::time_point deadline, Queue::BackgroundPolicy policy,
-    const std::string& request_id, const Queue::AdmissionCheck& admission) {
+    const std::string& request_id, const Queue::AdmissionCheck& admission, bool no_wait) {
   if (!queue) return {};
   auto* request = ControllerRequestContext::Current();
-  if (!request || path.empty() || path == ":memory:")
-    return queue->Acquire(
-        kind, deadline, [] { ScopedInteractionClientCancellation::Check(); },
-        policy, {}, nullptr, admission);
+  if (!request || path.empty() || path == ":memory:") {
+    Queue::DecisionMetrics metrics;
+    const auto started = steady_clock::now();
+    try {
+      auto permit = queue->Acquire(
+          kind, deadline, [] { ScopedInteractionClientCancellation::Check(); },
+          policy, {}, request_id.empty() ? nullptr : &metrics, admission, no_wait);
+      if (permit) LogQueueEvent(request_id, lane, kind, "granted", "none", permit->wait_ms(), metrics);
+      return permit;
+    } catch (const InteractionDispatchError& error) {
+      LogQueueEvent(request_id, lane, kind, "blocked", error.code,
+                    duration_cast<milliseconds>(steady_clock::now() - started).count(), metrics);
+      throw;
+    } catch (...) {
+      LogQueueEvent(request_id, lane, kind, "interrupted", "exception",
+                    duration_cast<milliseconds>(steady_clock::now() - started).count(), metrics);
+      throw;
+    }
+  }
   const auto digest = ComputeSha256Hex(request->body);
   const auto owner = Owner(*request, lane,
                            Header(*request, "idempotency-key") + ":" + digest +
@@ -363,7 +383,7 @@ std::shared_ptr<Queue::Permit> AcquireDurable(
       Now() +
       duration_cast<milliseconds>(deadline - steady_clock::now()).count();
   auto t = Enqueue(db, lane, owner, digest, expiry, {});
-  return Admit(queue, db, t, kind, deadline, policy, lane, request_id, admission);
+  return Admit(queue, db, t, kind, deadline, policy, lane, request_id, admission, {}, no_wait);
 }
 
 std::optional<HttpResponse> RunDurableImage(const std::string& path,

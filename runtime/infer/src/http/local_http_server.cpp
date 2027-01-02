@@ -30,8 +30,9 @@ nlohmann::json ForecastEvent(
     const RuntimeConfig& config, const HttpRequest& request, const ModelWork& work,
     const std::string& worker, const std::vector<std::string>& devices,
     const ReplicaAffinityRouter::RouteEstimate& estimate,
-    const ReplicaAffinityRouter::SlotStates& live, std::size_t eligible,
-    std::string_view decision, int status, const std::optional<ModelExecution>& actual) {
+    const ReplicaAffinityRouter::SlotStates& live, std::optional<bool> heavy_background,
+    std::size_t eligible, std::string_view decision, int status,
+    const std::optional<ModelExecution>& actual) {
   using Json = nlohmann::json;
   const auto optional_ms = [](const std::optional<double>& value) {
     return value ? Json(*value) : Json();
@@ -55,6 +56,7 @@ nlohmann::json ForecastEvent(
       {"profile_selected", estimate.profile_selected},
       {"probe_attempts", live.attempted}, {"probe_replies", live.size()},
       {"probe_timeouts", live.timed_out_workers.size()},
+      {"worker_heavy_background", heavy_background ? Json(*heavy_background) : Json()},
       {"timed_out_workers_skipped", estimate.timed_out_workers_skipped},
       {"decision", decision}, {"status", status},
       {"sample_count", forecast ? forecast->samples : 0},
@@ -137,6 +139,8 @@ ReplicaAffinityRouter::SlotStates ReadSlots(
                                            number("slots"), number("available"),
                                            result.value("interactive", Json(false)) == true,
                                            number("reserved")};
+    if (const auto heavy = result.find("heavy_background");
+        heavy != result.end() && heavy->is_boolean()) state.heavy_background = heavy->get<bool>();
     if (state.slots && state.slots <= 65536 && state.busy <= state.slots &&
         state.reserved <= state.slots &&
         state.available <= state.slots - state.busy && state.matched <= plan.hashes.size()) {
@@ -418,11 +422,13 @@ void LocalHttpServer::ServeClient(int client_fd, bool& response_started) {
         if (!model_work) return;
         try {
           const auto devices = snapshot.gpu_devices.find(lease);
+          const auto slot = live.find(lease);
+          const auto heavy = slot != live.end() ? slot->second.heavy_background : std::nullopt;
           std::osyncstream(std::clog) << "[naim-infer] forecast "
               << ForecastEvent(config_, request, *model_work,
                    upstream ? upstream->host : std::string{},
                    devices != snapshot.gpu_devices.end() ? devices->second : config_.gpu_device_ids,
-                   estimate, live, eligible, decision, status, execution).dump() << '\n';
+                   estimate, live, heavy, eligible, decision, status, execution).dump() << '\n';
         } catch (const std::exception&) {
           // A forecast event must never interrupt the admitted request.
         }
@@ -583,32 +589,40 @@ void LocalHttpServer::ServeClient(int client_fd, bool& response_started) {
       ModelResponseObservation response_observation;
       std::string timings;
       const auto dispatch = std::chrono::steady_clock::now();
+      double elapsed = 0;
+      bool route_finished = false;
       std::optional<ReplicaAffinityRouter::PromptTiming> timing;
+      std::optional<ModelExecution> execution;
+      const auto finish_route = [&](bool proxied) {
+        if (route_finished) return;
+        route_finished = true;
+        elapsed = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - dispatch).count();
+        if (model_work && proxied && response_observation.Succeeded()) {
+          execution = ModelExecution{elapsed, response_observation.FirstTextMs()};
+          if (!lease.empty()) affinity_router_.ObserveExecution(lease, *model_work, estimate, *execution);
+        }
+        if (proxied && (!model_work || response_observation.Succeeded()) && !timings.empty()) {
+          timing = ReplicaAffinityRouter::ParseTimings(timings);
+          if (timing) affinity_router_.Observe(lease, request.body.size(), *timing, elapsed, ticket);
+        }
+        route_lease.Finish(timing.has_value());
+      };
+      std::function<void()> before_stream_done;
+      if (!lease.empty() && request.path == "/v1/chat/completions")
+        before_stream_done = [&] { finish_route(true); };
       const bool proxied = upstream.has_value() &&
           runtime_support::ProxyHttpRequest(
               config_, client_fd, request_data, *upstream,
               lease.empty() ? nullptr : &timings, &response_started,
-              model_work ? &response_observation : nullptr, prepared.has_value());
+              model_work ? &response_observation : nullptr, prepared.has_value(), before_stream_done);
+      finish_route(proxied);
       if (prepared && upstream && (!response_observation.HandedOff() || response_observation.Completed())) {
         if (response_started) shutdown(client_fd, SHUT_WR);
         finish_dispatch();
       }
-      const auto elapsed = std::chrono::duration<double, std::milli>(
-          std::chrono::steady_clock::now() - dispatch).count();
-      std::optional<ModelExecution> execution;
-      if (model_work && proxied && response_observation.Succeeded()) {
-        execution = ModelExecution{elapsed, response_observation.FirstTextMs()};
-        if (!lease.empty()) affinity_router_.ObserveExecution(lease, *model_work, estimate, *execution);
-      }
       report_forecast(upstream ? "routed" : "no_candidate",
                       proxied ? response_observation.Status() : 503, execution);
-      if (proxied && (!model_work || response_observation.Succeeded()) && !timings.empty()) {
-        timing = ReplicaAffinityRouter::ParseTimings(timings);
-        if (timing) {
-          affinity_router_.Observe(lease, request.body.size(), *timing, elapsed, ticket);
-        }
-      }
-      route_lease.Finish(timing.has_value());
       if (!lease.empty()) {
         // Compare routing hints with engine measurements. Never log the body,
         // user scope, proof, URL or prefix hashes.
@@ -636,9 +650,7 @@ void LocalHttpServer::ServeClient(int client_fd, bool& response_started) {
             << " considered_reservation_ms=" << estimate.reserved_compute_ms
             << " cached=" << (timing ? timing->cached_tokens : -1)
             << " evaluated=" << (timing ? timing->prompt_tokens : -1)
-            << " elapsed_ms="
-            << std::chrono::duration_cast<std::chrono::milliseconds>(
-                   std::chrono::steady_clock::now() - dispatch).count()
+            << " elapsed_ms=" << static_cast<std::int64_t>(elapsed)
             << '\n';
       }
       if (!proxied) {
@@ -665,9 +677,16 @@ void LocalHttpServer::ServeClient(int client_fd, bool& response_started) {
           return;
         }
       }
+      const bool track_json = llama_server_worker_ && config_.protected_plane &&
+          request.method == "POST" && request.path == "/v1/chat/completions" &&
+          !runtime_support::RequestWantsStream(request);
+      ModelResponseObservation json_response;
       if (!runtime_support::ProxyHttpRequest(
-              config_, client_fd, request_data, *upstream_, nullptr, &response_started) &&
-          !response_started) {
+              config_, client_fd, request_data, *upstream_, nullptr, &response_started,
+              track_json ? &json_response : nullptr) &&
+          !response_started && !json_response.HandedOff()) {
+        // After a possible worker handoff, let the gateway observe the
+        // incomplete transport instead of fabricating a terminal response.
         response_started = true;
         runtime_support::SendErrorResponse(client_fd, 503, "upstream runtime is unavailable");
       }
