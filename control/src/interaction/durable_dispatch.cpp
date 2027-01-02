@@ -214,6 +214,7 @@ void LogQueueEvent(const std::string& request_id, const std::string& lane,
         event["background_input_tokens_estimate"] = metrics.background_input_tokens_estimate;
     }
     if (metrics.waited_for_long_background_quiet) event["waited_for_long_background_quiet"] = true;
+    if (metrics.compact_background_quiet) event["compact_background_quiet"] = true;
     LogSchedulingEvent(event);
   } catch (...) {
     // Preserve the queue decision when an event cannot be written.

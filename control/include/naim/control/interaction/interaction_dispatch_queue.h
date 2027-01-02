@@ -68,12 +68,14 @@ class InteractionDispatchQueue {
     std::optional<std::vector<std::string>> blocked_devices;
     unsigned background_cost_class = 0;
     bool exclusive = false;
+    bool compact_no_wait = false;
   };
   using Entry = std::shared_ptr<Ticket>;
   struct PlaneActivity {
     Clock::time_point interactive_arrival_quiet_until{};
     Clock::time_point interactive_quiet_until{};
     Clock::time_point long_background_quiet_until{};
+    Clock::time_point compact_background_quiet_until{};
   };
   struct State {
     InteractionDispatchMode mode = InteractionDispatchMode::Off;
@@ -163,6 +165,7 @@ class InteractionDispatchQueue {
     unsigned background_cost_class = 0;
     int background_input_tokens_estimate = 0;
     bool waited_for_long_background_quiet = false;
+    bool compact_background_quiet = false;
     // Replay the final instant before the deadline when there has been no
     // scheduling state change since that instant.
     std::optional<bool> same_snapshot_eligible;
@@ -205,6 +208,7 @@ class InteractionDispatchQueue {
   static bool SameGroup(const Entry& ticket, const Entry& other);
   PlaneActivity ActivityFor(const State& state) const;
   Clock::time_point LongBackgroundQuietUntil(const State& state) const;
+  Clock::time_point CompactBackgroundQuietUntil(const State& state) const;
   bool PlacementReady(const Entry& ticket) const;
   bool KeepsInteractiveReplica(const Entry& ticket) const;
   bool HasWaitingIdleOnly(const Entry& ticket, Clock::time_point now) const;

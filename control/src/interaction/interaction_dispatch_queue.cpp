@@ -157,11 +157,14 @@ void InteractionDispatchQueue::Permit::Release() {
     if (!interactive) {
       --state->active_non_interactive;
     }
-    if (interactive || (ticket_->idle_only && ticket_->placement.empty())) {
+    if (interactive || ticket_->idle_only) {
       auto& activity = ticket_->plane.empty() ? state->activity
                                              : domain_->plane_activity.at(ticket_->plane);
       if (interactive) activity.interactive_quiet_until = now + kInteractiveQuietTime;
-      activity.long_background_quiet_until = now + kLongBackgroundQuietTime;
+      if (interactive || ticket_->placement.empty())
+        activity.long_background_quiet_until = now + kLongBackgroundQuietTime;
+      if (ticket_->idle_only)
+        activity.compact_background_quiet_until = now + kLongBackgroundQuietTime;
     }
     state->idle_only_until = now + kIdleStartDelay;
     for (const auto& device : ticket_->placement) {
@@ -334,6 +337,11 @@ InteractionDispatchQueue::Clock::time_point InteractionDispatchQueue::LongBackgr
   return until;
 }
 
+InteractionDispatchQueue::Clock::time_point InteractionDispatchQueue::CompactBackgroundQuietUntil(
+    const State& state) const {
+  return std::max(LongBackgroundQuietUntil(state), ActivityFor(state).compact_background_quiet_until);
+}
+
 bool InteractionDispatchQueue::HasWaitingIdleOnly(const Entry& ticket, Clock::time_point now) const {
   return std::ranges::any_of(domain_->waiting, [&](const auto& other) {
     return other->idle_only && other->lane->mode != InteractionDispatchMode::Off &&
@@ -348,10 +356,12 @@ bool InteractionDispatchQueue::ResourcesReady(const Entry& ticket,
   const auto& lane = *ticket->lane;
   const auto& resources = lane.resources;
   const bool long_background = IsLongBackground(ticket, now);
+  const bool compact_background = ticket->compact_no_wait &&
+      lane.mode == InteractionDispatchMode::InteractivePriority;
   // A prior accepted operation may still be running after its HTTP client
-  // disconnected. Do not start another long job on this group until the
-  // ledger confirms completion, even if a different replica is available.
-  if (long_background && ticket->blocked_devices &&
+  // disconnected. Do not start a job that needs quiet until the ledger
+  // confirms completion, even if a different replica is available.
+  if ((long_background || compact_background) && ticket->blocked_devices &&
       Overlaps(resources, *ticket->blocked_devices)) return false;
   if (!ticket->admission && std::ranges::any_of(domain_->running, [&](const auto& running) {
         return running->exclusive && (resources.empty() ? SameGroup(ticket, running)
@@ -360,7 +370,7 @@ bool InteractionDispatchQueue::ResourcesReady(const Entry& ticket,
   const bool background_on_device =
       ticket->request_class == InteractionRequestClass::Background &&
       lane.mode == InteractionDispatchMode::InteractivePriority &&
-      (!resources.empty() || long_background);
+      (!resources.empty() || long_background || compact_background);
   if (!ticket->idle_only && !background_on_device) {
     return true;
   }
@@ -375,11 +385,12 @@ bool InteractionDispatchQueue::ResourcesReady(const Entry& ticket,
         lane.idle_only_until > now || !KeepsInteractiveReplica(ticket))
       return false;
   }
-  const bool pause_plane = long_background ||
+  const bool pause_plane = long_background || compact_background ||
                            (ticket->idle_only && lane.plane_wide_idle && !lane.plane.empty());
   if (pause_plane) {
-    const auto quiet_until = long_background ? LongBackgroundQuietUntil(lane)
-                                             : ActivityFor(lane).interactive_quiet_until;
+    const auto quiet_until = compact_background ? CompactBackgroundQuietUntil(lane)
+        : long_background ? LongBackgroundQuietUntil(lane)
+                          : ActivityFor(lane).interactive_quiet_until;
     if (quiet_until > now) return false;
     if (std::any_of(domain_->running.begin(), domain_->running.end(), [&](const auto& other) {
           return SameGroup(ticket, other) &&
@@ -390,7 +401,7 @@ bool InteractionDispatchQueue::ResourcesReady(const Entry& ticket,
 
   // Aging can bypass the interactive quiet period for ordinary background
   // work. Idle-only work always waits for a quiet device.
-  const bool aged = HasAged(ticket, now) && !long_background;
+  const bool aged = HasAged(ticket, now) && !long_background && !compact_background;
   if (!aged) {
     for (const auto& device : resources) {
       const auto quiet = domain_->quiet_periods.find(device);
@@ -403,10 +414,11 @@ bool InteractionDispatchQueue::ResourcesReady(const Entry& ticket,
   }
   for (const auto& other : domain_->running) {
     if (long_background && other->exclusive && SameGroup(ticket, other)) return false;
+    if (compact_background && other->idle_only && SameGroup(ticket, other)) return false;
     if (!Overlaps(other->placement, resources)) {
       continue;
     }
-    if (ticket->idle_only || long_background ||
+    if (ticket->idle_only || long_background || (compact_background && other->idle_only) ||
         (!aged && other->request_class == InteractionRequestClass::Interactive) ||
         (other->request_class == InteractionRequestClass::Background &&
          other->lane != ticket->lane)) {
@@ -415,7 +427,7 @@ bool InteractionDispatchQueue::ResourcesReady(const Entry& ticket,
   }
   // Reserve the first suitable pause for a queued idle-only operation.
   // The pending operation still has to meet its own idle and ledger gates.
-  if (long_background && HasWaitingIdleOnly(ticket, now)) return false;
+  if ((long_background || compact_background) && HasWaitingIdleOnly(ticket, now)) return false;
   return aged ||
          std::none_of(domain_->waiting.begin(), domain_->waiting.end(),
                       [&](const auto& other) {
@@ -601,7 +613,10 @@ InteractionDispatchQueue::Acquire(
       {}, {}, {}, {}, {}, {}, admission.blocked_devices ? &admission : nullptr, {},
       std::min(admission.background_cost_class,
                static_cast<unsigned>(state->incomplete_background.size() - 1)),
-      admission.exclusive});
+      admission.exclusive,
+      no_wait && state->mode == InteractionDispatchMode::InteractivePriority &&
+          request_class == InteractionRequestClass::Background &&
+          admission.background_cost_class == 1 && policy != BackgroundPolicy::IdleOnly});
   const auto by_started = [](const Entry& left, const Entry& right) {
     return left->started < right->started;
   };
@@ -615,6 +630,7 @@ InteractionDispatchQueue::Acquire(
     if (request_class == InteractionRequestClass::Interactive) {
       auto& activity = state->plane.empty() ? state->activity : domain_->plane_activity[state->plane];
       activity.interactive_arrival_quiet_until = enqueued + kInteractiveQuietTime;
+      activity.compact_background_quiet_until = enqueued + kLongBackgroundQuietTime;
     }
     domain_->state_changed_at = Clock::now();
     for (;;) {
@@ -632,6 +648,8 @@ InteractionDispatchQueue::Acquire(
         if (LongBackgroundQuietUntil(*state) > now)
           metrics->waited_for_long_background_quiet = true;
       }
+      if (metrics && ticket->compact_no_wait && CompactBackgroundQuietUntil(*state) > now)
+        metrics->compact_background_quiet = true;
       // A release can publish a quarantine between the snapshot and the lock.
       // Sample again before a grant if the scheduler changed in that window.
       const bool current = !ticket->admission || domain_->state_changed_at == before_check;

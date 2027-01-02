@@ -58,6 +58,106 @@ void BackgroundCanDeclineToWait() {
          "An opted-in background call must take an eligible dispatch permit");
 }
 
+void CompactNoWaitNeedsQuietAndKeepsSharedCapacity() {
+  using Class = InteractionRequestClass;
+  using Queue = InteractionDispatchQueue;
+  using Policy = Queue::BackgroundPolicy;
+  using namespace std::chrono_literals;
+  constexpr auto mode = InteractionDispatchMode::InteractivePriority;
+  const auto domain = std::make_shared<Queue::Domain>();
+  const std::map<std::string, std::vector<std::string>> replicas{
+      {"infer-a", {"gpu-a"}}, {"infer-b", {"gpu-b"}}};
+  Queue model(mode, 4, domain);
+  Queue dialogue(mode, 2, domain);
+  Queue covers(mode, 1, domain);
+  Queue unrelated(mode, 2, domain);
+  model.Configure(mode, 4, {"gpu-a", "gpu-b"}, "owner");
+  dialogue.Configure(mode, 2, {"gpu-dialogue"}, "owner");
+  covers.Configure(mode, 1, {"gpu-cover"}, "owner", true);
+  unrelated.Configure(mode, 2, {"gpu-independent"}, "other");
+  Queue::AdmissionCheck compact;
+  compact.background_cost_class = 1;
+  compact.background_input_tokens_estimate = 1083;
+  const auto start = [&](Queue& queue, Queue::DecisionMetrics* metrics = nullptr) {
+    return queue.Acquire(Class::Background, Clock::now() + 1s, [] {},
+                         Policy::AllowAging, 45s, metrics, compact, true);
+  };
+  const auto deferred = [&](Queue::DecisionMetrics* metrics = nullptr) {
+    try {
+      (void)start(model, metrics);
+      return false;
+    } catch (const InteractionDispatchError& error) {
+      return error.status == 429 && error.code == "interaction_background_deferred";
+    }
+  };
+
+  auto first = start(model);
+  auto second = start(model);
+  auto neighbor = start(unrelated);
+  Expect(first && second && neighbor && model.Active() == 2 &&
+             first->ReplicasWithExclusiveWork(replicas).empty() &&
+             second->ReplicasWithExclusiveWork(replicas).empty() &&
+             first->BindReplica("infer-a", replicas.at("infer-a"), false) &&
+             second->BindReplica("infer-a", replicas.at("infer-a"), false),
+         "Quiet compact background must share capacity and leave the replicas open");
+  first->Release();
+  second->Release();
+  neighbor->Release();
+  Expect(start(model) != nullptr, "Finishing compact work must not start a quiet interval");
+
+  auto cover = covers.Acquire(Class::Background, Clock::now() + 2s, [] {}, Policy::IdleOnly);
+  Expect(deferred() && model.Pending() == 0,
+         "A cover on another device of the same plane must refuse compact background immediately");
+  cover->Release();
+  const auto after_cover = Clock::now();
+  std::this_thread::sleep_until(after_cover + 4100ms);
+  Queue::DecisionMetrics cover_metrics;
+  Expect(deferred(&cover_metrics) && cover_metrics.compact_background_quiet &&
+             !cover_metrics.isolated_background,
+         "The short foreground pause must not end the quiet interval after a cover");
+  auto independent_during_pause = start(unrelated);
+  auto ordinary = model.Acquire(Class::Background, Clock::now() + 1s, [] {},
+                                Policy::AllowAging, {}, nullptr, compact);
+  Expect(independent_during_pause && ordinary,
+         "The compact quiet interval must not affect another plane or normal background work");
+  ordinary->Release();
+
+  auto chat = dialogue.Acquire(Class::Interactive, Clock::now() + 1s);
+  Expect(deferred(), "Compact background must stay outside a live foreground turn");
+  chat->Release();
+  const auto after_chat = Clock::now();
+  Queue::DecisionMetrics chat_metrics;
+  Expect(deferred(&chat_metrics) && chat_metrics.compact_background_quiet && model.Pending() == 0,
+         "The quiet interval must restart when a foreground turn ends");
+  std::this_thread::sleep_until(after_cover + 20s + 100ms);
+  Expect(deferred(), "A later foreground turn must extend the quiet interval after a cover");
+  std::this_thread::sleep_until(after_chat + 20s + 100ms);
+  Queue::DecisionMetrics after_deferrals;
+  Expect(start(model, &after_deferrals) != nullptr && !after_deferrals.learned_background &&
+             !after_deferrals.isolated_background,
+         "Quiet deferrals must not register an incomplete run or isolate a later grant");
+
+  auto ordinary_aged = model.Acquire(Class::Background, Clock::now() + 1s, [] {},
+                                    Policy::AllowAging, 46s, nullptr, compact);
+  ordinary_aged->RecordIncomplete(Clock::now() + 11s);
+  ordinary_aged->Release();
+  Queue::DecisionMetrics learned_metrics;
+  auto compact_after_learning = start(model, &learned_metrics);
+  Expect(compact_after_learning && learned_metrics.learned_background &&
+             learned_metrics.isolated_background &&
+             compact_after_learning->BindReplica("infer-a", replicas.at("infer-a"), false),
+         "A genuine incomplete run must retain the learned protection for compact no-wait work");
+  const Queue::AdmissionCheck admit_chat{{{"gpu-a"}, {"gpu-b"}}, [] {
+    return std::vector<std::string>{};
+  }};
+  const auto next_chat = model.Acquire(Class::Interactive, Clock::now() + 1s, [] {},
+                                       Policy::AllowAging, {}, nullptr, admit_chat);
+  Expect(next_chat && next_chat->ReplicasWithExclusiveWork(replicas) ==
+                         std::vector<std::string>{"infer-a"} &&
+             next_chat->BindReplica("infer-b", replicas.at("infer-b"), false),
+         "The learned compact grant must leave an independent replica for chat");
+}
+
 void Ordering(InteractionDispatchMode mode) {
   InteractionDispatchQueue queue(mode);
   std::vector<std::jthread> threads;
@@ -1294,6 +1394,7 @@ void IdentityAndPolicy() {
 int interaction_dispatch_tests() {
   IdentityAndPolicy();
   BackgroundCanDeclineToWait();
+  CompactNoWaitNeedsQuietAndKeepsSharedCapacity();
   SharedScheduling();
   IdleOnlyAndSimultaneousChat();
   ReplicaBindingAndPlaneQuietPeriod();
