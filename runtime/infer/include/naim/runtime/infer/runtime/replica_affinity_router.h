@@ -87,6 +87,8 @@ class ReplicaAffinityRouter final {
     bool profile_selected = false;
     std::size_t timed_out_workers_skipped = 0;
     std::optional<ModelForecast> forecast;
+    // Set on verified idle routes. True means a substantial live prefix.
+    std::optional<bool> idle_prefix_hit;
   };
 
   explicit ReplicaAffinityRouter(std::size_t capacity = 16384);
@@ -143,6 +145,12 @@ class ReplicaAffinityRouter final {
     };
     std::array<DecodeSample, 33> interactive_decode{};
     double interactive_request_ms = 0;
+    struct FirstTextSample {
+      double ms = 0;
+      std::size_t count = 0;
+    };
+    // Indexed by prompt size class, then by substantial live prefix.
+    std::unordered_map<std::size_t, std::array<FirstTextSample, 2>> idle_first_text;
     double protected_overlap_ratio = 0;
     double proxy_ms = 0;
     double request_ms = 0;

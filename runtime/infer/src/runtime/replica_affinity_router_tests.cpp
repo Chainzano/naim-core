@@ -1141,6 +1141,88 @@ void ColdInteractivePrefersAnUncontestedWorker() {
   std::cout << "ok: replica-heavy-background-cold-preference\n";
 }
 
+void IdleContinuationKeepsItsLivePrefixAfterBusySamples() {
+  using Router = naim::infer::ReplicaAffinityRouter;
+  const std::vector<std::string> workers{"a", "b"};
+  const auto seed = ScopedChat(std::string(5020, 'z'));
+  auto continuation = nlohmann::json::parse(seed);
+  continuation["messages"].push_back({{"role", "user"}, {"content", std::string(1300, 'n')}});
+  continuation["stream"] = true;
+  const auto body = continuation.dump();
+  Router router;
+  const auto matched = router.PrefixHashes(seed).size();
+  const Router::SlotState cold{0, 0, 2, 2, true, 1};
+  const Router::SlotState warm{matched, 0, 2, 2, true, 1};
+  Router::SlotStates live{{"a", cold}, {"b", cold}};
+  Router::RouteEstimate estimate;
+  const auto work = *naim::infer::DescribeModelWork("/v1/chat/completions", body);
+  const auto route = [&] {
+    return router.Acquire(workers, body, 2, nullptr, &estimate,
+                          true, true, &live, true, &work, false);
+  };
+  for (const auto& worker : workers) {
+    std::uint64_t ticket = 0;
+    router.Acquire({worker}, seed, 2, &ticket, nullptr, true, true, &live);
+    router.Observe(worker, seed.size(), {.prompt_tokens = 1800,
+        .prompt_ms = worker == "a" ? 400.0 : 5100.0,
+        .predicted_ms = worker == "a" ? 700.0 : 2300.0, .predicted_tokens = 30},
+        0, ticket);
+    router.Release(worker, ticket);
+  }
+  const auto sample_count = naim::infer::ReplicaCostProfile::kRankingSamples;
+  const auto observe_first = [&](const std::string& worker, double first, double finish,
+                                 std::size_t count) {
+    for (std::size_t i = 0; i < count; ++i) {
+      std::uint64_t ticket = 0;
+      router.Acquire({worker}, body, 2, &ticket, &estimate, true, true, &live, false, &work);
+      router.ObserveExecution(worker, work, estimate, {finish, first});
+      router.Release(worker, ticket);
+    }
+  };
+  observe_first("a", 400, 1100, sample_count);
+  live["b"] = {matched, 1, 2, 1, true, 1};
+  observe_first("b", 1000, 2100, sample_count);
+  for (int i = 0; i < 2; ++i) {
+    std::uint64_t ticket = 0;
+    router.Acquire({"b"}, body, 2, &ticket, nullptr, true, true, &live);
+    router.Observe("b", body.size(), {.prompt_tokens = 40, .cached_tokens = 1800,
+        .prompt_ms = 1000, .predicted_ms = 900, .predicted_tokens = 30}, 2100, ticket);
+    router.Release("b", ticket);
+  }
+  Expect(route() == "a", "a busy warm replica must use normal contention ranking");
+  live["b"] = warm;
+  Expect(route() == "b" && estimate.prefix_bytes >= 5084 && estimate.warm &&
+             estimate.wait_ms == 0 && estimate.forecast,
+         "an idle continuation must retain its live prefix after slow busy samples");
+  Expect(router.Acquire(workers, body, 2, nullptr, &estimate, true, true,
+                        &live, true, &work, false, "a") == "a",
+         "live-prefix preference must respect the explicit baseline");
+  live["b"].heavy_background = true;
+  Expect(route() == "a", "a heavy background reservation must disable the idle preference");
+  live["b"] = warm;
+  live["b"].matched = 1;
+  Expect(route() == "a", "a shared system header must use normal cost ranking");
+  live["b"] = warm;
+  live["a"].matched = matched;
+  Expect(route() == "a", "two substantial idle prefixes must use normal cost ranking");
+  live["a"] = cold;
+  std::uint64_t pending = 0;
+  router.Acquire({"b"}, seed, 2, &pending, nullptr, true, true, &live);
+  Expect(route() == "a", "a newer lease must disable the idle preference");
+  router.Release("b", pending);
+  live["b"].interactive = false;
+  Expect(route() == "a", "a disagreeing live probe must disable the idle preference");
+  live["b"] = warm;
+  Expect(router.Acquire({"a"}, body, 2, nullptr, &estimate, true, true, &live, true) == "a" &&
+             !estimate.warm,
+         "a live prefix on an ineligible worker must be skipped");
+  observe_first("b", 1000, 2100, sample_count - 1);
+  Expect(route() == "b", "too few idle first-text samples must keep the live prefix");
+  observe_first("b", 1000, 2100, 1);
+  Expect(route() == "a", "a measured idle first-text gain can justify cold prefill");
+  std::cout << "ok: replica-idle-continuation-live-prefix\n";
+}
+
 void ProfileRoutesMeasuredColdAndWarmWorkers() {
   using Router = naim::infer::ReplicaAffinityRouter;
   const std::vector<std::string> workers{"a", "b", "c"};
@@ -1333,6 +1415,7 @@ int replica_affinity_router_tests() {
   AdaptiveProbePlanningUsesSpeedAndSpreadsColdTraffic();
   LongBackgroundRequestsQueueWithoutUsingInteractiveSlots();
   ColdInteractivePrefersAnUncontestedWorker();
+  IdleContinuationKeepsItsLivePrefixAfterBusySamples();
   ProfileRoutesMeasuredColdAndWarmWorkers();
   ModelProfileKindsAndBounds();
   StreamForecastMeasuresOnlyFirstText();
