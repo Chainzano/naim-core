@@ -48,12 +48,27 @@ InteractionHttpExecutorFactory::DispatchDeadline() const {
 }
 
 namespace {
-constexpr unsigned kLongBackgroundCostClass = 3;
-
 struct BackgroundCost {
   int input_tokens_estimate = 0;
   unsigned size_class = 0;
 };
+
+constexpr unsigned BackgroundSizeClass(int tokens) {
+  if (tokens < 2048) return 1;
+  if (tokens < 4096) return 2;
+  if (tokens < 32768) return 3;
+  return 4;
+}
+
+constexpr bool RequiresBackgroundIsolation(unsigned size_class) {
+  return size_class >= 2;
+}
+
+static_assert(BackgroundSizeClass(2047) == 1 &&
+              !RequiresBackgroundIsolation(BackgroundSizeClass(2047)));
+static_assert(BackgroundSizeClass(2048) == 2 &&
+              RequiresBackgroundIsolation(BackgroundSizeClass(2048)));
+static_assert(BackgroundSizeClass(4095) == 2 && BackgroundSizeClass(4096) == 3);
 
 BackgroundCost EstimateBackgroundCost(const std::string& body) {
   const auto envelope = json::parse(body, nullptr, false);
@@ -61,10 +76,7 @@ BackgroundCost EstimateBackgroundCost(const std::string& body) {
   const auto payload = envelope.find("payload");
   const auto& input = payload != envelope.end() && payload->is_object() ? *payload : envelope;
   const auto tokens = naim::knowledge::EstimateContextTokens(input);
-  if (tokens < 2048) return {tokens, 1};
-  if (tokens < 4096) return {tokens, 2};
-  if (tokens < 32768) return {tokens, kLongBackgroundCostClass};
-  return {tokens, 4};
+  return {tokens, BackgroundSizeClass(tokens)};
 }
 
 std::shared_ptr<InteractionDispatchQueue::Permit>
@@ -87,7 +99,7 @@ AcquireDispatch(const PlaneInteractionResolution &resolution,
   }
   admission.background_cost_class = background_cost.size_class;
   admission.background_input_tokens_estimate = background_cost.input_tokens_estimate;
-  admission.exclusive = priority_background && background_cost.size_class >= kLongBackgroundCostClass;
+  admission.exclusive = priority_background && RequiresBackgroundIsolation(background_cost.size_class);
   return AcquireDurable(queue, resolution.db_path, resolution.desired_state.plane_name,
                         request_class, deadline,
                         InteractionDispatchQueue::BackgroundPolicy::AllowAging, request_id,

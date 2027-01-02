@@ -838,9 +838,11 @@ void LearnedBackgroundDoesNotDrainInteractiveTraffic() {
   Queue model(InteractionDispatchMode::InteractivePriority, 3,
               std::make_shared<Queue::Domain>(), {"gpu-0"});
   Queue::AdmissionCheck learned;
-  learned.background_cost_class = 3;
+  learned.background_cost_class = 2;
+  learned.background_input_tokens_estimate = 2794;
   Queue::AdmissionCheck other_class;
   other_class.background_cost_class = 1;
+  other_class.background_input_tokens_estimate = 2047;
 
   auto foreground = model.Acquire(Class::Interactive, Clock::now() + 1s);
   auto long_run = model.Acquire(Class::Background, Clock::now() + 1s, [] {},
@@ -865,6 +867,7 @@ void LearnedBackgroundDoesNotDrainInteractiveTraffic() {
   auto lighter = model.Acquire(Class::Background, Clock::now() + 500ms, [] {},
                               Policy::AllowAging, 31s, nullptr, other_class);
   Expect(aged.get() && metrics.learned_background && metrics.waited_for_long_background_quiet &&
+             metrics.background_cost_class == 2 && metrics.background_input_tokens_estimate == 2794 &&
              lighter,
          "Aged learned work delayed chat, changed its deadline or ignored quiet time on an unnamed lane");
 }
