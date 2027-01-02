@@ -574,7 +574,7 @@ InteractionDispatchQueue::Acquire(
     std::chrono::steady_clock::time_point deadline,
     const std::function<void()>& check_cancelled, BackgroundPolicy policy,
     std::chrono::milliseconds prior_wait, DecisionMetrics* metrics,
-    const AdmissionCheck& admission) {
+    const AdmissionCheck& admission, bool no_wait) {
   if (metrics) {
     *metrics = {};
     metrics->background_cost_class = admission.background_cost_class;
@@ -588,7 +588,8 @@ InteractionDispatchQueue::Acquire(
       state->mode == InteractionDispatchMode::InteractivePriority &&
       request_class != InteractionRequestClass::Interactive;
   if (state->waiting.size() >= kMaxWaiting - (reserve ? 1 : 0)) {
-    throw InteractionDispatchError("interaction_queue_full", 429);
+    throw InteractionDispatchError(no_wait ? "interaction_background_deferred"
+                                           : "interaction_queue_full", 429);
   }
   const auto enqueued = Clock::now();
   const auto max_wait = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -712,6 +713,8 @@ InteractionDispatchQueue::Acquire(
         domain_->changed.notify_all();
         return permit;
       }
+      if (no_wait)
+        throw InteractionDispatchError("interaction_background_deferred", 429);
       if (!current) continue;
       domain_->changed.wait_until(lock, std::min(deadline, now + std::chrono::milliseconds(25)));
     }

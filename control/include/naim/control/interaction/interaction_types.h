@@ -199,6 +199,7 @@ struct InteractionRequestContext {
   bool persist_conversation = true;
   InteractionRequestClass dispatch_class = InteractionRequestClass::Background;
   int dispatch_timeout_ms = 90000;
+  bool dispatch_no_wait = false;
   // naim_ctx.capabilities: the context operations that the client does.
   std::vector<std::string> naim_ctx_capabilities;
   // naim_ctx.executor, or empty when the client has no program executor.

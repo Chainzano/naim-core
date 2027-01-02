@@ -26,12 +26,12 @@ namespace naim::controller {
 
 InteractionHttpExecutorFactory::InteractionHttpExecutorFactory(
     const InteractionHttpSupport &support, InteractionRequestClass request_class,
-    int timeout_ms, const HttpRequest* stream_request)
+    int timeout_ms, const HttpRequest* stream_request, bool dispatch_no_wait)
     : support_(support), request_class_(request_class),
       deadline_(std::chrono::steady_clock::now() +
                 std::chrono::milliseconds(std::clamp(timeout_ms, 1, 180000))),
       timeout_ms_(std::clamp(timeout_ms, 1, 180000)),
-      stream_request_(stream_request) {}
+      stream_request_(stream_request), dispatch_no_wait_(dispatch_no_wait) {}
 
 InteractionHttpExecutorFactory::InteractionHttpExecutorFactory(
     const InteractionHttpSupport &support, int timeout_ms,
@@ -84,7 +84,7 @@ AcquireDispatch(const PlaneInteractionResolution &resolution,
                 InteractionRequestClass request_class,
                 std::chrono::steady_clock::time_point deadline,
                 const std::string& request_id, bool reserve_replica,
-                BackgroundCost background_cost) {
+                BackgroundCost background_cost, bool no_wait) {
   const auto queue =
       InteractionDispatchRegistry::Instance().ForPlane(resolution.desired_state);
   auto admission = reserve_replica ? InteractionDispatchRegistry::ReplicaAdmission(
@@ -103,7 +103,7 @@ AcquireDispatch(const PlaneInteractionResolution &resolution,
   return AcquireDurable(queue, resolution.db_path, resolution.desired_state.plane_name,
                         request_class, deadline,
                         InteractionDispatchQueue::BackgroundPolicy::AllowAging, request_id,
-                        admission);
+                        admission, no_wait);
 }
 
 bool CanReserveModelRequest(
@@ -154,14 +154,15 @@ struct ModelDispatch {
 ModelDispatch PrepareModelDispatch(
     const PlaneInteractionResolution& resolution, const ControllerEndpointTarget& target,
     const std::string& body, InteractionRequestClass request_class,
-    std::chrono::steady_clock::time_point deadline, const std::string& request_id) {
+    std::chrono::steady_clock::time_point deadline, const std::string& request_id,
+    bool no_wait) {
   const bool reserve_replica = CanReserveModelRequest(resolution, target, body);
   const auto cost = request_class == InteractionRequestClass::Background
       ? EstimateBackgroundCost(body) : BackgroundCost{};
   for (;;) {
     ModelDispatch dispatch;
     dispatch.permit = AcquireDispatch(resolution, request_class, deadline, request_id,
-                                       reserve_replica, cost);
+                                       reserve_replica, cost, no_wait);
     if (dispatch.permit) CheckGeneration(resolution);
     if (!reserve_replica || !dispatch.permit) return dispatch;
     try {
@@ -170,6 +171,7 @@ ModelDispatch PrepareModelDispatch(
       return dispatch;
     } catch (const InteractionDispatchError& error) {
       if (error.code != "dispatch_replica_became_unavailable") throw;
+      if (no_wait) throw InteractionDispatchError("interaction_background_deferred", 429);
       // The ledger changed after the grant. Return the permit and wait in the
       // queue again. No request has been sent to Interaction or Infer yet.
       LogSchedulingEvent({{"event", "admission"}, {"outcome", "waiting"},
@@ -183,7 +185,7 @@ json DispatchErrorPayload(const InteractionDispatchError &error) {
   return {{"error",
            {{"code", error.code},
             {"message", "Model dispatch did not start"},
-            {"retryable", false}}}};
+            {"retryable", error.code == "interaction_background_deferred"}}}};
 }
 } // namespace
 
@@ -198,7 +200,8 @@ HttpResponse InteractionHttpExecutorFactory::SendWithDispatch(
     const auto scheduling_id = naim::SchedulingRequestId(request_id);
     const bool model_work = method == "POST" && path == "/v1/chat/completions";
     const auto [permit, reservation, excluded] = model_work
-        ? PrepareModelDispatch(resolution, target, body, request_class_, deadline, scheduling_id)
+        ? PrepareModelDispatch(resolution, target, body, request_class_, deadline, scheduling_id,
+                               std::exchange(dispatch_no_wait_, false))
         : ModelDispatch{};
     auto trusted_headers = headers;
     std::erase_if(trusted_headers, [](const auto& header) {
@@ -256,7 +259,7 @@ InteractionHttpExecutorFactory::OpenWithDispatch(
     std::optional<ControllerRequestContext::Scope> dispatch_context;
     if (stream_request_) dispatch_context.emplace(*stream_request_);
     auto dispatch = PrepareModelDispatch(resolution, target, body, request_class_, deadline,
-                                         scheduling_id);
+                                         scheduling_id, std::exchange(dispatch_no_wait_, false));
     permit = std::move(dispatch.permit);
     reservation = std::move(dispatch.reservation);
     excluded = std::move(dispatch.excluded);

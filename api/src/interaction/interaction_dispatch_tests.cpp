@@ -34,6 +34,30 @@ void WaitPending(const InteractionDispatchQueue &queue, std::size_t count) {
   Expect(queue.Pending() == count,
          "Dispatch fixture did not reach its handshake");
 }
+void BackgroundCanDeclineToWait() {
+  using Class = InteractionRequestClass;
+  using Queue = InteractionDispatchQueue;
+  using namespace std::chrono_literals;
+  Queue queue(InteractionDispatchMode::InteractivePriority, 1);
+  const auto acquire_background = [&] {
+    return queue.Acquire(Class::Background, Clock::now() + 200ms, [] {},
+                         Queue::BackgroundPolicy::AllowAging, {}, nullptr, {}, true);
+  };
+  const auto foreground = queue.Acquire(Class::Interactive, Clock::now() + 2s);
+  bool deferred = false;
+  try {
+    (void)acquire_background();
+  } catch (const InteractionDispatchError& error) {
+    deferred = error.status == 429 && error.code == "interaction_background_deferred";
+  }
+  Expect(deferred && queue.Pending() == 0 && queue.Active() == 1,
+         "An opted-in background call must defer before waiting or changing active work");
+  foreground->Release();
+  const auto background = acquire_background();
+  Expect(background && queue.Pending() == 0 && queue.Active() == 1,
+         "An opted-in background call must take an eligible dispatch permit");
+}
+
 void Ordering(InteractionDispatchMode mode) {
   InteractionDispatchQueue queue(mode);
   std::vector<std::jthread> threads;
@@ -1234,25 +1258,29 @@ void IdentityAndPolicy() {
   user.dispatch_class = InteractionRequestClass::Background;
   user.dispatch_timeout_ms = 1;
   Expect(!ConfigureInteractionDispatch(
-             {{"X-Naim-Request-Class", "background"}}, user) &&
-             user.dispatch_class == InteractionRequestClass::Interactive &&
+             {{"X-Naim-Request-Class", "background"}, {"Prefer", "wait=0"}}, user) &&
+             !user.dispatch_no_wait && user.dispatch_class == InteractionRequestClass::Interactive &&
              user.dispatch_timeout_ms == 90000,
          "A user request lost its interactive class or kept an old deadline");
   InteractionRequestContext service;
   service.owner_kind = "external_subject:scoped-service:subject";
   Expect(!ConfigureInteractionDispatch({{"X-Naim-Request-Class", "interactive"},
-                                        {"X-Naim-Request-Timeout-Ms", "4000"}},
+                                        {"X-Naim-Request-Timeout-Ms", "4000"},
+                                        {"Prefer", "wait=0"}},
                                        service) &&
              service.dispatch_class == InteractionRequestClass::Interactive &&
-             service.dispatch_timeout_ms == 4000,
+             service.dispatch_timeout_ms == 4000 && !service.dispatch_no_wait,
          "The trusted request class or remaining budget was lost");
   Expect(!ConfigureInteractionDispatch({{"x-naim-request-class", "orchestrator"}},
                                        service) &&
              service.dispatch_class == InteractionRequestClass::Orchestrator,
          "The orchestrator class was lost");
+  Expect(!ConfigureInteractionDispatch({{"Prefer", "return=representation, wait=0"}}, service) &&
+             service.dispatch_class == InteractionRequestClass::Background && service.dispatch_no_wait,
+         "A scoped background request may decline the queue wait");
   Expect(!ConfigureInteractionDispatch({}, service) &&
-             service.dispatch_class == InteractionRequestClass::Background,
-         "A service request without a class did not become background");
+             service.dispatch_class == InteractionRequestClass::Background && !service.dispatch_no_wait,
+         "A background request without an explicit preference must keep normal queueing");
   Expect(ConfigureInteractionDispatch({{"x-naim-request-class", "unknown"}},
                                       service)
              .has_value(),
@@ -1265,6 +1293,7 @@ void IdentityAndPolicy() {
 } // namespace
 int interaction_dispatch_tests() {
   IdentityAndPolicy();
+  BackgroundCanDeclineToWait();
   SharedScheduling();
   IdleOnlyAndSimultaneousChat();
   ReplicaBindingAndPlaneQuietPeriod();

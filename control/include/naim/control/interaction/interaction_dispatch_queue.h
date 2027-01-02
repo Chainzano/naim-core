@@ -178,7 +178,8 @@ class InteractionDispatchQueue {
       BackgroundPolicy policy = BackgroundPolicy::AllowAging,
       std::chrono::milliseconds prior_wait = {},
       DecisionMetrics* metrics = nullptr,
-      const AdmissionCheck& admission = {{}, {}, 0, false, 0, {}});
+      const AdmissionCheck& admission = {{}, {}, 0, false, 0, {}},
+      bool no_wait = false);
   struct Snapshot {
     int capacity;
     std::size_t active;
