@@ -589,32 +589,40 @@ void LocalHttpServer::ServeClient(int client_fd, bool& response_started) {
       ModelResponseObservation response_observation;
       std::string timings;
       const auto dispatch = std::chrono::steady_clock::now();
+      double elapsed = 0;
+      bool route_finished = false;
       std::optional<ReplicaAffinityRouter::PromptTiming> timing;
+      std::optional<ModelExecution> execution;
+      const auto finish_route = [&](bool proxied) {
+        if (route_finished) return;
+        route_finished = true;
+        elapsed = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - dispatch).count();
+        if (model_work && proxied && response_observation.Succeeded()) {
+          execution = ModelExecution{elapsed, response_observation.FirstTextMs()};
+          if (!lease.empty()) affinity_router_.ObserveExecution(lease, *model_work, estimate, *execution);
+        }
+        if (proxied && (!model_work || response_observation.Succeeded()) && !timings.empty()) {
+          timing = ReplicaAffinityRouter::ParseTimings(timings);
+          if (timing) affinity_router_.Observe(lease, request.body.size(), *timing, elapsed, ticket);
+        }
+        route_lease.Finish(timing.has_value());
+      };
+      std::function<void()> before_stream_done;
+      if (!lease.empty() && request.path == "/v1/chat/completions")
+        before_stream_done = [&] { finish_route(true); };
       const bool proxied = upstream.has_value() &&
           runtime_support::ProxyHttpRequest(
               config_, client_fd, request_data, *upstream,
               lease.empty() ? nullptr : &timings, &response_started,
-              model_work ? &response_observation : nullptr, prepared.has_value());
+              model_work ? &response_observation : nullptr, prepared.has_value(), before_stream_done);
+      finish_route(proxied);
       if (prepared && upstream && (!response_observation.HandedOff() || response_observation.Completed())) {
         if (response_started) shutdown(client_fd, SHUT_WR);
         finish_dispatch();
       }
-      const auto elapsed = std::chrono::duration<double, std::milli>(
-          std::chrono::steady_clock::now() - dispatch).count();
-      std::optional<ModelExecution> execution;
-      if (model_work && proxied && response_observation.Succeeded()) {
-        execution = ModelExecution{elapsed, response_observation.FirstTextMs()};
-        if (!lease.empty()) affinity_router_.ObserveExecution(lease, *model_work, estimate, *execution);
-      }
       report_forecast(upstream ? "routed" : "no_candidate",
                       proxied ? response_observation.Status() : 503, execution);
-      if (proxied && (!model_work || response_observation.Succeeded()) && !timings.empty()) {
-        timing = ReplicaAffinityRouter::ParseTimings(timings);
-        if (timing) {
-          affinity_router_.Observe(lease, request.body.size(), *timing, elapsed, ticket);
-        }
-      }
-      route_lease.Finish(timing.has_value());
       if (!lease.empty()) {
         // Compare routing hints with engine measurements. Never log the body,
         // user scope, proof, URL or prefix hashes.
@@ -642,9 +650,7 @@ void LocalHttpServer::ServeClient(int client_fd, bool& response_started) {
             << " considered_reservation_ms=" << estimate.reserved_compute_ms
             << " cached=" << (timing ? timing->cached_tokens : -1)
             << " evaluated=" << (timing ? timing->prompt_tokens : -1)
-            << " elapsed_ms="
-            << std::chrono::duration_cast<std::chrono::milliseconds>(
-                   std::chrono::steady_clock::now() - dispatch).count()
+            << " elapsed_ms=" << static_cast<std::int64_t>(elapsed)
             << '\n';
       }
       if (!proxied) {

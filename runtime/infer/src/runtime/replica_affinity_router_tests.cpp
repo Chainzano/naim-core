@@ -1252,7 +1252,28 @@ void StreamForecastMeasuresOnlyFirstText() {
   Expect(response.FirstTextMs() == 6 && !response.Succeeded(),
          "the first complete text delta must be measured across chunk boundaries");
   chunk("data: [DONE]\n\n", 7);
-  Expect(response.Status() == 200 && response.Succeeded(), "the terminal marker closes the sample");
+  Expect(response.HoldBoundary() && !response.Completed(),
+         "hold the terminal data line until the HTTP response is complete");
+  response.Read("0\r\n", 8);
+  Expect(!response.Completed(), "a partial final chunk must not confirm transport completion");
+  response.Read("\r\n", 9);
+  Expect(response.Status() == 200 && response.Succeeded(), "the final chunk closes the sample");
+
+  const std::string header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+  const std::string reply = "data: [DONE]\r\ndata: other\r\n\r\n: comment\r\n"
+      "data:[DONE]\r\n\r\n";
+  ModelResponseObservation split;
+  for (const char byte : header + reply) split.Read(std::string_view(&byte, 1), 0);
+  Expect(split.HoldBoundary() == header.size() + reply.rfind("\r\n\r\n") &&
+             !split.Completed(),
+         "a multiline event is not terminal; split CRLF preserves the terminal wire boundary");
+  split.EndOfInput();
+  Expect(split.Succeeded(), "EOF completes a close-delimited stream with a terminal event");
+
+  ModelResponseObservation malformed;
+  malformed.Read(header + "data: [DONE]\n", 0);
+  malformed.EndOfInput();
+  Expect(!malformed.Completed(), "an unterminated SSE event is not a successful response");
   ModelResponseObservation rejected;
   rejected.Read("HTTP/1.1 503 Service Unavailable\r\n\r\n", 1);
   Expect(!rejected.Succeeded() && rejected.Status() == 503, "failed replies must not train profiles");
